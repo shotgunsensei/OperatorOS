@@ -36,12 +36,26 @@ Commands:
 - `corepack pnpm preflight:production -- --core`: validate production authority configuration
 - `corepack pnpm db:plan`: print the ordered, secret-free database release plan
 
-The repository does not define `db:push`, migration generation, lint, or format
-scripts. `corepack pnpm db:apply` is the only supported root release apply path
-and requires an isolated/approved `DATABASE_URL` plus
-`OPERATOROS_DATABASE_RELEASE_MODE=apply`. The Replit supervisor runs its
-compiled equivalent before Fastify. Never run an imported child application's
-Drizzle migration against OperatorOS.
+### Publishing when the database schema changes
+
+Replit startup runs the compiled database verifier (`--verify-current`) before
+starting Fastify. It does **not** apply migrations. A successful build can still
+fail startup if the database used by the deployment is not ready.
+
+1. Sync the exact release commit and review `corepack pnpm db:plan`. Compare the
+   release's schema and any seed or backfill changes with the prior release.
+2. Verify compatibility with `corepack pnpm db:verify` against the intended
+   deployment database. Supply `DATABASE_URL` privately. If the revision needs no
+   database change and verification passes, skip apply.
+3. If the release requires a database write, confirm the restore point and that
+   the migration connection targets the same database the deployment uses. Run
+   `corepack pnpm db:apply` only in the approved maintenance workflow with
+   `OPERATOROS_DATABASE_RELEASE_MODE=apply`, then verify again before publishing.
+   Do not accept a Replit promotion diff that drops production objects to match
+   development. See [database backup and restore](docs/DATABASE_BACKUP_RESTORE.md).
+
+Do not use `db:push` or imported child application migrations. The ordered
+OperatorOS release script owns schema changes.
 
 ## Stack
 
