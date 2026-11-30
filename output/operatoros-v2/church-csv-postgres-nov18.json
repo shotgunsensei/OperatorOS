@@ -1,0 +1,11 @@
+{
+  "createdAt": "2026-11-18T15:18:58.3367521Z",
+  "binaryDirectory": "C:\\Users\\John Xodus\\AppData\\Local\\OperatorOS-Test-PostgreSQL\\16.16\\pgsql\\bin",
+  "taskRoot": "C:\\Users\\John Xodus\\AppData\\Local\\OperatorOS-Test-PostgreSQL\\church-csv-4bf30fb070c34d31ba9c036c9fec7ba2",
+  "port": 26334,
+  "proofExit": -1,
+  "stopExit": -1,
+  "shutdownVerified": false,
+  "passwordFileAbsent": true,
+  "credentialsRetained": false
+}
