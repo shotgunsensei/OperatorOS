@@ -26,6 +26,14 @@ const FORBIDDEN_QUERY_KEYS = new Set([
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 const BUILD_ID_PATTERN = /^[0-9a-f]{24}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+// Preserve the registrations covered by the incumbent verifier. Newly
+// registered modules join the same checks without changing a numeric limit.
+const REQUIRED_REGISTRATION_IDS = [
+  'operatoros', 'tradeflowkit', 'torqueshed', 'techdeck', 'pulsedesk',
+  'faultlinelab', 'ninja-pool-hall', 'brandforgeos', 'snapproofos',
+  'studyforge-ai', 'ninja-launch-kit', 'callcommand-ai', 'ninjamation',
+  'outcall', 'fieldnode',
+];
 
 export function parseDatabaseReleaseContract(source) {
   const contractVersion = Number(source.match(/contractVersion:\s*(\d+)/u)?.[1]);
@@ -220,11 +228,19 @@ export async function verifyProductionRuntime({ fetchImpl = fetch, registry, exp
   if (expectedCommit && !COMMIT_PATTERN.test(expectedCommit)) {
     throw new Error('expected release commit must be a full lowercase Git SHA');
   }
-  const platform = registrations.find((entry) => entry.moduleId === 'operatoros');
-  const modules = registrations.filter((entry) => entry.moduleId !== 'operatoros');
-  if (!platform || modules.length !== 14) {
-    throw new Error('canonical registry must contain OperatorOS plus exactly 14 modules');
+  const byId = new Map();
+  for (const entry of registrations) {
+    const id = entry?.moduleId;
+    if (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) {
+      throw new Error('canonical registry contains an invalid module ID');
+    }
+    if (byId.has(id)) throw new Error(`canonical registry contains duplicate module ID: ${id}`);
+    byId.set(id, entry);
   }
+  const missing = REQUIRED_REGISTRATION_IDS.filter((id) => !byId.has(id));
+  if (missing.length) throw new Error(`canonical registry missing required module IDs: ${missing.join(', ')}`);
+  const platform = byId.get('operatoros');
+  const modules = registrations.filter((entry) => entry.moduleId !== 'operatoros');
 
   const results = [];
   let healthRelease = null;
