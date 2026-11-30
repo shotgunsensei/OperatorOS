@@ -23,11 +23,10 @@ function secureHeaders() {
   return headers;
 }
 
-test('production verifier loads OperatorOS plus exactly 14 canonical module registrations', async () => {
+test('production verifier loads an enabled platform and the current canonical registry', async () => {
   const registry = await verifier.loadRegistry();
   assert.equal(registry.filter((entry: { moduleId: string }) => entry.moduleId === 'operatoros').length, 1);
-  assert.equal(registry.filter((entry: { moduleId: string }) => entry.moduleId !== 'operatoros').length, 14);
-  assert.equal(registry.filter((entry: { enabled: boolean }) => entry.enabled).length, 15);
+  assert.equal(registry.find((entry: { moduleId: string }) => entry.moduleId === 'operatoros')?.enabled, true);
   assert.equal(registry.find((entry: { slug: string }) => entry.slug === 'outcall')?.enabled, true);
 });
 
@@ -154,4 +153,25 @@ test('OutCall public readiness distinguishes explicit provider state without cla
     assert.ok(readiness);
     assert.equal(readiness.ok, provider !== 'unknown');
   }
+});
+
+test('a new registration is checked without a verifier count change', async () => {
+  const registry = await verifier.loadRegistry();
+  const extra = { ...registry[1], moduleId: 'fixture-extra', slug: 'fixture-extra', clientId: 'operatoros:fixture-extra',
+    productionBaseUrl: 'https://fixture-extra.operatoros.net', exactRedirectUris: ['https://fixture-extra.operatoros.net/sso'], launchPath: '/' };
+  const seen = [];
+  const fetchImpl = async (input) => { seen.push(String(input)); throw new Error('isolated fixture; no network'); };
+  const report = await verifier.verifyProductionRuntime({ registry: [...registry, extra], fetchImpl });
+  assert.ok(seen.includes(extra.productionBaseUrl + '/api/diagnostics/public-url'));
+  assert.ok(seen.includes(extra.productionBaseUrl + '/'));
+  assert.ok(report.results.some(item => item.name === 'fixture-extra callback route'));
+});
+
+test('registry verifier rejects missing incumbent modules and duplicates before requesting anything', async () => {
+  const registry = await verifier.loadRegistry();
+  const fetchImpl = async () => { assert.fail('invalid registry must fail before a request'); };
+  const missing = registry.filter(entry => entry.moduleId !== 'tradeflowkit');
+  const unrelated = { ...registry[1], moduleId: 'fixture-extra', slug: 'fixture-extra', productionBaseUrl: 'https://fixture-extra.operatoros.net' };
+  await assert.rejects(verifier.verifyProductionRuntime({ registry: [...missing, unrelated], fetchImpl }), /missing.*tradeflowkit/i);
+  await assert.rejects(verifier.verifyProductionRuntime({ registry: [...registry, registry[1]], fetchImpl }), /duplicate.*tradeflowkit/i);
 });
