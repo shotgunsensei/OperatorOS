@@ -26,6 +26,9 @@ import TorqueShedWorkspace from '@/components/module-shells/TorqueShedWorkspace'
 import FaultlineLabShell from '@/components/module-shells/FaultlineLabShell';
 import BrandForgeRouteShell from '@/components/module-shells/BrandForgeRouteShell';
 import SnapProofShell from '@/components/module-shells/SnapProofShell';
+import ChurchReadinessShell from '@/components/module-shells/ChurchReadinessShell';
+import ConsignmentIntakeShell from '@/components/module-shells/ConsignmentIntakeShell';
+import { nativeIndustryShell } from '@/components/module-shells/NativeIndustryBoardShell';
 import FieldNodeShell from '@/components/module-shells/FieldNodeShell';
 import OperatorOSEcosystemHeader from '@/components/module-shells/OperatorOSEcosystemHeader';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -65,6 +68,12 @@ const POLISHED_SHELLS: Record<string, React.ComponentType<{ baseUrl?: string; ro
   'faultlinelab':     FaultlineLabShell,
   'brandforgeos':     BrandForgeRouteShell,
   'snapproofos':      SnapProofShell,
+  'church-ops':       ChurchReadinessShell,
+  'consignment':      ConsignmentIntakeShell,
+  'permit-warranty': nativeIndustryShell('permit-warranty'),
+  'food-truck-ops': nativeIndustryShell('food-truck-ops'),
+  'hoa-property-management': nativeIndustryShell('hoa-property-management'),
+  'pet-service-manager': nativeIndustryShell('pet-service-manager'),
   'fieldnode':        FieldNodeShell,
 };
 const POLISHED_SHELL_NAMES: Record<string, string> = {
@@ -74,6 +83,12 @@ const POLISHED_SHELL_NAMES: Record<string, string> = {
   'ninja-pool-hall': 'Operator Pool Hall', torqueshed: 'TorqueShed', faultlinelab: 'FaultlineLab',
   brandforgeos: 'BrandForgeOS', snapproofos: 'SnapProofOS',
   fieldnode: 'FieldNode',
+  'church-ops': 'Church Ops',
+  consignment: 'Consignment',
+  'permit-warranty': 'Permit & Warranty',
+  'food-truck-ops': 'Food Truck Ops',
+  'hoa-property-management': 'HOA & Small Property',
+  'pet-service-manager': 'Pet Service Manager',
 };
 
 function InternalAppContent() {

@@ -136,7 +136,21 @@ const techdeckWriteGuards = [...techdeckGuards, requireTenantModuleWriteAccess];
 // ---------------------------------------------------------------------------
 
 
+import { INDUSTRY_BOARDS } from '@operatoros/sdk/native-industry-boards';
+
 const WORKFLOW_MODULES = {
+  native0: { slug: 'permit-warranty', itemType: INDUSTRY_BOARDS['permit-warranty'].kind, initialStatus: INDUSTRY_BOARDS['permit-warranty'].states[0], statuses: new Set(INDUSTRY_BOARDS['permit-warranty'].states) },
+  native1: { slug: 'food-truck-ops', itemType: INDUSTRY_BOARDS['food-truck-ops'].kind, initialStatus: INDUSTRY_BOARDS['food-truck-ops'].states[0], statuses: new Set(INDUSTRY_BOARDS['food-truck-ops'].states) },
+  native2: { slug: 'hoa-property-management', itemType: INDUSTRY_BOARDS['hoa-property-management'].kind, initialStatus: INDUSTRY_BOARDS['hoa-property-management'].states[0], statuses: new Set(INDUSTRY_BOARDS['hoa-property-management'].states) },
+  native3: { slug: 'pet-service-manager', itemType: INDUSTRY_BOARDS['pet-service-manager'].kind, initialStatus: INDUSTRY_BOARDS['pet-service-manager'].states[0], statuses: new Set(INDUSTRY_BOARDS['pet-service-manager'].states) },
+  churchOps: {
+    slug: 'church-ops', itemType: 'service_readiness', initialStatus: 'planning',
+    statuses: new Set(['planning', 'needs_attention', 'ready', 'completed']),
+  },
+  consignment: {
+    slug: 'consignment', itemType: 'inventory_intake', initialStatus: 'received',
+    statuses: new Set(['received', 'on_floor', 'sold', 'returned']),
+  },
   torqueshed: {
     slug: 'torqueshed', itemType: 'diagnostic_case', initialStatus: 'open',
     statuses: new Set(['open', 'testing', 'repairing', 'verified', 'closed']),
@@ -206,6 +220,26 @@ function parseWorkflowItemInput(
     result.data = data;
   } else if (mode === 'create') {
     result.data = {};
+  }
+  if (spec.slug === 'consignment' && result.data) {
+    const { consignorReference, askingPriceCents } = result.data;
+    if (typeof consignorReference !== 'string' || !consignorReference || consignorReference.length > 80 ||
+        typeof askingPriceCents !== 'number' || !Number.isSafeInteger(askingPriceCents) ||
+        askingPriceCents < 1 || askingPriceCents > 99_999_999 || Object.keys(result.data).length !== 2) {
+      throw new Error('CONSIGNMENT_INTAKE_DATA_INVALID');
+    }
+  }
+  if (Object.hasOwn(INDUSTRY_BOARDS, spec.slug) && result.data) {
+    const { reference, scheduledDate } = result.data;
+    if (typeof reference !== 'string' || !reference || reference.length > 160 ||
+        typeof scheduledDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ||
+        Object.keys(result.data).length !== 2) {
+      throw new Error('NATIVE_INDUSTRY_RECORD_INVALID');
+    }
+    const date = new Date(scheduledDate + 'T00:00:00Z');
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== scheduledDate) {
+      throw new Error('NATIVE_INDUSTRY_RECORD_INVALID');
+    }
   }
   if (mode === 'patch') {
     if (!Number.isInteger(body.expectedVersion) || (body.expectedVersion as number) < 1) {

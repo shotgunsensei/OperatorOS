@@ -9,6 +9,10 @@
       "production": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./native-industry-boards": {
+      "production": "./dist/native-industry-boards.js",
+      "default": "./src/native-industry-boards.ts"
+    },
     "./events": {
       "production": "./dist/events.js",
       "default": "./src/events.ts"

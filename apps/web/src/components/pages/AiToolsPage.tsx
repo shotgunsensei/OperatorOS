@@ -65,6 +65,7 @@ export default function AiToolsPage() {
   const [input, setInput] = useState('');
   const [result, setResult] = useState('');
   const [executing, setExecuting] = useState(false);
+  const [aiSetup, setAiSetup] = useState<'settings' | 'admin' | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState('');
 
   const [showTemplateForm, setShowTemplateForm] = useState(false);
@@ -124,6 +125,7 @@ export default function AiToolsPage() {
   async function handleExecute() {
     if (!activeTool || !input.trim()) return;
     setExecuting(true);
+    setAiSetup(null);
     setResult('');
     try {
       const res = await aiApi.execute(activeTool.type, input.trim(), selectedTemplate || undefined);
@@ -131,7 +133,9 @@ export default function AiToolsPage() {
       toast(`Generated in ${(res.durationMs / 1000).toFixed(1)}s`, 'success');
       aiApi.getUsage().then(setUsage).catch(() => {});
     } catch (err: any) {
-      if (err?.code === 'AI_ACCESS_DENIED') {
+      if (err?.status === 409 && err?.code === 'TENANT_AI_SETUP_REQUIRED') {
+        setAiSetup(err.setup?.action === 'open-settings' ? 'settings' : 'admin');
+      } else if (err?.code === 'AI_ACCESS_DENIED') {
         toast('This AI tool is not included with your current access. Review workspace plan options or ask an organization admin.', 'error');
       } else {
         toast('We could not generate a suggestion. Your request is still on this page. Review it and try again.', 'error');
@@ -245,6 +249,13 @@ export default function AiToolsPage() {
 
       {tab === 'tools' && (
         <div>
+          {activeTool && aiSetup && (
+            <div role="alert" style={{ marginBottom: 12, padding: 12, color: colors.textMuted }}>
+              {aiSetup === 'settings'
+                ? <>This workspace needs an AI provider. <a href="/app?page=tenant-settings#ai-provider">Open AI provider settings</a>.</>
+                : 'Ask an organization owner or admin to connect an AI provider for this workspace.'}
+            </div>
+          )}
           {activeTool ? (
             <ToolExecutor
               tool={activeTool}
@@ -253,7 +264,7 @@ export default function AiToolsPage() {
               result={result}
               executing={executing}
               onExecute={handleExecute}
-              onBack={() => { setActiveTool(null); setResult(''); setInput(''); setSelectedTemplate(''); }}
+              onBack={() => { setAiSetup(null); setActiveTool(null); setResult(''); setInput(''); setSelectedTemplate(''); }}
               templates={templates}
               selectedTemplate={selectedTemplate}
               setSelectedTemplate={setSelectedTemplate}

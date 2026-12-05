@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { db } from '../db.js';
 import { ensureBaseTables, ensureExtendedTables } from './db-init.js';
 import {
@@ -106,6 +107,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   launch_fix_pre_seed: launchFixPreSeed,
   platform_components: seedPlatformComponents,
   module_catalog: seedModules,
+  native_v2_catalog: seedNativeV2Catalog,
   personal_tenant_backfill: backfillPersonalTenants,
   super_admin_bootstrap: bootstrapSuperAdmin,
   demo_tenant_seed: seedDemoCoTenant,
@@ -727,6 +729,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifySharedAiBudgetTables();
   await verifyOutCallResourceTables();
   await verifyToolPurchaseTables();
+  await verifyNativeV2Catalog();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

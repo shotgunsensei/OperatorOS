@@ -2,6 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import MarketingLayout from '@/components/marketing/MarketingLayout';
 import PricingSection from '@/components/marketing/sections/PricingSection';
+import V2PricingSection from '@/components/marketing/sections/V2PricingSection';
 import PricingFaq from '@/components/marketing/sections/PricingFaq';
 import { marketingPricingFaqs } from '@/lib/marketing-pricing';
 import { buildPublicMetadata, serializeJsonLd } from '@/lib/seo';
@@ -9,12 +10,19 @@ import { readPricingSelection, type PricingSelectionQuery } from '@/lib/pricing-
 import { getPublicBillingCatalog } from '@/lib/pricing-catalog-server';
 import { campaignQuery, type PublicQuery } from '@/lib/campaign-query';
 
-export const metadata: Metadata = buildPublicMetadata({
+const v2Pricing = () => process.env.OPERATOROS_V2_PRICING === '1';
+
+export async function generateMetadata(): Promise<Metadata> {
+  if (v2Pricing()) return buildPublicMetadata({
+    title: 'OperatorOS v2 Pricing', description: 'All modules on every plan. Solo and tenant subscriptions.', path: '/pricing',
+  });
+  return buildPublicMetadata({
   title: 'OperatorOS Application Stack Pricing',
   description:
     'Build one monthly Application Stack with a flagship application, five included seats, one organization-wide companion, and clearly priced additional capacity.',
-  path: '/pricing',
-});
+    path: '/pricing',
+  });
+}
 
 const pricingFaqJsonLd = {
   '@context': 'https://schema.org',
@@ -33,6 +41,7 @@ const pricingFaqJsonLd = {
  * Public pricing and stack configurator.
  */
 export default async function MarketingPricingPage({ searchParams }: { searchParams: Promise<PricingSelectionQuery & PublicQuery> }) {
+  if (v2Pricing()) return <MarketingLayout testId="page-marketing-pricing"><V2PricingSection /></MarketingLayout>;
   const [query, catalog] = await Promise.all([searchParams, getPublicBillingCatalog()]);
   const selection = readPricingSelection(query);
   return (

@@ -21,6 +21,7 @@
  *   - Cross-tenant access collapses to 404 TENANT_NOT_FOUND (anti-enumeration).
  */
 
+import { canReserveV2SubscriptionSeat } from '../lib/v2-subscription-seat-guard.js';
 import type { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { eq, and, isNull, desc, gte, inArray, sql } from 'drizzle-orm';
@@ -293,9 +294,14 @@ export async function registerTenantAdminRoutes(app: FastifyInstance) {
 
       const token = crypto.randomBytes(24).toString('hex');
       const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
-      const [invite] = await db.insert(tenantInvites).values({
-        tenantId, email, role, token, invitedByUserId: actor.id, expiresAt,
-      }).returning();
+      const invite = await db.transaction(async tx => {
+        if (!await canReserveV2SubscriptionSeat(tx, tenantId, email)) return null;
+        const [row] = await tx.insert(tenantInvites).values({
+          tenantId, email, role, token, invitedByUserId: actor.id, expiresAt,
+        }).returning();
+        return row;
+      });
+      if (!invite) return reply.code(409).send({ error: 'No subscription seat is available', code: 'V2_SEAT_LIMIT' });
       await writeAudit({
         actorUserId: actor.id, tenantId, targetType: 'tenant_invite',
         targetId: invite.id, action: 'tenant_invite_created',

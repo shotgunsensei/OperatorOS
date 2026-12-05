@@ -1,7 +1,8 @@
 import { db } from '../db.js';
-import { aiActionsLog, aiPromptTemplates } from '../schema.js';
+import { aiActionsLog, aiPromptTemplates, tenants, tenantUsers } from '../schema.js';
+import { getTenantV2Subscription, isWithinV2SubscriptionSeats } from './v2-subscription-access.js';
 import { eq, desc, and, gte } from 'drizzle-orm';
-import { getAiProvider, getProviderInfo } from './ai-provider.js';
+import { getAiProvider, getProviderInfo, type AiProvider } from './ai-provider.js';
 import { checkResourceLimit, recordAiUsage, getUserPlanConfig, checkFeatureAccess } from './plans.js';
 import type { PlanCheckResult } from './plans.js';
 
@@ -96,6 +97,22 @@ const SYSTEM_PROMPTS: Record<AiToolType, string> = {
   automation_suggestions: `You are a workflow automation expert for OperatorOS. Based on the described workflows or usage patterns, suggest specific automations, triggers, and efficiency improvements. Include implementation steps and expected time savings. Use markdown formatting.`,
 };
 
+export async function getV2AiAccess(userId: string, tenantId: string) {
+  if (process.env.OPERATOROS_V2_SUBSCRIPTION_ACCESS !== '1') return null;
+  const [tenant] = await db.select({
+    id: tenants.id, ownerUserId: tenants.ownerUserId, status: tenants.status,
+  }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenant || tenant.status !== 'active') return null;
+  const plan = await getTenantV2Subscription(tenant);
+  if (!plan) return null;
+  const [member] = await db.select({ userId: tenantUsers.userId }).from(tenantUsers)
+    .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.userId, userId))).limit(1);
+  return {
+    planSlug: plan.planSlug,
+    allowed: !!member && await isWithinV2SubscriptionSeats(tenant, userId, plan.seatLimit),
+  };
+}
+
 export async function checkAiToolAccess(
   userId: string,
   tenantId: string,
@@ -108,7 +125,9 @@ export async function checkAiToolAccess(
   const currentPlanIdx = PLAN_ORDER.indexOf(config.slug);
   const requiredPlanIdx = PLAN_ORDER.indexOf(tool.minPlan);
 
-  if (currentPlanIdx < requiredPlanIdx) {
+  const v2 = await getV2AiAccess(userId, tenantId);
+  if (v2 && !v2.allowed) return { allowed: false, reason: 'No active seat in this workspace.' };
+  if (!v2 && currentPlanIdx < requiredPlanIdx) {
     return {
       allowed: false,
       reason: `${tool.name} requires the ${tool.minPlan.charAt(0).toUpperCase() + tool.minPlan.slice(1)} plan or higher.`,
@@ -141,7 +160,8 @@ export async function executeAiTool(
   tenantId: string,
   toolType: AiToolType,
   input: string,
-  templateId?: string
+  templateId?: string,
+  resolveTenantProvider?: () => Promise<AiProvider>,
 ): Promise<{ result: string; tokenCount: number; durationMs: number; actionId: string }> {
   const tool = AI_TOOLS.find(t => t.type === toolType);
   if (!tool) throw new Error('Unknown AI tool');
@@ -168,6 +188,7 @@ export async function executeAiTool(
     };
   }
 
+  const provider = resolveTenantProvider ? await resolveTenantProvider() : getAiProvider();
   let promptText = input;
   if (templateId) {
     const [template] = await db.select().from(aiPromptTemplates)
@@ -186,7 +207,6 @@ export async function executeAiTool(
     }
   }
 
-  const provider = getAiProvider();
   const systemPrompt = SYSTEM_PROMPTS[toolType];
 
   try {
@@ -366,14 +386,14 @@ export async function deleteTemplate(userId: string, tenantId: string, templateI
   return { deleted: true };
 }
 
-export function getToolsForPlan(planSlug: string) {
+export function getToolsForPlan(planSlug: string, v2Eligible = false) {
   const planIdx = PLAN_ORDER.indexOf(planSlug);
   return AI_TOOLS.map(tool => {
     const toolPlanIdx = PLAN_ORDER.indexOf(tool.minPlan);
     return {
       ...tool,
-      available: planIdx >= toolPlanIdx,
-      locked: planIdx < toolPlanIdx,
+      available: v2Eligible || planIdx >= toolPlanIdx,
+      locked: !v2Eligible && planIdx < toolPlanIdx,
     };
   });
 }
