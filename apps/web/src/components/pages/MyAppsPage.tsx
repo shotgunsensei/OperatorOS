@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import AppLogo from '@/components/AppLogo';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
+import { lunchBreakGames, LUNCH_BREAK_PATH } from '../../../../../packages/modules/lunch-break.js';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
 import { useAuth } from '@/components/AuthProvider';
 import { useTenant } from '@/components/TenantProvider';
@@ -98,6 +99,147 @@ interface LaunchpadModule {
   planned: boolean;
   disabled: boolean;
   reason: string | null;
+}
+
+const DESKTOP_GROUPS = [
+  { title: 'Business operations', slugs: ['tradeflowkit', 'pulsedesk', 'techdeck'] },
+  { title: 'Industry apps', slugs: ['church-ops', 'consignment', 'permit-warranty', 'food-truck-ops', 'hoa-property-management', 'pet-service-manager'] },
+] as const;
+
+function WorkspaceStartMenu() {
+  const [tool, setTool] = useState<'documents' | 'notes' | 'sheets' | 'calculator' | null>(null);
+  const [documentText, setDocumentText] = useState('');
+  const [note, setNote] = useState('');
+  const [table, setTable] = useState<string[][]>(() => Array.from({ length: 8 }, () => ['', '', '', '']));
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const [operator, setOperator] = useState('+');
+  const x = Number(first), y = Number(second);
+  const total = operator === '+' ? x + y : operator === '-' ? x - y : operator === '×' ? x * y : x / y;
+  const exportsText = (name: string, body: string, type: string) => {
+    const url = URL.createObjectURL(new Blob([body], { type }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const csvCell = (value: string) => {
+    const safe = /^[\s\uFEFF]*[=+\-@]/.test(value) && !/^-?\d+(\.\d+)?$/.test(value) ? "'" + value : value;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+
+  return (
+    <details style={{ ...cardStyle, padding: space.lg }} data-testid="workspace-start">
+      <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Start</summary>
+      <nav aria-label="Start apps" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, margin: '12px 0' }}>
+        {([['documents', 'Documents'], ['sheets', 'Spreadsheets'], ['notes', 'Notes'], ['calculator', 'Calculator']] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={tool === id} style={buttonStyles.secondary} onClick={() => setTool(id)}>{label}</button>
+        ))}
+      </nav>
+      {(tool === 'documents' || tool === 'notes' || tool === 'sheets') &&
+        <p style={{ color: semantic.textMuted }}>Drafts stay in this tab. Download a copy before navigating away.</p>}
+      {(tool === 'documents' || tool === 'notes') && (
+        <>
+          <textarea aria-label={tool === 'documents' ? 'Document text' : 'Notes'} rows={6}
+            value={tool === 'documents' ? documentText : note}
+            onChange={e => tool === 'documents' ? setDocumentText(e.target.value) : setNote(e.target.value)}
+            style={{ width: '100%', marginBottom: space.sm }} />
+          <button type="button" style={buttonStyles.secondary}
+            onClick={() => exportsText(tool === 'documents' ? 'document.txt' : 'notes.txt', tool === 'documents' ? documentText : note, 'text/plain;charset=utf-8')}>
+            Download text
+          </button>
+        </>
+      )}
+      {tool === 'sheets' && (
+        <>
+          <div style={{ overflowX: 'auto' }}>
+            <table aria-label="Starter spreadsheet">
+              <thead><tr>{['A', 'B', 'C', 'D'].map(col => <th key={col} scope="col">{col}</th>)}</tr></thead>
+              <tbody>{table.map((row, r) => <tr key={r}>{row.map((value, c) => <td key={c}>
+                <input aria-label={String.fromCharCode(65 + c) + (r + 1)} value={value} maxLength={500}
+                  onChange={e => { const next = e.target.value; setTable(rows => rows.map((cells, i) => i === r ? cells.map((v, j) => j === c ? next : v) : cells)); }} />
+              </td>)}</tr>)}</tbody>
+            </table>
+          </div>
+          <button type="button" style={buttonStyles.secondary}
+            onClick={() => exportsText('sheet.csv', table.map(row => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8')}>Download CSV</button>
+        </>
+      )}
+      {tool === 'calculator' && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
+          <input aria-label="First number" type="number" value={first} onChange={e => setFirst(e.target.value)} />
+          <select aria-label="Operation" value={operator} onChange={e => setOperator(e.target.value)}>
+            {['+', '-', '×', '÷'].map(op => <option key={op}>{op}</option>)}
+          </select>
+          <input aria-label="Second number" type="number" value={second} onChange={e => setSecond(e.target.value)} />
+          <output aria-live="polite">{first === '' || second === '' ? 'Enter two numbers' : Number.isFinite(total) ? String(total) : 'Result unavailable'}</output>
+        </div>
+      )}
+    </details>
+  );
+}
+
+const NATIVE_APP_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  'church-ops': 'Church Ops',
+  consignment: 'Consignment',
+  'permit-warranty': 'Permit & Warranty',
+  'food-truck-ops': 'Food Truck Ops',
+  'hoa-property-management': 'HOA & Small Property',
+  'pet-service-manager': 'Pet Service Manager',
+});
+
+function NativeLaunchTile({ slug }: { slug: string }) {
+  const label = NATIVE_APP_LABELS[slug];
+  return (
+    <a href={`/app/apps/${slug}`} style={{ ...buttonStyles.secondary, display: 'inline-flex', gap: space.sm, alignItems: 'center', textDecoration: 'none' }}>
+      <AppLogo name={label} slug={slug} size={32} /><span>{label}</span>
+    </a>
+  );
+}
+
+function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
+  cards: LaunchpadModule[]; onLaunch: (card: LaunchpadModule) => void; nativeSlugs: string[];
+}) {
+  const primarySlugs = new Set<string>(DESKTOP_GROUPS.flatMap(group => [...group.slugs]));
+  const groups = [
+    ...DESKTOP_GROUPS.map(group => ({
+      title: group.title,
+      items: cards.filter(card => (group.slugs as readonly string[]).includes(card.registry.slug)),
+    })),
+    { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug)) },
+  ];
+  return (
+    <div data-testid="workspace-desktop" style={{ display: 'grid', gap: space.lg, marginBottom: space.xl }}>
+      <WorkspaceStartMenu />
+      {groups.filter(group => group.items.length > 0 || (nativeSlugs.length > 0 && group.title === 'Industry apps')).map(group => (
+        <section key={group.title} aria-label={group.title}
+          style={{ ...cardStyle, padding: space.lg, background: 'rgba(17, 26, 42, .88)' }}>
+          <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>{group.title}</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 148px))', gap: space.sm }}>
+            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+            {group.items.map(card => (
+              <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
+                style={{ ...buttonStyles.secondary, display: 'grid', placeItems: 'center', alignContent: 'center',
+                  gap: space.sm, minHeight: 96, textAlign: 'center', textDecoration: 'none', overflowWrap: 'anywhere' }}>
+                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={36} />
+                <span>{card.name}</span>
+              </ModuleLaunchLink>
+            ))}
+          </div>
+        </section>
+      ))}
+      {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
+      <section aria-label="Lunch Break" style={{ ...cardStyle, padding: space.lg }}>
+        <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>Lunch Break</h2>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+          {lunchBreakGames().map(({ id, name }) => (
+            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} style={{ ...buttonStyles.secondary, display: 'inline-block' }}>{name}</a>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 const RECENT_KEY = 'operatoros.recentApps';
@@ -327,6 +469,17 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const summaries = accessCurrent ? access.summaries : [];
   const loading = accessCurrent ? access.loading : Boolean(tenantId);
   const loadError = accessCurrent ? access.error : null;
+  const [desktopView, setDesktopView] = useState(false);
+  useEffect(() => {
+    try { setDesktopView(window.localStorage.getItem('operatoros.workspaceLayout') === 'desktop'); }
+    catch { /* Keep the standard layout when storage is unavailable. */ }
+  }, []);
+  const toggleDesktopView = () => {
+    const next = !desktopView;
+    setDesktopView(next);
+    try { window.localStorage.setItem('operatoros.workspaceLayout', next ? 'desktop' : 'standard'); }
+    catch { /* The layout switch continues to work for this session. */ }
+  };
   const [recentSlugs, setRecentSlugs] = useState<string[]>([]);
   const [switchingTenant, setSwitchingTenant] = useState(false);
   const [repairingTenant, setRepairingTenant] = useState(false);
@@ -408,6 +561,10 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   }, [summaries, activeTenant?.id]);
 
   const activeCards = cards.filter((card) => card.action === 'launch');
+  const nativeSlugs = activeTenant?.id ? [...new Set(summaries
+    .filter(({ module, unlocked, cta }) => Object.prototype.hasOwnProperty.call(NATIVE_APP_LABELS, module.slug) &&
+      (module.status === 'live' || module.status === 'beta') && unlocked === true && cta === 'open')
+    .map(({ module }) => module.slug))] : [];
   const addableCards = cards.filter((card) =>
     !card.unlocked && !card.planned && card.action !== 'disabled' && card.action !== 'tenant_required'
   );
@@ -521,7 +678,11 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
 
   return (
     <div className="ops-page" data-testid="page-my-apps">
-      <LunchBreakEntry />
+      {!desktopView && <LunchBreakEntry />}
+      <button type="button" aria-pressed={desktopView} onClick={toggleDesktopView}
+        style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
+        Workspace desktop view
+      </button>
       <header
         style={{
           marginBottom: space.xl,
@@ -807,7 +968,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         <LoadingGrid />
       ) : (
         <>
-          <ModuleSection
+          {desktopView ? <WorkspaceDesktop cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs} /> : <ModuleSection
             title="Your tools"
             icon={<Rocket size={13} />}
             empty="No tools are ready for this organization yet. An organization administrator can add tool access, or you can review available tools."
@@ -817,7 +978,14 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             canManage={userIsTenantAdmin}
             canStartCheckout={userIsTenantOwner}
             canViewBilling={userIsTenantAdmin}
-          />
+          />}
+
+          {!desktopView && nativeSlugs.length > 0 && (
+            <section aria-label="Industry apps" style={{ marginBottom: space.lg }}>
+              <h2 style={{ fontSize: fontSize.lg }}>Industry apps</h2>
+              {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+            </section>
+          )}
 
           <ModuleSection
             title="More tools you can add"
@@ -1090,7 +1258,7 @@ function renderActionButton({
           onClick={() => { window.location.href = '/pricing#build-stack'; }}
           style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, justifyContent: 'center', flex: 1 }}
         >
-          <Store size={13} /> Configure Application Stack
+          <Store size={13} /> View pricing options
         </button>
       );
     }
@@ -1109,7 +1277,7 @@ function renderActionButton({
       <button
         data-testid={`button-owner-required-${card.registry.slug}`}
         disabled
-        title="Ask the organization owner to add this tool through Application Stack"
+        title="Ask the organization owner about access to this app"
         style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, justifyContent: 'center', flex: 1, cursor: 'not-allowed' }}
       >
         <Lock size={13} /> Ask owner for access

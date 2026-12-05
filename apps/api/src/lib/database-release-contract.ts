@@ -1,6 +1,6 @@
 export const DATABASE_RELEASE_CONTRACT = Object.freeze({
   contractVersion: 1,
-  releaseVersion: 68,
+  releaseVersion: 69,
   mode: 'idempotent-apply',
   destructive: false,
   rollback: 'restore-to-new-database-and-switch-traffic',
@@ -75,4 +75,5 @@ export const DATABASE_RELEASE_STEPS = Object.freeze([
   { id: 'shared_ai_budget_tables', kind: 'ddl' },
   { id: 'outcall_resource_tables', kind: 'ddl' },
   { id: 'tool_purchase_ledger', kind: 'ddl' },
+  { id: 'native_v2_catalog', kind: 'seed' },
 ] as const);

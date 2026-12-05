@@ -36,6 +36,8 @@ minimumReleaseAgeExclude:
   - expo-splash-screen@57.0.6
   - expo@57.0.12
 overrides:
+  cross-spawn@7: "7.1.1"
+  "glob>minimatch@11": "11.0.7"
   "@expo/config-plugins": "57.0.12"
   "@expo/fingerprint": "0.20.15"
   "@expo/metro-config": "57.0.14"
@@ -73,12 +75,12 @@ overrides:
   "sharp": "0.35.5"
   shell-quote: "1.11.0"
   source-map-js: "1.2.2"
-  tar: ">=7.5.21"
+  "@capacitor/cli>tar": "8.0.2"
   "tsx>esbuild": ">=0.28.1"
   "uuid@<11.1.1": "11.1.1"
   vite: "7.3.8"
   "vite>esbuild": ">=0.28.1"
-  ws: ">=8.21.1"
+  ws: "8.23.0"
 patchedDependencies:
   '@expo/plist@0.8.2': patches/@expo__plist@0.8.2.patch
   braces@3.0.3: patches/braces@3.0.3.patch

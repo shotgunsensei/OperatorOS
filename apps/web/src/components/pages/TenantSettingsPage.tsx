@@ -6,7 +6,8 @@ import {
   cardStyle, panelStyle, buttonStyles, badgeStyles,
   semantic, space, fontSize, radius,
 } from '@/lib/design-tokens';
-import { meApi, tenantApi } from '@/lib/auth';
+import { meApi, sharedPlatformApi, tenantApi } from '@/lib/auth';
+import V2SandboxCheckoutPanel from '@/components/pages/V2SandboxCheckoutPanel';
 import { useTenant } from '@/components/TenantProvider';
 
 interface TenantRow {
@@ -17,6 +18,72 @@ interface TenantRow {
 interface Member {
   membershipId: string; userId: string; email: string;
   name: string; role: 'owner' | 'admin' | 'member'; status: string;
+}
+
+const AI_PROVIDER_KEY = 'operatoros-tenant-openai';
+
+function TenantAiProviderForm({ tenantId }: { tenantId: string }) {
+  const [version, setVersion] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [hasKey, setHasKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    sharedPlatformApi.overview(tenantId).then(data => {
+      if (!active) return;
+      const providers = Array.isArray(data?.providers) ? data.providers : null;
+      if (!providers) throw new Error('Provider status unavailable');
+      const current = providers.find((p: { providerKey: string; moduleId: string | null }) =>
+        p.providerKey === AI_PROVIDER_KEY && p.moduleId === null);
+      setVersion(current?.version ?? null);
+      setHasKey(current?.hasSecretReference === true && current?.mode === 'live');
+      setLoaded(true);
+    }).catch(() => { if (active) setMessage('Could not load AI provider settings. Reload to try again.'); });
+    return () => { active = false; };
+  }, [tenantId]);
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !loaded) return;
+    const field = event.currentTarget.elements.namedItem('tenantAiKey');
+    if (!(field instanceof HTMLInputElement)) return;
+    const key = field.value.trim();
+    if (!/^sk-[A-Za-z0-9_-]{12,232}$/.test(key)) {
+      setMessage('Enter an OpenAI project API key.');
+      return;
+    }
+    field.value = '';
+    setBusy(true);
+    setMessage('');
+    try {
+      const { provider } = await sharedPlatformApi.saveProvider(tenantId, AI_PROVIDER_KEY, {
+        kind: 'ai', mode: 'live', secretReference: key, expectedVersion: version,
+      });
+      if (provider?.hasSecretReference !== true) throw new Error('Key not confirmed');
+      setVersion(provider.version);
+      setHasKey(true);
+      setMessage('Key saved. OperatorOS has not tested it with OpenAI.');
+    } catch {
+      setMessage('Could not confirm the save. Reload before trying again.');
+      setLoaded(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Open OpenAI API keys</a>
+      <form onSubmit={save} autoComplete="off" style={{ display: 'grid', gap: space.sm, marginTop: space.md }}>
+        <label htmlFor="tenant-ai-key">{hasKey ? 'Replace the saved key' : 'OpenAI project API key'}</label>
+        <input id="tenant-ai-key" name="tenantAiKey" type="password" autoComplete="new-password" maxLength={235} required disabled={!loaded || busy} />
+        <button type="submit" style={buttonStyles.primary} disabled={!loaded || busy}>{busy ? 'Saving…' : 'Save key'}</button>
+        <span role="status">{message || (loaded ? (hasKey ? 'A key is saved.' : 'No key saved.') : 'Loading connection status…')}</span>
+      </form>
+    </>
+  );
 }
 
 export default function TenantSettingsPage() {
@@ -140,6 +207,19 @@ export default function TenantSettingsPage() {
           </p>
         </div>
       </header>
+
+      <section id="ai-provider" aria-labelledby="tenant-ai-provider-heading" style={{ ...cardStyle, marginBottom: space.lg, padding: space.lg }}>
+        <h2 id="tenant-ai-provider-heading" style={{ color: semantic.text, marginTop: 0 }}>AI provider</h2>
+        <p style={{ color: semantic.textMuted }}>
+          Your AI provider bills this organization directly. Start by creating a project API key with your provider.
+          We recommend OpenAI. Do not paste API keys into chat or email.
+        </p>
+        {tenant && !isSuspended && (tenant.role === 'owner' || tenant.role === 'admin') && (
+          <TenantAiProviderForm key={tenant.id} tenantId={tenant.id} />
+        )}
+      </section>
+
+      {tenant && isOwner && !isSuspended && <V2SandboxCheckoutPanel key={tenant.id} tenantId={tenant.id} />}
 
       {isSuspended && (
         <div

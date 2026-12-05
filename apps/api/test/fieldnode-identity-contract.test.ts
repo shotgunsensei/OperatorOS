@@ -130,6 +130,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
           getUserModuleAccessRow: async () => options.explicitAccess ? { accessLevel: options.explicitAccess } : null,
           moduleConsumesApplicationStackSeat: async () => false,
           tenantHasActiveEntitlement: async () => true,
+          isV2SubscribedModule: (slug: string) => { assert.equal(slug, 'fieldnode'); return false; },
           FREE_ACCOUNT_MODULE_KEYS: new Set(['fieldnode']),
           LAUNCHABLE_GLOBAL_MODULE_STATUSES: new Set(['live', 'active', 'beta']),
           LAUNCHABLE_TENANT_MODULE_STATUSES: ['enabled', 'trial', 'purchased', 'beta'],

@@ -120,7 +120,7 @@ Only serial/connect can upgrade to a fixed WSS destination. TLS, redirect,
 handshake and 4096-byte payload bounds apply, with four queued frames and no
 binary messages. Changed authority, closed peers or queue overflow close both
 sides. The installed shared `@fastify/websocket` API has no per-route receive
-limit. This route therefore requires exact pinned `ws` 8.21.3 and its numeric
+limit. This route therefore requires exact pinned `ws` 8.23.0 and its numeric
 receiver `_maxPayload` capability before attaching relay handlers or opening the
 upstream. It narrows only that receiver to 4096 bytes and fails closed if the
 capability/version differs. Actual single and fragmented oversized-frame tests

@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { tenantInvites, tenants, tenantUsers, users } from '../schema.js';
 import { writeAudit } from './audit.js';
+import { canReserveV2SubscriptionSeat } from './v2-subscription-seat-guard.js';
 
 type DatabaseExecutor = typeof db | any;
 
@@ -13,7 +14,8 @@ export type TenantInvitationFailureCode =
   | 'INVITE_ALREADY_ACCEPTED'
   | 'INVITE_DECLINED'
   | 'INVITE_EMAIL_MISMATCH'
-  | 'INVITE_TENANT_UNAVAILABLE';
+  | 'INVITE_TENANT_UNAVAILABLE'
+  | 'V2_SEAT_LIMIT';
 
 export class TenantInvitationError extends Error {
   constructor(
@@ -172,6 +174,10 @@ export async function acceptTenantInvitationWithDatabase(
   }
   if (invite.expiresAt.getTime() < Date.now()) {
     throw new TenantInvitationError(410, 'INVITE_EXPIRED', 'Invite has expired');
+  }
+
+  if (!existingMembership && !await canReserveV2SubscriptionSeat(executor, invite.tenantId, input.user.email)) {
+    throw new TenantInvitationError(409, 'V2_SEAT_LIMIT', 'No subscription seat is available');
   }
 
   const [membership] = existingMembership

@@ -196,6 +196,12 @@ export const saasApi = {
 };
 
 export const billingApi = {
+  v2SandboxAvailable: (tenantId: string) =>
+    apiFetch('/billing/v2/sandbox/available', { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store' }),
+  v2SandboxCheckout: (tenantId: string, plan: string, interval: 'month' | 'year', requestId: string) =>
+    apiFetch('/billing/v2/sandbox/checkout', { method: 'POST', headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify({ plan, interval, requestId }) }),
+  v2SandboxVerify: (tenantId: string, plan: string, interval: 'month' | 'year', sessionId: string) =>
+    apiFetch('/billing/v2/sandbox/verify', { method: 'POST', headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify({ plan, interval, sessionId }) }),
   getSubscription: () => apiFetch('/billing/subscription'),
   getUsage: () => apiFetch('/billing/usage'),
   getPlans: () => apiFetch('/billing/plans'),
@@ -911,7 +917,7 @@ export interface SnapProofReport {
   caseTitle?: string;
 }
 
-export type NativeWorkflowModuleSlug = 'torqueshed' | 'snapproofos';
+export type NativeWorkflowModuleSlug = 'torqueshed' | 'snapproofos' | 'church-ops' | 'consignment' | 'permit-warranty' | 'food-truck-ops' | 'hoa-property-management' | 'pet-service-manager';
 
 export interface ModuleWorkflowItem {
   id: string;

@@ -115,15 +115,15 @@ test('FieldNode cannot become a paid core, companion, or individual add-on', () 
   }
 });
 
-test('FieldNode keeps its existing free grant while only tool commerce adds release68', () => {
+test('FieldNode keeps its existing free grant through the v69 catalog migration', () => {
   assert.equal(isFreeWithAnyAccountTenantModule({ metadata: NEW_FREE_ACCOUNT_GRANT_METADATA }), true);
   const freeRow = { moduleId: 'fieldnode-id', source: 'included', status: 'enabled', metadata: NEW_FREE_ACCOUNT_GRANT_METADATA };
   assert.deepEqual(selectPlanModuleReconciliation([freeRow], new Set()), { dropped: [], reEnabled: [] });
   assert.deepEqual(selectPlanModuleReconciliation([{ ...freeRow, status: 'disabled' }], new Set(['fieldnode-id'])), { dropped: [], reEnabled: [] });
-  assert.equal(DATABASE_RELEASE_CONTRACT.releaseVersion, 68);
-  assert.equal(DATABASE_RELEASE_STEPS.length, 68);
+  assert.equal(DATABASE_RELEASE_CONTRACT.releaseVersion, 69);
+  assert.equal(DATABASE_RELEASE_STEPS.length, 69);
   assert.equal(DATABASE_RELEASE_STEPS.at(66)?.id, 'outcall_resource_tables');
-  assert.equal(DATABASE_RELEASE_STEPS.at(-1)?.id, 'tool_purchase_ledger');
+  assert.equal(DATABASE_RELEASE_STEPS.at(67)?.id, 'tool_purchase_ledger');
   assert.equal(DATABASE_RELEASE_STEPS.some(step => /fieldnode/i.test(step.id)), false);
 });
 

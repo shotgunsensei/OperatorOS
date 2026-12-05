@@ -101,11 +101,15 @@ export async function resolveEncryptedSecretReference(input: {
   tenantId: string;
   id: string;
   moduleId?: string | null;
+  purpose?: string;
+  tenantWideOnly?: boolean;
 }, executor: Executor = db): Promise<string | null> {
   const result = await executor.execute(sql`
     SELECT ciphertext, iv, auth_tag, key_version FROM shared_secret_references
     WHERE tenant_id = ${input.tenantId} AND id = ${input.id}
       AND revoked_at IS NULL
+      AND (${input.purpose ?? null}::text IS NULL OR purpose = ${input.purpose ?? null})
+      AND (NOT ${input.tenantWideOnly === true} OR module_id IS NULL)
       AND (${input.moduleId ?? null}::text IS NULL OR module_id = ${input.moduleId ?? null} OR module_id IS NULL)
     LIMIT 1
   `);

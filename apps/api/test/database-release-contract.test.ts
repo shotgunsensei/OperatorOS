@@ -12,16 +12,17 @@ process.env.SESSION_SECRET ||= 'database-release-contract-test-secret-32-plus';
 test('database release plan is explicit, ordered, additive, and reusable by startup', async () => {
   const release = await import('../src/lib/database-release.js');
   assert.equal(release.DATABASE_RELEASE_CONTRACT.contractVersion, 1);
-  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 68);
+  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 69);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, release.DATABASE_RELEASE_STEPS.length);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.destructive, false);
-  assert.equal(release.DATABASE_RELEASE_STEPS.length, 68);
-  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 68);
+  assert.equal(release.DATABASE_RELEASE_STEPS.length, 69);
+  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 69);
   assert.equal(release.DATABASE_RELEASE_STEPS[0].id, 'base_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[58].id, 'core_suite_trial_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[59].id, 'forward_commerce_contract');
   assert.equal(release.DATABASE_RELEASE_STEPS[66].id, 'outcall_resource_tables');
-  assert.equal(release.DATABASE_RELEASE_STEPS.at(-1).id, 'tool_purchase_ledger');
+  assert.equal(release.DATABASE_RELEASE_STEPS[67].id, 'tool_purchase_ledger');
+  assert.equal(release.DATABASE_RELEASE_STEPS[68].id, 'native_v2_catalog');
   assert.match(read('apps/api/src/lib/database-release.ts'), /tool_purchase_ledger: ensureToolPurchaseTables/);
   assert.match(read('apps/api/src/lib/database-release.ts'), /await verifyToolPurchaseTables\(\)/);
   assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,66))).digest('hex'),

@@ -35,6 +35,7 @@ import { registerAuthRoutes } from './routes/auth-routes.js';
 import { registerSaasRoutes } from './routes/saas-routes.js';
 import { registerBillingRoutes } from './routes/billing-routes.js';
 import { registerAiRoutes } from './routes/ai-routes.js';
+import { resolveWorkspaceOpenAi } from './lib/tenant-openai-provider.js';
 import { registerModuleRoutes } from './routes/module-routes.js';
 import { registerModuleShellRoutes } from './routes/module-shell-routes.js';
 import { registerTenantRoutes } from './routes/tenant-routes.js';
@@ -288,7 +289,10 @@ await registerOsRoutes(app);
 await registerAuthRoutes(app);
 await registerSaasRoutes(app);
 await registerBillingRoutes(app);
-await registerAiRoutes(app);
+await registerAiRoutes(app,
+  process.env.OPERATOROS_V2_SUBSCRIPTION_ACCESS === '1' || (process.env.NODE_ENV === 'development' && process.env.OPERATOROS_LOCAL_TENANT_AI === '1')
+    ? resolveWorkspaceOpenAi
+    : undefined);
 await registerModuleRoutes(app);
 await registerSsoRoutes(app);
 await registerModuleShellRoutes(app);

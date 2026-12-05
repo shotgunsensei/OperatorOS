@@ -38,6 +38,9 @@ import {
 import { hasPlatformAdminAuthority } from './rbac.js';
 import { subscriptionHasLegacyApplicationAccess } from './application-stack-billing-db-init.js';
 
+import { getTenantV2Subscription } from './v2-subscription-access.js';
+import type { V2Interval, V2PlanKey, V2_VIP_SUPPORT } from '@operatoros/sdk';
+
 export const ENTITLEMENT_SNAPSHOT_VERSION = 1 as const;
 
 export type ModuleFeatureMap = Record<string, boolean | number | string>;
@@ -91,6 +94,14 @@ export interface EntitlementSnapshot {
     currentPeriodEnd: string | null;
     cancelAtPeriodEnd: boolean;
   } | null;
+  /** Present only for a live, scoped v2 plan and an actual tenant member. */
+  v2Plan?: {
+    key: V2PlanKey;
+    interval: V2Interval;
+    seatLimit: number;
+    ownerCounts: true;
+    prioritySupport: typeof V2_VIP_SUPPORT | null;
+  };
   modules: EntitlementModuleEntry[];
   limits: Record<string, number | boolean>;
   capabilities: Record<string, boolean>;
@@ -147,6 +158,17 @@ export async function resolveEntitlements(
         cancelAtPeriodEnd: !!sub.cancelAtPeriodEnd,
       };
     }
+  }
+
+  const v2Plan = member && tenant.status === 'active' ? await getTenantV2Subscription(tenant) : null;
+  if (v2Plan) {
+    subBlock = {
+      status: 'active',
+      planSlug: v2Plan.planSlug,
+      planName: v2Plan.label,
+      currentPeriodEnd: v2Plan.currentPeriodEnd.toISOString(),
+      cancelAtPeriodEnd: v2Plan.cancelAtPeriodEnd,
+    };
   }
 
   // Module access (canonical decision).
@@ -240,6 +262,13 @@ export async function resolveEntitlements(
       platformRole: isSuper ? 'super_admin' : (user.platformRole ?? 'user'),
     },
     subscription: subBlock,
+    ...(v2Plan ? { v2Plan: {
+      key: v2Plan.key,
+      interval: v2Plan.interval,
+      seatLimit: v2Plan.seatLimit,
+      ownerCounts: true as const,
+      prioritySupport: v2Plan.prioritySupport,
+    } } : {}),
     modules: moduleEntries,
     limits,
     capabilities,

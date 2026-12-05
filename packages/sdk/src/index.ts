@@ -1,4 +1,5 @@
 export * from './catalog.js';
+export * from './v2-plan-catalog.js';
 export * from './ecosystem.js';
 export * from './product-value.js';
 export * from './products.js';

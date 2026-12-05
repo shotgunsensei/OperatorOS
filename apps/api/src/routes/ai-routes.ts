@@ -9,29 +9,47 @@ import {
   updateTemplate,
   deleteTemplate,
   getToolsForPlan,
+  getV2AiAccess,
   checkAiToolAccess,
   AI_TOOLS,
 } from '../lib/ai-service.js';
 import type { AiToolType } from '../lib/ai-service.js';
 import { getUserPlanConfig } from '../lib/plans.js';
-import { getProviderInfo } from '../lib/ai-provider.js';
+import { getProviderInfo, type AiProvider } from '../lib/ai-provider.js';
 
-export async function registerAiRoutes(app: FastifyInstance) {
+type TenantProviderResolver = (scope: { tenantId: string; canManageAi: boolean }) => Promise<AiProvider>;
+
+export async function registerAiRoutes(app: FastifyInstance, resolveTenantProvider?: TenantProviderResolver) {
+  // Never present the platform key as the selected workspace's provider.
+  const providerInfo = async (ctx: { tenantId: string; role: string }) => {
+    if (!resolveTenantProvider) return getProviderInfo();
+    try {
+      await resolveTenantProvider({
+        tenantId: ctx.tenantId,
+        canManageAi: ctx.role === 'owner' || ctx.role === 'admin',
+      });
+      return { name: 'openai' as const, configured: true };
+    } catch {
+      return { name: 'openai' as const, configured: false };
+    }
+  };
   // Tool availability is tenant-scoped because grandfathered plan authority is
   // tenant-owned, even though the returned catalog itself is read-only.
   app.get('/v1/ai/tools', { preHandler: [requireTenantMember] }, async (request, reply) => {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const { config } = await getUserPlanConfig(user.id, ctx.tenantId);
-    const tools = getToolsForPlan(config.slug);
-    return { tools, plan: config.slug, provider: getProviderInfo() };
+    const v2 = await getV2AiAccess(user.id, ctx.tenantId);
+    if (v2 && !v2.allowed) return reply.status(403).send({ code: 'V2_SEAT_REQUIRED', error: 'No active seat in this workspace.' });
+    const tools = getToolsForPlan(config.slug, !!v2);
+    return { tools, plan: v2?.planSlug ?? config.slug, provider: await providerInfo(ctx) };
   });
 
   app.get('/v1/ai/usage', { preHandler: [requireTenantMember] }, async (request, reply) => {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const stats = await getAiUsageStats(user.id, ctx.tenantId);
-    return stats;
+    return { ...stats, provider: await providerInfo(ctx) };
   });
 
   app.get('/v1/ai/history', { preHandler: [requireTenantMember] }, async (request, reply) => {
@@ -65,9 +83,22 @@ export async function registerAiRoutes(app: FastifyInstance) {
     }
 
     try {
-      const result = await executeAiTool(user.id, ctx.tenantId, toolType, input, templateId);
+      const resolveProvider = resolveTenantProvider ? () => resolveTenantProvider({
+        tenantId: ctx.tenantId,
+        canManageAi: ctx.role === 'owner' || ctx.role === 'admin',
+      }) : undefined;
+      const result = await executeAiTool(user.id, ctx.tenantId, toolType, input, templateId, resolveProvider);
       return result;
     } catch (err: any) {
+      if (err.code === 'TENANT_AI_SETUP_REQUIRED') {
+        return reply.status(409).send({
+          code: 'TENANT_AI_SETUP_REQUIRED',
+          error: 'This workspace has not connected an AI provider.',
+          setup: ctx.role === 'owner' || ctx.role === 'admin'
+            ? { action: 'open-settings', href: '/app?page=tenant-settings#ai-provider', recommendedProvider: 'openai' }
+            : { action: 'ask-admin', recommendedProvider: 'openai' },
+        });
+      }
       if (err.code === 'AI_ACCESS_DENIED') {
         return reply.status(403).send({
           error: err.message,
@@ -96,7 +127,9 @@ export async function registerAiRoutes(app: FastifyInstance) {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const { config } = await getUserPlanConfig(user.id, ctx.tenantId);
-    if (!config.features.templates) {
+    const v2 = await getV2AiAccess(user.id, ctx.tenantId);
+    if (v2 && !v2.allowed) return reply.status(403).send({ code: 'V2_SEAT_REQUIRED', error: 'No active seat in this workspace.' });
+    if (!v2 && !config.features.templates) {
       return reply.status(403).send({
         error: 'Prompt templates require the Pro plan or higher.',
         code: 'FEATURE_LOCKED',
@@ -111,7 +144,9 @@ export async function registerAiRoutes(app: FastifyInstance) {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const { config } = await getUserPlanConfig(user.id, ctx.tenantId);
-    if (!config.features.templates) {
+    const v2 = await getV2AiAccess(user.id, ctx.tenantId);
+    if (v2 && !v2.allowed) return reply.status(403).send({ code: 'V2_SEAT_REQUIRED', error: 'No active seat in this workspace.' });
+    if (!v2 && !config.features.templates) {
       return reply.status(403).send({
         error: 'Prompt templates require the Pro plan or higher.',
         code: 'FEATURE_LOCKED',
@@ -138,7 +173,9 @@ export async function registerAiRoutes(app: FastifyInstance) {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const { config } = await getUserPlanConfig(user.id, ctx.tenantId);
-    if (!config.features.templates) {
+    const v2 = await getV2AiAccess(user.id, ctx.tenantId);
+    if (v2 && !v2.allowed) return reply.status(403).send({ code: 'V2_SEAT_REQUIRED', error: 'No active seat in this workspace.' });
+    if (!v2 && !config.features.templates) {
       return reply.status(403).send({ error: 'Prompt templates require the Pro plan or higher.', code: 'FEATURE_LOCKED' });
     }
     const { id } = request.params as { id: string };
@@ -157,7 +194,9 @@ export async function registerAiRoutes(app: FastifyInstance) {
     const user = (request as any).user;
     const ctx = (request as any).tenantContext;
     const { config } = await getUserPlanConfig(user.id, ctx.tenantId);
-    if (!config.features.templates) {
+    const v2 = await getV2AiAccess(user.id, ctx.tenantId);
+    if (v2 && !v2.allowed) return reply.status(403).send({ code: 'V2_SEAT_REQUIRED', error: 'No active seat in this workspace.' });
+    if (!v2 && !config.features.templates) {
       return reply.status(403).send({ error: 'Prompt templates require the Pro plan or higher.', code: 'FEATURE_LOCKED' });
     }
     const { id } = request.params as { id: string };

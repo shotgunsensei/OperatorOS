@@ -35,6 +35,10 @@ import { moduleAccessLevelToEffective, tenantRoleToEffective } from './role-alia
 import { resolveCoreSuiteTrialAccess } from './core-suite-trial.js';
 import { FREE_WITH_ANY_ACCOUNT, isIndependentToolModuleSlug } from '@operatoros/sdk';
 
+import {
+  getTenantV2Subscription, isV2SubscribedModule, isWithinV2SubscriptionSeats,
+} from './v2-subscription-access.js';
+
 const FREE_ACCOUNT_MODULE_KEYS = new Set(FREE_WITH_ANY_ACCOUNT.map(app => app.key));
 const APPLICATION_STACK_SEAT_STATUSES = ['trialing', 'active', 'past_due', 'canceling'] as const;
 const APPLICATION_STACK_SEAT_ENTITLEMENT_TYPES = ['core_product', 'companion_module'] as const;
@@ -315,6 +319,7 @@ export async function tenantHasModuleEntitlement(
     return LAUNCHABLE_TENANT_MODULE_STATUSES.includes(tenantModule.status as any);
   }
 
+  if (isV2SubscribedModule(module.slug) && await getTenantV2Subscription(tenant)) return true;
   if (await tenantHasActiveEntitlement(tenantId, module.slug)) return true;
   return ownerPlanGrantsModule(tenant, module.id);
 }
@@ -489,6 +494,16 @@ export async function resolveTenantModuleAccess(
     };
   }
 
+  // Apply the v2 tenant seat boundary before any positive member-level override.
+  const v2Subscription = isV2SubscribedModule(module.slug) ? await getTenantV2Subscription(tenant) : null;
+  if (v2Subscription && !await isWithinV2SubscriptionSeats(tenant, userId, v2Subscription.seatLimit)) {
+    return {
+      tenantId, moduleSlug: module.slug, moduleId: module.id,
+      hasAccess: false, source: null, reason: 'seat_limit_exceeded',
+      accessLevel: 'none', tenantModule, userModuleAccess, viaPlatformRole: false,
+    };
+  }
+
   // Application Stack seats are a tenant-level commercial boundary, not a
   // module-assignment preference. Enforce that boundary before any positive
   // explicit grant or `allowAllMembers` branch can return. Platform support
@@ -553,6 +568,14 @@ export async function resolveTenantModuleAccess(
       tenantModule,
       userModuleAccess,
       viaPlatformRole: false,
+    };
+  }
+
+  if (v2Subscription) {
+    return {
+      tenantId, moduleSlug: module.slug, moduleId: module.id,
+      hasAccess: true, source: 'plan', accessLevel: tenantViewer ? 'viewer' : 'user',
+      tenantModule: null, userModuleAccess, viaPlatformRole: false,
     };
   }
 
