@@ -207,7 +207,7 @@ The four reviewed FieldNode, Outcall, PulseDesk and BrandForgeOS source slices a
 
 Four reproduced security findings and actual Next host-query/bodyless-consumer
 compatibility defects were corrected, with failed baselines preserved. The
-ws 8.21.3 per-receiver guard remains upgrade-sensitive and fail-closed. Joint
+ws 8.23.0 per-receiver guard remains upgrade-sensitive and fail-closed. Joint
 fixtures used only two task databases, exact-loopback transports and existing
 local test certificates; server TLS validation and browser certificate-fixture
 exceptions are recorded separately. The standalone owner proofs, historical

@@ -10,7 +10,7 @@ export const FIELDNODE_RELAY_QUEUE_FRAMES = 4;
 export const FIELDNODE_RELAY_NODE_CHANNELS = 16;
 export const FIELDNODE_AUTHORITY_RECHECK_MS = 3000;
 const wsPackage: unknown = createRequire(import.meta.url)('ws/package.json');
-const pinnedReceiverVersion = Boolean(wsPackage && typeof wsPackage === 'object' && 'version' in wsPackage && wsPackage.version === '8.21.3');
+const pinnedReceiverVersion = Boolean(wsPackage && typeof wsPackage === 'object' && 'version' in wsPackage && wsPackage.version === '8.23.0');
 export interface FieldNodeStreamResponse {
   readonly statusCode: number;
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
@@ -98,7 +98,7 @@ export const fieldNodeOpenSocket: FieldNodeSocketFactory = (url, headers, timeou
   perMessageDeflate: false, handshakeTimeout: Math.min(timeoutMs, 120000),
 });
 
-/** ws 8.21.3 has no public per-route receive limit after the shared upgrade.
+/** ws 8.23.0 has no public per-route receive limit after the shared upgrade.
  * Narrow only this receiver before attaching relay handlers; fail closed if
  * that pinned capability changes, rather than changing other modules' limits. */
 export function fieldNodeLimitClientSocket(socket: WebSocket): boolean {

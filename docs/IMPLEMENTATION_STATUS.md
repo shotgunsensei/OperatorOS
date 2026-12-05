@@ -354,7 +354,7 @@ match. The frozen consumer's exact five bodyless method/path pairs accept only
 zero-byte JSON or an empty object and forward zero bytes. Strict query, UUID,
 Origin, CSRF, identity, parser/body-size and unrelated route protections remain.
 
-The serial ceiling deliberately guards the pinned ws 8.21.3 receiver property,
+The serial ceiling deliberately guards the pinned ws 8.23.0 receiver property,
 because the shared plugin has no public per-route ceiling. Version/capability
 mismatch fails closed before opening an upstream. Single and fragmented4097-byte
 controls pass; global WebSocket settings are unchanged. Revalidate this internal
