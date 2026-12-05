@@ -21,7 +21,6 @@ import TechDeckShell from '@/components/module-shells/TechDeckShell';
 import PulseDeskShell from '@/components/module-shells/PulseDeskShell';
 import TradeFlowKitShell from '@/components/module-shells/TradeFlowKitShell';
 import NinjaPoolHallRouteShell from '@/components/module-shells/NinjaPoolHallRouteShell';
-import WorkflowModuleShell from '@/components/module-shells/WorkflowModuleShell';
 import TorqueShedWorkspace from '@/components/module-shells/TorqueShedWorkspace';
 import FaultlineLabShell from '@/components/module-shells/FaultlineLabShell';
 import BrandForgeRouteShell from '@/components/module-shells/BrandForgeRouteShell';

@@ -12,7 +12,9 @@ import {
 import { ShellWorkspaceBadge } from './ShellChrome';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../../packages/modules/navigation.js';
 
-const CONFIG: Record<NativeWorkflowModuleSlug, {
+type LegacyWorkflowModuleSlug = Extract<NativeWorkflowModuleSlug, 'torqueshed' | 'snapproofos'>;
+
+const CONFIG: Record<LegacyWorkflowModuleSlug, {
   name: string;
   eyebrow: string;
   description: string;
@@ -41,7 +43,7 @@ const CONFIG: Record<NativeWorkflowModuleSlug, {
   },
 };
 
-export default function WorkflowModuleShell({ moduleSlug }: { moduleSlug: NativeWorkflowModuleSlug }) {
+export default function WorkflowModuleShell({ moduleSlug }: { moduleSlug: LegacyWorkflowModuleSlug }) {
   const config = CONFIG[moduleSlug];
   const [items, setItems] = useState<ModuleWorkflowItem[]>([]);
   const [statuses, setStatuses] = useState<string[]>([]);
