@@ -35,8 +35,10 @@ export async function getTenantV2Subscription(tenant: Pick<TenantRow, 'id' | 'ow
       eq(subscriptions.tenantId, tenant.id), eq(subscriptions.userId, tenant.ownerUserId),
       eq(subscriptions.scopeType, v2SubscriptionScope),
       eq(subscriptions.status, 'active'), eq(subscriptionPlans.isActive, true),
-      sql`${subscriptions.currentPeriodStart} <= CURRENT_TIMESTAMP`,
-      sql`${subscriptions.currentPeriodEnd} > CURRENT_TIMESTAMP`,
+      // Legacy subscription columns store UTC wall-clock timestamps without a zone.
+      // Compare them with UTC explicitly, not the database session's local clock.
+      sql`${subscriptions.currentPeriodStart} <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`,
+      sql`${subscriptions.currentPeriodEnd} > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`,
     )).limit(2);
   if (rows.length !== 1) return null;
   const row = rows[0];
