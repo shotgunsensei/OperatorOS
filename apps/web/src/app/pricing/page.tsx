@@ -14,7 +14,7 @@ const v2Pricing = () => process.env.OPERATOROS_V2_PRICING === '1';
 
 export async function generateMetadata(): Promise<Metadata> {
   if (v2Pricing()) return buildPublicMetadata({
-    title: 'OperatorOS v2 Pricing', description: 'All modules on every plan. Solo and tenant subscriptions.', path: '/pricing',
+    title: 'OperatorOS v2 Pricing', description: 'Solo and tenant plans cover included OperatorOS apps. Independently sold tools are separate.', path: '/pricing',
   });
   return buildPublicMetadata({
   title: 'OperatorOS Application Stack Pricing',

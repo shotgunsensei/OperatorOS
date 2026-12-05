@@ -3,12 +3,12 @@ import { getV2PlanQuote, V2_PLAN_KEYS } from '@operatoros/sdk';
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
 export default function V2PricingSection() {
-  return <section aria-labelledby="operatoros-v2-price-heading"
+  return <section id="build-stack" aria-labelledby="operatoros-v2-price-heading"
     style={{ maxWidth: 1160, margin: '0 auto', padding: 'clamp(24px, 6vw, 80px) 20px' }}>
     <header style={{ marginBottom: 28 }}>
       <p>OperatorOS v2</p>
-      <h1 id="operatoros-v2-price-heading">All OperatorOS modules. Pick the seats you need.</h1>
-      <p>Solo is for one user. Tenant seats include your organization’s owner.</p>
+      <h1 id="operatoros-v2-price-heading">Included OperatorOS apps. Pick the seats you need.</h1>
+      <p>Solo is for one user. Tenant seats include the organization owner. Independently sold tools are not included.</p>
     </header>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 225px), 1fr))', gap: 16 }}>
       {V2_PLAN_KEYS.map(key => {

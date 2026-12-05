@@ -1258,7 +1258,7 @@ function renderActionButton({
           onClick={() => { window.location.href = '/pricing#build-stack'; }}
           style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, justifyContent: 'center', flex: 1 }}
         >
-          <Store size={13} /> Configure Application Stack
+          <Store size={13} /> View pricing options
         </button>
       );
     }
@@ -1277,7 +1277,7 @@ function renderActionButton({
       <button
         data-testid={`button-owner-required-${card.registry.slug}`}
         disabled
-        title="Ask the organization owner to add this tool through Application Stack"
+        title="Ask the organization owner about access to this app"
         style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, justifyContent: 'center', flex: 1, cursor: 'not-allowed' }}
       >
         <Lock size={13} /> Ask owner for access
