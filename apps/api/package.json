@@ -25,7 +25,7 @@
     "qrcode": "1.5.4",
     "stripe": "^20.4.1",
     "twilio": "^5.10.4",
-    "ws": "8.21.3"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@types/pg": "^8.15.5",
