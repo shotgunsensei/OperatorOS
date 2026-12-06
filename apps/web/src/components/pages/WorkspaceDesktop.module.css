@@ -93,3 +93,11 @@
 
 .loadingBar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:16px; }
 .loadingBar button { min-height:44px; color:white; background:#21394d; border:1px solid #568398; border-radius:8px; padding:6px 12px; cursor:pointer; }
+
+.pinSummary { margin:-4px 0 12px; color:#b6cde1; font-size:.75rem; }
+.startApp { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px; }
+.startApp a { min-width:0; overflow-wrap:anywhere; }
+.startApp .pinButton { align-self:stretch; display:grid; place-items:center; min-width:44px; min-height:44px; padding:4px; border-radius:10px; color:#b6cde1; background:#a4ccef16; border:1px solid transparent; }
+.startApp .pinButton[aria-pressed=true] { background:#8ddfff31; color:#e3f9ff; border-color:#91d7f27c; box-shadow:none; }
+.pinButton:disabled { opacity:.44; cursor:not-allowed; }
+@media(max-width:420px) { .startList:has(.startApp) {grid-template-columns:1fr;} }

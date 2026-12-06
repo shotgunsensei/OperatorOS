@@ -14,6 +14,7 @@ import {
   Lock,
   MailCheck,
   Monitor,
+  Pin,
   SlidersHorizontal,
   X,
   Rocket,
@@ -26,6 +27,7 @@ import AppLogo from '@/components/AppLogo';
 import { getAppIdentity, WORKSPACE_START_APPS } from '@/lib/app-logos';
 import { useWorkspaceLayout, setWorkspaceLayout } from '@/lib/workspace-layout';
 import desktopStyles from './WorkspaceDesktop.module.css';
+import { MAX_TASKBAR_PINS, readTaskbarPins, resolveTaskbarApps, saveTaskbarPins } from '@/lib/workspace-taskbar';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import { lunchBreakGames, LUNCH_BREAK_PATH } from '../../../../../packages/modules/lunch-break.js';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -118,12 +120,15 @@ type WorkspaceSearchApp = {
   name: string;
   category: string;
   href?: string;
+  logoSlug?: string;
   card?: LaunchpadModule;
 };
 
-function WorkspaceStartMenu({ apps, pinned, onLaunch, onBrowse }: {
+function WorkspaceStartMenu({ apps, pinned, pinnedIds, onTogglePin, onLaunch, onBrowse }: {
   apps: WorkspaceSearchApp[];
-  pinned: LaunchpadModule[];
+  pinned: WorkspaceSearchApp[];
+  pinnedIds: readonly string[];
+  onTogglePin?: (id: string) => void;
   onLaunch: (card: LaunchpadModule) => void;
   onBrowse: () => void;
 }) {
@@ -195,10 +200,10 @@ function WorkspaceStartMenu({ apps, pinned, onLaunch, onBrowse }: {
           aria-controls={open ? panelId : undefined} aria-expanded={open} onClick={() => open ? closeStart() : setOpen(true)}>
           <AppLogo slug="operatoros" name="OperatorOS" size={26} /> Start
         </button>
-        {pinned.slice(0, 3).map(card => (
-          <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} className={desktopStyles.dockAction}
-            aria-label={card.name} title={card.name} onLaunch={() => onLaunch(card)}>
-            <AppLogo slug={card.registry.slug} name={card.name} size={26} />
+        {pinned.map(app => (
+          <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href} className={desktopStyles.dockAction}
+            aria-label={app.name} title={app.name} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={26} />
           </ModuleLaunchLink>
         ))}
         <button type="button" className={desktopStyles.dockAction} onClick={onBrowse}>
@@ -266,17 +271,23 @@ function WorkspaceStartMenu({ apps, pinned, onLaunch, onBrowse }: {
       )}
 {matchingApps.length > 0 && <>
         <h3>Workspace apps</h3>
+
+        {onTogglePin && <p className={desktopStyles.pinSummary} role="status">{pinnedIds.length} of {MAX_TASKBAR_PINS} taskbar pins used.{pinnedIds.length >= MAX_TASKBAR_PINS ? ' Unpin an app to make room.' : ' Pin an app to keep it one tap away.'}</p>}
         <nav className={desktopStyles.startList} aria-label="Matching workspace apps">
-          {matchingApps.map(app => app.card ? (
-            <ModuleLaunchLink key={app.id} moduleId={app.card.registry.id} style={workspaceTileStyle(app.id, false)}
-              onLaunch={() => { if (app.card) onLaunch(app.card); }}>
-              <AppLogo slug={app.id} name={app.name} size={28} /><span>{app.name}</span>
-            </ModuleLaunchLink>
-          ) : (
-            <a key={app.id} href={app.href} style={workspaceTileStyle(app.id, false)}>
-              <AppLogo slug={app.id} name={app.name} size={28} /><span>{app.name}</span>
-            </a>
-          ))}
+          {matchingApps.map(app => {
+            const fixed = pinnedIds.includes(app.id);
+            return <div key={app.id} className={desktopStyles.startApp}>
+              <ModuleLaunchLink moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
+                onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+                <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
+              </ModuleLaunchLink>
+              {onTogglePin && <button type="button" className={desktopStyles.pinButton}
+                aria-label={'Pin ' + app.name + ' to taskbar'} aria-pressed={fixed}
+                title={fixed ? 'Unpin ' + app.name : 'Pin ' + app.name}
+                disabled={!fixed && pinnedIds.length >= MAX_TASKBAR_PINS}
+                onClick={() => onTogglePin(app.id)}><Pin size={17} aria-hidden="true" /></button>}
+            </div>;
+          })}
         </nav>
       </>}
       </section>}
@@ -325,12 +336,13 @@ function NativeLaunchTile({ slug, stacked = false }: { slug: string; stacked?: b
   );
 }
 
-function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organization, onBrowse, onControls, needsSetup, onClassic }: {
+export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organization, pinScope, onBrowse, onControls, needsSetup, onClassic }: {
   cards: LaunchpadModule[];
   onLaunch: (card: LaunchpadModule) => void;
   nativeSlugs: string[];
   recentCards: LaunchpadModule[];
   organization?: string;
+  pinScope?: string;
   onControls: () => void;
   needsSetup: boolean;
   onClassic: () => void;
@@ -351,12 +363,22 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organizat
   const activeCollection = collections.includes(collection) ? collection : 'All apps';
   const canvas = useRef<HTMLDivElement>(null);
   const changeCollection = (name: string) => { setCollection(name); canvas.current?.scrollTo({ top: 0 }); };
-  const pins = [...recentCards, ...cards.filter(card => !recentCards.some(recent => recent.registry.slug === card.registry.slug))].slice(0, 3);
+  const [fixedPins, setFixedPins] = useState<string[] | null>(null);
+  useEffect(() => { setFixedPins(pinScope ? readTaskbarPins({ getItem: key => window.localStorage.getItem(key) }, pinScope) : null); }, [pinScope]);
   const launchable: WorkspaceSearchApp[] = [
     ...cards.map(card => ({ id: card.registry.slug, name: card.name, category: card.category, card })),
     ...nativeSlugs.map(slug => ({ id: slug, name: NATIVE_APP_LABELS[slug], category: 'Industry apps', href: '/app/apps/' + slug })),
-    ...games.map(game => ({ id: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
+    ...games.map(game => ({ id: 'game-' + game.id, logoSlug: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
   ];
+  const pinIds = (fixedPins ?? []).filter(id => launchable.some(app => app.id === id));
+  const pins = resolveTaskbarApps(launchable, fixedPins === null ? null : pinIds,
+    [...recentCards, ...cards].map(card => card.registry.slug));
+  const togglePin = pinScope ? (id: string) => {
+    if (!launchable.some(app => app.id === id)) return;
+    const next = pinIds.includes(id) ? pinIds.filter(value => value !== id) : [...pinIds, id].slice(0, MAX_TASKBAR_PINS);
+    setFixedPins(next);
+    saveTaskbarPins({ setItem: (key, value) => window.localStorage.setItem(key, value) }, pinScope, next);
+  } : undefined;
   return (
     <div data-testid="workspace-desktop" className={desktopStyles.desktop}>
       <header className={desktopStyles.headline}>
@@ -402,7 +424,7 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organizat
         </div>
       </section>}
       </div>
-      <WorkspaceStartMenu apps={launchable} pinned={pins} onLaunch={onLaunch} onBrowse={onBrowse} />
+      <WorkspaceStartMenu apps={launchable} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onBrowse={onBrowse} />
     </div>
   );
 }
@@ -623,6 +645,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const { activeTenant, activeRole, tenants, allTenants, switchTenant, loading: tenantLoading } = useTenant();
   const { toast } = useToast();
   const tenantId = activeTenant?.id;
+  const pinScope = user?.id && tenantId ? JSON.stringify([user.id, tenantId]) : undefined;
   const mounted = useRef(true);
   const accessRead = useRef(0);
   const scope = useRef({ user, tenantId });
@@ -1131,7 +1154,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         <>{desktopView && <div className={desktopStyles.loadingBar}><span role="status">Loading your applications…</span><button type="button" onClick={openControls}>Workspace controls</button><button type="button" onClick={toggleDesktopView}>Classic view</button></div>}<LoadingGrid /></>
       ) : (
         <>
-          {desktopView ? <WorkspaceDesktop cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs}
+          {desktopView ? <WorkspaceDesktop key={pinScope ?? 'personal'} pinScope={pinScope} cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs}
             recentCards={recentCards} organization={activeTenant?.name} onBrowse={() => onNavigate('apps')}
             onControls={openControls} onClassic={toggleDesktopView} needsSetup={showSetup} /> : <ModuleSection
             title="Your tools"
