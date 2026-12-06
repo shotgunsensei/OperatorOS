@@ -1,3 +1,7 @@
+## 2026-12-06 - TradeFlowKit workday schedule handoff
+
+Today’s visits and past start times still marked scheduled appear in the existing workday priorities. Local phone component proof covers direct job routes and visibility during a financial read failure. This does not establish complete calendar coverage, authenticated persistence or deployment parity. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---tradeflowkit-dispatch-priorities).
+
 ## 2026-11-12 - Shared module navigation refinement
 
 Long module rails now filter their current section manifest with accessible

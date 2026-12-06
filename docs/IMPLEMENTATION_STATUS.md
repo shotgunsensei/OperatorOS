@@ -1,3 +1,7 @@
+## 2026-12-06 - TradeFlowKit dispatch priorities
+
+The workday brief now links to today's scheduled or in-progress jobs and calls out past start times for jobs still marked scheduled. This is a review cue, not proof that an appointment was missed. It reads the existing bounded, tenant-scoped operations result and works when the financial read is unavailable. Nothing is written, sent, invoiced, or charged. `playwright test --config playwright.tradeflowkit-workday.config.ts` passed one local 390 px browser fixture covering late and upcoming links, exclusion of canceled and next-day visits, and financial retry. Backend and current live revision are unchanged; no production build or signed-in end-to-end schedule proof on this revision yet.
+
 ## 2026-11-14 - Exact-host browser and mobile Help correction
 
 Module-mobile Help now stays below content instead of covering headings, with a

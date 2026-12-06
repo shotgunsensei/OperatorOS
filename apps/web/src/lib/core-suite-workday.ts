@@ -169,12 +169,39 @@ export function buildTradeFlowKitWorkday(
     });
   }
 
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  const scheduled = operations.jobs.flatMap(job => {
+    const start = timestamp(job.scheduledStart);
+    if (start === null || start >= tomorrow.getTime() || !['scheduled', 'in_progress'].includes(job.status)) return [];
+    // An already active job belongs here only if it starts today. An older
+    // scheduled job still needs review, but a timestamp cannot prove a no-show.
+    if (job.status === 'in_progress' && start < today.getTime()) return [];
+    return [{ job, start }];
+  }).sort((left, right) => left.start - right.start);
+  const appointmentTime = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+  for (const { job, start } of scheduled) {
+    const needsReview = job.status === 'scheduled' && start < now;
+    actions.push({
+      id: `job-schedule-${job.id}`,
+      eyebrow: needsReview ? 'Review scheduled start' : 'On today’s schedule',
+      title: job.title,
+      detail: `${appointmentTime.format(start)} · ${needsReview ? 'Still marked scheduled' : job.status === 'in_progress' ? 'In progress' : 'Scheduled'}`,
+      href: `/jobs/${job.id}`,
+      severity: needsReview ? 'attention' : 'steady',
+    });
+  }
+
   if (revenue === null) {
     const delivery = take(actions);
     return {
       state: delivery.length ? 'active' : 'clear',
       title: 'Keep jobs moving',
-      summary: 'Showing late and blocked tasks from the operations records that loaded. Invoice and quote priorities are unavailable.',
+      summary: 'Showing late and blocked tasks and scheduled jobs from the operations records that loaded. Invoice and quote priorities are unavailable.',
       metrics: [{
         label: 'Delivery blockers',
         value: String(new Set([...overdueTasks, ...blockedTasks].map(task => task.id)).size),
@@ -192,7 +219,7 @@ export function buildTradeFlowKitWorkday(
     };
   }
 
-  const hasRecords = revenue.customers.length + revenue.jobs.length + revenue.quotes.length + revenue.invoices.length + operations.tasks.length + operations.metrics.leads > 0;
+  const hasRecords = revenue.customers.length + revenue.jobs.length + revenue.quotes.length + revenue.invoices.length + operations.jobs.length + operations.tasks.length + operations.metrics.leads > 0;
   const readyToBill = acceptedQuotes.length + finishedJobs.length;
   const selectedActions = take(actions);
   const state: WorkdayBrief['state'] = !hasRecords ? 'setup' : selectedActions.length ? 'active' : 'clear';
@@ -204,7 +231,7 @@ export function buildTradeFlowKitWorkday(
       ? 'Add a customer, create the next quote or job, and keep every step connected through payment.'
       : state === 'clear'
         ? 'No overdue invoice, unbilled finished work, accepted quote, or late task needs attention right now.'
-        : `${selectedActions.length} high-value item${selectedActions.length === 1 ? ' is' : 's are'} ready now. Start at the top to protect cash flow and delivery.`,
+        : `${selectedActions.length} priorit${selectedActions.length === 1 ? 'y' : 'ies'} shown. Start at the top to review billing, delivery, or today’s schedule.`,
     metrics: [
       { label: 'Cash waiting', value: money(Number(operations.metrics.outstanding_cents) || 0), detail: 'Open invoice balance', severity: overdueInvoices.length ? 'critical' : openInvoices.length ? 'attention' : 'steady' },
       { label: 'Ready to bill', value: String(readyToBill), detail: 'Accepted or finished, not invoiced', severity: readyToBill ? 'attention' : 'steady' },

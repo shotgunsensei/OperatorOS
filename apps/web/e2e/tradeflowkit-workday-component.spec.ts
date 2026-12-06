@@ -6,6 +6,8 @@ const web = resolve(import.meta.dirname, '..');
 let script: string;
 let css: string;
 
+test.use({ timezoneId: 'America/New_York' });
+
 test.beforeAll(async () => {
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
@@ -25,7 +27,12 @@ test.beforeAll(async () => {
           let revenueReads = 0;
           export const moduleShellApi={tradeflowkit:{
             operations: async () => ({
-              jobs:[], payments:[], settings:null,
+              jobs:[
+                {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
+                {id:'next-site',title:'Unit 7 installation',status:'scheduled',scheduledStart:'2026-12-06T17:00:00.000Z'},
+                {id:'canceled-site',title:'Canceled site visit',status:'canceled',scheduledStart:'2026-12-06T16:00:00.000Z'},
+                {id:'tomorrow-site',title:'Next-day visit',status:'scheduled',scheduledStart:'2026-12-07T17:00:00.000Z'}
+              ], payments:[], settings:null,
               tasks:[{id:'permit',jobId:'roof',title:'Confirm the permit',jobTitle:'Roof inspection',status:'blocked',priority:'urgent',dueAt:'2026-08-15T12:00:00.000Z'}],
               metrics:{leads:1,jobs:1,tasks:1,completed_tasks:0,invoiced_cents:'80000',collected_cents:'0',outstanding_cents:'80000'},
               pagination:{limit:50,offset:0,returned:1}
@@ -53,6 +60,9 @@ test('delivery work remains available during revenue outage and billing prioriti
   await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toBeVisible();
   await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toHaveAttribute('href', '/trade/tasks/permit');
   await expect(brief.getByText('Delivery blockers')).toBeVisible();
+  await expect(brief.getByRole('link', { name: /Review scheduled start.*Unit 4 inspection/ })).toHaveAttribute('href', '/trade/jobs/late-site');
+  await expect(brief.getByRole('link', { name: /Unit 7 installation/ })).toHaveAttribute('href', '/trade/jobs/next-site');
+  await expect(brief.getByText(/Canceled site visit|Next-day visit/)).toHaveCount(0);
   await expect(brief.getByText('Cash waiting')).toHaveCount(0);
   await expect(page.getByText('Outstanding', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('tradeflowkit-delivery-fallback-mobile.png'), fullPage: true });
