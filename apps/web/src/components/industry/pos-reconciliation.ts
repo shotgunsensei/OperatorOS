@@ -82,6 +82,28 @@ export function previewPos(bytes:Uint8Array, inventorySkus:readonly string[]):Re
   lines.forEach((l,i)=>{review[l.flag]++;if(l.flag!=='reviewed')return;const p=parsed[i]!,v=p.gross-p.tax;l.basis=p.kind==='sale'?v:-v;if(p.kind==='sale')review.saleBasisCents+=v;else review.refundBasisCents+=v;});
   return review;
 }
+/** Reconciliation estimate only. Round each item's net (after all accepted refunds) once. */
+export function estimatePosAllocation(review: Review, inventory: readonly {sku:string;shareBps:unknown}[]) {
+  const shares = new Map<string, number[]>();
+  for (const {sku,shareBps} of inventory) {
+    const values = shares.get(sku) ?? [];
+    values.push(typeof shareBps==='number' && Number.isInteger(shareBps) && shareBps>=0 && shareBps<=10_000 ? shareBps : -1);
+    shares.set(sku, values);
+  }
+  const net = new Map<string,number>();
+  for (const line of review.lines) if (line.flag==='reviewed') net.set(line.sku,(net.get(line.sku)??0)+line.basis);
+  let allocatedBasisCents=0, consignorCents=0, unallocatedItems=0;
+  for (const [sku,basis] of net) {
+    const candidates=shares.get(sku);
+    if (!candidates || candidates.length!==1 || candidates[0]<0 || basis<0) {
+      unallocatedItems++;
+      continue;
+    }
+    allocatedBasisCents+=basis;
+    consignorCents+=Math.floor((basis*candidates[0]+5000)/10_000);
+  }
+  return {allocatedBasisCents,consignorCents,shopCents:allocatedBasisCents-consignorCents,allocatedItems:net.size-unallocatedItems,unallocatedItems};
+}
 export function receiptData(p:Review,sourceSha256:string){
   return {sourceSha256,totalRows:p.lines.length,reviewed:p.reviewed,duplicates:p.duplicate,conflicts:p.conflict,invalid:p.invalid,unresolved:p.unresolved,saleBasisCents:p.saleBasisCents,refundBasisCents:p.refundBasisCents};
 }

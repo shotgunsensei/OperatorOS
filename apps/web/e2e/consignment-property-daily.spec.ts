@@ -28,12 +28,15 @@ async function start(page:Page,path:string,rows:Row[]){
 async function reload(page:Page){await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});}
 test('POS review matches a real-format file, isolates an unresolved row, and retains only a summary after reload',async({page},info)=>{
  await page.setViewportSize({width:390,height:844});
- const rows=[row('stock','stock_item','Ceramic vase','on_floor',{sku:'VASE-01',askingPriceCents:10001})];
+ const rows=[row('stock','stock_item','Ceramic vase','on_floor',{sku:'VASE-01',askingPriceCents:10001,consignorShareBps:6000})];
  await start(page,'pos',rows);await page.getByRole('button',{name:'POS review',exact:true}).click();
  const contents=['source_id,line_id,kind,date,sku,gross,tax,currency,original_id,original_line','SYN-100,1,sale,2026-11-01,VASE-01,108.01,8.00,USD,,','SYN-200,1,refund,2026-11-02,VASE-01,21.60,1.60,USD,SYN-100,1','OTHER,1,sale,2026-11-01,UNKNOWN,10.00,0,USD,,'].join('\n');
  const file={name:'register.csv',mimeType:'text/csv',buffer:Buffer.from(contents)};
  await page.getByLabel('Normalized POS CSV (USD)').setInputFiles(file);
  await expect(page.getByRole('heading',{name:'$80.01',exact:true})).toBeVisible();
+  const estimate=page.getByRole('region',{name:'Estimated consignor allocation'});
+  await expect(estimate.getByText('$48.01',{exact:true})).toBeVisible();
+  await expect(estimate.getByText('$32.00',{exact:true})).toBeVisible();
  await page.getByLabel('Show rows').selectOption('exceptions');await expect(page.getByText('SKU not found in this workspace.')).toBeVisible();
  await page.getByRole('button',{name:'Save manager review receipt'}).click();
  await expect(page.getByRole('button',{name:'Receipt already saved for this file'})).toBeDisabled();

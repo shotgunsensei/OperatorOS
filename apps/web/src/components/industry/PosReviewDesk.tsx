@@ -2,7 +2,7 @@
 import {useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {HEADER,MAX_BYTES,previewPos,receiptData,type Review} from './pos-reconciliation';
+import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,receiptData,type Review} from './pos-reconciliation';
 import type {useIndustryRecords} from './useIndustryRecords';
 const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
@@ -32,6 +32,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   }
   if(!ops.canManage)return null;
   const p=state?.p,rows=p?.lines.filter(l=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(l.flag):l.flag===filter))??[];
+  const allocation=p&&estimatePosAllocation(p,ops.records.filter(r=>r.kind==='stock_item').map(r=>({sku:String(r.data.sku),shareBps:r.data.consignorShareBps})));
   return <section className={styles.register} style={box} aria-label="POS reconciliation review">
     <header className={styles.registerHero}><small>BACK OFFICE / RECONCILIATION</small><h2>Review a register export</h2><p>Match sales and refunds to shop inventory before reconciling the register. No sale, refund, tax entry, or settlement will be posted.</p></header>
     <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single inventory tag exactly.</p></details></div>
@@ -40,6 +41,15 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}
     {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>
       <div style={grid}><div><small>REVIEWED SALES BASIS</small><h3>{usd(p.saleBasisCents)}</h3></div><div><small>REVIEWED REFUNDS BASIS</small><h3>{usd(-p.refundBasisCents)}</h3></div><div><small>NET REVIEWED BASIS · NOT POSTED</small><h3>{usd(p.saleBasisCents-p.refundBasisCents)}</h3></div></div>
+      {allocation&&allocation.allocatedItems>0&&<section style={box} aria-label="Estimated consignor allocation">
+        <strong>Estimated split on matched items</strong>
+        <div style={grid}>
+          <div>Consignors <strong>{usd(allocation.consignorCents)}</strong></div>
+          <div>Shop <strong>{usd(allocation.shopCents)}</strong></div>
+        </div>
+        <small>Based on {usd(allocation.allocatedBasisCents)} across {allocation.allocatedItems} matched item(s), after refunds and before settlement. Uses saved inventory shares; no entries are posted.</small>
+      </section>}
+      {allocation&&allocation.unallocatedItems>0&&<p role="status">{allocation.unallocatedItems} matched item(s) could not be allocated. Check that each item has one inventory tag and a saved consignor share.</p>}
       <div className={styles.resultBar} aria-hidden="true"><span className={styles.matched} style={{width:(p.reviewed/p.lines.length*100)+'%'}}/><span className={styles.repeated} style={{width:(p.duplicate/p.lines.length*100)+'%'}}/><span className={styles.attention} style={{flex:1}}/></div>
       <p>{p.reviewed} matched · {p.duplicate} repeated · {p.conflict} conflicting · {p.invalid} invalid · {p.unresolved} unresolved. Amounts exclude all exceptions and duplicate copies.</p>
       <label>Show rows <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>{[['all','All'],['exceptions','Needs attention'],['duplicate','Duplicates'],['reviewed','Matched']].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
