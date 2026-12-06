@@ -160,3 +160,18 @@ test('TradeFlowKit collects only sent invoices after their local date or exact t
   const followingMidnight = buildTradeFlowKitWorkday(emptyTradeOperations, revenue, new Date(2026, 8, 3).getTime());
   assert.deepEqual(followingMidnight.actions.map(action => action.id), ['invoice-sent-yesterday', 'invoice-sent-today', 'invoice-timed']);
 });
+
+test('TradeFlowKit keeps confirmed delivery tasks without guessing cash during a revenue outage', () => {
+  const partial = buildTradeFlowKitWorkday({ ...emptyTradeOperations, tasks: [{
+    id: 'permit', jobId: 'roof', title: 'Confirm permit', description: null, status: 'blocked', priority: 'high',
+    assignedToUserId: null, dueAt: null, sortOrder: 0, completedAt: null, version: 1, jobTitle: 'Roof inspection',
+  }] }, null, now);
+  assert.equal(partial.state, 'active');
+  assert.equal(partial.primaryAction.href, '/tasks/permit');
+  assert.deepEqual(partial.metrics.map(metric => metric.label), ['Delivery blockers']);
+  assert.match(partial.summary, /Invoice and quote priorities are unavailable/);
+  const empty = buildTradeFlowKitWorkday(emptyTradeOperations, null, now);
+  assert.equal(empty.primaryAction.href, '/tasks');
+  assert.equal(empty.setupSteps.length, 0);
+  assert.doesNotMatch(empty.title, /Nothing is holding up payment/);
+});

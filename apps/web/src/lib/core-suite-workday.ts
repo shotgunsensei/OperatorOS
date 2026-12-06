@@ -100,7 +100,7 @@ function take(actions: WorkdayAction[]): WorkdayAction[] {
 
 export function buildTradeFlowKitWorkday(
   operations: TradeFlowKitOperationsResponse,
-  revenue: TradeFlowKitRevenueResponse,
+  revenue: TradeFlowKitRevenueResponse | null,
   now = Date.now(),
 ): WorkdayBrief {
   const actions: WorkdayAction[] = [];
@@ -111,12 +111,12 @@ export function buildTradeFlowKitWorkday(
   });
   const blockedTasks = activeTasks.filter(task => task.status === 'blocked');
   // Collect only invoices already sent. A draft or a payment in progress is not a collection task.
-  const openInvoices = revenue.invoices.filter(invoice => invoice.balanceCents > 0 && invoice.status === 'sent');
+  const openInvoices = (revenue?.invoices ?? []).filter(invoice => invoice.balanceCents > 0 && invoice.status === 'sent');
   const overdueInvoices = openInvoices.filter(invoice => invoiceDayHasPassed(invoice.dueDate, now));
-  const invoicedQuoteIds = new Set(revenue.invoices.map(invoice => invoice.sourceQuoteId).filter(Boolean));
-  const acceptedQuotes = revenue.quotes.filter(quote => quote.status === 'accepted' && !invoicedQuoteIds.has(quote.id));
-  const invoicedJobIds = new Set(revenue.invoices.map(invoice => invoice.jobId).filter(Boolean));
-  const finishedJobs = revenue.jobs.filter(job => ['done', 'completed'].includes(job.status) && !invoicedJobIds.has(job.id));
+  const invoicedQuoteIds = new Set((revenue?.invoices ?? []).map(invoice => invoice.sourceQuoteId).filter(Boolean));
+  const acceptedQuotes = (revenue?.quotes ?? []).filter(quote => quote.status === 'accepted' && !invoicedQuoteIds.has(quote.id));
+  const invoicedJobIds = new Set((revenue?.invoices ?? []).map(invoice => invoice.jobId).filter(Boolean));
+  const finishedJobs = (revenue?.jobs ?? []).filter(job => ['done', 'completed'].includes(job.status) && !invoicedJobIds.has(job.id));
 
   for (const invoice of overdueInvoices) {
     actions.push({
@@ -167,6 +167,29 @@ export function buildTradeFlowKitWorkday(
       href: `/tasks/${task.id}`,
       severity: 'attention',
     });
+  }
+
+  if (revenue === null) {
+    const delivery = take(actions);
+    return {
+      state: delivery.length ? 'active' : 'clear',
+      title: 'Keep jobs moving',
+      summary: 'Showing late and blocked tasks from the operations records that loaded. Invoice and quote priorities are unavailable.',
+      metrics: [{
+        label: 'Delivery blockers',
+        value: String(new Set([...overdueTasks, ...blockedTasks].map(task => task.id)).size),
+        detail: 'Late or blocked tasks in the loaded records',
+        severity: overdueTasks.length ? 'critical' : blockedTasks.length ? 'attention' : 'steady',
+      }],
+      actions: delivery,
+      primaryAction: delivery[0]
+        ? { label: 'Open top delivery priority', href: delivery[0].href }
+        : { label: 'Open team tasks', href: '/tasks' },
+      setupSteps: [],
+      automations: [
+        { label: 'Plan repeat service', detail: 'Review recurring jobs and upcoming runs.', href: '/recurring-jobs' },
+      ],
+    };
   }
 
   const hasRecords = revenue.customers.length + revenue.jobs.length + revenue.quotes.length + revenue.invoices.length + operations.tasks.length + operations.metrics.leads > 0;

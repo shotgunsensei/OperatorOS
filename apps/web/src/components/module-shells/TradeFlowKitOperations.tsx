@@ -210,7 +210,7 @@ export default function TradeFlowKitOperations({
 
   const selectedJob = dataScope === scope ? data.jobs.find(job => job.id === selectedJobId) ?? null : null;
   const tasks = useMemo(() => data.tasks.filter(task => task.jobId === selectedJobId), [data.tasks, selectedJobId]);
-  const workday = useMemo(() => buildTradeFlowKitWorkday(data, revenue), [data, revenue]);
+  const workday = useMemo(() => buildTradeFlowKitWorkday(data, revenueError ? null : revenue), [data, revenue, revenueError]);
   const deepTaskId = typeof window === 'undefined' ? '' : window.location.pathname.match(/\/tasks\/([a-z0-9-]+)$/i)?.[1] || '';
 
   useEffect(() => {
@@ -406,13 +406,16 @@ export default function TradeFlowKitOperations({
           <div className="tfk-workday-slot" aria-busy={loading}>
             {loading
               ? <div className="tfk-workday-loading" role="status"><Loader2 className="spin" size={18} /> Preparing today’s lead-to-cash brief…</div>
-              : error || revenueError ? <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-workday-error"><AlertTriangle size={17} /><span>Today’s priorities could not load. Refresh to try again, or open a section from the menu.</span><button type="button" onClick={() => void load()}>Try again</button></div>
-              : <CoreSuiteWorkdayBrief
+              : error ? <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-workday-error"><AlertTriangle size={17} /><span>Today’s priorities could not load. Refresh to try again, or open a section from the menu.</span><button type="button" onClick={() => void load()}>Try again</button></div>
+              : dataScope !== scope ? null : <>
+                {revenueError && <div className="tfk-ops-alert" role="alert" data-testid="tradeflowkit-revenue-unavailable"><AlertTriangle size={17} /><span>Invoice and quote priorities could not load. Delivery work is still available below.</span><button type="button" onClick={() => void load()}>Retry financial data</button></div>}
+                <CoreSuiteWorkdayBrief
                   moduleId="tradeflowkit"
                   eyebrow="Today · lead to cash"
                   brief={workday}
                   hrefFor={href => `${routePrefix}${href}`}
-                />}
+                />
+                </>}
           </div>
           {!loading && !error && selectedJob && (
             <CoreSuiteSection title="Prepare proof of completed work" description="Review a connected field-proof package for your selected job.">
@@ -442,7 +445,7 @@ export default function TradeFlowKitOperations({
         </>
       )}
 
-      {view === "dashboard" && !loading && !error && <CoreSuiteSection title="Business totals" description="Leads, completed work, invoicing, and collections."><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} /><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></div></CoreSuiteSection>}
+      {view === "dashboard" && !loading && !error && dataScope === scope && <CoreSuiteSection title="Business totals" description={revenueError ? "Leads, jobs, and completed work. Financial totals are unavailable." : "Leads, completed work, invoicing, and collections."}><div className="tfk-ops-metrics" aria-label="Business totals"><Metric label="Open leads" value={String(data.metrics.leads)} /><Metric label="Jobs" value={String(data.metrics.jobs)} /><Metric label="Tasks complete" value={`${data.metrics.completed_tasks}/${data.metrics.tasks}`} />{!revenueError && <><Metric label="Invoiced" value={money(data.metrics.invoiced_cents)} /><Metric label="Collected" value={money(data.metrics.collected_cents)} /><Metric label="Outstanding" value={money(data.metrics.outstanding_cents)} /></>}</div></CoreSuiteSection>}
       {view !== "dashboard" && !loading && !error && <div className="tfk-ops-metrics" aria-label="Operational analytics">
         <Metric label="Open leads" value={String(data.metrics.leads)} />
         <Metric label="Jobs" value={String(data.metrics.jobs)} />
