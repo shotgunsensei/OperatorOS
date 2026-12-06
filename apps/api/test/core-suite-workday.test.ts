@@ -138,3 +138,25 @@ test('PulseDesk empty workspace keeps setup short and role-aware', () => {
   assert.equal(member.setupSteps[2]?.href, '/requests');
   assert.deepEqual(member.automations.map(action => action.href), ['/requests', '/assignments']);
 });
+
+test('TradeFlowKit collects only sent invoices after their local date or exact timed deadline', () => {
+  const makeInvoice = (id: string, number: number, status: string, dueDate: string): TradeFlowKitRevenueResponse['invoices'][number] => ({
+    id, number, status, dueDate, customerId: 'customer', jobId: null, lineItems: [], subtotalCents: 9000,
+    taxRateBps: 0, taxCents: 0, discountCents: 0, totalCents: 9000, notes: null, expiresAt: null,
+    version: 1, sourceQuoteId: null, paidAt: null, paidCents: 0, balanceCents: 9000, paymentMethod: null, paymentReference: null,
+  });
+  const revenue = { ...emptyTradeRevenue, invoices: [
+    makeInvoice('sent-yesterday', 11, 'sent', '2026-09-01T00:00:00.000Z'),
+    makeInvoice('sent-today', 12, 'sent', '2026-09-02T00:00:00.000Z'),
+    makeInvoice('draft-yesterday', 13, 'draft', '2026-09-01'),
+    makeInvoice('processing-yesterday', 14, 'processing', '2026-09-01'),
+    makeInvoice('timed', 15, 'sent', '2026-09-02T16:00:00.000Z'),
+  ] };
+  const duringDay = buildTradeFlowKitWorkday(emptyTradeOperations, revenue, new Date(2026, 8, 2, 12).getTime());
+  const expectedAtNoon = ['invoice-sent-yesterday'];
+  if (new Date(2026, 8, 2, 12).getTime() > Date.parse('2026-09-02T16:00:00.000Z')) expectedAtNoon.push('invoice-timed');
+  assert.deepEqual(duringDay.actions.map(action => action.id), expectedAtNoon);
+  assert.match(duringDay.actions[0].detail, /due Sep 1$/);
+  const followingMidnight = buildTradeFlowKitWorkday(emptyTradeOperations, revenue, new Date(2026, 8, 3).getTime());
+  assert.deepEqual(followingMidnight.actions.map(action => action.id), ['invoice-sent-yesterday', 'invoice-sent-today', 'invoice-timed']);
+});

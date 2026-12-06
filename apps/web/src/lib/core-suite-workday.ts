@@ -64,6 +64,31 @@ function dateLabel(value: string | null | undefined): string {
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(parsed);
 }
 
+function invoiceDueDay(value: string | null | undefined): string | null {
+  // TradeFlowKit's date input round-trips through PostgreSQL as UTC midnight.
+  // Keep that calendar day instead of shifting it to the browser's previous day.
+  const day = value?.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.0+)?Z)?$/)?.[1] ?? null;
+  return day && timestamp(day) !== null ? day : null;
+}
+
+function invoiceDayHasPassed(value: string | null | undefined, now: number): boolean {
+  const day = invoiceDueDay(value);
+  if (day !== null) {
+    const local = new Date(now);
+    const today = [local.getFullYear(), String(local.getMonth() + 1).padStart(2, '0'), String(local.getDate()).padStart(2, '0')].join('-');
+    return day < today;
+  }
+  const instant = timestamp(value);
+  return instant !== null && instant < now;
+}
+
+function invoiceDueLabel(value: string | null | undefined): string {
+  const day = invoiceDueDay(value);
+  return day === null ? dateLabel(value) : new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', timeZone: 'UTC',
+  }).format(new Date(day));
+}
+
 function numberLabel(value: number | null | undefined, fallback: string): string {
   return value === null || value === undefined ? fallback : `#${value}`;
 }
@@ -85,11 +110,9 @@ export function buildTradeFlowKitWorkday(
     return dueAt !== null && dueAt < now;
   });
   const blockedTasks = activeTasks.filter(task => task.status === 'blocked');
-  const openInvoices = revenue.invoices.filter(invoice => invoice.balanceCents > 0 && !['paid', 'void', 'canceled'].includes(invoice.status));
-  const overdueInvoices = openInvoices.filter(invoice => {
-    const dueAt = timestamp(invoice.dueDate);
-    return dueAt !== null && dueAt < now;
-  });
+  // Collect only invoices already sent. A draft or a payment in progress is not a collection task.
+  const openInvoices = revenue.invoices.filter(invoice => invoice.balanceCents > 0 && invoice.status === 'sent');
+  const overdueInvoices = openInvoices.filter(invoice => invoiceDayHasPassed(invoice.dueDate, now));
   const invoicedQuoteIds = new Set(revenue.invoices.map(invoice => invoice.sourceQuoteId).filter(Boolean));
   const acceptedQuotes = revenue.quotes.filter(quote => quote.status === 'accepted' && !invoicedQuoteIds.has(quote.id));
   const invoicedJobIds = new Set(revenue.invoices.map(invoice => invoice.jobId).filter(Boolean));
@@ -99,8 +122,8 @@ export function buildTradeFlowKitWorkday(
     actions.push({
       id: `invoice-${invoice.id}`,
       eyebrow: 'Collect cash',
-      title: `Invoice ${numberLabel(invoice.number, 'draft')} is overdue`,
-      detail: `${money(invoice.balanceCents)} still open · due ${dateLabel(invoice.dueDate)}`,
+      title: `Invoice ${numberLabel(invoice.number, 'without a number')} is overdue`,
+      detail: `${money(invoice.balanceCents)} still open · due ${invoiceDueLabel(invoice.dueDate)}`,
       href: `/invoices/${invoice.id}`,
       severity: 'critical',
     });
