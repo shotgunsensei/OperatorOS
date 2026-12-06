@@ -88,3 +88,28 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  expect(Buffer.concat(pieces).toString('utf8')).toBe('At-home practice for Moss\nVisit date: 2026-12-06\n\nPractice a calm sit twice before opening the door.\n');
  await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
 });
+test('pet front desk can isolate a staff agenda and jump past days with no active visits', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  const visit = (id:string, title:string, date:string, staff:string, status='booked') => row(id,'service_booking',title,status,{
+    petId:'pet',date,startTime:'14:00',duration:45,staff,location:'Studio',instruction:'',followUp:'',
+  });
+  await openFixture(page,'pet',[
+    row('home','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'home',species:'Dog',handling:''}),
+    visit('a','Phone intake','2026-12-06','Jules'), visit('b','Group lesson','2026-12-06','Nina'),
+    visit('c','Cancelled private lesson','2026-12-07','Nina','cancelled'),
+    visit('d','Other staff arrival','2026-12-08','Jules'), visit('e','Quiet entry session','2026-12-09','  NINA  '),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByLabel('Agenda date').fill('2026-12-06');
+  await expect(agenda.getByRole('article')).toHaveCount(2);
+  await agenda.getByLabel('Assigned staff filter').selectOption('nina');
+  await expect(agenda.getByRole('article')).toHaveCount(1);
+  await expect(agenda.getByRole('article',{name:'Group lesson'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Next booked day: 2026-12-09'}).click();
+  await expect(agenda.getByLabel('Agenda date')).toHaveValue('2026-12-09');
+  await expect(agenda.getByRole('article',{name:'Quiet entry session'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Show all dates'}).click();
+  await expect(agenda.getByRole('article')).toHaveCount(2);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

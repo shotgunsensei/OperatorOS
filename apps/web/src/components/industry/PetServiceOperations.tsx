@@ -54,6 +54,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [day, setDay] = useState(localDate);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
+  const [agendaStaff, setAgendaStaff] = useState('');
   const [householdId, setHouseholdId] = useState('');
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
@@ -70,7 +71,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
-  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
+  const staffKey = (row: Row) => s(row, 'staff').trim().replace(/\s+/g, ' ').toLowerCase();
+  const staffOptions = [...new Map(bookings.filter(row => staffKey(row)).map(row => [staffKey(row), s(row, 'staff')])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const selectedStaff = staffOptions.some(([key]) => key === agendaStaff) ? agendaStaff : '';
+  const activeVisits = bookings.filter(row => ['booked', 'arrived'].includes(row.status));
+  const nextVisit = activeVisits.filter(row => s(row, 'date') > day && (!selectedStaff || staffKey(row) === selectedStaff))
+    .sort((a, b) => s(a, 'date').localeCompare(s(b, 'date')))[0];
+  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (!selectedStaff || staffKey(row) === selectedStaff) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
 
@@ -114,7 +122,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
         staff: get(f, 'staff'), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setShowAllDays(false); setAdding(null);
+      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -168,12 +176,18 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <div style={css.grid}>
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
-        <div style={css.fields}><Field label="Agenda date"><input style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field></div>
+        <div style={css.fields}>
+          <Field label="Agenda date"><input style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
+          {staffOptions.length > 0 && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
+            <option value="">All staff</option>{staffOptions.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select></Field>}
+        </div>
         <div style={css.row}>
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setShowAllDays(value => !value)}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
+          {!showAllDays && nextVisit && <button type="button" style={buttonStyles.secondary} onClick={() => setDay(s(nextVisit, 'date'))}>Next booked day: {s(nextVisit, 'date')}</button>}
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
-        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments in this view.</p>}
+        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match this date and staff filter.</p>}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
@@ -185,7 +199,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
-              {row.data.followUp && <p style={css.quiet}>Follow-up: {s(row, 'followUp')}</p>}
+              {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
