@@ -108,6 +108,18 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
             <label style={field}>Scheduled work date<input name="date" type="date" required/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Schedule work</button>
           </form>}
+          {canWrite&&record.status==='scheduled'&&<details key={record.id+'-reschedule'}>
+            <summary>Change visit date</summary>
+            <form style={field} key={record.id+':'+String(record.data.scheduledDate)} onSubmit={e=>void submit(e,async form=>{
+              const next=value(form,'date');
+              if(next===record.data.scheduledDate)return;
+              await patch(record,'scheduled',{scheduledDate:next});
+            },false)}>
+              <label style={field}>New visit date<input name="date" type="date" required defaultValue={String(record.data.scheduledDate)}/></label>
+              <small>This changes the visit date, not the work-order deadline.</small>
+              <button disabled={!canEdit} style={buttonStyles.primary}>Save new visit date</button>
+            </form>
+          </details>}
           {canWrite&&record.status==='scheduled'&&<form style={field} key={record.id+'-resolution'} onSubmit={e=>void submit(e,form=>patch(record,'awaiting_acceptance',{resolution:value(form,'resolution')}))}>
             <label style={field}>Work completed and items to verify<textarea name="resolution" required maxLength={2000} rows={3}/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Submit for acceptance</button>

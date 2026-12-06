@@ -234,14 +234,22 @@ test('property visit agenda separates scheduled work from deadlines and review',
     ...base,id,title,status,kind:'maintenance',data:{unitId:'unit',scheduledDate,dueDate,assignee:'Example Maintenance',
       category:'plumbing',priority:'standard',description:'Fictional repair',resolution:status==='awaiting_acceptance'?'Replaced valve':null},
   });
+  let visit=order('today','Valve visit','scheduled','2026-12-06','2026-12-08');
+  const received:unknown[]=[];
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.hostname!=='industry.invalid')return route.abort();
     if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations/today'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();
+      received.push(body);
+      visit={...visit,version:2,data:{...visit.data,...body.data}};
+      return route.fulfill({json:visit});
+    }
     if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
       {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
       order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
-      order('today','Valve visit','scheduled','2026-12-06','2026-12-08'),
+      visit,
       order('next','Upcoming inspection','scheduled','2026-12-07','2026-12-05'),
       order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08'),
       order('not-ready','Awaiting a schedule','assigned',null,'2026-12-04'),
@@ -265,4 +273,17 @@ test('property visit agenda separates scheduled work from deadlines and review',
   await expect(details).toBeFocused();
   await expect(details.getByRole('heading',{name:'Pump repair'})).toBeVisible();
   await expect(details.getByRole('button',{name:'Accept completed work'})).toBeVisible();
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  await agenda.getByRole('button',{name:'Open visit: Valve visit'}).click();
+  await details.getByText('Change visit date',{exact:true}).click();
+  await details.getByLabel('New visit date').fill('2026-12-09');
+  await details.getByRole('button',{name:'Save new visit date'}).click();
+  await expect(details.getByText('Scheduled: 2026-12-09',{exact:true})).toBeVisible();
+  expect(received).toEqual([{status:'scheduled',data:{scheduledDate:'2026-12-09'},expectedVersion:1}]);
+  await page.reload();
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  const upcoming=agenda.getByRole('region',{name:'Upcoming visits'});
+  await expect(upcoming.getByText('Scheduled: 2026-12-09 · Due: 2026-12-08')).toBeVisible();
+  await expect(agenda.getByRole('region',{name:'Scheduled today'})).not.toContainText('Valve visit');
 });
