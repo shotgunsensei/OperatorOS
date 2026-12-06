@@ -128,7 +128,7 @@ export default function BrandForgeWorkspace({ routePath, tenantKey, embedded = f
     version: 0,
   });
   const [completeData, setCompleteData] = useState<Record<string, any>>({});
-  const [calendarMonth, setCalendarMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [calendarMonth, setCalendarMonth] = useState(() => calendarMonthInLocalTime(new Date()));
   const [loading, setLoading] = useState(true);
   const [loadedTab, setLoadedTab] = useState<Tab | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1175,6 +1175,10 @@ function CopyPanel({ assets, brands, campaigns, generations, saving, mutate, can
   );
 }
 
+function calendarMonthInLocalTime(date: Date) {
+  return String(date.getFullYear()).padStart(4, '0') + '-' + String(date.getMonth() + 1).padStart(2, '0');
+}
+
 function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, saving, mutate, canWrite }: { items: BrandForgeCalendarItem[]; brands: BrandForgeBrand[]; campaigns: BrandForgeCampaign[]; assets: BrandForgeCopyAsset[]; month: string; setMonth: (value: string) => void; saving: boolean; mutate: (task: () => Promise<unknown>) => Promise<void>; canWrite: boolean }) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
@@ -1184,6 +1188,7 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
   const [view, setView] = useState<'month' | 'list'>('month');
   const [statusFilter, setStatusFilter] = useState('all');
   const [channelFilter, setChannelFilter] = useState('all');
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [publicationDrafts, setPublicationDrafts] = useState<Record<string, { reference: string; confirmed: boolean }>>({});
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -1205,12 +1210,15 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
       setChannel('');
     });
   };
-  const filtered = items.filter((item) => (statusFilter === 'all' || item.status === statusFilter) && (channelFilter === 'all' || item.channel === channelFilter));
+  const now = Date.now();
+  const isOverdue = (item: BrandForgeCalendarItem) => Date.parse(item.scheduledAt) < now && !['published', 'cancelled'].includes(item.status);
+  const matching = items.filter((item) => (statusFilter === 'all' || item.status === statusFilter) && (channelFilter === 'all' || item.channel === channelFilter));
+  const overdue = matching.filter(isOverdue);
+  const filtered = (onlyOverdue ? overdue : matching).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
   const channels = Array.from(new Set(items.map((item) => item.channel).filter(Boolean))) as string[];
   const first = new Date(`${month}-01T00:00:00`);
   const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-  const monthItems = filtered.filter((item) => item.scheduledAt.slice(0, 7) === month);
-  const isOverdue = (item: BrandForgeCalendarItem) => new Date(item.scheduledAt) < new Date() && !['published', 'cancelled'].includes(item.status);
+  const monthItems = filtered.filter((item) => calendarMonthInLocalTime(new Date(item.scheduledAt)) === month);
   return (
     <Panel id="brandforgeos-calendar" title="Content calendar" description="Plan in month or list view, filter the schedule, and surface overdue campaign work from the dates your team saved.">
       <CreateGrid onSubmit={submit} canWrite={canWrite}>
@@ -1240,6 +1248,10 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
         <button style={view === 'list' ? buttonStyle : subtleButton} onClick={() => setView('list')}>
           List
         </button>
+        <button type="button" style={onlyOverdue ? buttonStyle : subtleButton} aria-pressed={onlyOverdue}
+          onClick={() => { setOnlyOverdue((current) => !current); if (!onlyOverdue) setView('list'); }}>
+          Overdue ({overdue.length})
+        </button>
         <label style={{ color: semantic.textMuted, fontSize: 12 }}>
           Status
           <select aria-label="Calendar status filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
@@ -1261,7 +1273,7 @@ function CalendarPanel({ items, brands, campaigns, assets, month, setMonth, savi
         {view === 'month' && (
           <label style={{ color: semantic.textMuted, fontSize: 12 }}>
             Month
-            <input aria-label="Calendar month" type="month" value={month} onChange={(event) => setMonth(event.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
+            <input aria-label="Calendar month" type="month" value={month} onChange={(event) => { if (event.target.value) setMonth(event.target.value); }} style={{ ...inputStyle, marginTop: 4 }} />
           </label>
         )}
       </div>
