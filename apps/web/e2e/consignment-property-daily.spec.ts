@@ -47,7 +47,7 @@ test('property handoff records a board reference and keeps linked approved direc
  const rows=[row('unit','unit','Alder / 4','active',{propertyName:'Alder',unitCode:'4'}),row('order','maintenance','Entry gate repair','assigned',{unitId:'unit',priority:'urgent',assignee:'Rae',dueDate:'2026-12-04'})];
  await start(page,'hoa',rows);await page.getByRole('button',{name:'Successor handoff'}).click();
  await expect(page.getByText('Agree a visit date')).toBeVisible();await page.getByRole('button',{name:'Record board direction'}).click();
- await page.getByLabel('Board reference').fill('R-27');await page.getByLabel('Decision date').fill('2026-11-30');await page.getByLabel('Outcome',{exact:true}).selectOption('authorized');await page.getByLabel('Direction for the next manager').fill('Book the service visit with the approved vendor.');
+ await page.getByLabel('Board reference').fill('R-27');await page.getByLabel('Decision date').fill('2026-11-30');await page.getByRole('combobox',{name:/^Outcome/}).selectOption('authorized');await page.getByLabel('Direction for the next manager').fill('Book the service visit with the approved vendor.');
  await page.getByRole('button',{name:'Save linked decision'}).click();
  await expect(page.getByText('Decision recorded and linked to the work order.')).toBeVisible();expect(rows[2].data.workOrderId).toBe('order');
  await reload(page);await page.getByRole('button',{name:'Successor handoff'}).click();await page.getByLabel('Handoff view').selectOption('decisions');
