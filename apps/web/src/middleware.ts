@@ -644,14 +644,11 @@ export async function middleware(req: NextRequest) {
     // Reached only after the auth-cookie gate above, so the visitor is
     // authenticated — clear any stale bounce counter from an earlier loop.
     if (context.module) {
-      // Preserve the module-host deep path in the internal route. The current
-      // shell may render a common surface, but migrated module routers can now
-      // observe `/tickets/42`, `/settings`, etc. instead of every request
-      // collapsing permanently to the module root.
-      const modulePath = context.surface === 'module' && pathname !== '/'
-        ? pathname
-        : '';
-      return clearLoopCounter(rewriteTo(`/modules/${context.module.slug}${modulePath}`, req));
+      // The local URL already contains the internal prefix. A rewrite to the
+      // module root drops /tickets, /settings and all other deep links.
+      if (context.surface === 'local-module') return clearLoopCounter(NextResponse.next());
+      const modulePath = pathname !== '/' ? pathname : '';
+      return clearLoopCounter(rewriteTo('/modules/'+context.module.slug+modulePath, req));
     }
     return clearLoopCounter(rewriteTo('/modules/unknown-host', req));
   }
