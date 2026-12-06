@@ -72,6 +72,16 @@ function prependUnique<T extends { id: string }>(rows: T[], requested: T | null)
   return requested && !rows.some((row) => row.id === requested.id) ? [requested, ...rows] : rows;
 }
 
+function localWorkMinute(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+function initialTimeEntry() {
+  const instant = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+  return { minutes: '30', workedAt: localWorkMinute(instant), initialInstant: instant.toISOString(), configurationItemId: '', notes: '', billable: false };
+}
+
 function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -92,7 +102,7 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   const [document, setDocument] = useState({ ...blankDocument });
   const [evidence, setEvidence] = useState({ ...blankEvidence });
   const [report, setReport] = useState({ name: 'Managed infrastructure inventory', reportType: 'asset_inventory' });
-  const [time, setTime] = useState({ minutes: '30', workedAt: new Date().toISOString().slice(0, 16), configurationItemId: '', notes: '', billable: false });
+  const [time, setTime] = useState(initialTimeEntry);
   const [requestedRecord, setRequestedRecord] = useState<RequestedRecord | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
 
@@ -210,7 +220,9 @@ export default function TechDeckOperations({ tenantKey, canWrite, canApprove, ar
   function createTime(event: React.FormEvent) {
     event.preventDefault();
     void action('time-create', () => moduleShellApi.techdeck.addTime({
-      workedAt: new Date(time.workedAt).toISOString(), minutes: Number(time.minutes), billable: time.billable,
+      // datetime-local omits the offset. Preserve the original instant even in the repeated autumn hour.
+      workedAt: time.workedAt === localWorkMinute(new Date(time.initialInstant)) ? time.initialInstant : new Date(time.workedAt).toISOString(),
+      minutes: Number(time.minutes), billable: time.billable,
       configurationItemId: time.configurationItemId || undefined, notes: time.notes || undefined,
     }), () => setTime({ ...time, minutes: '30', configurationItemId: '', notes: '' }));
   }
