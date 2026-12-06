@@ -56,3 +56,15 @@ test('pet visits enforce duration, attendance, completion follow-up and no post-
   assert.doesNotThrow(() => spec.validateState({ status: 'completed', data: done }, { status: 'arrived', data }));
   assert.throws(() => spec.validateState({ status: 'completed', data: done }, { status: 'completed', data: done }), /cannot be changed/);
 });
+
+test('pet homework is optional for old records, a separate field, and saved on completion', () => {
+  const spec = petContract.service_booking;
+  const base = spec.parse(visit);
+  assert.equal(Object.hasOwn(base, 'ownerHomework'), false);
+  const completed = spec.parse({ ...visit, followUp: 'Internal only.', ownerHomework: '  Practice at the side door.  ' });
+  assert.equal(completed.ownerHomework, 'Practice at the side door.');
+  assert.equal(completed.followUp, 'Internal only.');
+  assert.throws(() => spec.parse({ ...visit, ownerHomework: 'x'.repeat(1201) }), /PET_TEXT_INVALID/);
+  assert.throws(() => spec.validateState({ status: 'arrived', data: { ...base, ownerHomework: 'Practice.' } }), /completed visit/);
+  assert.doesNotThrow(() => spec.validateState({ status: 'completed', data: completed }, { status: 'arrived', data: base }));
+});

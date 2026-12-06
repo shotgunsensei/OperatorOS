@@ -36,6 +36,18 @@ function localDate() {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
 
+function downloadHomework(petName: string, visitDate: string, instructions: string) {
+  const url = URL.createObjectURL(new Blob(
+    ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'],
+    { type: 'text/plain;charset=utf-8' },
+  ));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'pet-practice-' + visitDate + '.txt';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
@@ -122,7 +134,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   async function complete(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
-      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp') } });
+      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework') } });
       setShowRecorded(true); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -187,6 +199,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               </form>}
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
+                <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
+                <p style={css.quiet}>Only this optional practice note, the pet name, and the visit date go into the downloadable handout. Nothing is sent automatically.</p>
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
             </article>;
@@ -225,6 +239,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {pet ? <div style={css.appointment}><strong>{pet.title} · {s(pet, 'species')}</strong><p style={css.quiet}>{s(pet, 'handling') || 'No handling handoff recorded.'}</p>
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
             <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} store={store} canWrite={canWrite}/>
+            {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
+              <summary>At-home practice handouts</summary>
+              <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>
+              {petHistory.filter(row => row.status === 'completed' && row.data.ownerHomework).map(row => <article key={row.id} style={css.day} aria-label={'Practice note from ' + s(row, 'date')}>
+                <strong>{s(row, 'date')} · {row.title}</strong>
+                <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{s(row, 'ownerHomework')}</p>
+                <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadHomework(pet.title, s(row, 'date'), s(row, 'ownerHomework'))}>Download practice note</button></div>
+              </article>)}
+            </details>}
             {petHistory.length > 0 && <details><summary>Recent visit history</summary><ul>
               {petHistory.slice(0, 5).map(row => <li key={row.id}>{s(row, 'date')} · {row.title} · {visitState[row.status]}{row.data.followUp ? ' · ' + s(row, 'followUp') : ''}</li>)}
             </ul></details>}
