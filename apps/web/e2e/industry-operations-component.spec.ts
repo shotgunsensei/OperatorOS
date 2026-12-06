@@ -152,11 +152,15 @@ test('food truck crew sees today first and can find stops with blocked prep', as
     const url = new URL(route.request().url());
     if (url.hostname !== 'industry.invalid') return route.abort();
     if (url.pathname === '/app/apps/'+slug) return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
-    if (url.pathname === '/api/modules/'+slug+'/industry-operations') return route.fulfill({json:{nextCursor:null,records:[
+    if (url.pathname === '/api/modules/'+slug+'/industry-operations') return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
       event('old','Yesterday unclosed','2026-12-05','serving'),
       event('today','Serving at the park','2026-12-06','serving'),
       event('next','Tomorrow at market','2026-12-07','prepping'),
       event('closed','Closed fair','2026-12-04','closed'),
+      event('partial','Partial receipts','2026-12-03','closed'),
+      event('done','Zero sales confirmed','2026-12-02','closed'),
+      {...base,id:'partial-actuals',title:'Actuals',kind:'event_actuals',status:'recorded',data:{eventId:'partial',salesCents:8800,foodCents:null,laborCents:0,feesCents:0}},
+      {...base,id:'done-actuals',title:'Actuals',kind:'event_actuals',status:'recorded',data:{eventId:'done',salesCents:0,foodCents:0,laborCents:0,feesCents:0}},
       {...base,id:'prep',title:'Pack drink cups',kind:'prep_item',status:'blocked',data:{eventId:'next',quantity:30,unit:'cups',assignedTo:'Example',handoff:'Waiting for delivery'}},
     ]}});
     return route.abort();
@@ -172,6 +176,15 @@ test('food truck crew sees today first and can find stops with blocked prep', as
   await expect(page.getByRole('button',{name:'Update Pack drink cups',exact:true})).toBeVisible();
   await page.getByLabel('Show stops').selectOption('history');
   await expect(schedule.getByRole('button',{name:/Closed fair/})).toBeVisible();
+  await page.getByLabel('Show stops').selectOption('missingActuals');
+  await expect(schedule.getByRole('button')).toHaveCount(2);
+  await expect(schedule.getByRole('button',{name:/Closed fair/})).toContainText('Manager actuals missing');
+  await expect(schedule.getByRole('button',{name:/Partial receipts/})).toContainText('Manager actuals incomplete');
+  await expect(schedule.getByRole('button',{name:/Zero sales confirmed/})).toHaveCount(0);
+  await schedule.getByRole('button',{name:/Partial receipts/}).click();
+  const contribution=page.getByRole('region',{name:'Manager stop contribution'});
+  await expect(contribution.getByText('Not calculated')).toBeVisible();
+  await expect(contribution.getByRole('button',{name:'Update recorded actuals'})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

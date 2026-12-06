@@ -2,7 +2,7 @@
 
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import { StopCrewDesk, StopActuals, briefsFor } from './StopCrewDesk';
+import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -37,8 +37,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const { records, loading, error, working, reload } = store;
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [onlyBlocked, setOnlyBlocked] = useState(false);
+  const [stopView,setStopView] = useState<'active'|'blocked'|'history'|'missingActuals'>('active');
+
   const [addPrep, setAddPrep] = useState(false);
   const [editingStop, setEditingStop] = useState(false);
   const stops = records.filter(row => row.kind === 'service_event').sort((a, b) => (str(a, 'date') + str(a, 'startTime')).localeCompare(str(b, 'date') + str(b, 'startTime')));
@@ -57,7 +57,12 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     if (date > today) return 2;
     return 3;
   };
-  const visible = showHistory ? stops : active.filter(row => !onlyBlocked || blockedByStop.has(row.id)).sort((a, b) => priority(a) - priority(b));
+  const actualsByStop = new Map(records.filter(row => row.kind === 'event_actuals').map(row => [row.data.eventId,row]));
+  const needsActuals = (row:Row) => row.status === 'closed' && !actualsComplete(actualsByStop.get(row.id));
+  const view = stopView === 'missingActuals' && !store.canManage ? 'active' : stopView;
+  const visible = view === 'history' ? stops : view === 'missingActuals'
+    ? stops.filter(needsActuals).reverse()
+    : active.filter(row => view !== 'blocked' || blockedByStop.has(row.id)).sort((a, b) => priority(a) - priority(b));
   const selected = visible.find(row => row.id === eventId) ?? visible[0];
   const ready = !loading && !working;
   const prep = selected ? records.filter(row => row.kind === 'prep_item' && row.data.eventId === selected.id) : [];
@@ -100,8 +105,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       setEdit('');
       setEditingStop(false);
       setNewStop(false);
-      setShowHistory(false);
-      setOnlyBlocked(false);
+      setStopView('active');
+
     } catch { /* The workspace keeps the entered data and reports the failed save. */ }
   }
 
@@ -120,7 +125,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     if (!selected) return;
     try {
       await store.update(selected, { status });
-      if (status === 'cancelled') { setEventId(selected.id); setShowHistory(true); }
+      if (status === 'cancelled') { setEventId(selected.id); setStopView('history'); }
     } catch { /* Shared record operation reports error. */ }
   }
   async function savePrep(event: FormEvent<HTMLFormElement>, row: Row) {
@@ -144,7 +149,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     try {
       await store.update(selected, { status: 'closed', data: { ...selected.data, ordersServed: Number(text(f, 'orders')), closeout: text(f, 'notes') } });
       setEventId(selected.id);
-      setShowHistory(true);
+      setStopView('history');
     } catch { /* Do not clear unconfirmed closeout. */ }
   }
 
@@ -177,16 +182,17 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     <div style={css.grid}>
       <section style={css.panel} aria-label="Stop schedule">
         <header style={css.pills}><h2 style={{ margin: 0, flexGrow: 1 }}>Stop schedule</h2>
-          <label style={css.label}>Show stops<select style={css.input} value={showHistory ? 'history' : onlyBlocked ? 'blocked' : 'active'} onChange={event => {
-            setShowHistory(event.target.value === 'history');
-            setOnlyBlocked(event.target.value === 'blocked');
+          <label style={css.label}>Show stops<select style={css.input} value={view} onChange={event => {
+            const next=event.target.value;
+            setStopView(next==='history'||next==='blocked'||next==='missingActuals'?next:'active');
             setAddPrep(false); setEdit(''); setEditingStop(false);
-          }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option></select></label>
+          }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option>{store.canManage&&<option value="missingActuals">Closed stops needing actuals</option>}</select></label>
         </header>
-        {!loading && visible.length === 0 && <p style={css.small}>{showHistory ? 'No service stops recorded.' : onlyBlocked ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
+        {!loading && visible.length === 0 && <p style={css.small}>{view==='history' ? 'No service stops recorded.' : view==='missingActuals' ? 'No closed stops are missing manager actuals.' : view==='blocked' ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
         {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false); setEdit(''); setEditingStop(false); }}>
           <strong>{row.title}</strong><span>{str(row, 'date')} · {str(row, 'startTime')} local · {eventName[row.status]}</span>
           <span style={css.small}>{str(row, 'location')}</span>
+          {store.canManage&&needsActuals(row)&&<span style={css.chip}>{actualsByStop.has(row.id)?'Manager actuals incomplete':'Manager actuals missing'}</span>}
           {!!blockedByStop.get(row.id) && <span style={css.chip}>{blockedByStop.get(row.id)} blocked prep</span>}
         </button>)}
       </section>

@@ -57,11 +57,13 @@ export function StopCrewDesk({stop,store,canWrite}:DeskProps) {
   </section>;
 }
 
+export const actualsComplete = (row:IndustryRecord|undefined):boolean => !!row && money.every(([key])=>typeof row.data[key]==='number');
+
 export function StopActuals({stop,store,canWrite}:DeskProps) {
   const [editing,setEditing]=useState(false),[notice,setNotice]=useState('');
   if(!store.canManage||stop.status!=='closed') return null;
   const row=store.records.find(r=>r.kind==='event_actuals'&&r.data.eventId===stop.id);
-  const complete=!!row&&money.every(([k])=>typeof row.data[k]==='number');
+  const complete=actualsComplete(row);
   const contribution=complete?Number(row!.data.salesCents)-Number(row!.data.foodCents)-Number(row!.data.laborCents)-Number(row!.data.feesCents):null;
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const f=new FormData(e.currentTarget);
