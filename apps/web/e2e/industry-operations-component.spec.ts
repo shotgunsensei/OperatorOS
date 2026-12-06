@@ -155,3 +155,40 @@ test('food truck crew sees today first and can find stops with blocked prep', as
   await expect(schedule.getByRole('button',{name:/Closed fair/})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('consignment manager downloads one consignor’s outstanding and recorded sales', async ({page}) => {
+  const slug='consignment', tenantId='fictional-industry-tenant';
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const owner=(id:string,title:string)=>({...base,id,title,kind:'consignor',status:'active',data:{reference:id}});
+  const sale=(id:string,title:string,consignorId:string,status:string)=>({...base,id,title,status,kind:'stock_item',
+    data:{consignorId,sku:id,consignorShareBps:6000,saleCents:1550,saleDate:'2026-12-05',settledDate:'2026-12-06',settlementReference:'Receipt 14'}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
+      owner('apple','Apple Workshop'),owner('beech','Beech Workshop'),
+      sale('apple-new','Stoneware mug','apple','sold'),sale('apple-done','Tea tray','apple','settled'),
+      sale('beech-new','Birch stool','beech','sold'),
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Consignors',exact:true}).click();
+  await page.getByRole('button',{name:'Open settlements for Apple Workshop'}).click();
+  await expect(page.getByText('$9.30 owed across 1 visible sales')).toBeVisible();
+  await expect(page.getByText('Birch stool')).toHaveCount(0);
+  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download settlement summary'}).click()]);
+  const body=readFileSync((await file.path())!,'utf8');
+  expect(body).toContain('OUTSTANDING: $9.30');
+  expect(body).toContain('Stoneware mug');
+  expect(body).toContain('Tea tray');
+  expect(body).toContain('Receipt 14');
+  expect(body).not.toMatch(/Beech Workshop|Birch stool/);
+  await page.getByLabel('Show settlements for').selectOption('');
+  await expect(page.getByText('Birch stool')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Download settlement summary'})).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

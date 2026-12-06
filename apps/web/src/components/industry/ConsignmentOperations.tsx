@@ -28,6 +28,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [tab,setTab]=useState<Tab>('Inventory');
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
+  const [settlementConsignor,setSettlementConsignor]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   const [formError,setFormError]=useState('');
@@ -35,6 +36,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const stock=ops.records.filter(r=>r.kind==='stock_item');
   const unsettled=stock.filter(r=>r.status==='sold');
   const settled=stock.filter(r=>r.status==='settled');
+  const statementOwner=consignors.find(c=>c.id===settlementConsignor);
+  const filterSettlement=(r:typeof stock[number])=>!settlementConsignor||r.data.consignorId===settlementConsignor;
+  const visibleOutstanding=unsettled.filter(filterSettlement);
+  const visibleHistory=settled.filter(filterSettlement);
   const visibleStock=stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
     [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
@@ -44,6 +49,27 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     return {sale,seller,store:sale-seller};
   };
   const selectedItem=stock.find(r=>r.id===selected);
+  const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
+  function downloadStatement() {
+    if (!ops.canManage||ops.refreshRequired||!statementOwner) return;
+    const line=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim()||'Not recorded';
+    const item=(r:typeof stock[number])=>[
+      line(r.data.sku), line(r.title), 'Sold '+line(r.data.saleDate), 'Sale '+money(split(r).sale),
+      'Consignor share '+money(split(r).seller),
+      ...(r.status==='settled'?['Recorded '+line(r.data.settledDate),'Reference '+line(r.data.settlementReference)]:[]),
+    ].join(' | ');
+    const body=[
+      'CONSIGNOR SETTLEMENT SUMMARY', line(statementOwner.title), 'Consignor reference: '+line(statementOwner.data.reference),
+      'From records visible in this workspace. No payment was sent by OperatorOS.', '',
+      'OUTSTANDING: '+money(outstandingTotal),
+      ...(visibleOutstanding.length?visibleOutstanding.map(item):['None']), '',
+      'RECORDED SETTLEMENTS', ...(visibleHistory.length?visibleHistory.map(item):['None']), '',
+    ].join('\n');
+    const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a'); link.href=url; link.download='consignor-settlement-summary.txt';
+    document.body.append(link);
+    try { link.click(); } finally { link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
+  }
   const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
   const run=async (event: FormEvent<HTMLFormElement>,action:(input:FormData)=>Promise<unknown>, options:{reset?:boolean;close?:boolean}={})=>{
     event.preventDefault();
@@ -119,7 +145,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <section style={panel} aria-label="Consignor directory">
         <h2 style={{margin:0}}>Consignor directory</h2>
         {!consignors.length && <p>No consignors are recorded.</p>}
-        {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small></article>)}
+        {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small><button type="button" style={buttonStyles.secondary} onClick={()=>{setSettlementConsignor(c.id);setTab('Settlements');setFormError('');}}>Open settlements for {c.title}</button></article>)}
       </section>
       {canWrite && <form style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
         <h2 style={{margin:0}}>Add a consignor</h2>
@@ -129,11 +155,18 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
     </div>}
-    {!ops.loading && !ops.error && tab==='Settlements' && <div style={grid}>
+    {!ops.loading && !ops.error && tab==='Settlements' && <>
+      <div style={panel}>
+        <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setFormError('');}}>
+          <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
+        </select></label>
+        {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download settlement summary</button>}
+      </div>
+      <div style={grid}>
       <section style={panel} aria-label="Unsettled sales">
-        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(unsettled.reduce((sum,r)=>sum+split(r).seller,0))} owed across {unsettled.length} loaded sales</p>
-        {!unsettled.length && <p>No unpaid sales are visible.</p>}
-        {unsettled.map(record=>{const amounts=split(record);return <article key={record.id} style={panel}>
+        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p>
+        {!visibleOutstanding.length && <p>No unpaid sales are visible.</p>}
+        {visibleOutstanding.map(record=>{const amounts=split(record);return <article key={record.id} style={panel}>
           <strong>{record.title}</strong><span>Consignor: {consignors.find(c=>c.id===record.data.consignorId)?.title??'Not in current view'}</span>
           <span>Sale {money(amounts.sale)} · Consignor {money(amounts.seller)} · Shop {money(amounts.store)}</span>
           <small>Sale date: {String(record.data.saleDate)}</small>
@@ -146,9 +179,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>
       <section style={panel} aria-label="Settlement history">
         <h2 style={{margin:0}}>Recorded history</h2>
-        {!settled.length && <p>No settlements recorded.</p>}
-        {settled.map(record=><article key={record.id} style={panel}><strong>{record.title}</strong><span>{money(split(record).seller)} recorded on {String(record.data.settledDate)}</span><small>Reference: {String(record.data.settlementReference)}</small></article>)}
+        {!visibleHistory.length && <p>No settlements recorded in this view.</p>}
+        {visibleHistory.map(record=><article key={record.id} style={panel}><strong>{record.title}</strong><span>{money(split(record).seller)} recorded on {String(record.data.settledDate)}</span><small>Reference: {String(record.data.settlementReference)}</small></article>)}
       </section>
-    </div>}
+      </div>
+    </>}
   </section>;
 }
