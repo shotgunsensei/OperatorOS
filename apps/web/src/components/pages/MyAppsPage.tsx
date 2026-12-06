@@ -124,8 +124,9 @@ type WorkspaceSearchApp = {
   card?: LaunchpadModule;
 };
 
-function WorkspaceStartMenu({ apps, pinned, pinnedIds, onTogglePin, onLaunch, onBrowse }: {
+function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLaunch, onBrowse }: {
   apps: WorkspaceSearchApp[];
+  recent: WorkspaceSearchApp[];
   pinned: WorkspaceSearchApp[];
   pinnedIds: readonly string[];
   onTogglePin?: (id: string) => void;
@@ -137,6 +138,7 @@ function WorkspaceStartMenu({ apps, pinned, pinnedIds, onTogglePin, onLaunch, on
   const [query, setQuery] = useState('');
   const startButton = useRef<HTMLButtonElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
+  const panelRoot = useRef<HTMLElement>(null);
   const panelId = 'operatoros-workspace-start-panel';
   const needle = query.trim().toLowerCase();
   const matchingApps = apps.filter(app => (app.name + ' ' + app.category).toLowerCase().includes(needle));
@@ -210,20 +212,40 @@ function WorkspaceStartMenu({ apps, pinned, pinnedIds, onTogglePin, onLaunch, on
           <Store size={16} aria-hidden="true" /> Catalog
         </button>
       </nav>
-      {open && <section id={panelId} className={desktopStyles.startPanel} aria-label="Start menu">
+      {open && <section ref={panelRoot} id={panelId} className={desktopStyles.startPanel} aria-label="Start menu">
       <div className={desktopStyles.sheetCap}><strong>App library</strong>
         <button type="button" aria-label="Close Start menu" onClick={closeStart}><X size={18} /></button>
       </div>
       <label className={desktopStyles.startSearch}>
         <Search size={17} aria-hidden="true" />
         <input ref={searchField} value={query} onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !needle)) return;
+            const results = Array.from(panelRoot.current?.querySelectorAll<HTMLElement>('[data-workspace-search-result]') ?? []);
+            const exact = results.filter(result => result.dataset.workspaceSearchResult?.toLowerCase() === needle);
+            const selected = event.key === 'ArrowDown' ? results[0] : exact.length === 1 ? exact[0] : results.length === 1 ? results[0] : undefined;
+            if (!selected) return;
+            event.preventDefault();
+            selected.focus();
+            if (event.key === 'Enter') selected.click();
+          }}
           type="search" aria-label="Search workspace apps" placeholder="Find an app…" />
       </label>
+      {!needle && recent.length > 0 && <>
+        <h3>Recently opened</h3>
+        <nav className={desktopStyles.startList} aria-label="Recently opened apps">
+          {recent.map(app => <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href}
+            style={workspaceTileStyle(app.logoSlug ?? app.id, false)} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
+          </ModuleLaunchLink>)}
+        </nav>
+      </>}
       {matchingTools.length > 0 && <>
       <h3>Quick tools</h3>
       <div className={desktopStyles.startList} aria-label="Start apps">
         {matchingTools.map(([id, label]) => (
-          <button key={id} type="button" aria-pressed={tool === id} style={workspaceTileStyle(id, false)} onClick={() => setTool(id)}>
+          <button key={id} type="button" data-workspace-search-result={label} aria-pressed={tool === id} style={workspaceTileStyle(id, false)} onClick={() => setTool(id)}>
             <AppLogo slug={id} name={label} size={28} /><span>{label}</span>
           </button>
         ))}
@@ -277,7 +299,7 @@ function WorkspaceStartMenu({ apps, pinned, pinnedIds, onTogglePin, onLaunch, on
           {matchingApps.map(app => {
             const fixed = pinnedIds.includes(app.id);
             return <div key={app.id} className={desktopStyles.startApp}>
-              <ModuleLaunchLink moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
+              <ModuleLaunchLink data-workspace-search-result={app.name} moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
                 onLaunch={() => { if (app.card) onLaunch(app.card); }}>
                 <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
               </ModuleLaunchLink>
@@ -370,6 +392,8 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
     ...nativeSlugs.map(slug => ({ id: slug, name: NATIVE_APP_LABELS[slug], category: 'Industry apps', href: '/app/apps/' + slug })),
     ...games.map(game => ({ id: 'game-' + game.id, logoSlug: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
   ];
+  const recent = [...new Set(recentCards.map(card => card.registry.slug))]
+    .flatMap(id => launchable.find(app => app.id === id) ?? []).slice(0, 3);
   const pinIds = (fixedPins ?? []).filter(id => launchable.some(app => app.id === id));
   const pins = resolveTaskbarApps(launchable, fixedPins === null ? null : pinIds,
     [...recentCards, ...cards].map(card => card.registry.slug));
@@ -424,7 +448,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
         </div>
       </section>}
       </div>
-      <WorkspaceStartMenu apps={launchable} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onBrowse={onBrowse} />
+      <WorkspaceStartMenu apps={launchable} recent={recent} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onBrowse={onBrowse} />
     </div>
   );
 }

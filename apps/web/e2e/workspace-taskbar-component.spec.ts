@@ -53,7 +53,15 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   const start = taskbar.getByRole('button',{name:'Start'});
   const pin = page.getByRole('button',{name:'Pin PulseDesk to taskbar'});
   await start.click();
-  await page.getByRole('searchbox',{ name:'Search workspace apps' }).fill('PulseDesk');
+  const search = page.getByRole('searchbox',{name:'Search workspace apps'});
+  await expect(page.getByRole('navigation',{name:'Recently opened apps'}).getByRole('link',{name:'TradeFlowKit'})).toBeVisible();
+  await search.fill('calcu');
+  await search.press('Enter');
+  await expect(page.getByLabel('First number')).toBeVisible();
+  await expect(page.getByRole('navigation',{name:'Recently opened apps'})).toHaveCount(0);
+  await search.fill('PulseDesk');
+  await search.press('ArrowDown');
+  await expect(page.getByRole('navigation',{name:'Matching workspace apps'}).getByRole('link',{name:'PulseDesk'})).toBeFocused();
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await pin.focus(); await pin.press('Space');
   await expect(pin).toHaveAttribute('aria-pressed', 'true');
