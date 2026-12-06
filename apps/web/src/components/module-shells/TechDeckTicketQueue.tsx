@@ -427,7 +427,9 @@ export default function TechDeckTicketQueue({
         </div>
       )}
 
-      {canWriteTickets && <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
+      {canWriteTickets && <details className="techdeck-ticket-compose">
+        <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
+        <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
         <div className="techdeck-ticket-form-title">
           <Plus size={17} aria-hidden="true" />
           <strong>Open a technician ticket</strong>
@@ -509,7 +511,8 @@ export default function TechDeckTicketQueue({
             {submitting ? 'Opening ticket…' : 'Open ticket'}
           </button>
         </div>
-      </form>}
+        </form>
+      </details>}
 
 
       {!loading && !loadError && <div className="techdeck-queue-focus" aria-label="Ticket triage lanes" role="group">
@@ -737,6 +740,10 @@ const ticketQueueCss = `
   .techdeck-queue-focus strong { font-variant-numeric:tabular-nums;white-space:nowrap; }
   @media(max-width:700px) { .techdeck-queue-focus {grid-template-columns:repeat(2,minmax(0,1fr));}.techdeck-queue-focus button:last-child {grid-column:1/-1;} }
 
+  .techdeck-ticket-compose > summary { display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;min-height:44px;padding:0 13px;cursor:pointer;color:#dff2ff;background:#15374b;border:1px solid #65b6d18a;border-radius:8px;font:inherit;font-weight:800;list-style:none; }
+  .techdeck-ticket-compose > summary::-webkit-details-marker { display:none; }
+  .techdeck-ticket-compose > summary:focus-visible { outline:2px solid #b5e9ff;outline-offset:2px; }
+  .techdeck-ticket-compose[open] > summary { margin-bottom:8px; }
   .techdeck-ticket-queue { padding: 18px; display: grid; gap: 16px; }
   .techdeck-ticket-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
   .techdeck-ticket-heading h2 { margin: 4px 0 0; color: #e5eefc; font-size: 20px; text-wrap: balance; }

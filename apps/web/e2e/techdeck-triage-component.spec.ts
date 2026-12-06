@@ -41,6 +41,17 @@ test('mobile TechDeck triage separates active breaches and keeps counts current'
   await page.clock.install({time:new Date('2026-12-06T12:00:00Z')});
   await page.setContent('<main></main>');
   await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const composer=page.getByText('New ticket',{exact:true});
+  const draft=page.getByTestId('techdeck-ticket-title');
+  await expect(draft).toBeHidden();
+  await composer.focus();
+  await page.keyboard.press('Enter');
+  await draft.fill('Printer test draft');
+  await composer.click();
+  await expect(draft).toBeHidden();
+  await composer.click();
+  await expect(draft).toHaveValue('Printer test draft');
+  await composer.click();
   const lanes=page.getByRole('group',{name:'Ticket triage lanes'});
   const list=page.getByTestId('techdeck-ticket-list');
   const overdue=lanes.getByRole('button',{name:'Overdue 2'});

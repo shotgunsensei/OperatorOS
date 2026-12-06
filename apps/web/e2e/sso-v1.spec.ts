@@ -951,6 +951,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     const ticketTitle = `E2E Firewall Warning ${suffix}`;
     await page.goto('https://techdeck.operatoros.net/tickets');
+    await page.getByText('New ticket', { exact: true }).click();
     await page.getByTestId('techdeck-ticket-title').fill(ticketTitle);
     await page.locator('textarea[placeholder^="Symptoms"]').fill('Monitoring reports a warning posture after the controlled recovery.');
     await page.getByTestId('techdeck-ticket-create').click();
