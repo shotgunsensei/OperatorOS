@@ -91,3 +91,32 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   await expect(page.getByText('Earlier record fixture')).toBeVisible();
   expect(failures).toEqual([]);
 });
+test('church desk opens the next service and filters plans missing confirmed coverage', async ({page}) => {
+  const slug='church-ops', tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const service = (id:string,title:string,date:string) => ({...base,id,title,kind:'service',status:'planned',data:{date,time:'09:00',location:'Fictional sanctuary',handoff:''}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      service('old','Unclosed older service','2026-11-29'),
+      service('next','This Sunday','2026-12-06'),
+      service('later','Coming week','2026-12-13'),
+      {...base,id:'slot',title:'Greeter',kind:'coverage',status:'confirmed',data:{serviceId:'next',assignment:'Example',handoff:''}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await expect(page.getByRole('heading',{name:'This Sunday: Coverage & handoff'})).toBeVisible();
+  await page.getByLabel('Show services').selectOption('attention');
+  const schedule=page.getByRole('region',{name:'Service schedule'});
+  await expect(schedule.getByRole('button',{name:/This Sunday/})).toHaveCount(0);
+  await expect(schedule.getByRole('button',{name:/Coming week/})).toHaveAttribute('aria-pressed','true');
+  await expect(schedule.getByRole('button',{name:/Unclosed older service/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Coming week: Coverage & handoff'})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

@@ -16,7 +16,7 @@ type Data = Record<string, string | number | boolean | null>;
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const { records, loading, error, working, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
   const [view, setView] = useState<'services' | 'roster'>('services');
-  const [mode, setMode] = useState<'upcoming' | 'all'>('upcoming');
+  const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
@@ -25,8 +25,21 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const volunteers = records.filter(r => r.kind === 'volunteer');
   const activeVolunteers = volunteers.filter(r => r.status === 'active');
   const services = records.filter(r => r.kind === 'service').sort((a, b) => [a.data.date, a.data.time].join(' ').localeCompare([b.data.date, b.data.time].join(' ')));
-  const visibleServices = services.filter(r => mode === 'all' || r.status === 'planned');
-  const selected = visibleServices.find(r => r.id === serviceId) ?? visibleServices[0];
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const coverage = new Map<string, { total: number; pending: number }>();
+  for (const slot of records) {
+    if (slot.kind !== 'coverage' || typeof slot.data.serviceId !== 'string') continue;
+    const count = coverage.get(slot.data.serviceId) ?? { total: 0, pending: 0 };
+    count.total++;
+    if (slot.status !== 'confirmed') count.pending++;
+    coverage.set(slot.data.serviceId, count);
+  }
+  const needsCoverage = (id: string) => !coverage.get(id)?.total || !!coverage.get(id)?.pending;
+  const visibleServices = services.filter(r => mode === 'all' || (r.status === 'planned' && (mode !== 'attention' || needsCoverage(r.id))));
+  const selected = visibleServices.find(r => r.id === serviceId)
+    ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
+    ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
   const cues = records.filter(r => r.kind === 'service_cue' && r.data.serviceId === selected?.id)
     .sort((a,b) => String(a.data.time).localeCompare(String(b.data.time)) || a.title.localeCompare(b.title));
@@ -86,8 +99,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       </form>}
     </div> : <>
       <div style={line}>
-        <label>Show services <select value={mode} onChange={e => setMode(e.target.value === 'all' ? 'all' : 'upcoming')}>
-          <option value="upcoming">Open service plans</option><option value="all">All service plans</option>
+        <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
+          <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
         </select></label>
         {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => setShowCreate(v => !v)} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
       </div>
@@ -110,6 +123,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               {String(entry.data.date)} · {String(entry.data.time)} · {entry.title}
             </button>
             <p style={muted}>{String(entry.data.location)} · {entry.status}</p>
+            {entry.status === 'planned' && <p style={muted}>{!coverage.get(entry.id)?.total ? 'No roles added yet' : coverage.get(entry.id)?.pending ? coverage.get(entry.id)?.pending + ' roles need confirmation' : 'All roles confirmed'}</p>}
           </article>)}
         </section>
         {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
