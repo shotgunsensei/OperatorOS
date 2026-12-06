@@ -1,3 +1,7 @@
+## 2026-12-06 - PulseDesk saved request queue recall
+
+Reopen a personal or team view using the search, status, priority and sort it saved, or return to All requests. Views that contain unsupported filters are explicitly unavailable instead of silently returning a broader result. Recall uses the existing scoped GET route; it never applies any ticket update. Keyboard focus returns to the chosen view after results arrive. The existing attachment recovery test now also exercises exact query recall, unsupported archived filters, and resetting the result at 390 px: one Playwright browser fixture passed, along with web TypeScript. Authenticated database persistence, full build, and deployment for this change are not established by the fixture.
+
 ## 2026-12-06 - TradeFlowKit dispatch priorities
 
 The workday brief now links to today's scheduled or in-progress jobs and calls out past start times for jobs still marked scheduled. This is a review cue, not proof that an appointment was missed. It reads the existing bounded, tenant-scoped operations result and works when the financial read is unavailable. Nothing is written, sent, invoiced, or charged. `playwright test --config playwright.tradeflowkit-workday.config.ts` passed one local 390 px browser fixture covering late and upcoming links, exclusion of canceled and next-day visits, and financial retry. Backend and current live revision are unchanged; no production build or signed-in end-to-end schedule proof on this revision yet.

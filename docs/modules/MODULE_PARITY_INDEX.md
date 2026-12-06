@@ -1,3 +1,7 @@
+## 2026-12-06 - PulseDesk saved request queue handoff
+
+Saved views loaded from the existing personal/team endpoint can now be applied to the desktop or mobile request list. Unsupported filters are excluded as whole views, so operators don't unknowingly broaden the results. Fixture exercise only; no full-product parity change. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---pulsedesk-saved-request-queue-recall).
+
 ## 2026-12-06 - TradeFlowKit workday schedule handoff
 
 Today’s visits and past start times still marked scheduled appear in the existing workday priorities. Local phone component proof covers direct job routes and visibility during a financial read failure. This does not establish complete calendar coverage, authenticated persistence or deployment parity. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---tradeflowkit-dispatch-priorities).

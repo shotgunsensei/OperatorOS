@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 
-test('an attachment outage does not block ticket work or discard the reply draft', async ({ page }) => {
+test('attachment recovery keeps the draft; saved queue views recall the exact filters', async ({ page }) => {
   const web = resolve(import.meta.dirname, '..');
   const bundle = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
@@ -22,9 +22,18 @@ test('an attachment outage does not block ticket work or discard the reply draft
         if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function Action(){return null}' };
         return { contents: `
           const ticket = {id:'fixture', humanId:'PD-47', summary:'Replace the office scanner', status:'open', priority:'high', sla:{state:'healthy'}};
+          const filteredTicket = { ...ticket,id:'waiting',humanId:'PD-51',summary:'Check overnight facilities handoff',status:'in_progress' };
           let attempts=0;
           export const moduleShellApi={pulsedesk:{
-            listServiceTickets: async () => ({tickets:[ticket],pagination:{total:1}}),
+            listServiceTickets: async query => {
+              const p = new URLSearchParams(query);
+              const isRecall = p.get('status') === 'in_progress' && p.get('priority') === 'high'
+                && p.get('search') === 'overnight' && p.get('sort') === 'createdAt' && p.get('direction') === 'asc';
+              const isDefault = p.get('sort') === 'updatedAt' && p.get('direction') === 'desc'
+                && !p.has('status') && !p.has('priority') && !p.has('search');
+              const tickets = isRecall ? [filteredTicket] : isDefault ? [ticket, filteredTicket] : [];
+              return {tickets,pagination:{total:tickets.length}};
+            },
             getServiceTicket: async () => ({ ticket, capabilities:{canViewInternal:true}, messages:[
               {id:'message', visibility:'requester', body:'Paper feeder fails after page two.'}
             ], events:[] }),
@@ -33,11 +42,14 @@ test('an attachment outage does not block ticket work or discard the reply draft
               if (++attempts===1) {await new Promise(resolve => setTimeout(resolve, 800)); throw new Error('Synthetic outage');}
               return [{id:'i',originalName:'internal-repair-note.txt'}];
             },
-            getServiceConfiguration: async () => null,
+            getServiceConfiguration: async () => ({departments:[],queues:[],teams:[],slaPolicies:[],defaults:{statuses:['open','in_progress'],priorities:['high','normal'],categories:[],types:[]}}),
             listServiceAssets: async () => ({assets:[]}),
             listServiceClients: async () => ({organizations:[]}),
             listServiceFacilities: async () => ({sites:[]}),
-            listSavedViews: async () => ({savedViews:[]}),
+            listSavedViews: async () => ({savedViews:[
+              {id:'handoff',name:'Overnight handoff',shared:true,filters:{search:'overnight',status:'in_progress',priority:'high'},sort:{field:'createdAt',direction:'asc'}},
+              {id:'archived',name:'Archive review',shared:false,filters:{includeArchived:true},sort:{field:'updatedAt',direction:'desc'}}
+            ]}),
             listAssignees: async () => ({assignees:[]}),
             listServiceContacts: async () => ({contacts:[]}),
           }};
@@ -62,5 +74,21 @@ test('an attachment outage does not block ticket work or discard the reply draft
   await expect(files.getByText('internal-repair-note.txt')).toBeVisible();
   await expect(files.getByText('Internal attachments unavailable.')).toHaveCount(0);
   await expect(reply).toHaveValue('Replacement booked for tomorrow.');
+
+  const saved = page.getByRole('group', { name: 'Saved request views' });
+  await expect(saved.getByText('Archive review (uses filters unavailable here)')).toBeVisible();
+  await expect(saved.getByRole('button', { name: /Archive review/ })).toHaveCount(0);
+  const overnight = saved.getByRole('button', { name: /Overnight handoff/ });
+  await overnight.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Ticket queue (1)' })).toBeVisible();
+  await expect(overnight).toBeFocused();
+  await expect(overnight).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('searchbox', { name: 'Search requests' }).or(page.getByRole('textbox', { name: 'Search requests' }))).toHaveValue('overnight');
+  await expect(page.getByRole('button', { name: /Check overnight facilities handoff/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Replace the office scanner/ })).toHaveCount(0);
+  await saved.getByRole('button', { name: 'All requests' }).click();
+  await expect(page.getByRole('heading', { name: 'Ticket queue (2)' })).toBeVisible();
+  await expect(saved.getByRole('button', { name: 'All requests' })).toBeFocused();
 });
 
