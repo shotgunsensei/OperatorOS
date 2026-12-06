@@ -1,4 +1,5 @@
-import { Coffee, ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
+import AppLogo from './AppLogo';
 import { LUNCH_BREAK_PATH } from '../../../../packages/modules/lunch-break.js';
 
 /** Public navigation entry, deliberately outside billing/tenant module records. */
@@ -22,7 +23,7 @@ export default function LunchBreakEntry() {
         minHeight: 64,
       }}
     >
-      <Coffee size={24} aria-hidden="true" />
+      <AppLogo slug="lunch-break" name="Lunch Break" size={38} />
       <span style={{ flex: '1 1 200px' }}>
         <strong style={{ display: 'block', fontSize: 16 }}>Lunch Break</strong>
         <span style={{ display: 'block', fontSize: 13, color: '#bdcab5', marginTop: 4 }}>

@@ -1,0 +1,152 @@
+'use client';
+
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { useIndustryRecords } from './useIndustryRecords';
+
+const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
+const panel:CSSProperties = {...cardStyle, padding:space.md, display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
+const grid:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
+const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexWrap:'wrap'};
+const field:CSSProperties = {display:'grid',gap:4};
+const money = (value: number) => usd.format(value/100);
+const stage: Record<string,string> = {received:'Received',on_floor:'On floor',sold:'Sale logged',settled:'Settlement recorded',returned:'Returned'};
+const tabs = ['Inventory','Consignors','Settlements'] as const;
+type Tab = typeof tabs[number];
+function amount(value: string, maximum: number, minimum: number) {
+  if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
+  const [whole,fraction=''] = value.split('.');
+  const cents = Number(whole)*100 + Number(fraction.padEnd(2,'0'));
+  if (cents < minimum || cents > maximum) throw new Error('Enter an amount within the stated limits.');
+  return cents;
+}
+function text(form: FormData, key: string) { return String(form.get(key) ?? '').trim(); }
+
+export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
+  const ops=useIndustryRecords('consignment',tenantId,canWrite);
+  const [tab,setTab]=useState<Tab>('Inventory');
+  const [stageFilter,setStageFilter]=useState('all');
+  const [search,setSearch]=useState('');
+  const [selected,setSelected]=useState<string|null>(null);
+  useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
+  const [formError,setFormError]=useState('');
+  const consignors=ops.records.filter(r=>r.kind==='consignor');
+  const stock=ops.records.filter(r=>r.kind==='stock_item');
+  const unsettled=stock.filter(r=>r.status==='sold');
+  const settled=stock.filter(r=>r.status==='settled');
+  const visibleStock=stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
+    [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
+  const split=(r: typeof stock[number])=>{
+    const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
+    const share=typeof r.data.consignorShareBps==='number' ? r.data.consignorShareBps : 0;
+    const seller=Math.floor((sale*share+5000)/10_000);
+    return {sale,seller,store:sale-seller};
+  };
+  const selectedItem=stock.find(r=>r.id===selected);
+  const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const run=async (event: FormEvent<HTMLFormElement>,action:(input:FormData)=>Promise<unknown>, options:{reset?:boolean;close?:boolean}={})=>{
+    event.preventDefault();
+    if (!canEdit) return;
+    const form=event.currentTarget;
+    setFormError('');
+    try { await action(new FormData(form)); if(options.reset!==false) form.reset(); if(options.close) setSelected(null); }
+    catch(e){ setFormError(e instanceof Error ? e.message : 'This change was not saved.'); }
+  };
+  async function move(record:typeof stock[number], status:string) {
+    if (!canEdit) return;
+    setFormError('');
+    try { await ops.update(record,{status}); }
+    catch(e) { setFormError(e instanceof Error ? e.message : 'This change was not saved.'); }
+  }
+  return <section aria-labelledby="consignment-operations" style={{display:'grid',gap:space.md}}>
+    <header style={{...panel,borderLeft:'4px solid #d97706'}}>
+      <small>SHOP DESK / CONSIGNMENT</small>
+      <h1 id="consignment-operations" style={{margin:0}}>From intake to settlement</h1>
+      <p style={{margin:0,color:semantic.textMuted}}>Track stock, record completed sales, and see what’s owed. This workspace does not take payments or move money.</p>
+      {!ops.loading && !ops.error && <div style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
+    </header>
+    <nav aria-label="Consignment work areas" style={row}>{tabs.map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    {ops.error && <p role="alert">{ops.error}</p>}
+    {formError && <p role="alert">{formError}</p>}
+    {ops.refreshRequired && <p role="status">Refresh records before saving another change.</p>}
+    {ops.loading && <p role="status">Loading shop records…</p>}
+    {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
+      <section style={panel} aria-label="Stock queue">
+        <h2 style={{margin:0}}>Stock queue</h2>
+        <label style={field}>Search inventory<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, or consignor"/></label>
+        <label style={field}>Show stage<select value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        {!visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
+        <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
+          {visibleStock.map(record=><li key={record.id} style={panel}>
+            <strong>{record.title}</strong>
+            <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
+            <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
+            {canWrite && ['received','on_floor'].includes(record.status) && <div style={row}>
+              {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
+              {record.status==='on_floor' && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
+              <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
+            </div>}
+          </li>)}
+        </ul>
+      </section>
+      <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
+        {canWrite && selectedItem && ['on_floor','received'].includes(selectedItem.status) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
+          <h2 style={{margin:0}}>{selectedItem.title}</h2>
+          {selectedItem.status==='on_floor' && <form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{...selectedItem.data,saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
+            <h3>Record a sale already completed</h3>
+            <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
+            <small>Enter item proceeds after discounts, excluding sales tax. The saved consignor split is applied to that amount.</small>
+            <label style={field}>Sale date<input required type="date" name="date"/></label>
+            <button style={buttonStyles.primary} disabled={!canEdit}>Save sale record</button>
+          </form>}
+          <div style={row}><button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
+        </section>}
+        {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}))}>
+          <h2 style={{margin:0}}>Receive an item</h2>
+          <label style={field}>Consignor<select name="consignor" required defaultValue=""><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
+          {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Consignors')}>Add your first consignor</button>}
+          <label style={field}>Item name<input name="name" required minLength={2} maxLength={160}/></label>
+          <label style={field}>SKU or tag number<input name="sku" required maxLength={48}/></label>
+          <label style={field}>Asking price (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?"/></label>
+          <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/></label>
+          <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Receive stock</button>
+        </form>}
+      </div>
+    </div>}
+    {!ops.loading && !ops.error && tab==='Consignors' && <div style={grid}>
+      <section style={panel} aria-label="Consignor directory">
+        <h2 style={{margin:0}}>Consignor directory</h2>
+        {!consignors.length && <p>No consignors are recorded.</p>}
+        {consignors.map(c=><article key={c.id} style={panel}><strong>{c.title}</strong><span>{String(c.data.reference)}</span><small>{stock.filter(r=>r.data.consignorId===c.id).length} items · {unsettled.filter(r=>r.data.consignorId===c.id).length} sales awaiting settlement</small></article>)}
+      </section>
+      {canWrite && <form style={panel} onSubmit={e=>void run(e,form=>ops.create({kind:'consignor',status:'active',title:text(form,'label'),data:{reference:text(form,'reference')}}))}>
+        <h2 style={{margin:0}}>Add a consignor</h2>
+        <label style={field}>Name or business<input required name="label" minLength={2} maxLength={160}/></label>
+        <label style={field}>Shop reference<input required name="reference" maxLength={80}/></label>
+        <small>Use a shop reference, not a bank account or tax identifier.</small>
+        <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
+      </form>}
+    </div>}
+    {!ops.loading && !ops.error && tab==='Settlements' && <div style={grid}>
+      <section style={panel} aria-label="Unsettled sales">
+        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(unsettled.reduce((sum,r)=>sum+split(r).seller,0))} owed across {unsettled.length} loaded sales</p>
+        {!unsettled.length && <p>No unpaid sales are visible.</p>}
+        {unsettled.map(record=>{const amounts=split(record);return <article key={record.id} style={panel}>
+          <strong>{record.title}</strong><span>Consignor: {consignors.find(c=>c.id===record.data.consignorId)?.title??'Not in current view'}</span>
+          <span>Sale {money(amounts.sale)} · Consignor {money(amounts.seller)} · Shop {money(amounts.store)}</span>
+          <small>Sale date: {String(record.data.saleDate)}</small>
+          {canWrite && <details><summary>Record an already completed settlement</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'settled',data:{...record.data,settledDate:text(form,'date'),settlementReference:text(form,'reference')}}))}>
+            <label style={field}>Settlement date<input type="date" name="date" min={String(record.data.saleDate)} required/></label>
+            <label style={field}>External receipt or batch reference<input name="reference" maxLength={90} required/></label>
+            <button style={buttonStyles.primary} disabled={!canEdit}>Record settlement</button>
+          </form></details>}
+        </article>})}
+      </section>
+      <section style={panel} aria-label="Settlement history">
+        <h2 style={{margin:0}}>Recorded history</h2>
+        {!settled.length && <p>No settlements recorded.</p>}
+        {settled.map(record=><article key={record.id} style={panel}><strong>{record.title}</strong><span>{money(split(record).seller)} recorded on {String(record.data.settledDate)}</span><small>Reference: {String(record.data.settlementReference)}</small></article>)}
+      </section>
+    </div>}
+  </section>;
+}

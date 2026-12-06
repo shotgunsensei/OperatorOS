@@ -1,0 +1,60 @@
+type Data = Record<string, string | number | boolean | null>;
+type Contract = {
+  parse: (data: unknown) => Data;
+  initial: string;
+  transitions: Record<string, readonly string[]>;
+  parent?: { kind: string; field: string };
+  validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
+};
+
+type Field = { max: number; required?: boolean; check?: (input: string) => boolean };
+const text = (max: number): Field => ({ max });
+const required = (max: number): Field => ({ max, required: true });
+const day: Field = { max: 10, required: true, check(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+} };
+const record = (schema: Record<string, Field>) => (input: unknown): Record<string, string> => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const source = input as Record<string, unknown>;
+  const keys = Object.keys(source);
+  if (keys.length !== Object.keys(schema).length || keys.some(key => !Object.hasOwn(schema, key))) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const fields: Record<string, string> = {};
+  for (const [name, rule] of Object.entries(schema)) {
+    const raw = source[name];
+    if (typeof raw !== 'string') throw new Error('INDUSTRY_FIELDS_INVALID');
+    const value = raw.trim();
+    if (value.length > rule.max || (rule.required && !value) || (rule.check && !rule.check(value))) {
+      throw new Error('INDUSTRY_FIELDS_INVALID');
+    }
+    fields[name] = value;
+  }
+  return fields;
+};
+const id: Field = { max: 36, required: true, check: value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) };
+const service = record({
+  date: day, time: { max: 5, required: true, check: value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) },
+  location: required(120), handoff: text(600),
+});
+const volunteer = record({ team: required(90), roleNotes: text(300) });
+const coverage = record({ serviceId: id, assignment: text(160), handoff: text(400) });
+
+export const churchContract = {
+  service: {
+    parse: service, initial: 'planned',
+    transitions: { planned: ['completed', 'cancelled'], completed: [], cancelled: [] },
+  },
+  volunteer: {
+    parse: volunteer, initial: 'active',
+    transitions: { active: ['inactive'], inactive: ['active'] },
+  },
+  coverage: {
+    parse: coverage, initial: 'open', parent: { kind: 'service', field: 'serviceId' },
+    transitions: { open: ['assigned'], assigned: ['confirmed', 'open'], confirmed: ['open'] },
+    validateState({ status, data }, current) {
+      if ((status === 'open') !== !data.assignment) throw new Error('Open roles cannot have an assignee. Assign a volunteer before confirming coverage.');
+      if (current && status === 'confirmed' && data.assignment !== current.data.assignment) throw new Error('Reopen this role before substituting another volunteer.');
+    },
+  },
+} satisfies Record<string, Contract>;

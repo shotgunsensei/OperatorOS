@@ -1,0 +1,226 @@
+'use client';
+
+import { useState, type FormEvent } from 'react';
+import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { useIndustryRecords } from './useIndustryRecords';
+
+const panel = { ...cardStyle, padding: space.lg };
+const grid = { display: 'grid', gap: space.md, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))' };
+const stack = { display: 'grid', gap: space.sm };
+const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap' as const, gap: space.sm };
+const soft = { color: semantic.textMuted };
+const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const value = (data: FormData, key: string) => String(data.get(key) ?? '');
+type Data = Record<string, string | number | boolean | null>;
+type Tab = 'field' | 'closeout' | 'warranty';
+
+export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
+  const { records, loading, error, working, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
+  const [projectId, setProjectId] = useState('');
+  const [tab, setTab] = useState<Tab>('field');
+  const [showProject, setShowProject] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [selectedPermit, setSelectedPermit] = useState('');
+  const projects = records.filter(item => item.kind === 'project');
+  const selected = projects.find(item => item.id === projectId) ?? projects[0];
+  const permits = records.filter(item => item.kind === 'permit' && item.data.projectId === selected?.id);
+  const inspections = records.filter(item => item.kind === 'inspection' && permits.some(permit => permit.id === item.data.permitId));
+  const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
+  const claims = records.filter(item => item.kind === 'warranty' && item.data.projectId === selected?.id);
+  const waiting = [
+    ...permits.filter(item => item.status !== 'issued').map(item => ({ id: item.id, title: item.title, due: String(item.data.nextDate), label: 'Permit · ' + titleOf(item.status) })),
+    ...inspections.filter(item => item.status !== 'passed').map(item => ({ id: item.id, title: item.title, due: String(item.data.date), label: 'Inspection · ' + titleOf(item.status) })),
+    ...checklist.filter(item => item.status === 'open').map(item => ({ id: item.id, title: item.title, due: String(item.data.due), label: 'Closeout · Awaiting sign-off' })),
+    ...claims.filter(item => item.status !== 'resolved').map(item => ({ id: item.id, title: item.title, due: String(item.data.due), label: 'Warranty · ' + titleOf(item.status) })),
+  ].sort((a, b) => a.due.localeCompare(b.due));
+  const disabled = working || loading;
+
+  async function run(action: () => Promise<unknown>) {
+    setLocalError('');
+    try { await action(); } catch (err) { setLocalError(err instanceof Error ? err.message : 'The change was not saved.'); }
+  }
+
+  function add(event: FormEvent<HTMLFormElement>, kind: string, status: string, details: (form: FormData) => Data, then?: (id: string) => void) {
+    event.preventDefault();
+    const target = event.currentTarget;
+    const fields = new FormData(target);
+    void run(async () => {
+      const saved = await create({ kind, status, title: value(fields, 'title'), data: details(fields) });
+      target.reset();
+      if (saved) then?.(saved.id);
+    });
+  }
+
+  function afterSubmit(event: FormEvent<HTMLFormElement>, action: (form: FormData) => Promise<unknown>) {
+    event.preventDefault();
+    const target = event.currentTarget;
+    const fields = new FormData(target);
+    void run(async () => { await action(fields); target.reset(); });
+  }
+
+  return <section aria-label="Construction Operations" style={{ display: 'grid', gap: space.md }}>
+    <header style={{ ...panel, borderLeft: '4px solid var(--industry-accent, #f59e0b)' }}>
+      <h2>Project Control Desk</h2>
+      <p>See what is holding up the job. Track permit approvals, inspection results, turnover sign-offs, and warranty callbacks.</p>
+      <div style={row}>
+        {projects.length > 0 && <label>Current project <select value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
+          {projects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
+        </select></label>}
+        {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
+        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
+      </div>
+    </header>
+    {(error || localError) && <p role="alert">{localError || error}</p>}
+    {loading && <p role="status">Loading project records…</p>}
+    {showProject && canWrite && <form style={{ ...panel, ...stack }} onSubmit={e => add(e, 'project', 'active', data => ({ site: value(data, 'site'), owner: value(data, 'owner'), targetDate: value(data, 'targetDate') }), id => { setProjectId(id); setShowProject(false); setTab('field'); })}>
+      <h3>Open a project record</h3>
+      <label>Project name <input name="title" required minLength={2} maxLength={160} /></label>
+      <label>Site or address <input name="site" required maxLength={180} /></label>
+      <label>Project lead <input name="owner" required maxLength={120} /></label>
+      <label>Target turnover <input name="targetDate" type="date" required /></label>
+      <button type="submit" style={buttonStyles.primary} disabled={disabled}>Create project</button>
+    </form>}
+    {!selected && !loading && <p>Start a project to track its permits, inspections, closeout, and warranty items together.</p>}
+    {selected && <>
+      <div style={grid}>
+        <section style={panel} aria-label="Project overview">
+          <h3>{selected.title}</h3>
+          <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
+          <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
+          <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
+          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(selected, { status: selected.status === 'active' ? 'on_hold' : 'active' }))}>{selected.status === 'active' ? 'Put project on hold' : 'Resume project'}</button>}
+        </section>
+        <section style={panel} aria-label="Open commitments">
+          <h3>Next commitments ({waiting.length})</h3>
+          {waiting.length > 0 ? <ol>{waiting.slice(0, 6).map(item => <li key={item.id}><strong>{item.due}</strong> · {item.title} <span style={soft}>({item.label})</span></li>)}</ol> : <p>No open items have been entered for this project.</p>}
+        </section>
+      </div>
+      <nav aria-label="Construction workspaces" style={row}>
+        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+      </nav>
+      {tab === 'field' && <div style={grid} key={selected.id + '-field'}>
+        <section style={panel}>
+          <h3>Permit register</h3>
+          {permits.length === 0 && <p>No permits recorded for this project.</p>}
+          {permits.map(item => <article key={item.id} style={{ marginBottom: space.md }}>
+            <h4>{item.title}</h4>
+            <p><strong>{titleOf(item.status)}</strong> · {String(item.data.authority)}{item.data.number ? ' · #' + String(item.data.number) : ''}</p>
+            {item.status !== 'issued' && <p>Follow up {String(item.data.nextDate)}</p>}
+            {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
+            <button type="button" aria-pressed={selectedPermit === item.id} style={buttonStyles.secondary} onClick={() => setSelectedPermit(selectedPermit === item.id ? '' : item.id)}>View inspections for {item.title}</button>
+            {canWrite && item.status !== 'issued' && <details style={{ marginBlock: space.sm }}>
+              <summary>Edit follow-up</summary>
+              <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { data: { ...item.data, nextDate: value(f, 'date') } }))}>
+                <label>New follow-up date <input name="date" type="date" required defaultValue={String(item.data.nextDate)} /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Update permit follow-up</button>
+              </form>
+            </details>}
+            {canWrite && (item.status === 'pending' || item.status === 'denied') && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(item, { status: 'submitted' }))}>Record submission</button>}
+            {canWrite && item.status === 'submitted' && <form style={stack} onSubmit={e => afterSubmit(e, f => {
+              const outcome = value(f, 'outcome');
+              const number = value(f, 'number');
+              const note = value(f, 'note');
+              if (outcome === 'issued' && !number.trim()) return Promise.reject(new Error('Enter the permit number for an issued permit.'));
+              if (outcome === 'denied' && !note.trim()) return Promise.reject(new Error('Record the reason or next correction for a denied permit.'));
+              return update(item, { status: outcome, data: { ...item.data, number, note } });
+            })}>
+              <label>Authority response <select name="outcome"><option value="issued">Issued</option><option value="denied">Denied</option></select></label>
+              <label>Permit number <input name="number" maxLength={80} defaultValue={String(item.data.number ?? '')} /></label>
+              <label>Decision notes <textarea name="note" maxLength={550} defaultValue={String(item.data.note ?? '')} /></label>
+              <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save permit decision</button>
+            </form>}
+          </article>)}
+          {canWrite && <form style={stack} onSubmit={e => add(e, 'permit', 'pending', f => ({ projectId: selected.id, authority: value(f, 'authority'), number: '', nextDate: value(f, 'nextDate'), note: value(f, 'note') }))}>
+            <h4>Add permit</h4>
+            <label>Permit type <input name="title" required minLength={2} maxLength={160} placeholder="Electrical, building…" /></label>
+            <label>Issuing authority <input name="authority" required maxLength={120} /></label>
+            <label>Follow-up date <input name="nextDate" type="date" required /></label>
+            <label>Application notes <textarea name="note" maxLength={550} /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add permit to project</button>
+          </form>}
+        </section>
+        <section style={panel}>
+          <h3>Inspection calendar & results</h3>
+          {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
+          {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
+            <h4>{item.title}</h4>
+            <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
+            {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
+            {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
+            {canWrite && item.status === 'scheduled' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: value(f, 'result'), data: { ...item.data, result: value(f, 'notes') } }))}>
+              <label>Result <select name="result"><option value="passed">Passed</option><option value="failed">Failed / corrections needed</option></select></label>
+              <label>Result or corrections <textarea name="notes" required maxLength={550} /></label>
+              <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save inspection result</button>
+            </form>}
+            {canWrite && item.status === 'failed' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'scheduled', data: { ...item.data, date: value(f, 'date') } }))}>
+              <label>Reinspection date <input name="date" type="date" required /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Schedule reinspection</button>
+            </form>}
+          </article>)}
+          {inspections.length === 0 && <p>No inspection dates captured yet.</p>}
+          {canWrite && permits.length > 0 && <form key={selectedPermit} style={stack} onSubmit={e => add(e, 'inspection', 'scheduled', f => ({ permitId: value(f, 'permit'), date: value(f, 'date'), inspector: value(f, 'inspector'), result: '' }))}>
+            <h4>Schedule inspection</h4>
+            <label>Inspection name <input name="title" required minLength={2} maxLength={160} /></label>
+            <label>Permit <select name="permit" required defaultValue={selectedPermit}><option value="">Choose permit</option>{permits.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
+            <label>Inspection date <input name="date" type="date" required /></label>
+            <label>Inspector or office <input name="inspector" maxLength={120} /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add inspection to calendar</button>
+          </form>}
+        </section>
+      </div>}
+      {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
+        <h3>Turnover checklist</h3>
+        <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
+        <div style={grid}>
+          {checklist.map(item => <article key={item.id}>
+            <h4>{item.title}</h4>
+            <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
+            {item.data.note && <p>{String(item.data.note)}</p>}
+            {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
+              <label>Sign-off recorded for <input name="signer" required maxLength={120} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record sign-off</button>
+            </form>}
+          </article>)}
+          {canWrite && <form style={stack} onSubmit={e => add(e, 'closeout', 'open', f => ({ projectId: selected.id, due: value(f, 'due'), signedBy: '', note: value(f, 'note') }))}>
+            <h4>Add turnover requirement</h4>
+            <label>Requirement <input name="title" required minLength={2} maxLength={160} placeholder="Owner acceptance, inspection certificate…" /></label>
+            <label>Due date <input name="due" type="date" required /></label>
+            <label>Evidence or document reference <input name="note" maxLength={550} /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add checklist item</button>
+          </form>}
+        </div>
+      </section>}
+      {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
+        <h3>Warranty callback queue</h3>
+        <p>{claims.filter(item => item.status !== 'resolved').length} open callbacks. Record a follow-up, then capture the fix without losing the job relationship.</p>
+        <div style={grid}>
+          {claims.map(item => <article key={item.id}>
+            <h4>{item.title}</h4>
+            <p><strong>{titleOf(item.status)}</strong> · reported {String(item.data.reported)} · follow-up {String(item.data.due)}</p>
+            <p>Contact: {String(item.data.contact)}</p>
+            {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
+            {item.data.resolution && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Last resolution:</strong> {String(item.data.resolution)}</p>}
+            {canWrite && item.status === 'reported' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'scheduled', data: { ...item.data, due: value(f, 'due') } }))}>
+              <label>Visit date <input type="date" name="due" required defaultValue={String(item.data.due)} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record scheduled visit</button>
+            </form>}
+            {canWrite && item.status === 'scheduled' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'resolved', data: { ...item.data, resolution: value(f, 'resolution') } }))}>
+              <label>Resolution notes <textarea name="resolution" required maxLength={550} /></label>
+              <button type="submit" style={buttonStyles.primary} disabled={disabled}>Record resolution</button>
+            </form>}
+            {canWrite && item.status === 'resolved' && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(item, { status: 'reported' }))}>Reopen callback</button>}
+          </article>)}
+          {canWrite && <form style={stack} onSubmit={e => add(e, 'warranty', 'reported', f => ({ projectId: selected.id, reported: value(f, 'reported'), due: value(f, 'due'), contact: value(f, 'contact'), note: value(f, 'note'), resolution: '' }))}>
+            <h4>Log warranty callback</h4>
+            <label>Issue <input name="title" required minLength={2} maxLength={160} /></label>
+            <label>Reported on <input name="reported" type="date" required /></label>
+            <label>Follow-up by <input name="due" type="date" required /></label>
+            <label>Contact / trade lead <input name="contact" required maxLength={120} /></label>
+            <label>Issue details <textarea name="note" maxLength={550} /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Log callback</button>
+          </form>}
+        </div>
+      </section>}
+    </>}
+  </section>;
+}

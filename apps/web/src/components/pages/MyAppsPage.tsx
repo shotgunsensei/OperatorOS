@@ -14,11 +14,14 @@ import {
   Lock,
   MailCheck,
   Rocket,
+  Search,
   Settings,
   ShieldCheck,
   Store,
 } from 'lucide-react';
 import AppLogo from '@/components/AppLogo';
+import { getAppIdentity, WORKSPACE_START_APPS } from '@/lib/app-logos';
+import desktopStyles from './WorkspaceDesktop.module.css';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import { lunchBreakGames, LUNCH_BREAK_PATH } from '../../../../../packages/modules/lunch-break.js';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -106,8 +109,40 @@ const DESKTOP_GROUPS = [
   { title: 'Industry apps', slugs: ['church-ops', 'consignment', 'permit-warranty', 'food-truck-ops', 'hoa-property-management', 'pet-service-manager'] },
 ] as const;
 
-function WorkspaceStartMenu() {
-  const [tool, setTool] = useState<'documents' | 'notes' | 'sheets' | 'calculator' | null>(null);
+type WorkspaceSearchApp = {
+  id: string;
+  name: string;
+  category: string;
+  href?: string;
+  card?: LaunchpadModule;
+};
+
+function WorkspaceStartMenu({ apps, pinned, onLaunch, onBrowse }: {
+  apps: WorkspaceSearchApp[];
+  pinned: LaunchpadModule[];
+  onLaunch: (card: LaunchpadModule) => void;
+  onBrowse: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const startButton = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const panelId = 'operatoros-workspace-start-panel';
+  const needle = query.trim().toLowerCase();
+  const matchingApps = apps.filter(app => (app.name + ' ' + app.category).toLowerCase().includes(needle));
+  const matchingTools = WORKSPACE_START_APPS.filter(([, label]) => label.toLowerCase().includes(needle));
+
+  useEffect(() => {
+    if (open) searchField.current?.focus();
+  }, [open]);
+
+  function closeStart() {
+    setOpen(false);
+    setQuery('');
+    startButton.current?.focus();
+  }
+
+  const [tool, setTool] = useState<(typeof WORKSPACE_START_APPS)[number][0] | null>(null);
   const [documentText, setDocumentText] = useState('');
   const [note, setNote] = useState('');
   const [table, setTable] = useState<string[][]>(() => Array.from({ length: 8 }, () => ['', '', '', '']));
@@ -130,13 +165,46 @@ function WorkspaceStartMenu() {
   };
 
   return (
-    <details style={{ ...cardStyle, padding: space.lg }} data-testid="workspace-start">
-      <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Start</summary>
-      <nav aria-label="Start apps" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, margin: '12px 0' }}>
-        {([['documents', 'Documents'], ['sheets', 'Spreadsheets'], ['notes', 'Notes'], ['calculator', 'Calculator']] as const).map(([id, label]) => (
-          <button key={id} type="button" aria-pressed={tool === id} style={buttonStyles.secondary} onClick={() => setTool(id)}>{label}</button>
+    <div className={desktopStyles.dockWrap} data-testid="workspace-start"
+      onKeyDown={event => {
+        if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeStart();
+        }
+      }}>
+      <nav className={desktopStyles.dock} aria-label="Workspace taskbar">
+        <button ref={startButton} type="button" className={desktopStyles.dockAction}
+          aria-controls={open ? panelId : undefined} aria-expanded={open} onClick={() => open ? closeStart() : setOpen(true)}>
+          <AppLogo slug="operatoros" name="OperatorOS" size={26} /> Start
+        </button>
+        {pinned.slice(0, 3).map(card => (
+          <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} className={desktopStyles.dockAction}
+            aria-label={card.name} title={card.name} onLaunch={() => onLaunch(card)}>
+            <AppLogo slug={card.registry.slug} name={card.name} size={26} />
+          </ModuleLaunchLink>
         ))}
+        <button type="button" className={desktopStyles.dockAction} onClick={onBrowse}>
+          <Store size={16} aria-hidden="true" /> Catalog
+        </button>
       </nav>
+      {open && <section id={panelId} className={desktopStyles.startPanel} aria-label="Start menu">
+      <label className={desktopStyles.startSearch}>
+        <Search size={17} aria-hidden="true" />
+        <input ref={searchField} value={query} onChange={event => setQuery(event.target.value)}
+          type="search" aria-label="Search workspace apps" placeholder="Find an app…" />
+      </label>
+      {matchingTools.length > 0 && <>
+      <h3>Quick tools</h3>
+      <div className={desktopStyles.startList} aria-label="Start apps">
+        {matchingTools.map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={tool === id} style={workspaceTileStyle(id, false)} onClick={() => setTool(id)}>
+            <AppLogo slug={id} name={label} size={28} /><span>{label}</span>
+          </button>
+        ))}
+      </div>
+      </>}
+      {needle && matchingApps.length === 0 && matchingTools.length === 0 && <p role="status">No apps match this search.</p>}
       {(tool === 'documents' || tool === 'notes' || tool === 'sheets') &&
         <p style={{ color: semantic.textMuted }}>Drafts stay in this tab. Download a copy before navigating away.</p>}
       {(tool === 'documents' || tool === 'notes') && (
@@ -176,7 +244,23 @@ function WorkspaceStartMenu() {
           <output aria-live="polite">{first === '' || second === '' ? 'Enter two numbers' : Number.isFinite(total) ? String(total) : 'Result unavailable'}</output>
         </div>
       )}
-    </details>
+{matchingApps.length > 0 && <>
+        <h3>Workspace apps</h3>
+        <nav className={desktopStyles.startList} aria-label="Matching workspace apps">
+          {matchingApps.map(app => app.card ? (
+            <ModuleLaunchLink key={app.id} moduleId={app.card.registry.id} style={workspaceTileStyle(app.id, false)}
+              onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+              <AppLogo slug={app.id} name={app.name} size={28} /><span>{app.name}</span>
+            </ModuleLaunchLink>
+          ) : (
+            <a key={app.id} href={app.href} style={workspaceTileStyle(app.id, false)}>
+              <AppLogo slug={app.id} name={app.name} size={28} /><span>{app.name}</span>
+            </a>
+          ))}
+        </nav>
+      </>}
+      </section>}
+    </div>
   );
 }
 
@@ -189,17 +273,43 @@ const NATIVE_APP_LABELS: Readonly<Record<string, string>> = Object.freeze({
   'pet-service-manager': 'Pet Service Manager',
 });
 
-function NativeLaunchTile({ slug }: { slug: string }) {
+function workspaceTileStyle(slug: string, stacked: boolean): React.CSSProperties {
+  const identity = getAppIdentity(slug);
+  return {
+    ...(stacked ? {} : buttonStyles.secondary),
+    color: '#f2f6ff',
+    display: 'flex',
+    flexDirection: stacked ? 'column' : 'row',
+    justifyContent: stacked ? 'center' : 'flex-start',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: stacked ? 104 : 48,
+    minWidth: 0,
+    padding: stacked ? '12px 8px' : '7px 11px',
+    textAlign: stacked ? 'center' : 'left',
+    textDecoration: 'none',
+    overflowWrap: 'anywhere',
+    background: !stacked && identity ? 'linear-gradient(145deg, ' + identity.canvas + ', #111927 85%)' : undefined,
+    borderColor: !stacked ? identity?.stroke : undefined,
+  };
+}
+
+function NativeLaunchTile({ slug, stacked = false }: { slug: string; stacked?: boolean }) {
   const label = NATIVE_APP_LABELS[slug];
   return (
-    <a href={`/app/apps/${slug}`} style={{ ...buttonStyles.secondary, display: 'inline-flex', gap: space.sm, alignItems: 'center', textDecoration: 'none' }}>
-      <AppLogo name={label} slug={slug} size={32} /><span>{label}</span>
+    <a href={`/app/apps/${slug}`} className={stacked ? desktopStyles.appIcon : undefined} style={workspaceTileStyle(slug, stacked)}>
+      <AppLogo name={label} slug={slug} size={stacked ? 42 : 32} /><span>{label}</span>
     </a>
   );
 }
 
-function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
-  cards: LaunchpadModule[]; onLaunch: (card: LaunchpadModule) => void; nativeSlugs: string[];
+function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organization, onBrowse }: {
+  cards: LaunchpadModule[];
+  onLaunch: (card: LaunchpadModule) => void;
+  nativeSlugs: string[];
+  recentCards: LaunchpadModule[];
+  organization?: string;
+  onBrowse: () => void;
 }) {
   const primarySlugs = new Set<string>(DESKTOP_GROUPS.flatMap(group => [...group.slugs]));
   const groups = [
@@ -209,20 +319,31 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
     })),
     { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug)) },
   ];
+  const games = lunchBreakGames();
+  const launchable: WorkspaceSearchApp[] = [
+    ...cards.map(card => ({ id: card.registry.slug, name: card.name, category: card.category, card })),
+    ...nativeSlugs.map(slug => ({ id: slug, name: NATIVE_APP_LABELS[slug], category: 'Industry apps', href: '/app/apps/' + slug })),
+    ...games.map(game => ({ id: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
+  ];
   return (
-    <div data-testid="workspace-desktop" style={{ display: 'grid', gap: space.lg, marginBottom: space.xl }}>
-      <WorkspaceStartMenu />
+    <div data-testid="workspace-desktop" className={desktopStyles.desktop}>
+      <div className={desktopStyles.headline}>
+        <div>
+          <span className={desktopStyles.eyebrow}>OperatorOS desktop</span>
+          <h2>{organization || 'Your workspace'}</h2>
+        </div>
+        <p>Open an icon, or find an app from Start.</p>
+      </div>
+      <div className={desktopStyles.groups}>
       {groups.filter(group => group.items.length > 0 || (nativeSlugs.length > 0 && group.title === 'Industry apps')).map(group => (
-        <section key={group.title} aria-label={group.title}
-          style={{ ...cardStyle, padding: space.lg, background: 'rgba(17, 26, 42, .88)' }}>
-          <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>{group.title}</h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 148px))', gap: space.sm }}>
-            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+        <section key={group.title} aria-label={group.title} className={desktopStyles.group}>
+          <h3>{group.title}</h3>
+          <div className={desktopStyles.iconGrid}>
+            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked />)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
-                style={{ ...buttonStyles.secondary, display: 'grid', placeItems: 'center', alignContent: 'center',
-                  gap: space.sm, minHeight: 96, textAlign: 'center', textDecoration: 'none', overflowWrap: 'anywhere' }}>
-                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={36} />
+                className={desktopStyles.appIcon} style={workspaceTileStyle(card.registry.slug, true)}>
+                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} />
                 <span>{card.name}</span>
               </ModuleLaunchLink>
             ))}
@@ -230,14 +351,19 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
         </section>
       ))}
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
-      <section aria-label="Lunch Break" style={{ ...cardStyle, padding: space.lg }}>
-        <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>Lunch Break</h2>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-          {lunchBreakGames().map(({ id, name }) => (
-            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} style={{ ...buttonStyles.secondary, display: 'inline-block' }}>{name}</a>
+      <section aria-label="Lunch Break" className={desktopStyles.group}>
+        <h3>Lunch Break</h3>
+        <div className={desktopStyles.iconGrid}>
+          {games.map(({ id, name }) => (
+            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} className={desktopStyles.appIcon}
+              style={workspaceTileStyle(id, true)}>
+              <AppLogo name={name} slug={id} size={44} /><span>{name}</span>
+            </a>
           ))}
         </div>
       </section>
+      </div>
+      <WorkspaceStartMenu apps={launchable} pinned={recentCards} onLaunch={onLaunch} onBrowse={onBrowse} />
     </div>
   );
 }
@@ -680,23 +806,23 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     <div className="ops-page" data-testid="page-my-apps">
       {!desktopView && <LunchBreakEntry />}
       <button type="button" aria-pressed={desktopView} onClick={toggleDesktopView}
-        style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
+        style={{ ...buttonStyles.secondary, marginBottom: desktopView ? space.sm : space.lg }}>
         Workspace desktop view
       </button>
       <header
         style={{
-          marginBottom: space.xl,
+          marginBottom: desktopView ? space.md : space.xl,
           borderRadius: radius.md,
-          border: `1px solid ${semantic.border}`,
-          background: 'linear-gradient(135deg, rgba(79,140,255,0.11), rgba(75,194,107,0.06)), #121820',
-          padding: '22px',
+          border: desktopView ? 'none' : `1px solid ${semantic.border}`,
+          background: desktopView ? 'transparent' : 'linear-gradient(135deg, rgba(79,140,255,0.11), rgba(75,194,107,0.06)), #121820',
+          padding: desktopView ? '4px 0' : '22px',
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
           gap: space.lg,
           alignItems: 'center',
         }}
       >
-        <div style={{ minWidth: 0 }}>
+        {desktopView ? <h1 style={{ margin: 0, fontSize: 18 }}>Workspace</h1> : <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: fontSize.xs, color: semantic.accent, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
             Workspace home
           </div>
@@ -706,10 +832,10 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           <p style={{ color: semantic.textMuted, margin: '10px 0 0', fontSize: fontSize.md, lineHeight: 1.55, maxWidth: 680 }}>
             Pick a tool and continue your work. OperatorOS keeps access, team membership, and billing together.
           </p>
-        </div>
+        </div>}
 
         <div style={{ display: 'grid', gap: space.sm }}>
-          <div
+          {!desktopView && <div
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -718,7 +844,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           >
             <Metric label="Your tools" value={activeCards.length} tone="success" />
             <Metric label="More tools" value={addableCards.length} tone="info" />
-          </div>
+          </div>}
           {visibleTenants.length > 1 && (
             <label
               data-testid="command-center-tenant-selector"
@@ -920,7 +1046,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         )}
       </section>}
 
-      {recentCards.length > 0 && (
+      {!desktopView && recentCards.length > 0 && (
         <section style={{ marginBottom: space.xl }} data-testid="my-apps-recent">
           <SectionTitle icon={<Clock size={13} />} title="Recently used" />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
@@ -932,7 +1058,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
                 onLaunch={() => recordLaunch(card)}
                 style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, padding: '7px 12px', textDecoration: 'none' }}
               >
-                <Rocket size={13} />
+                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={22} />
                 {card.name}
               </ModuleLaunchLink>
             ))}
@@ -968,7 +1094,8 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         <LoadingGrid />
       ) : (
         <>
-          {desktopView ? <WorkspaceDesktop cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs} /> : <ModuleSection
+          {desktopView ? <WorkspaceDesktop cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs}
+            recentCards={recentCards} organization={activeTenant?.name} onBrowse={() => onNavigate('apps')} /> : <ModuleSection
             title="Your tools"
             icon={<Rocket size={13} />}
             empty="No tools are ready for this organization yet. An organization administrator can add tool access, or you can review available tools."
@@ -983,11 +1110,13 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           {!desktopView && nativeSlugs.length > 0 && (
             <section aria-label="Industry apps" style={{ marginBottom: space.lg }}>
               <h2 style={{ fontSize: fontSize.lg }}>Industry apps</h2>
-              {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+              </div>
             </section>
           )}
 
-          <ModuleSection
+          {!desktopView && <ModuleSection
             title="More tools you can add"
             icon={<Lock size={13} />}
             empty="Every active tool is already available to this organization."
@@ -997,12 +1126,12 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             canManage={userIsTenantAdmin}
             canStartCheckout={userIsTenantOwner}
             canViewBilling={userIsTenantAdmin}
-          />
+          />}
 
         </>
       )}
 
-      <section
+      {!desktopView && <section
         data-testid="command-center-footer-actions"
         style={{
           marginTop: space.xl,
@@ -1031,7 +1160,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             <span style={{ display: 'block', color: semantic.textMuted, fontSize: fontSize.body }}>See what each tool does, what is included, and how to add access.</span>
           </span>
         </button>
-      </section>
+      </section>}
     </div>
   );
 }
@@ -1147,6 +1276,7 @@ function ModuleCard({
   canViewBilling: boolean;
 }) {
   const image = marketingBySlug.get(card.registry.slug)?.imageSrc;
+  const identity = getAppIdentity(card.registry.slug);
   const actionButton = renderActionButton({ card, onLaunch, onNavigate, canStartCheckout, canViewBilling });
 
   return (
@@ -1160,6 +1290,7 @@ function ModuleCard({
         display: 'flex',
         flexDirection: 'column',
         minHeight: 328,
+        borderColor: identity?.stroke,
         opacity: card.action === 'disabled' ? 0.78 : 1,
       }}
     >

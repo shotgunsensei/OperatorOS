@@ -1,0 +1,154 @@
+'use client';
+
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { useIndustryRecords } from './useIndustryRecords';
+
+const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
+const split:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,19rem),1fr))'};
+const cluster:CSSProperties = {display:'flex',gap:space.sm,alignItems:'center',flexWrap:'wrap'};
+const field:CSSProperties={display:'grid',gap:4};
+const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
+const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
+const phases:Record<string,string>={reported:'Needs assignment',assigned:'Needs scheduling',scheduled:'Scheduled',awaiting_acceptance:'Ready for review',accepted:'Accepted'};
+const modes=['Work orders','Units','Accepted history'] as const;
+type Mode=typeof modes[number];
+function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
+function localDay(d:Date) {
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+}
+
+export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
+  const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
+  const [mode,setMode]=useState<Mode>('Work orders');
+  const [filter,setFilter]=useState('all');
+  const [unitFilter,setUnitFilter]=useState('all');
+  const [selected,setSelected]=useState('');
+  useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected]);
+  const [formError,setFormError]=useState('');
+  const units=ops.records.filter(r=>r.kind==='unit');
+  const requests=ops.records.filter(r=>r.kind==='maintenance');
+  const today=localDay(new Date());
+  const unitLabel=(id:unknown)=>{
+    const unit=units.find(r=>r.id===id);
+    return unit ? String(unit.data.propertyName)+' / '+String(unit.data.unitCode) : 'Unit not in current view';
+  };
+  const open=requests.filter(r=>r.status!=='accepted');
+  const history=requests.filter(r=>r.status==='accepted');
+  const isDue=(r:typeof requests[number])=>typeof r.data.dueDate==='string'&&r.data.dueDate<=today;
+  const dueCount=open.filter(isDue).length;
+  const filtered=open.filter(r=>(unitFilter==='all'||r.data.unitId===unitFilter)
+    && (filter==='all'||(filter==='due'?isDue(r):r.status===filter))).sort((a,b)=>{
+      const due=String(a.data.dueDate).localeCompare(String(b.data.dueDate));
+      if (due) return due;
+      return Number(b.data.priority==='urgent')-Number(a.data.priority==='urgent');
+    });
+  const record=open.find(r=>r.id===selected);
+  const canEdit=canWrite&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
+  async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<unknown>,reset=true) {
+    event.preventDefault();
+    if(!canEdit)return;
+    const form=event.currentTarget;
+    setFormError('');
+    try{await action(new FormData(form));if(reset)form.reset()}
+    catch(e){setFormError(e instanceof Error?e.message:'The work order change could not be saved.')}
+  }
+  const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>
+    ops.update(item,{status,data});
+  return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
+    <header style={{...panel,borderLeft:'4px solid #0f766e'}}><small>PROPERTY DESK / MAINTENANCE</small>
+      <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
+      <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
+      {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
+    </header>
+    <nav aria-label="Property work areas" style={cluster}>{modes.map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    {ops.loading&&<p role="status">Loading property records…</p>}
+    {ops.error&&<p role="alert">{ops.error}</p>}
+    {formError&&<p role="alert">{formError}</p>}
+    {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
+    {!ops.loading&&!ops.error&&mode==='Work orders'&&<div style={split}>
+      <section style={panel} aria-label="Maintenance due queue">
+        <h2 style={{margin:0}}>Maintenance due queue</h2>
+        <div style={cluster}>
+          <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <label style={field}>Filter by unit<select value={unitFilter} onChange={e=>setUnitFilter(e.target.value)}><option value="all">All units</option>{units.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
+        </div>
+        {!filtered.length&&<p>{open.length?'No open work orders match these filters.':'No open work orders in this workspace.'}</p>}
+        <ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
+          {filtered.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(isDue(r)?'#d97706':'#0f766e')}}>
+            <strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {priorities[String(r.data.priority) as keyof typeof priorities]} · {phases[r.status]}</span>
+            <span>{r.data.dueDate===today?'Due today':isDue(r)?'Overdue':'Due'}: {String(r.data.dueDate)}</span>
+            {r.data.assignee&&<small>Assigned to {String(r.data.assignee)}</small>}
+            <button type="button" aria-pressed={selected===r.id} onClick={()=>{setSelected(r.id);setFormError('')}} style={buttonStyles.secondary}>Open work order<span className="sr-only">: {r.title}</span></button>
+          </li>)}
+        </ul>
+      </section>
+      <div style={{display:'grid',alignContent:'start',gap:space.md}}>
+        {record && <section style={panel} aria-label="Work order details" id="property-work-order-detail" tabIndex={-1}>
+          <h2 style={{margin:0}}>{record.title}</h2>
+          <div>{unitLabel(record.data.unitId)} · {categories[String(record.data.category) as keyof typeof categories]}</div>
+          <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{String(record.data.description)}</p>
+          {record.data.scheduledDate&&<span>Scheduled: {String(record.data.scheduledDate)}</span>}
+          {record.data.resolution&&<span>Resolution: {String(record.data.resolution)}</span>}
+          {record.data.reviewNote&&<span>Last review note: {String(record.data.reviewNote)}</span>}
+          {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
+            <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
+            <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>
+          </form>}
+          {canWrite&&record.status==='assigned'&&<form style={field} key={record.id+'-schedule'} onSubmit={e=>void submit(e,form=>patch(record,'scheduled',{scheduledDate:value(form,'date')}))}>
+            <label style={field}>Scheduled work date<input name="date" type="date" required/></label>
+            <button disabled={!canEdit} style={buttonStyles.primary}>Schedule work</button>
+          </form>}
+          {canWrite&&record.status==='scheduled'&&<form style={field} key={record.id+'-resolution'} onSubmit={e=>void submit(e,form=>patch(record,'awaiting_acceptance',{resolution:value(form,'resolution')}))}>
+            <label style={field}>Work completed and items to verify<textarea name="resolution" required maxLength={2000} rows={3}/></label>
+            <button style={buttonStyles.primary} disabled={!canEdit}>Submit for acceptance</button>
+          </form>}
+          {canWrite&&record.status==='awaiting_acceptance'&&<form style={field} key={record.id+'-acceptance'} onSubmit={e=>{
+            const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+            void submit(e,async form=>{
+              const note=value(form,'note');
+              if(!note)throw new Error('Enter a review note.');
+              if(action==='return') return patch(record,'scheduled',{reviewNote:note,resolution:null});
+              await patch(record,'accepted',{reviewNote:note});
+              setSelected('');setMode('Accepted history');
+            });
+          }}>
+            <label style={field}>Review outcome or rework needed<textarea name="note" required maxLength={1000} rows={3}/></label>
+            <div style={cluster}><button disabled={!canEdit} value="accept" style={buttonStyles.primary}>Accept completed work</button><button disabled={!canEdit} value="return" style={buttonStyles.secondary}>Send back for rework</button></div>
+          </form>}
+          <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
+        </section>}
+        {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
+          unitId:value(form,'unit'),category:value(form,'category'),priority:value(form,'priority'),
+          description:value(form,'summary'),dueDate:value(form,'due'),assignee:null,scheduledDate:null,resolution:null,reviewNote:null,
+        }}))}>
+          <h2 style={{margin:0}}>Report an issue</h2>
+          <label style={field}>Linked unit<select name="unit" required defaultValue=""><option value="">Select a unit</option>{units.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
+          {!units.length&&<button type="button" onClick={()=>setMode('Units')} style={buttonStyles.secondary}>Add your first unit</button>}
+          <label style={field}>Issue title<input name="title" required minLength={2} maxLength={160}/></label>
+          <label style={field}>Category<select name="category" defaultValue="other">{Object.entries(categories).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <label style={field}>Priority<select name="priority" defaultValue="standard">{Object.entries(priorities).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>
+          <label style={field}>Due date<input name="due" type="date" required/></label>
+          <label style={field}>What needs attention?<textarea name="summary" rows={3} required maxLength={2000}/></label>
+          <button disabled={!canEdit||!units.length} style={buttonStyles.primary}>Add to due queue</button>
+        </form>}
+      </div>
+    </div>}
+    {!ops.loading&&!ops.error&&mode==='Units'&&<div style={split}>
+      <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
+        {!units.length&&<p>No units in this organization’s workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
+      </section>
+      {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'unit',status:'active',title:value(form,'property')+' / '+value(form,'code'),data:{propertyName:value(form,'property'),unitCode:value(form,'code')}}))}>
+        <h2 style={{margin:0}}>Register a unit</h2>
+        <label style={field}>Association or property name<input required name="property" maxLength={110}/></label>
+        <label style={field}>Unit or shared-area code<input required name="code" maxLength={45}/></label>
+        <small>Common areas can be tracked under their own unit code. Do not enter access codes.</small>
+        <button disabled={!canEdit} style={buttonStyles.primary}>Save unit</button>
+      </form>}
+    </div>}
+    {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
+      {!history.length&&<p>No work orders have been accepted.</p>}
+      {history.map(r=><article key={r.id} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span></article>)}
+    </section>}
+  </section>;
+}

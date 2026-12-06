@@ -1,3 +1,4 @@
+import { registerIndustryOperationsRoutes } from '../routes/industry-operations-routes.js';
 import { createRevenueReadRepository } from '../lib/tradeflowkit-revenue-reads.js';
 import { registerTradeFlowKitRevenueReadRoutes } from './tradeflowkit-revenue-read-routes.js';
 import { createHash } from 'node:crypto';
@@ -629,6 +630,7 @@ async function createLinkedTradeFlowKitCustomer(
 }
 
 export async function registerModuleShellRoutes(app: FastifyInstance) {
+  await registerIndustryOperationsRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);
   await registerCallCommandCommercialRoutes(app);
@@ -2752,6 +2754,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
       const conditions = [
         eq(moduleWorkflowItems.tenantId, ctx.tenantId),
         eq(moduleWorkflowItems.moduleSlug, spec.slug),
+          eq(moduleWorkflowItems.itemType, spec.itemType),
         isNull(moduleWorkflowItems.deletedAt),
       ];
       if (query.status) conditions.push(eq(moduleWorkflowItems.status, query.status));
@@ -2814,6 +2817,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
         eq(moduleWorkflowItems.id, id),
         eq(moduleWorkflowItems.tenantId, ctx.tenantId),
         eq(moduleWorkflowItems.moduleSlug, spec.slug),
+          eq(moduleWorkflowItems.itemType, spec.itemType),
         eq(moduleWorkflowItems.version, expectedVersion!),
         isNull(moduleWorkflowItems.deletedAt),
       )).returning();
@@ -2825,6 +2829,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
             eq(moduleWorkflowItems.id, id),
             eq(moduleWorkflowItems.tenantId, ctx.tenantId),
             eq(moduleWorkflowItems.moduleSlug, spec.slug),
+          eq(moduleWorkflowItems.itemType, spec.itemType),
             isNull(moduleWorkflowItems.deletedAt),
           )).limit(1);
         return existing
@@ -2854,6 +2859,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
         eq(moduleWorkflowItems.id, id),
         eq(moduleWorkflowItems.tenantId, ctx.tenantId),
         eq(moduleWorkflowItems.moduleSlug, spec.slug),
+          eq(moduleWorkflowItems.itemType, spec.itemType),
         isNull(moduleWorkflowItems.deletedAt),
       )).returning({ id: moduleWorkflowItems.id });
       if (!deleted) return reply.code(404).send({ error: 'Workflow record not found', code: 'WORKFLOW_NOT_FOUND' });

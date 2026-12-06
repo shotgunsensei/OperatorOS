@@ -1,0 +1,16 @@
+.workspace{display:grid;gap:24px;width:min(100%,1440px);margin-inline:auto;padding:clamp(12px,3.2vw,40px);box-sizing:border-box;min-width:0}
+.hero{position:relative;isolation:isolate;overflow:hidden;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.78fr);align-items:center;gap:clamp(8px,2vw,32px);padding:clamp(20px,4vw,55px);min-height:270px;border:1px solid color-mix(in srgb,var(--industry-accent) 28%,transparent);border-radius:24px;background:radial-gradient(ellipse at 87% 12%,var(--industry-glow),transparent 63%),var(--industry-canvas);color:#fff}
+.hero:after{position:absolute;inset:0;content:"";z-index:-1;background-image:linear-gradient(120deg,transparent 45%,color-mix(in srgb,var(--industry-accent) 9%,transparent));pointer-events:none}
+.copy{z-index:1;min-width:0}
+.identity{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:.035em}
+.kicker{color:var(--industry-accent);text-transform:uppercase;letter-spacing:.10em;font-size:.74rem;font-weight:760;margin:18px 0 7px}
+.hero h1{font-size:clamp(2.1rem,4vw,4rem);line-height:1.04;letter-spacing:-.055em;margin:0 0 12px;text-wrap:balance}
+.deck{font-size:clamp(.95rem,1.44vw,1.16rem);line-height:1.45;max-width:53ch;margin:0;color:#fff}
+.labels{display:flex;gap:7px;flex-wrap:wrap;list-style:none;padding:0;margin:18px 0 0}
+.labels li{color:var(--industry-accent);background:#090a1666;border-radius:100px;padding:6px 11px;font-size:.73rem;font-weight:700}
+.art{color:var(--industry-accent);width:100%;height:auto;max-height:275px;filter:drop-shadow(0 12px 24px #0006)}
+.history{padding:16px;border:1px solid color-mix(in srgb,var(--industry-accent) 30%,transparent);border-radius:14px}
+.history summary{cursor:pointer;font-weight:700;padding:4px 0;min-height:26px}
+.history p{line-height:1.5;max-width:75ch}
+.readOnly{margin:0;border-inline-start:2px solid var(--industry-accent);padding:8px 12px}
+@media(max-width:640px){.hero{min-height:auto;grid-template-columns:minmax(0,1fr);padding:24px 18px}.art{max-height:135px;grid-row:2;justify-self:end;max-width:210px}.workspace{gap:16px}.deck{max-width:34ch}}

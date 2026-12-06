@@ -5,6 +5,7 @@ import { CreditCard, Grid2X2, LifeBuoy, UserRound } from 'lucide-react';
 import OperatorOSAccountMenu from '@/components/OperatorOSAccountMenu';
 import { useAuth } from '@/components/AuthProvider';
 import OperatorLogo from '@/components/brand/OperatorLogo';
+import AppLogo from '@/components/AppLogo';
 import TenantMessenger from '@/components/TenantMessenger';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import { useTenant } from '@/components/TenantProvider';
@@ -66,6 +67,7 @@ export default function OperatorOSEcosystemHeader({
               <OperatorLogo size={28} wordmarkSize={13} showDomain={false} />
             </a>
             <span aria-hidden="true">/</span>
+            <AppLogo name={moduleName} slug={moduleSlug} size={28} />
             <strong>{moduleName}</strong>
             <span className="operatoros-ecosystem-header__context">
               Organization: {activeTenant?.name ?? 'None selected'} · Signed in as {user?.name || user?.email || 'Unknown user'}

@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUpRight, Coffee, Gamepad2, Monitor } from 'lucide-react
 import type { LunchBreakGame } from '../../../../packages/modules/lunch-break.js';
 import { DEFAULT_OPERATOROS_NAVIGATION_URLS } from '../../../../packages/modules/navigation.js';
 import styles from './LunchBreakHub.module.css';
+import AppLogo from './AppLogo';
 
 const labels = {
   module: 'OperatorOS game',
@@ -148,7 +149,7 @@ export default function LunchBreakHub({ games }: { games: LunchBreakGame[] }) {
                         {game.url === null ? 'Link unavailable' : labels[game.status]}
                       </span>
                     </div>
-                    <h3 id={`${game.id}-title`}>{game.name}</h3>
+                    <h3 id={`${game.id}-title`} style={{ display: 'flex', alignItems: 'center', gap: 10 }}><AppLogo slug={game.id} name={game.name} size={36} />{game.name}</h3>
                     <p>{game.description}</p>
                     <p className={styles.requirement}>
                       <Monitor size={14} aria-hidden="true" /> {art.requirement}

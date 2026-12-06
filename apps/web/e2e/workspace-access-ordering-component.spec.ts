@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const require = createRequire(resolve(root, 'package.json'));
 let bundle = '';
+let desktopCss = '';
 
 test.beforeAll(async () => {
   const palette = readFileSync(resolve(root, 'src/components/SaasLayout.tsx'), 'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
@@ -32,11 +33,18 @@ test.beforeAll(async () => {
     } }],
   });
   bundle = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
+  desktopCss = result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '';
 });
 
 async function mount(page: Page) {
-  await page.route('**/*', route => new URL(route.request().url()).hostname === 'localhost'
-    ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' }) : route.abort());
+  await page.route('**/*', route => {
+    const { hostname, pathname } = new URL(route.request().url());
+    if (hostname !== 'localhost') return route.abort();
+    if (/^\/(?:app-logos|brand)\/[a-z0-9-]+\.(?:png|svg)$/.test(pathname)) {
+      return route.fulfill({ path: resolve(root, 'public', pathname.slice(1)) });
+    }
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
+  });
   await page.goto('http://localhost:55497/app');
   await page.evaluate(() => {
     let revision = 0, identityEpoch = 0;
@@ -53,6 +61,7 @@ async function mount(page: Page) {
     };
     (window as any).fixture = fixture;
   });
+  await page.addStyleTag({ content: desktopCss });
   await page.addScriptTag({ content: bundle });
   await expect.poll(() => page.evaluate(() => (window as any).fixture.requests.length)).toBe(1);
   await expect.poll(() => page.evaluate(() => (window as any).fixture.trials.length)).toBe(1);
@@ -140,3 +149,52 @@ test('previous action failure cannot clear a new identity action busy state',asy
   await page.evaluate(()=>(window as any).fixture.action(1,'active','tenant-b'));
   await expect(page.getByText('Your flagship application trial is active',{exact:true})).toBeVisible();
 });
+
+for (const width of [390, 1440]) {
+  test('branded desktop uses an icon launcher and keyboard-ready Start at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 940 });
+    await page.addInitScript(() => {
+      localStorage.setItem('operatoros.workspaceLayout', 'desktop');
+      localStorage.setItem('operatoros.recentApps', JSON.stringify(['tradeflowkit']));
+    });
+    await mount(page);
+    await page.evaluate(() => {
+      const ids = ['tradeflowkit', 'church-ops', 'consignment', 'permit-warranty', 'food-truck-ops', 'hoa-property-management', 'pet-service-manager'];
+      (window as any).fixture.requests[0].resolve({ modules: ids.map(slug => ({
+        module: { slug, name: slug, status: 'live' }, unlocked: true, cta: 'open', access_source: 'plan',
+      })) });
+    });
+
+    const desktop = page.getByTestId('workspace-desktop');
+    const taskbar = desktop.getByRole('navigation', { name: 'Workspace taskbar' });
+    const start = taskbar.getByRole('button', { name: 'Start', exact: true });
+    await expect(taskbar.getByRole('link', { name: 'TradeFlowKit', exact: true })).toBeVisible();
+    await expect(desktop.getByRole('region', { name: 'Industry apps' }).getByRole('link')).toHaveCount(6);
+    await expect(desktop.getByRole('region', { name: 'Lunch Break' }).getByRole('link')).toHaveCount(5);
+    await expect(desktop.locator('details')).toHaveCount(0);
+    await expect(desktop.getByTestId('img-app-logo-church-ops')).toHaveAttribute('data-app-brand', 'logo');
+    await expect(desktop.getByTestId('img-app-logo-pet-service-manager')).toHaveAttribute('data-app-brand', 'logo');
+
+    await start.press('Enter');
+    const menu = desktop.getByRole('region', { name: 'Start menu' });
+    const search = menu.getByRole('searchbox', { name: 'Search workspace apps' });
+    await expect(search).toBeFocused();
+    await search.fill('permit');
+    const result = menu.getByRole('link', { name: 'Permit & Warranty' });
+    await expect(result).toHaveAttribute('href', '/app/apps/permit-warranty');
+    await expect(menu.getByRole('link')).toHaveCount(1);
+    await search.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(start).toBeFocused();
+
+    await start.press('Enter');
+    await search.fill('calculator');
+    await menu.getByRole('button', { name: 'Calculator' }).click();
+    await menu.getByLabel('First number').fill('12');
+    await menu.getByLabel('Second number').fill('20');
+    await expect(menu.getByText('32', { exact: true })).toBeVisible();
+    await menu.getByLabel('Second number').press('Escape');
+    await expect(start).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
