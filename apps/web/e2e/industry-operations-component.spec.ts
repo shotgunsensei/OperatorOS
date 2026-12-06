@@ -120,3 +120,38 @@ test('church desk opens the next service and filters plans missing confirmed cov
   await expect(page.getByRole('heading',{name:'Coming week: Coverage & handoff'})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('food truck crew sees today first and can find stops with blocked prep', async ({page}) => {
+  const slug = 'food-truck-ops', tenantId = 'fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base = {tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const event = (id:string,title:string,date:string,status:string) => ({
+    ...base,id,title,status,kind:'service_event',data:{date,startTime:'11:00',location:'Fictional venue',lead:'Example'},
+  });
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== 'industry.invalid') return route.abort();
+    if (url.pathname === '/app/apps/'+slug) return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if (url.pathname === '/api/modules/'+slug+'/industry-operations') return route.fulfill({json:{nextCursor:null,records:[
+      event('old','Yesterday unclosed','2026-12-05','serving'),
+      event('today','Serving at the park','2026-12-06','serving'),
+      event('next','Tomorrow at market','2026-12-07','prepping'),
+      event('closed','Closed fair','2026-12-04','closed'),
+      {...base,id:'prep',title:'Pack drink cups',kind:'prep_item',status:'blocked',data:{eventId:'next',quantity:30,unit:'cups',assignedTo:'Example',handoff:'Waiting for delivery'}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css}); await page.addScriptTag({content:js});
+  const schedule = page.getByRole('region',{name:'Stop schedule'});
+  await expect(schedule.getByRole('button',{name:/Serving at the park/})).toHaveAttribute('aria-pressed','true');
+  await expect(schedule.getByRole('button',{name:/Tomorrow at market/})).toContainText('1 blocked prep');
+  await page.getByLabel('Show stops').selectOption('blocked');
+  await expect(schedule.getByRole('button')).toHaveCount(1);
+  await expect(page.getByRole('heading',{name:'Tomorrow at market'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Update Pack drink cups',exact:true})).toBeVisible();
+  await page.getByLabel('Show stops').selectOption('history');
+  await expect(schedule.getByRole('button',{name:/Closed fair/})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

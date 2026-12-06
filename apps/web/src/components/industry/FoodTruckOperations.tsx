@@ -38,11 +38,26 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [onlyBlocked, setOnlyBlocked] = useState(false);
   const [addPrep, setAddPrep] = useState(false);
   const [editingStop, setEditingStop] = useState(false);
   const stops = records.filter(row => row.kind === 'service_event').sort((a, b) => (str(a, 'date') + str(a, 'startTime')).localeCompare(str(b, 'date') + str(b, 'startTime')));
   const active = stops.filter(row => row.status !== 'closed' && row.status !== 'cancelled');
-  const visible = showHistory ? stops : active;
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const blockedByStop = new Map<string, number>();
+  for (const row of records) if (row.kind === 'prep_item' && row.status === 'blocked' && typeof row.data.eventId === 'string') {
+    const stopId = row.data.eventId;
+    blockedByStop.set(stopId, (blockedByStop.get(stopId) ?? 0) + 1);
+  }
+  const priority = (row: Row) => {
+    const date = str(row, 'date');
+    if (date === today && row.status === 'serving') return 0;
+    if (date === today) return 1;
+    if (date > today) return 2;
+    return 3;
+  };
+  const visible = showHistory ? stops : active.filter(row => !onlyBlocked || blockedByStop.has(row.id)).sort((a, b) => priority(a) - priority(b));
   const selected = visible.find(row => row.id === eventId) ?? visible[0];
   const ready = !loading && !working;
   const prep = selected ? records.filter(row => row.kind === 'prep_item' && row.data.eventId === selected.id) : [];
@@ -86,6 +101,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       setEditingStop(false);
       setNewStop(false);
       setShowHistory(false);
+      setOnlyBlocked(false);
     } catch { /* The workspace keeps the entered data and reports the failed save. */ }
   }
 
@@ -127,6 +143,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     if (!selected) return;
     try {
       await store.update(selected, { status: 'closed', data: { ...selected.data, ordersServed: Number(text(f, 'orders')), closeout: text(f, 'notes') } });
+      setEventId(selected.id);
       setShowHistory(true);
     } catch { /* Do not clear unconfirmed closeout. */ }
   }
@@ -160,12 +177,17 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
     <div style={css.grid}>
       <section style={css.panel} aria-label="Stop schedule">
         <header style={css.pills}><h2 style={{ margin: 0, flexGrow: 1 }}>Stop schedule</h2>
-          <button type="button" aria-pressed={showHistory} style={buttonStyles.secondary} onClick={() => setShowHistory(value => !value)}>{showHistory ? 'Showing all stops' : 'Include history'}</button>
+          <label style={css.label}>Show stops<select style={css.input} value={showHistory ? 'history' : onlyBlocked ? 'blocked' : 'active'} onChange={event => {
+            setShowHistory(event.target.value === 'history');
+            setOnlyBlocked(event.target.value === 'blocked');
+            setAddPrep(false); setEdit(''); setEditingStop(false);
+          }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option></select></label>
         </header>
-        {!loading && visible.length === 0 && <p style={css.small}>{showHistory ? 'No service stops recorded.' : 'No active stops. Plan a stop or open history.'}</p>}
+        {!loading && visible.length === 0 && <p style={css.small}>{showHistory ? 'No service stops recorded.' : onlyBlocked ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
         {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false); setEdit(''); setEditingStop(false); }}>
           <strong>{row.title}</strong><span>{str(row, 'date')} · {str(row, 'startTime')} local · {eventName[row.status]}</span>
           <span style={css.small}>{str(row, 'location')}</span>
+          {!!blockedByStop.get(row.id) && <span style={css.chip}>{blockedByStop.get(row.id)} blocked prep</span>}
         </button>)}
       </section>
 
