@@ -224,3 +224,45 @@ test('construction commitment queue opens the exact due record across jobs', asy
   await expect(page.getByRole('heading',{name:'Door closer callback'})).toBeFocused();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('property visit agenda separates scheduled work from deadlines and review', async ({page}) => {
+  const slug='hoa-property-management',tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const order=(id:string,title:string,status:string,scheduledDate:string|null,dueDate:string)=>({
+    ...base,id,title,status,kind:'maintenance',data:{unitId:'unit',scheduledDate,dueDate,assignee:'Example Maintenance',
+      category:'plumbing',priority:'standard',description:'Fictional repair',resolution:status==='awaiting_acceptance'?'Replaced valve':null},
+  });
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
+      order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
+      order('today','Valve visit','scheduled','2026-12-06','2026-12-08'),
+      order('next','Upcoming inspection','scheduled','2026-12-07','2026-12-05'),
+      order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08'),
+      order('not-ready','Awaiting a schedule','assigned',null,'2026-12-04'),
+      order('closed','Closed repair','accepted','2026-12-05','2026-12-06'),
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  const agenda=page.getByRole('region',{name:'Maintenance visit agenda'});
+  await expect(agenda.getByRole('region',{name:'Past scheduled date'})).toContainText('Earlier visit');
+  await expect(agenda.getByRole('region',{name:'Scheduled today'})).toContainText('Valve visit');
+  await expect(agenda.getByRole('region',{name:'Upcoming visits'})).toContainText('Upcoming inspection');
+  await expect(agenda.getByRole('region',{name:'Ready for acceptance'})).toContainText('Pump repair');
+  await expect(agenda).not.toContainText('Awaiting a schedule');
+  await expect(agenda).not.toContainText('Closed repair');
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  await agenda.getByRole('button',{name:'Review work: Pump repair'}).click();
+  const details=page.getByRole('region',{name:'Work order details'});
+  await expect(details).toBeFocused();
+  await expect(details.getByRole('heading',{name:'Pump repair'})).toBeVisible();
+  await expect(details.getByRole('button',{name:'Accept completed work'})).toBeVisible();
+});

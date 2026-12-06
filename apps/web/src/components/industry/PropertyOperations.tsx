@@ -12,7 +12,7 @@ const field:CSSProperties={display:'grid',gap:4};
 const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
 const phases:Record<string,string>={reported:'Needs assignment',assigned:'Needs scheduling',scheduled:'Scheduled',awaiting_acceptance:'Ready for review',accepted:'Accepted'};
-const modes=['Work orders','Units','Accepted history','Successor handoff'] as const;
+const modes=['Work orders','Visit agenda','Units','Accepted history','Successor handoff'] as const;
 type Mode=typeof modes[number];
 function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
 function localDay(d:Date) {
@@ -25,7 +25,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
   const [filter,setFilter]=useState('all');
   const [unitFilter,setUnitFilter]=useState('all');
   const [selected,setSelected]=useState('');
-  useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected]);
+  useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected,mode]);
   const [formError,setFormError]=useState('');
   const units=ops.records.filter(r=>r.kind==='unit');
   const requests=ops.records.filter(r=>r.kind==='maintenance');
@@ -44,6 +44,13 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
       if (due) return due;
       return Number(b.data.priority==='urgent')-Number(a.data.priority==='urgent');
     });
+  const visits=open.filter(r=>r.status==='scheduled'&&typeof r.data.scheduledDate==='string')
+    .sort((a,b)=>String(a.data.scheduledDate).localeCompare(String(b.data.scheduledDate))||a.title.localeCompare(b.title));
+  const reviews=open.filter(r=>r.status==='awaiting_acceptance')
+    .sort((a,b)=>String(a.data.dueDate).localeCompare(String(b.data.dueDate))||a.title.localeCompare(b.title));
+  function openOrder(id:string){
+    setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(id);
+  }
   const record=open.find(r=>r.id===selected);
   const canEdit=canWrite&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
   async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<unknown>,reset=true) {
@@ -63,7 +70,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
       {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
     </header>
     <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
-    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={id=>{setSelected(id);setMode('Work orders');setFilter('all');setUnitFilter('all')}}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
     {formError&&<p role="alert">{formError}</p>}
@@ -136,6 +143,28 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
         </form>}
       </div>
     </div>}
+    {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
+      <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
+      <div style={split}>
+        {([
+          ['Past scheduled date',visits.filter(r=>String(r.data.scheduledDate)<today),'No earlier visits still open.'],
+          ['Scheduled today',visits.filter(r=>r.data.scheduledDate===today),'No visits scheduled today.'],
+          ['Upcoming visits',visits.filter(r=>String(r.data.scheduledDate)>today),'No upcoming visits scheduled.'],
+          ['Ready for acceptance',reviews,'No completed work waiting for review.'],
+        ] as const).map(([label,items,empty])=><section key={label} aria-label={label} style={panel}>
+          <h3 style={{margin:0}}>{label} ({items.length})</h3>
+          {!items.length?<p style={{margin:0,color:semantic.textMuted}}>{empty}</p>:<ul style={{display:'grid',gap:space.sm,margin:0,padding:0,listStyle:'none'}}>
+            {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
+              <strong>{r.title}</strong>
+              <span>{unitLabel(r.data.unitId)}</span>
+              <span>Owner: {String(r.data.assignee??'Unassigned')}</span>
+              <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
+              <button type="button" style={buttonStyles.secondary} onClick={()=>openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
+            </li>)}
+          </ul>}
+        </section>)}
+      </div>
+    </section>}
     {!ops.loading&&!ops.error&&mode==='Units'&&<div style={split}>
       <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
         {!units.length&&<p>No units in this organization's workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
