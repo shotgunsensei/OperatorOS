@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes } from './field-service-reports';
@@ -23,6 +23,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showProject, setShowProject] = useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
+  const [commitmentScope, setCommitmentScope] = useState('all');
+  const [showAllCommitments, setShowAllCommitments] = useState(false);
+  const [jump, setJump] = useState<{id:string}>();
+  useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump]);
   const projects = records.filter(item => item.kind === 'project');
   const selected = projects.find(item => item.id === projectId) ?? projects[0];
   const permits = records.filter(item => item.kind === 'permit' && item.data.projectId === selected?.id);
@@ -30,12 +34,24 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
   const claims = records.filter(item => item.kind === 'warranty' && item.data.projectId === selected?.id);
   const history = selected ? projectSource(selected, records) : undefined;
-  const waiting = [
-    ...permits.filter(item => item.status !== 'issued').map(item => ({ id: item.id, title: item.title, due: String(item.data.nextDate), label: 'Permit · ' + titleOf(item.status) })),
-    ...inspections.filter(item => item.status !== 'passed').map(item => ({ id: item.id, title: item.title, due: String(item.data.date), label: 'Inspection · ' + titleOf(item.status) })),
-    ...checklist.filter(item => item.status === 'open').map(item => ({ id: item.id, title: item.title, due: String(item.data.due), label: 'Closeout · Awaiting sign-off' })),
-    ...claims.filter(item => item.status !== 'resolved').map(item => ({ id: item.id, title: item.title, due: String(item.data.due), label: 'Warranty · ' + titleOf(item.status) })),
-  ].sort((a, b) => a.due.localeCompare(b.due));
+  const projectNames = new Map(projects.map(project => [project.id, project.title]));
+  const permitProjects = new Map(records.filter(item => item.kind === 'permit').map(item => [item.id, String(item.data.projectId ?? '')]));
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+  const waiting = records.flatMap(item => {
+    let area:Tab, date:unknown, label:string;
+    const permitId = item.kind === 'inspection' ? String(item.data.permitId ?? '') : '';
+    const jobId = permitId ? permitProjects.get(permitId) : String(item.data.projectId ?? '');
+    if (!jobId || !projectNames.has(jobId) || (commitmentScope==='project' && jobId!==selected?.id)) return [];
+    if (item.kind==='permit' && item.status!=='issued') { area='field'; date=item.data.nextDate; label='Permit'; }
+    else if (item.kind==='inspection' && item.status!=='passed') { area='field'; date=item.data.date; label='Inspection'; }
+    else if (item.kind==='closeout' && item.status==='open') { area='closeout'; date=item.data.due; label='Sign-off'; }
+    else if (item.kind==='warranty' && item.status!=='resolved') { area='warranty'; date=item.data.due; label='Warranty'; }
+    else return [];
+    const due=typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)?date:'';
+    if(commitmentScope==='due'&&(!due||due>today))return [];
+    return [{ id:item.id, title:item.title, status:titleOf(item.status), jobId, permitId, area, due, label }];
+  }).sort((a,b)=>(a.due||'9999-99-99').localeCompare(b.due||'9999-99-99')||a.title.localeCompare(b.title));
   const disabled = working || loading;
 
   async function run(action: () => Promise<unknown>) {
@@ -97,7 +113,16 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
         <section style={panel} aria-label="Open commitments">
           <h3>Next commitments ({waiting.length})</h3>
-          {waiting.length > 0 ? <ol>{waiting.slice(0, 6).map(item => <li key={item.id}><strong>{item.due}</strong> · {item.title} <span style={soft}>({item.label})</span></li>)}</ol> : <p>No open items have been entered for this project.</p>}
+          <label>Show commitments <select value={commitmentScope} onChange={e=>{setCommitmentScope(e.target.value);setShowAllCommitments(false);}}>
+            <option value="all">All projects</option><option value="due">Due today or overdue</option><option value="project">Current project only</option>
+          </select></label>
+          {waiting.length ? <ol>{waiting.slice(0,showAllCommitments?undefined:6).map(item => <li key={item.id} style={{paddingBlock:4,overflowWrap:'anywhere'}}>
+            <button type="button" style={{...buttonStyles.secondary,textAlign:'left'}} onClick={()=>{
+              setLocalError('');setProjectId(item.jobId);setSelectedPermit(item.permitId);setTab(item.area);setJump({id:item.id});
+            }}>{item.title}</button>
+            <div style={soft}>{projectNames.get(item.jobId)} · {item.label}: {item.status} · {item.due ? (item.due<today?'Overdue ':item.due===today?'Due today: ':'Due ')+item.due:'No date recorded'}</div>
+          </li>)}</ol> : <p>No open items match this view.</p>}
+          {waiting.length>6&&<button type="button" style={buttonStyles.secondary} aria-expanded={showAllCommitments} onClick={()=>setShowAllCommitments(value=>!value)}>{showAllCommitments?'Show first six':'Show all '+waiting.length}</button>}
         </section>
       </div>
       <nav aria-label="Construction workspaces" style={row}>
@@ -108,7 +133,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           <h3>Permit register</h3>
           {permits.length === 0 && <p>No permits recorded for this project.</p>}
           {permits.map(item => <article key={item.id} style={{ marginBottom: space.md }}>
-            <h4>{item.title}</h4>
+            <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p><strong>{titleOf(item.status)}</strong> · {String(item.data.authority)}{item.data.number ? ' · #' + String(item.data.number) : ''}</p>
             {item.status !== 'issued' && <p>Follow up {String(item.data.nextDate)}</p>}
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
@@ -148,7 +173,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           <h3>Inspection calendar & results</h3>
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
-            <h4>{item.title}</h4>
+            <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
@@ -194,7 +219,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
         <div style={grid}>
           {checklist.map(item => <article key={item.id}>
-            <h4>{item.title}</h4>
+            <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>Due {String(item.data.due)} · {item.status === 'signed' ? 'Signed by ' + String(item.data.signedBy) : 'Awaiting sign-off'}</p>
             {item.data.note && <p>{String(item.data.note)}</p>}
             {canWrite && item.status === 'open' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'signed', data: { ...item.data, signedBy: value(f, 'signer') } }))}>
@@ -228,7 +253,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <p>{claims.filter(item => item.status !== 'resolved').length} open callbacks. Record a follow-up, then capture the fix without losing the job relationship.</p>
         <div style={grid}>
           {claims.map(item => <article key={item.id}>
-            <h4>{item.title}</h4>
+            <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p><strong>{titleOf(item.status)}</strong> · reported {String(item.data.reported)} · follow-up {String(item.data.due)}</p>
             <p>Contact: {String(item.data.contact)}</p>
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}

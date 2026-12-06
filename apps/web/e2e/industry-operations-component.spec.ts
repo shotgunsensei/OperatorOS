@@ -192,3 +192,35 @@ test('consignment manager downloads one consignor’s outstanding and recorded s
   await expect(page.getByRole('button',{name:'Download settlement summary'})).toHaveCount(0);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('construction commitment queue opens the exact due record across jobs', async ({page}) => {
+  const slug='permit-warranty', tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const job=(id:string,title:string)=>({...base,id,title,kind:'project',status:'active',data:{owner:'Example',site:'Fictional site',targetDate:'2026-12-11'}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      job('library','Library renovation'),job('market','Market hall'),
+      {...base,id:'city',title:'City electrical permit',kind:'permit',status:'submitted',data:{projectId:'library',nextDate:'2026-12-10'}},
+      {...base,id:'door',title:'Door closer callback',kind:'warranty',status:'reported',data:{projectId:'market',reported:'2026-12-01',due:'2026-12-05',contact:'Example'}},
+      {...base,id:'resolved',title:'Resolved hinge callback',kind:'warranty',status:'resolved',data:{projectId:'market',due:'2026-12-04'}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const queue=page.getByRole('region',{name:'Open commitments'});
+  await expect(queue.getByRole('button').first()).toHaveText('Door closer callback');
+  await page.getByLabel('Show commitments').selectOption('due');
+  await expect(queue.getByRole('button')).toHaveCount(1);
+  await expect(queue.getByText(/Overdue 2026-12-05/)).toBeVisible();
+  await queue.getByRole('button',{name:'Door closer callback'}).click();
+  await expect(page.getByRole('combobox',{name:/^Current project/})).toHaveValue('market');
+  await expect(page.getByRole('button',{name:'Warranty callbacks'})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('heading',{name:'Door closer callback'})).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
