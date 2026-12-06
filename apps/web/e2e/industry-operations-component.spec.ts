@@ -97,10 +97,15 @@ test('church desk opens the next service and filters plans missing confirmed cov
   await page.setViewportSize({width:390,height:844});
   const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
   const service = (id:string,title:string,date:string) => ({...base,id,title,kind:'service',status:'planned',data:{date,time:'09:00',location:'Fictional sanctuary',handoff:''}});
+  const writes:unknown[]=[];
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.hostname!=='industry.invalid')return route.abort();
     if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'&&route.request().method()==='POST'){
+      const input=route.request().postDataJSON();writes.push(input);
+      return route.fulfill({json:{...base,id:'new-service',...input}});
+    }
     if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
       service('old','Unclosed older service','2026-11-29'),
       service('next','This Sunday','2026-12-06'),
@@ -112,12 +117,26 @@ test('church desk opens the next service and filters plans missing confirmed cov
   await page.goto('http://industry.invalid/app/apps/'+slug);
   await page.addStyleTag({content:css});await page.addScriptTag({content:js});
   await expect(page.getByRole('heading',{name:'This Sunday: Coverage & handoff'})).toBeVisible();
+  await page.getByRole('button',{name:'Use as starting point'}).click();
+  const planning=page.locator('#church-service-plan-form');
+  await expect(planning.getByLabel('Service name')).toHaveValue('This Sunday');
+  await expect(planning.getByLabel('Local start')).toHaveValue('09:00');
+  await expect(planning.getByLabel('Location')).toHaveValue('Fictional sanctuary');
+  await expect(planning.getByLabel('Local date')).toHaveValue('');
+  await expect(planning.getByLabel('Team handoff')).toHaveValue('');
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button',{name:'Hide service form'}).click();
   await page.getByLabel('Show services').selectOption('attention');
   const schedule=page.getByRole('region',{name:'Service schedule'});
   await expect(schedule.getByRole('button',{name:/This Sunday/})).toHaveCount(0);
   await expect(schedule.getByRole('button',{name:/Coming week/})).toHaveAttribute('aria-pressed','true');
   await expect(schedule.getByRole('button',{name:/Unclosed older service/})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Coming week: Coverage & handoff'})).toBeVisible();
+  await page.getByRole('button',{name:'Use as starting point'}).click();
+  await planning.getByLabel('Local date').fill('2026-12-20');
+  await planning.getByRole('button',{name:'Save service plan'}).click();
+  await expect(schedule.getByRole('button',{name:/2026-12-20.*Coming week/})).toHaveAttribute('aria-pressed','true');
+  expect(writes).toEqual([{kind:'service',status:'planned',title:'Coming week',data:{date:'2026-12-20',time:'09:00',location:'Fictional sanctuary',handoff:''}}]);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 

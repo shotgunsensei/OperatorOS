@@ -22,6 +22,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [localError, setLocalError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [editingService, setEditingService] = useState('');
+  const [templateId,setTemplateId] = useState('');
   const volunteers = records.filter(r => r.kind === 'volunteer');
   const activeVolunteers = volunteers.filter(r => r.status === 'active');
   const services = records.filter(r => r.kind === 'service').sort((a, b) => [a.data.date, a.data.time].join(' ').localeCompare([b.data.date, b.data.time].join(' ')));
@@ -40,6 +41,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const selected = visibleServices.find(r => r.id === serviceId)
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
+  const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
   const cues = records.filter(r => r.kind === 'service_cue' && r.data.serviceId === selected?.id)
     .sort((a,b) => String(a.data.time).localeCompare(String(b.data.time)) || a.title.localeCompare(b.title));
@@ -102,16 +104,17 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
         </select></label>
-        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => setShowCreate(v => !v)} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
+        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
       </div>
-      {canWrite && showCreate && <form style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
-        <h3>Plan a service</h3>
-        <label>Service name <input name="title" required minLength={2} maxLength={160} /></label>
+      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={template?.id ?? 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
+        <h3>{template?'Plan another service':'Plan a service'}</h3>
+        {template&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
+        <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={template?.title??''} /></label>
         <div style={line}>
           <label>Local date <input name="date" type="date" required /></label>
-          <label>Local start <input name="time" type="time" required /></label>
+          <label>Local start <input name="time" type="time" required defaultValue={String(template?.data.time??'')} /></label>
         </div>
-        <label>Location <input name="location" required maxLength={120} /></label>
+        <label>Location <input name="location" required maxLength={120} defaultValue={String(template?.data.location??'')} /></label>
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
@@ -133,6 +136,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString()))}>Download dated readiness summary</button>
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
+          {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{
+            setTemplateId(selected.id);setShowCreate(true);
+            requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
+          }}>Use as starting point</button>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>
