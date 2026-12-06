@@ -3284,7 +3284,7 @@ export interface IndustryRecord {
 export interface IndustryCreate { kind: string; title: string; status?: string; data: IndustryData }
 export interface IndustryPatch { title?: string; status?: string; data?: IndustryData }
 export const industryOperationsApi = {
-  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null }> {
+  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean } }> {
     return apiFetch(`/modules/${slug}/industry-operations${after ? '?after=' + encodeURIComponent(after) : ''}`,
       { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store', signal });
   },

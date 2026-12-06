@@ -2,6 +2,7 @@
 
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import { StopCrewDesk, StopActuals, briefsFor } from './StopCrewDesk';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -55,7 +56,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       selected.title, eventName[selected.status],
       str(selected, 'date') + ' ' + str(selected, 'startTime') + ' (local)',
       'Location: ' + str(selected, 'location'), 'Crew lead: ' + str(selected, 'lead'),
-      'Crew brief: ' + (str(selected, 'brief') || 'None recorded'), '',
+      'Stop planning note: ' + (str(selected, 'brief') || 'None recorded'),
+      ...briefsFor(records, selected.id).slice(0,1).map(b => 'Published crew brief, edition '+str(b,'revision')+': '+str(b,'instructions')), '',
       'PREP SHEET',
       ...(prep.length ? prep.map(row =>
         row.title + ' — ' + str(row, 'quantity') + ' ' + str(row, 'unit') + ' — ' +
@@ -135,11 +137,11 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
         <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span>
         {canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
-        <button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={reload}>Refresh</button>
+        <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
 
-    {error && <p role="alert">{error}</p>}
+    {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}
 
     {canWrite && newStop && <form aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
@@ -151,7 +153,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         <Field label="Venue or service location"><input name="location" required maxLength={160} style={css.input} /></Field>
         <Field label="Crew lead"><input name="lead" required maxLength={100} style={css.input} /></Field>
       </div>
-      <Field label="Crew brief (optional)"><textarea name="brief" maxLength={700} style={css.input} placeholder="Load-in, menu changes, or who has the keys" /></Field>
+      <Field label="Planning note (optional; publish separately on the crew board)"><textarea name="brief" maxLength={700} style={css.input} placeholder="Load-in, menu changes, or who has the keys" /></Field>
       <div><button disabled={!ready} style={buttonStyles.primary}>Save planned stop</button></div>
     </form>}
 
@@ -170,7 +172,9 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       {selected && <section key={selected.id} style={css.panel} aria-label="Selected stop run sheet">
         <header><p style={css.small}>{eventName[selected.status]} · {str(selected, 'date')}</p><h2 style={{ margin: '3px 0' }}>{selected.title}</h2>
           <p style={css.small}>{str(selected, 'location')} · Crew lead: {str(selected, 'lead')}</p></header>
-        {selected.data.brief && <p style={css.small}>{str(selected, 'brief')}</p>}
+        {selected.data.brief && <p style={css.small}>Planning note: {str(selected, 'brief')}</p>}
+        <StopCrewDesk stop={selected} store={store} canWrite={canWrite} />
+        <StopActuals stop={selected} store={store} canWrite={canWrite} />
         {canWrite && allowPrep && <div><button type="button" style={buttonStyles.secondary} aria-expanded={editingStop} disabled={!ready} onClick={() => setEditingStop(v => !v)}>{editingStop ? 'Hide stop changes' : 'Edit stop details'}</button></div>}
         {canWrite && allowPrep && editingStop && <form key={selected.version} aria-label="Edit stop details" onSubmit={editStop} style={css.row}>
           <div style={css.fields}>
@@ -180,7 +184,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
             <Field label="Venue or service location"><input name="location" required maxLength={160} defaultValue={str(selected, 'location')} style={css.input} /></Field>
             <Field label="Crew lead"><input name="lead" required maxLength={100} defaultValue={str(selected, 'lead')} style={css.input} /></Field>
           </div>
-          <Field label="Crew brief (optional)"><textarea name="brief" maxLength={700} defaultValue={str(selected, 'brief')} style={css.input} /></Field>
+          <Field label="Planning note (optional; does not change the published edition)"><textarea name="brief" maxLength={700} defaultValue={str(selected, 'brief')} style={css.input} /></Field>
           <div><button disabled={!ready} style={buttonStyles.primary}>Save stop changes</button></div>
         </form>}
         <div style={css.pills}>
@@ -225,7 +229,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           <h3 style={{ margin: 0 }}>Close service</h3>
           <Field label="Actual orders served"><input name="orders" required type="number" min={0} max={1000000} step={1} style={css.input} /></Field>
           <Field label="Closeout note for the crew"><textarea name="notes" required maxLength={700} style={css.input} placeholder="Stock to replenish, issues, or no exceptions" /></Field>
-          <p style={css.small}>Records operational counts and notes only. It does not calculate profit or take payments.</p>
+          <p style={css.small}>This crew closeout records orders and notes. After closing, managers can add actual sales and direct costs separately.</p>
           <div><button disabled={!ready} style={buttonStyles.primary}>Record closeout</button></div>
         </form>}
         {selected.status === 'closed' && <aside style={css.row}><strong>Service recap: {str(selected, 'ordersServed')} orders</strong><p style={css.small}>{str(selected, 'closeout')}</p></aside>}

@@ -1,0 +1,13 @@
+.serviceBanner,.jobBanner { padding: clamp(1rem,3vw,1.65rem); border-radius: 18px; color: #fff; margin-block-end: 1rem; display: grid; justify-items: start; gap: .65rem; overflow-wrap:anywhere }
+.serviceBanner { background: radial-gradient(circle at 90% 10%,#7052a5,transparent 45%),linear-gradient(120deg,#261b43,#402862); border:1px solid #9e7ec4; }
+.jobBanner { background: linear-gradient(125deg,#251e19,#493525 80%,#5b3b1a); border-inline-start:.35rem solid #ffc873; }
+.eyebrow { font-family: ui-monospace,monospace; letter-spacing: .13em; font-weight: 700; font-size:.73rem; }
+.serviceBanner h3,.jobBanner h3,.jobBanner p {margin:0;color:inherit}
+.meter {width:100%;height:6px;border-radius:100px;background:#291e3e;overflow:hidden}
+.meter span {display:block;background:#cfb8ff;height:100%}
+.history {margin:.75rem 0;padding:.65rem .8rem;border-inline-start:2px solid var(--industry-accent,currentColor);overflow-wrap:anywhere}
+.history summary {cursor:pointer;font-weight:600}
+.history small {display:block;margin:.2rem 0;opacity:.85}
+.history ul,.history ol {padding-inline-start:1.25rem}
+.history li + li {margin-top:.5rem}
+.history :is(input,textarea,select) {max-width:100%;box-sizing:border-box}

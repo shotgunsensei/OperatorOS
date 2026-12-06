@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import PropertyHandoff from './PropertyHandoff';
 import { useIndustryRecords } from './useIndustryRecords';
 
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -11,7 +12,7 @@ const field:CSSProperties={display:'grid',gap:4};
 const priorities={urgent:'Urgent',standard:'Standard',planned:'Planned'} as const;
 const categories={plumbing:'Plumbing',electrical:'Electrical',exterior:'Exterior',grounds:'Grounds',common_area:'Common area',other:'Other'} as const;
 const phases:Record<string,string>={reported:'Needs assignment',assigned:'Needs scheduling',scheduled:'Scheduled',awaiting_acceptance:'Ready for review',accepted:'Accepted'};
-const modes=['Work orders','Units','Accepted history'] as const;
+const modes=['Work orders','Units','Accepted history','Successor handoff'] as const;
 type Mode=typeof modes[number];
 function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
 function localDay(d:Date) {
@@ -61,8 +62,9 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
       <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
       {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
-    {ops.loading&&<p role="status">Loading property records…</p>}
+    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={id=>{setSelected(id);setMode('Work orders');setFilter('all');setUnitFilter('all')}}/>}
+    {ops.loading&&<p role="status">Loading property records.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
@@ -136,7 +138,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
     </div>}
     {!ops.loading&&!ops.error&&mode==='Units'&&<div style={split}>
       <section style={panel} aria-label="Unit directory"><h2 style={{margin:0}}>Unit directory</h2>
-        {!units.length&&<p>No units in this organization’s workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
+        {!units.length&&<p>No units in this organization's workspace.</p>}{units.map(u=><article key={u.id} style={panel}><strong>{unitLabel(u.id)}</strong><span>{open.filter(r=>r.data.unitId===u.id).length} open orders</span><button type="button" style={buttonStyles.secondary} onClick={()=>{setUnitFilter(u.id);setFilter('all');setMode('Work orders')}}>View unit queue</button></article>)}
       </section>
       {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'unit',status:'active',title:value(form,'property')+' / '+value(form,'code'),data:{propertyName:value(form,'property'),unitCode:value(form,'code')}}))}>
         <h2 style={{margin:0}}>Register a unit</h2>

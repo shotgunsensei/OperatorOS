@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
+import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
+import bench from './service-field-workspaces.module.css';
 
 const pane = { ...cardStyle, padding: space.lg };
 const tiles = { display: 'grid', gap: space.md, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%, 260px),1fr))' };
@@ -26,6 +28,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const visibleServices = services.filter(r => mode === 'all' || r.status === 'planned');
   const selected = visibleServices.find(r => r.id === serviceId) ?? visibleServices[0];
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
+  const cues = records.filter(r => r.kind === 'service_cue' && r.data.serviceId === selected?.id)
+    .sort((a,b) => String(a.data.time).localeCompare(String(b.data.time)) || a.title.localeCompare(b.title));
   const open = slots.filter(r => r.status === 'open').length;
   const assigned = slots.filter(r => r.status === 'assigned').length;
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
@@ -109,7 +113,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </article>)}
         </section>
         {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
-          <h3>{selected.title}: Coverage & handoff</h3>
+          <div className={bench.serviceBanner}><span className={bench.eyebrow}>SERVICE RUN SHEET</span><h3>{selected.title}: Coverage & handoff</h3>
+            <time dateTime={String(selected.data.date)}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</time>
+            <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
+            <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString()))}>Download dated readiness summary</button>
+          </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
@@ -131,6 +139,21 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <button type="submit" style={buttonStyles.primary} disabled={disabled}>Update service plan</button>
             </form>}
           </>}
+          <details className={bench.history}>
+            <summary>Service-day cue sheet ({cues.filter(c => c.status === 'done').length}/{cues.length} done)</summary>
+            <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
+            {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
+              <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
+              {canWrite && selected.status === 'planned' && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(c,{status:c.status === 'done' ? 'waiting' : 'done'}))}>{c.status === 'done' ? 'Reopen cue' : 'Complete cue'}</button>}
+            </li>)}</ol> : <p>No cues scheduled.</p>}
+            {canWrite && selected.status === 'planned' && <form style={form} onSubmit={e => submit(e,'service_cue','waiting',f => ({serviceId:selected.id,time:String(f.get('time')),owner:String(f.get('owner')),instruction:String(f.get('instruction'))}))}>
+              <label>Cue <input name="title" required minLength={2} maxLength={160} placeholder="Welcome team opens west doors" /></label>
+              <label>Local time <input name="time" type="time" required /></label>
+              <label>Responsible lead <input name="owner" required maxLength={120} /></label>
+              <label>Instructions <textarea name="instruction" required maxLength={450} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add cue to run sheet</button>
+            </form>}
+          </details>
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
           {slots.map(slot => <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
             <h4>{slot.title}</h4>
@@ -144,13 +167,29 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 </select></label>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled || !assignments[slot.id]} onClick={() => {
                   const person = activeVolunteers.find(volunteer => volunteer.id === assignments[slot.id]);
-                  if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title } }));
+                  if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
               </> : <>
-                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'confirmed' }))}>Record confirmation</button>}
-                <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'open', data: { ...slot.data, assignment: '' } }))}>Reopen for substitution</button>
+                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
+                <form style={form} onSubmit={e => {
+                  e.preventDefault();
+                  const id = String(new FormData(e.currentTarget).get('replacement') || '');
+                  const person = activeVolunteers.find(v => v.id === id);
+                  if (person) void handle(() => update(slot, { status:'assigned', data:{ ...slot.data, assignment:person.title, volunteerId:person.id } }), reload);
+                }}>
+                  <label>Substitute for {String(slot.data.assignment)} <select name="replacement" required defaultValue="">
+                    <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(v => <option key={v.id} value={v.id}>{v.title} · {String(v.data.team)}</option>)}
+                  </select></label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Save substitute for confirmation</button>
+                </form>
+                <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'open', data: { ...slot.data, assignment: '', volunteerId: '' } }), reload)}>Remove assignment</button>
               </>}
             </div>}
+            <details className={bench.history}><summary>Assignment history</summary>
+              {records.some(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id) ? <ol>{records.filter(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id).sort((a,b) => Number(b.data.version) - Number(a.data.version)).map(r => <li key={r.id}>
+                <strong>v{String(r.data.version)} · {String(r.data.toStatus)}</strong> {receiptPerson(r,'previous')} → {receiptPerson(r,'replacement')}<small>{new Date(r.updatedAt).toLocaleString()}</small>
+              </li>)}</ol> : <p>No versioned assignment changes recorded yet.</p>}
+            </details>
           </article>)}
           {canWrite && selected.status === 'planned' && <>
             <form style={form} onSubmit={e => submit(e, 'coverage', 'open', f => ({ serviceId: selected.id, assignment: '', handoff: String(f.get('handoff')) }))}>

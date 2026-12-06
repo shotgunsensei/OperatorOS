@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
@@ -10,11 +10,14 @@ import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
 
 type Data = Record<string, string | number | boolean | null>;
 type RecordState = { status: string; data: Data };
 type KindContract = {
   initial: string;
+  managerOnly?: boolean;
+  managerWriteOnly?: boolean;
   transitions: Record<string, readonly string[]>;
   parse(input: unknown): Data;
   parent?: { kind: string; field: string };
@@ -41,9 +44,19 @@ const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
 const typeName = (kind: string) => typePrefix + kind;
 
 type Item = typeof items.$inferSelect;
-const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt }: Item) =>
-  ({ id, tenantId, kind: itemType.slice(typePrefix.length), title, status, data, version, updatedAt });
+const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) =>
+  ({ id, tenantId, kind: itemType.slice(typePrefix.length), title, status, data: itemType === typeName('crew_ack') && actorId === createdByUserId ? { ...data, acknowledgedByMe: true } : data, version, updatedAt });
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+function hasManagerAccess(request: unknown) {
+  const { tenantModuleAccessLevel: level, tenantContext } = request as {
+    tenantModuleAccessLevel?: string; tenantContext?: { role: string };
+  };
+  // The central resolver already validated entitlement. Do not elevate explicit
+  // viewer access; organization owners/admins can manage a write-capable module.
+  return level === 'manager' || (level === 'user' &&
+    (tenantContext?.role === 'owner' || tenantContext?.role === 'admin'));
+}
+
 class IndustryError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -75,7 +88,7 @@ function scope(tenantId: string, slug: string) {
 
 async function enforce(
   tx: Transaction, tenantId: string, slug: string, kind: string, contract: KindContract,
-  next: RecordState, current?: Item,
+  next: RecordState, actorId: string, current?: Item,
 ) {
   if (contract.parent) {
     const link = next.data[contract.parent.field];
@@ -87,8 +100,8 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.id, link), eq(items.itemType, typeName(contract.parent.kind)),
     )).limit(1);
     if (!parent) throw notFound();
-    if (slug === 'church-ops' && kind === 'coverage' && parent.status !== 'planned') {
-      throw badState('Volunteer assignments are editable only for planned services.');
+    if (slug === 'church-ops' && ['coverage', 'service_cue'].includes(kind) && parent.status !== 'planned') {
+      throw badState('Service assignments and cue items are editable only while planned.');
     }
     if (slug === 'food-truck-ops' && kind === 'prep_item' && !['planned', 'prepping'].includes(parent.status)) {
       throw badState('Prep is editable only while the event is planned or preparing.');
@@ -122,6 +135,21 @@ async function enforce(
       return row.id !== current?.id && start < booked + Number(row.data.duration) && booked < end;
     })) throw badState('This pet or team member already has an overlapping visit.');
   }
+  if (slug === 'church-ops' && kind === 'coverage') {
+    const name = String(next.data.assignment ?? '');
+    const volunteerId = next.data.volunteerId || null;
+    const assignmentChanged = name !== String(current?.data.assignment ?? '') ||
+      volunteerId !== (current?.data.volunteerId || null);
+    if (assignmentChanged && name) {
+      if (!validId(volunteerId)) throw invalid('Choose an active volunteer from the roster.');
+      const [volunteer] = await tx.select({ title: items.title }).from(items).where(and(
+        ...scope(tenantId, slug), eq(items.id, volunteerId), eq(items.itemType, typeName('volunteer')),
+        eq(items.status, 'active'),
+      )).limit(1);
+      if (!volunteer || volunteer.title !== name) throw notFound();
+    } else if (!name && volunteerId !== null) throw invalid('Clear the volunteer when opening a coverage slot.');
+  }
+  await enforceFoodPetIntegrity({ tx, tenantId, slug, kind, next, current, actorId, badState, notFound });
   try { contract.validateState?.(next, current); }
   catch (e) {
     if (e instanceof z.ZodError) throw invalid('Check the required fields and their format.');
@@ -146,13 +174,18 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       const { tenantId } = (request as any).tenantContext as { tenantId: string };
       const parsed = querySchema.safeParse(request.query);
       if (!parsed.success) return respond(reply, parsed.error);
-      const rows = await db.select().from(items).where(and(...scope(tenantId, slug),
-        sql`left(${items.itemType}, ${typePrefix.length}) = ${typePrefix}`,
+      const manager = hasManagerAccess(request);
+      const readableTypes = Object.entries(kinds).filter(([, contract]) => manager || !contract.managerOnly)
+        .map(([kind]) => typeName(kind));
+      if (slug === 'church-ops') readableTypes.push(typeName('coverage_receipt'));
+      const actorId = (request as any).user.id as string;
+      const rows = !readableTypes.length ? [] : await db.select().from(items).where(and(...scope(tenantId, slug),
+        inArray(items.itemType, readableTypes),
         parsed.data.after ? gt(items.id, parsed.data.after) : undefined,
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
       reply.header('Cache-Control', 'no-store');
-      return { records: page.map(represent), nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
+      return { records: page.map(row => represent(row, actorId)), capabilities: { manager }, nextCursor: rows.length > pageSize ? page.at(-1)?.id : null };
     });
     app.post(path, { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
       try {
@@ -161,21 +194,34 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if (!contract || (input.status !== undefined && input.status !== contract.initial)) {
           throw invalid('Choose the correct record type and starting stage.');
         }
+        if ((contract.managerOnly || contract.managerWriteOnly) && !hasManagerAccess(request)) {
+          throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This record needs manager access.');
+        }
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
-          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data });
+          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          if (slug === 'consignment' && input.kind === 'pos_review') {
+            const [prior] = await tx.select().from(items).where(and(
+              ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
+              sql`${items.data} ->> 'sourceSha256' = ${data.sourceSha256}`,
+            )).limit(1);
+            if (prior) {
+              if (Object.keys(data).every(key => prior.data[key] === data[key])) return { record: prior, replay: true };
+              throw badState('That source already has a review receipt with different results. Open the original receipt.');
+            }
+          }
           const [created] = await tx.insert(items).values({ tenantId, createdByUserId: userId,
             moduleSlug: slug, itemType: typeName(input.kind), title: input.title, status: contract.initial, data,
           }).returning();
           await tx.insert(activityFeed).values({ tenantId, userId, action: `${slug}_industry_created`,
             entityType: created.itemType, entityId: created.id, metadata: { moduleSlug: slug, status: created.status },
           });
-          return created;
+          return { record: created, replay: false };
         });
-        return reply.code(201).send(represent(row));
+        return reply.code(row.replay ? 200 : 201).send(represent(row.record, userId));
       } catch (error) { return respond(reply, error); }
     });
     app.patch(path + '/:id', { preHandler: writeGuards, bodyLimit: 16384 }, async (request, reply) => {
@@ -193,7 +239,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if (!current) throw notFound();
           const kind = current.itemType.slice(typePrefix.length);
           const contract = Object.hasOwn(kinds, kind) ? kinds[kind] : undefined;
-          if (!contract) throw notFound();
+          if (!contract || (contract.managerOnly && !hasManagerAccess(request))) throw notFound();
+          if (contract.managerWriteOnly && !hasManagerAccess(request)) {
+            throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This change needs manager access.');
+          }
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
           const status = input.status ?? current.status;
@@ -201,19 +250,32 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw badState('This record cannot move directly to that stage.');
           }
           const data = parseRecordData(contract, { ...current.data, ...input.data });
-          await enforce(tx, tenantId, slug, kind, contract, { status, data }, current);
+          await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
             eq(items.version, input.expectedVersion))).returning();
           if (!updated) throw conflict();
+          if (slug === 'church-ops' && kind === 'coverage' && (
+            current.status !== updated.status || current.data.assignment !== updated.data.assignment ||
+            (current.data.volunteerId || null) !== (updated.data.volunteerId || null)
+          )) {
+            await tx.insert(items).values({
+              tenantId, createdByUserId: userId, moduleSlug: slug,
+              itemType: typeName('coverage_receipt'), title: updated.title, status: 'recorded',
+              data: { coverageId: id, serviceId: updated.data.serviceId, fromStatus: current.status,
+                toStatus: updated.status, previous: String(current.data.assignment ?? ''),
+                replacement: String(updated.data.assignment ?? ''), previousVolunteerId: current.data.volunteerId || null,
+                replacementVolunteerId: updated.data.volunteerId || null, version: updated.version },
+            });
+          }
           await tx.insert(activityFeed).values({ tenantId, userId, action: `${slug}_industry_updated`,
             entityType: updated.itemType, entityId: id,
             metadata: { moduleSlug: slug, from: current.status, status: updated.status, version: updated.version },
           });
           return updated;
         });
-        return reply.send(represent(row));
+        return reply.send(represent(row, userId));
       } catch (error) { return respond(reply, error); }
     });
   }

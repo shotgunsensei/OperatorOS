@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
+import { projectSource, turnoverPacket, downloadFieldReport, termIncludes } from './field-service-reports';
+import bench from './service-field-workspaces.module.css';
 
 const panel = { ...cardStyle, padding: space.lg };
 const grid = { display: 'grid', gap: space.md, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))' };
@@ -27,6 +29,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const inspections = records.filter(item => item.kind === 'inspection' && permits.some(permit => permit.id === item.data.permitId));
   const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
   const claims = records.filter(item => item.kind === 'warranty' && item.data.projectId === selected?.id);
+  const history = selected ? projectSource(selected, records) : undefined;
   const waiting = [
     ...permits.filter(item => item.status !== 'issued').map(item => ({ id: item.id, title: item.title, due: String(item.data.nextDate), label: 'Permit · ' + titleOf(item.status) })),
     ...inspections.filter(item => item.status !== 'passed').map(item => ({ id: item.id, title: item.title, due: String(item.data.date), label: 'Inspection · ' + titleOf(item.status) })),
@@ -84,7 +87,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {selected && <>
       <div style={grid}>
         <section style={panel} aria-label="Project overview">
-          <h3>{selected.title}</h3>
+          <div className={bench.jobBanner}><span className={bench.eyebrow}>FIELD CONTROL / ACTIVE REGISTER</span><h3>{selected.title}</h3>
+            <span>{String(selected.data.site)} · {history?.evidence.length ?? 0} evidence entries</span>
+          </div>
           <p>{String(selected.data.site)} · Lead: {String(selected.data.owner)}</p>
           <p>Target turnover: {String(selected.data.targetDate)} · {titleOf(selected.status)}</p>
           <p>{permits.filter(item => item.status === 'issued').length}/{permits.length} permits issued · {inspections.filter(item => item.status === 'passed').length}/{inspections.length} inspections passed · {checklist.filter(item => item.status === 'signed').length}/{checklist.length} checklist items signed</p>
@@ -147,6 +152,19 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
+            <details className={bench.history}>
+              <summary>Field evidence ({history?.evidence.filter(e => e.data.inspectionId === item.id).length ?? 0})</summary>
+              <ul>{history?.evidence.filter(e => e.data.inspectionId === item.id).map(e => <li key={e.id}><strong>{String(e.data.observed)} · {e.title}</strong> {String(e.data.observation)}{e.data.reference && <small>Reference: {String(e.data.reference)}</small>}</li>)}</ul>
+              {canWrite && <form style={stack} onSubmit={e => add(e, 'inspection_evidence', 'recorded', f => ({ inspectionId:item.id, observed:value(f,'observed'), category:value(f,'category'), observation:value(f,'observation'), reference:value(f,'reference') }))}>
+                <label>Evidence title <input name="title" required minLength={2} maxLength={160} placeholder="Door closer on level 2" /></label>
+                <div style={row}><label>Observed <input name="observed" type="date" required /></label>
+                  <label>Evidence type <select name="category"><option value="field_note">Field note</option><option value="photo_reference">Photo reference</option><option value="report_reference">Inspector report reference</option><option value="correction">Correction / follow-up</option></select></label></div>
+                <label>Observation <textarea name="observation" required maxLength={750} /></label>
+                <label>Document or photo reference <input name="reference" maxLength={240} placeholder="File name, report ID or document location" /></label>
+                <small>Use a reference for photos and reports. This records the location, not an upload. New entries do not overwrite earlier evidence.</small>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record field evidence</button>
+              </form>}
+            </details>
             {canWrite && item.status === 'scheduled' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: value(f, 'result'), data: { ...item.data, result: value(f, 'notes') } }))}>
               <label>Result <select name="result"><option value="passed">Passed</option><option value="failed">Failed / corrections needed</option></select></label>
               <label>Result or corrections <textarea name="notes" required maxLength={550} /></label>
@@ -169,7 +187,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
-        <h3>Turnover checklist</h3>
+        <div className={bench.jobBanner}><span className={bench.eyebrow}>OWNER HANDOFF</span><h3>Turnover checklist</h3>
+          <p>Take a dated copy of the permits, inspection findings, source references, sign-offs and callbacks for this job.</p>
+          <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('turnover-packet',selected.id,turnoverPacket(selected,records,new Date().toISOString()))}>Download turnover packet</button>
+        </div>
         <p>{checklist.length ? checklist.filter(item => item.status === 'signed').length + ' of ' + checklist.length + ' entered items signed.' : 'No handoff requirements entered. Add the items your contract requires.'}</p>
         <div style={grid}>
           {checklist.map(item => <article key={item.id}>
@@ -192,6 +213,18 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
       </section>}
       {tab === 'warranty' && <section style={panel} key={selected.id + '-warranty'}>
         <h3>Warranty callback queue</h3>
+        <details className={bench.history}><summary>Coverage register ({history?.terms.length ?? 0})</summary>
+          <p>Enter the actual dates and terms from a trade's warranty. Dates help triage callbacks; they do not determine whether a claim is covered.</p>
+          <ul>{history?.terms.map(t => <li key={t.id}><strong>{t.title}</strong> · {String(t.data.provider)}<small>{String(t.data.starts)} through {String(t.data.expires)} · {String(t.data.reference)}</small>{String(t.data.terms)}</li>)}</ul>
+          {canWrite && <form style={stack} onSubmit={e => add(e,'warranty_term','recorded',f => ({projectId:selected.id,starts:value(f,'starts'),expires:value(f,'expires'),provider:value(f,'provider'),reference:value(f,'reference'),terms:value(f,'terms')}))}>
+            <label>Covered system or trade <input name="title" required minLength={2} maxLength={160} placeholder="Roof membrane workmanship" /></label>
+            <div style={row}><label>Coverage starts <input type="date" name="starts" required /></label><label>Coverage ends <input type="date" name="expires" required /></label></div>
+            <label>Responsible provider <input name="provider" required maxLength={140} /></label>
+            <label>Warranty document reference <input name="reference" required maxLength={240} /></label>
+            <label>Coverage, exclusions and notice instructions <textarea name="terms" required maxLength={550} /></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add coverage terms</button>
+          </form>}
+        </details>
         <p>{claims.filter(item => item.status !== 'resolved').length} open callbacks. Record a follow-up, then capture the fix without losing the job relationship.</p>
         <div style={grid}>
           {claims.map(item => <article key={item.id}>
@@ -200,6 +233,17 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Contact: {String(item.data.contact)}</p>
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
             {item.data.resolution && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Last resolution:</strong> {String(item.data.resolution)}</p>}
+            <details className={bench.history}><summary>Look up originating job evidence</summary>
+              <p>Records from {selected.title}. Use the inspection or document reference to check the original finding; this is not a coverage decision.</p>
+              <strong>Coverage windows on the reported date</strong>
+              {history?.terms.length ? <ul>{history.terms.map(t => <li key={t.id}><strong>{t.title}</strong> · {termIncludes(t,String(item.data.reported)) ? 'Within recorded dates' : 'Outside recorded dates'}
+                <small>{String(t.data.starts)} through {String(t.data.expires)} · {String(t.data.provider)} · {String(t.data.reference)}</small>{String(t.data.terms)}</li>)}</ul> : <p>No warranty terms on file. Request the contract; coverage is unknown.</p>}
+              {history?.inspections.length === 0 && <p>No inspections recorded for this job.</p>}
+              <ul>{history?.inspections.map(i => <li key={i.id}><strong>{i.title}</strong> · {String(i.data.date)} · {i.status}<small>{history.permits.find(p => p.id === i.data.permitId)?.title} · {String(i.data.result || 'Result not recorded')}</small>
+                {history.evidence.filter(e => e.data.inspectionId === i.id).map(e => <p key={e.id}>{String(e.data.observed)} · {e.title}: {String(e.data.observation)} {e.data.reference ? '(' + String(e.data.reference) + ')' : ''}</p>)}
+              </li>)}</ul>
+              {history?.turnover.map(t => <p key={t.id}><strong>{t.title}</strong> · {t.status === 'signed' ? 'Signed by ' + String(t.data.signedBy) : 'Not signed'} · {String(t.data.note || 'No document reference')}</p>)}
+            </details>
             {canWrite && item.status === 'reported' && <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { status: 'scheduled', data: { ...item.data, due: value(f, 'due') } }))}>
               <label>Visit date <input type="date" name="due" required defaultValue={String(item.data.due)} /></label>
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record scheduled visit</button>

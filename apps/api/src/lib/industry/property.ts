@@ -50,6 +50,16 @@ function validateRequest(next:Stage, current?:Stage) {
 }
 
 export const propertyContract = {
+  board_decision: {
+    initial:'recorded', managerOnly:true, transitions:{recorded:[]},parent:{kind:'maintenance',field:'workOrderId'},
+    parse(raw:unknown):Data {
+      const r=strict(raw,['workOrderId','reference','decidedOn','outcome','direction']);
+      const outcome=required(r.outcome,24);
+      if(!['authorized','deferred','declined'].includes(outcome))throw new Error('PROPERTY_DECISION_OUTCOME_INVALID');
+      return {workOrderId:required(r.workOrderId,36),reference:required(r.reference,100),decidedOn:date(r.decidedOn),outcome,direction:required(r.direction,500)};
+    },
+    validateState(_next:Stage,current?:Stage){if(current)throw new Error('Recorded board decisions cannot be edited. Record a later decision to supersede one.');},
+  },
   unit: {
     parse(raw:unknown):Data {
       const row = strict(raw, ['propertyName','unitCode']);

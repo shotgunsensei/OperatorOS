@@ -31,6 +31,19 @@ function duration(value: unknown) {
 }
 
 export const petContract = {
+  visit_package: {
+    managerWriteOnly: true, initial: 'issued', transitions: { issued: [] },
+    parent: { kind: 'pet_profile', field: 'petId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['petId','credits','noShowPolicy']);
+      if (typeof r.credits !== 'number' || !Number.isInteger(r.credits) || r.credits < 1 || r.credits > 1000) throw new Error('PET_CREDITS_INVALID');
+      if (r.noShowPolicy !== 'release' && r.noShowPolicy !== 'consume') throw new Error('PET_NOSHOW_POLICY_INVALID');
+      return { petId: id(r.petId), credits: r.credits, noShowPolicy: r.noShowPolicy };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('Issued package terms are permanent. Issue another package for additional visits.');
+    },
+  },
   household: {
     initial: 'active', transitions: { active: [] },
     parse(raw: unknown): Data {
@@ -54,11 +67,13 @@ export const petContract = {
       if (current && ['completed','cancelled','no_show'].includes(current.status)) throw new Error('Recorded visits cannot be changed.');
       if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
       if (next.status !== 'completed' && next.data.followUp) throw new Error('Follow-up belongs to the completed visit.');
+      if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
       if (current?.status === 'arrived' && (current.data.date !== next.data.date || current.data.startTime !== next.data.startTime)) throw new Error('An arrived visit can no longer be rescheduled.');
     },
     parse(raw: unknown): Data {
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp']);
-      return { petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false) };
+      const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : [])]);
+      return { ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false) };
     },
   },
 } as const;

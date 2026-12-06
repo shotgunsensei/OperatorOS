@@ -55,7 +55,7 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.hostname !== 'industry.invalid') return route.abort();
-    if (url.pathname.startsWith('/app-logos/') && /^[a-z-]+\.svg$/.test(url.pathname.split('/').at(-1)!)) {
+    if (/^\/(?:app-logos|app-art)\/[a-z-]+\.svg$/.test(url.pathname)) {
       return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/svg+xml' });
     }
     if (url.pathname === '/app/apps/' + slug) return route.fulfill({
@@ -77,10 +77,15 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
   const main = page.locator('main[data-industry]');
   await expect(main).toHaveAttribute('data-industry', slug);
   await expect.poll(() => main.locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  const artwork = main.locator('header img[src="/app-art/' + slug + '.svg"]');
+  await expect.poll(() => artwork.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  const hero = main.locator(':scope > header');
+  await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(205);
   await page.screenshot({ path: info.outputPath(slug + '-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(220);
   await page.screenshot({ path: info.outputPath(slug + '-mobile.png'), fullPage: true });
   await page.getByText('Earlier v2 records', { exact: true }).click();
   await expect(page.getByText('Earlier record fixture')).toBeVisible();

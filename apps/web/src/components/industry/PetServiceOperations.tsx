@@ -2,6 +2,7 @@
 
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -37,6 +38,7 @@ function localDate() {
 
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
+  const [bookingPetId, setBookingPetId] = useState('');
   const [day, setDay] = useState(localDate);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
@@ -52,6 +54,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const householdPets = profiles.filter(row => row.data.householdId === household?.id);
   const pet = householdPets.find(row => row.id === petId) ?? householdPets[0];
   const bookings = store.records.filter(row => row.kind === 'service_booking');
+  const packages = store.records.filter(row => row.kind === 'visit_package');
+  const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
   const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
@@ -95,7 +99,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if (!profiles.some(person => person.id === chosen)) return;
     try {
       await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
-        petId: chosen, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
+        petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
         staff: get(f, 'staff'), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
       } });
       setDay(get(f, 'date')); setShowAllDays(false); setAdding(null);
@@ -125,17 +129,18 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <div style={css.row}>
-      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => setAdding(adding === 'visit' ? null : 'visit')}>Book service</button>}
+      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??''); setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
       <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
       {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Add a household and pet to schedule the first visit.</p>}
     </div>
-    {store.error && <p role="alert">{store.error}</p>}{store.loading && <p role="status">Loading the service agenda…</p>}
+    {(store.error || store.mutationError) && <p role="alert">{store.error || store.mutationError}</p>}{store.loading && <p role="status">Loading the service agenda…</p>}
 
     {canWrite && adding === 'visit' && <form style={css.panel} onSubmit={book} aria-label="Book service">
       <h2 style={{ margin: 0 }}>New visit</h2>
       <div style={css.fields}>
-        <Field label="Pet and household"><select name="pet" defaultValue={pet?.id ?? ''} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
+        <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>setBookingPetId(e.target.value)} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
           <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
+        <VisitPackagePicker key={bookingPet?.id} petId={bookingPet?.id??''} packages={packages} bookings={bookings}/>
         <Field label="Service"><input name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
         <Field label="Visit date"><input name="date" type="date" defaultValue={day} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
@@ -144,7 +149,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         <Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
-      <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. Booking does not use package credits or send a notification.</p>
+      <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
       <div style={css.row}><button style={buttonStyles.primary} disabled={!ready}>Save appointment</button><button style={buttonStyles.secondary} type="button" onClick={() => setAdding(null)}>Cancel</button></div>
     </form>}
 
@@ -165,13 +170,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               <div style={css.row}><strong>{s(row, 'startTime')} · {row.title}</strong><span style={css.badge}>{visitState[row.status]}</span></div>
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
               <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
+              {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Follow-up: {s(row, 'followUp')}</p>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this booked visit as a no-show?')) void changeVisit(row, 'no_show'); }}>No-show</button>
+                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
               </div>}
               {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
@@ -218,6 +224,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {householdPets.length > 0 && <div style={css.row}>{householdPets.map(row => <button key={row.id} type="button" style={buttonStyles.secondary} aria-pressed={pet?.id === row.id} onClick={() => { setPetId(row.id); setEditingProfile(null); }}>{row.title}</button>)}</div>}
           {pet ? <div style={css.appointment}><strong>{pet.title} · {s(pet, 'species')}</strong><p style={css.quiet}>{s(pet, 'handling') || 'No handling handoff recorded.'}</p>
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
+            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} store={store} canWrite={canWrite}/>
             {petHistory.length > 0 && <details><summary>Recent visit history</summary><ul>
               {petHistory.slice(0, 5).map(row => <li key={row.id}>{s(row, 'date')} · {row.title} · {visitState[row.status]}{row.data.followUp ? ' · ' + s(row, 'followUp') : ''}</li>)}
             </ul></details>}

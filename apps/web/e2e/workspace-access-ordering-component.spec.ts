@@ -36,14 +36,15 @@ test.beforeAll(async () => {
   desktopCss = result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '';
 });
 
-async function mount(page: Page) {
+async function mount(page: Page, standard = true) {
+  if (standard) await page.addInitScript(() => localStorage.setItem('operatoros.workspaceLayout', 'standard'));
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url());
     if (hostname !== 'localhost') return route.abort();
     if (/^\/(?:app-logos|brand)\/[a-z0-9-]+\.(?:png|svg)$/.test(pathname)) {
       return route.fulfill({ path: resolve(root, 'public', pathname.slice(1)) });
     }
-    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root" style="height:100dvh"></div></body></html>' });
   });
   await page.goto('http://localhost:55497/app');
   await page.evaluate(() => {
@@ -154,10 +155,10 @@ for (const width of [390, 1440]) {
   test('branded desktop uses an icon launcher and keyboard-ready Start at ' + width + 'px', async ({ page }) => {
     await page.setViewportSize({ width, height: 940 });
     await page.addInitScript(() => {
-      localStorage.setItem('operatoros.workspaceLayout', 'desktop');
+      // A new browser with no saved layout starts on the desktop.
       localStorage.setItem('operatoros.recentApps', JSON.stringify(['tradeflowkit']));
     });
-    await mount(page);
+    await mount(page, false);
     await page.evaluate(() => {
       const ids = ['tradeflowkit', 'church-ops', 'consignment', 'permit-warranty', 'food-truck-ops', 'hoa-property-management', 'pet-service-manager'];
       (window as any).fixture.requests[0].resolve({ modules: ids.map(slug => ({
@@ -174,6 +175,22 @@ for (const width of [390, 1440]) {
     await expect(desktop.locator('details')).toHaveCount(0);
     await expect(desktop.getByTestId('img-app-logo-church-ops')).toHaveAttribute('data-app-brand', 'logo');
     await expect(desktop.getByTestId('img-app-logo-pet-service-manager')).toHaveAttribute('data-app-brand', 'logo');
+
+    const collections = desktop.getByRole('group', { name: 'App collections' });
+    await collections.getByRole('button', { name: 'Industry apps' }).click();
+    await expect(desktop.getByRole('region', { name: 'Lunch Break' })).toHaveCount(0);
+    await expect(desktop.getByRole('region', { name: 'Industry apps' }).getByRole('link')).toHaveCount(6);
+    await collections.getByRole('button', { name: 'All apps' }).click();
+    await desktop.getByRole('button', { name: /^Workspace (setup|controls)$/ }).click();
+    const controls = page.getByRole('dialog', { name: 'Workspace controls' });
+    await expect(controls).toBeVisible();
+    await controls.getByRole('button', { name: 'Close workspace controls' }).press('Escape');
+    await expect(controls).not.toBeVisible();
+    const dockBefore = await taskbar.boundingBox();
+    await desktop.getByLabel('Desktop applications').evaluate(el => el.scrollTo(0, el.scrollHeight));
+    expect((await taskbar.boundingBox())?.y).toBe(dockBefore?.y);
+    expect(dockBefore!.y + dockBefore!.height).toBeLessThanOrEqual(940);
+    await desktop.getByLabel('Desktop applications').evaluate(el => el.scrollTo(0, 0));
 
     await start.press('Enter');
     const menu = desktop.getByRole('region', { name: 'Start menu' });
@@ -196,5 +213,12 @@ for (const width of [390, 1440]) {
     await menu.getByLabel('Second number').press('Escape');
     await expect(start).toBeFocused();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath('desktop-' + width + '.png') });
+    await start.click();
+    await page.screenshot({ path: test.info().outputPath('launcher-' + width + '.png') });
+    await menu.getByRole('button', { name: 'Close Start menu' }).click();
+    await desktop.getByRole('button', { name: 'Classic view' }).click();
+    await expect(page.getByTestId('page-my-apps')).toHaveAttribute('data-workspace-surface', 'classic');
+    await expect(page.getByRole('button', { name: 'Workspace desktop view' })).toBeVisible();
   });
 }

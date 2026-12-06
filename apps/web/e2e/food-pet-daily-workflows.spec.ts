@@ -1,0 +1,78 @@
+import {test,expect, type Page} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const {build}=req('esbuild') as typeof import('esbuild');
+let bundle:string;
+test.beforeAll(async()=>{
+ const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+ import React from 'react';import {createRoot} from 'react-dom/client';
+ import Food from './src/components/industry/FoodTruckOperations';import Pet from './src/components/industry/PetServiceOperations';
+ const App=location.pathname==='/food'?Food:Pet;localStorage.setItem('activeTenantId','tenant-sample');
+ createRoot(document.getElementById('root')).render(<App tenantId="tenant-sample" canWrite={true}/>);
+ `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'food-pet-browser-fixture.js',
+ format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+ alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ bundle=result.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
+});
+type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
+const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
+ await page.route('**/*',async r=>{
+   const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
+   if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
+   if(!u.pathname.includes('/industry-operations'))return r.abort();
+   expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
+   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
+   const body=r.request().postDataJSON();
+   if(r.request().method()==='POST'){
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',event_actuals:'recorded'};
+     const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     return r.fulfill({status:201,json:saved});
+   }
+   if(r.request().method()==='PATCH'){
+      const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
+      const old=rows[at];expect(body.expectedVersion).toBe(old.version);
+      const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      return r.fulfill({json:saved});
+   }
+   return r.abort();
+ });
+ await page.goto('http://daily.invalid/'+app);await page.addScriptTag({content:bundle});
+}
+test('food shift instructions are issued, acknowledged, and superseded without copying prior receipts',async({page},info)=>{
+ await page.setViewportSize({width:390,height:844});
+ await openFixture(page,'food',[row('stop','service_event','River market','planned',{date:'2026-12-06',startTime:'10:00',location:'North lot',lead:'Jules',brief:'Open the side hatch.',ordersServed:null,closeout:''})]);
+ await page.getByRole('button',{name:'Write first crew brief'}).click();
+ await page.getByLabel('Instructions for this edition').fill('Load through the east ramp.');
+ await page.getByRole('button',{name:'Publish crew brief'}).click();
+ await page.getByRole('button',{name:'Acknowledge as me'}).click();
+ await expect(page.getByText('You acknowledged this edition.')).toBeVisible();
+ await page.getByRole('button',{name:'Write revised brief'}).click();await page.getByLabel('Instructions for this edition').fill('East ramp closed. Meet at bay three.');
+ await page.getByRole('button',{name:'Publish crew brief'}).click();
+ await expect(page.getByText('0 acknowledgements',{exact:true})).toBeVisible();
+ await page.getByText('Earlier editions (1)').click();
+ await expect(page.getByText('Load through the east ramp.',{exact:true})).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+ await page.getByRole('region',{name:'Crew briefing board'}).screenshot({path:info.outputPath('crew-shift-mobile.png')});
+});
+test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
+ await page.setViewportSize({width:1024,height:768});
+ await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'})]);
+ await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
+ await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
+ await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByText('Studio pass',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Book service'}).click();
+ const f=page.getByRole('form',{name:'Book service'});
+ await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
+ await f.getByLabel('Service',{exact:true}).fill('Leash skills');await f.getByLabel('Visit date').fill('2026-12-06');
+ await f.getByLabel('Local start time').fill('14:00');await f.getByLabel('Assigned staff member').fill('Jules');await f.getByLabel('Service location').fill('Blue studio');
+ await f.getByRole('button',{name:'Save appointment'}).click();await expect(page.getByText('Studio pass · Credit reserved')).toBeVisible();
+ await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
+ await page.getByLabel('Follow-up for staff').fill('Repeat calm entry next session.');await page.getByRole('button',{name:'Complete visit'}).click();
+ await expect(page.getByText('Studio pass · Credit used')).toBeVisible();
+ await page.getByRole('button',{name:'Refresh'}).click();await page.getByText('Booking ledger (1)').click();
+ await expect(page.getByText(/Leash skills: Used \(completed\)/)).toBeVisible();
+ await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
+});

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import OperatorOSAccountMenu from './OperatorOSAccountMenu';
+import { useWorkspaceLayout } from '@/lib/workspace-layout';
 import chrome from './OperatorOSChrome.module.css';
 import { Menu, X, ChevronLeft, Grid2X2, LifeBuoy } from 'lucide-react';
 import { useAuth } from './AuthProvider';
@@ -63,7 +64,10 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
   const [navigationSearch, setNavigationSearch] = useState('');
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
+  const [smallViewport, setIsMobile] = useState(false);
+  const workspaceLayout = useWorkspaceLayout();
+  const desktopHome = activePage === 'my-apps' && workspaceLayout === 'desktop';
+  const isMobile = smallViewport || desktopHome; // Desktop home also opens navigation on demand.
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -116,6 +120,7 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
         }}
         data-testid="sidebar-logo"
       >
+        {isMobile && <Dialog.Title className="ops-visually-hidden">System navigation</Dialog.Title>}
         {(isMobile || !collapsed) ? (
           <OperatorLogo
             size={34}
@@ -261,12 +266,13 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
 
   return (
     <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
-    <div className={chrome.workspace} style={{ display: 'flex', minHeight: '100dvh', height: '100dvh', background: colors.bg, color: colors.text }}>
+    <div className={desktopHome ? chrome.workspace + ' ' + chrome.desktopChrome : chrome.workspace} style={{ display: 'flex', minHeight: '100dvh', height: '100dvh', background: colors.bg, color: colors.text }}>
       <a className="ops-skip-link" href="#workspace-main">Skip to main content</a>
       {isMobile ? <Dialog.Portal><Dialog.Overlay className={chrome.overlay} /><Dialog.Content asChild aria-describedby={undefined}>{sidebar}</Dialog.Content></Dialog.Portal> : sidebar}
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div
+          className={desktopHome ? chrome.systemBar : undefined}
           data-testid="topbar"
           style={{
             minHeight: 52,
@@ -288,7 +294,7 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
                 data-testid="button-open-sidebar"
                 style={{ minWidth: 44, minHeight: 44, justifyContent: 'center', background: 'none', border: 'none', color: colors.text, cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center' }}
               ><Menu size={20} /></button></Dialog.Trigger>
-              <span aria-live="polite" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, fontWeight: 600, color: '#fff' }}>{currentPage.label}</span>
+              <span aria-live="polite" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, fontWeight: 600, color: '#fff' }}>{desktopHome ? 'OperatorOS' : currentPage.label}</span>
             </>
           )}
           {!isMobile && (
@@ -317,7 +323,7 @@ export default function SaasLayout({ activePage, onNavigate, children, tenantRol
           >
             <LifeBuoy size={16} aria-hidden="true" />
           </a>
-          <div style={isMobile ? { flexBasis: '100%', minWidth: 0 } : { minWidth: 0 }}><TenantSwitcher /></div>
+          <div className={desktopHome ? chrome.systemTenant : undefined} style={smallViewport && !desktopHome ? { flexBasis: '100%', minWidth: 0 } : { minWidth: 0 }}><TenantSwitcher /></div>
         </div>
 
         <main id="workspace-main" tabIndex={-1} style={{ flex: 1, overflow: 'auto', background: colors.bg }}>

@@ -32,6 +32,44 @@ function id(value: unknown) {
 }
 
 export const foodContract = {
+  crew_brief: {
+    initial: 'published', transitions: { published: [] },
+    parent: { kind: 'service_event', field: 'eventId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['eventId','revision','instructions']);
+      return { eventId: id(r.eventId), revision: count(r.revision, 1), instructions: string(r.instructions, 1200) };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('Published briefs are permanent. Publish a new edition instead.');
+    },
+  },
+  crew_ack: {
+    initial: 'acknowledged', transitions: { acknowledged: [] },
+    parent: { kind: 'crew_brief', field: 'briefId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['briefId']);
+      return { briefId: id(r.briefId) };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('A recorded acknowledgement cannot be edited.');
+    },
+  },
+  event_actuals: {
+    managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
+    parent: { kind: 'service_event', field: 'eventId' },
+    parse(raw: unknown): Data {
+      const keys = ['salesCents','foodCents','laborCents','feesCents'];
+      const r = exact(raw, ['eventId',...keys]);
+      const result: Data = { eventId: id(r.eventId) };
+      for (const key of keys) {
+        const n = r[key];
+        if (n !== null && (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n > 999999999)) throw new Error('FOOD_ACTUAL_INVALID');
+        result[key] = n as number | null;
+      }
+      if (keys.every(k => result[k] === null)) throw new Error('FOOD_ACTUAL_INVALID');
+      return result;
+    },
+  },
   service_event: {
     initial: 'planned', transitions: { planned: ['prepping', 'cancelled'], prepping: ['serving', 'cancelled'], serving: ['closed'], closed: [], cancelled: [] },
     validateState(next: { status: string; data: Data }, current?: { status: string; data: Data }) {

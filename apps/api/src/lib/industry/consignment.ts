@@ -52,6 +52,20 @@ function validateStock(next: Stage, current?:Stage) {
 }
 
 export const consignmentContract = {
+  pos_review: {
+    initial:'recorded', managerOnly:true, transitions:{recorded:[]},
+    parse(raw:unknown):Data {
+      const r=strict(raw,['sourceSha256','totalRows','reviewed','duplicates','conflicts','invalid','unresolved','saleBasisCents','refundBasisCents']);
+      if(typeof r.sourceSha256!=='string'||!/^[0-9a-f]{64}$/.test(r.sourceSha256))throw new Error('CONSIGNMENT_FINGERPRINT_INVALID');
+      const totalRows=integer(r.totalRows,1,1000);
+      const breakdown=['reviewed','duplicates','conflicts','invalid','unresolved'].map(k=>integer(r[k],0,totalRows));
+      if(breakdown.reduce((a,b)=>a+b,0)!==totalRows)throw new Error('CONSIGNMENT_REVIEW_COUNTS_INVALID');
+      const saleBasisCents=integer(r.saleBasisCents,0,breakdown[0]*100_000_000),refundBasisCents=integer(r.refundBasisCents,0,breakdown[0]*100_000_000);
+      if(saleBasisCents+refundBasisCents>breakdown[0]*100_000_000||saleBasisCents+refundBasisCents<breakdown[0])throw new Error('CONSIGNMENT_REVIEW_TOTALS_INVALID');
+      return {...r,saleBasisCents,refundBasisCents};
+    },
+    validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
+  },
   consignor: {
     parse(raw:unknown):Data {
       const row = strict(raw, ['reference']);

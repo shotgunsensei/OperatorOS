@@ -17,13 +17,16 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
+  const [mutationError, setMutationError] = useState('');
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
+  const [canManage, setCanManage] = useState(false);
   const writing = useRef(false);
   const selected = () => getActiveTenantId() === tenantId;
   const reload = useCallback(() => {
     if (writing.current) return;
     setReady(false);
+    setMutationError('');
     setLoading(true);
     setRevision(current => current + 1);
   }, []);
@@ -31,14 +34,20 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    setRecords([]); setReady(false); setLoading(true); setError('');
+    setRecords([]); setReady(false); setCanManage(false); setLoading(true); setError('');
     async function load() {
       if (getActiveTenantId() !== tenantId) throw new Error('Select this organization to view its workspace.');
       const all = new Map<string, IndustryRecord>();
       let after: string | undefined;
+      let manager: boolean | undefined;
       do {
         const page = await industryOperationsApi.list(slug, tenantId, after, controller.signal);
         if (!active) return;
+        const pageManager = page.capabilities?.manager === true;
+        if (manager !== undefined && manager !== pageManager) {
+          throw new Error('Workspace permissions changed. Refresh to load the current records.');
+        }
+        manager = pageManager;
         if (getActiveTenantId() !== tenantId || page.records.some(row => row.tenantId !== tenantId)) {
           throw new Error('Organization changed. Reopen the workspace.');
         }
@@ -47,6 +56,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
         after = page.nextCursor ?? undefined;
       } while (after);
       setRecords([...all.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+      setCanManage(manager === true);
       setReady(true);
     }
     void load().catch(err => { if (active) setError(message(err)); })
@@ -60,6 +70,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
     }
     writing.current = true;
     setWorking(true);
+    setMutationError('');
     try {
       const saved = await run();
       if (!selected() || saved.tenantId !== tenantId) throw new Error('Organization changed. Reopen the workspace.');
@@ -69,6 +80,7 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
       const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
       if (code === 'INDUSTRY_VERSION_CONFLICT' || !(err && typeof err === 'object' && 'status' in err)) setReady(false);
       const detail = message(err);
+      setMutationError(detail);
       throw new Error(detail);
     } finally { writing.current = false; setWorking(false); }
   }
@@ -80,5 +92,5 @@ export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrit
     if (record.tenantId !== tenantId) throw new Error('Record does not belong to this organization.');
     return mutate(() => industryOperationsApi.patch(slug, tenantId, record.id, { ...input, expectedVersion: record.version }));
   }
-  return { records, loading, error, working, refreshRequired: !loading && !error && !ready, reload, create, update };
+  return { records, loading, error, mutationError, working, canManage, refreshRequired: !loading && !error && !ready, reload, create, update };
 }

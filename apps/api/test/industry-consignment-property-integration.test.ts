@@ -86,11 +86,37 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const viewerWrite=await call('POST',inventory,{kind:'consignor',title:'Do not save',data:{reference:'VIEWER'}},viewer,staff.currentTenantId);
     assert.equal(viewerWrite.statusCode,403,viewerWrite.body);
 
+    const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
+    const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
+    assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));
+    const receipt=concurrent[0].json();
+    assert.equal(receipt.id,concurrent[1].json().id);
+    const drift=await call('POST',inventory,{...rec,data:{...rec.data,refundBasisCents:1000}});
+    assert.equal(drift.statusCode,409,drift.body);
+    const editReceipt=await call('PATCH',inventory+'/'+receipt.id,{expectedVersion:receipt.version,title:'Rewrite receipt'});
+    assert.equal(editReceipt.statusCode,409,editReceipt.body);
+    const viewerReceipts=await call('GET',inventory,undefined,viewer,staff.currentTenantId);
+    assert.equal(viewerReceipts.statusCode,200,viewerReceipts.body);
+    assert(!viewerReceipts.json().records.some((r:IndustryRow)=>r.id===receipt.id));
+    const otherReceipt=await call('POST',inventory,rec,outsider);
+    assert.equal(otherReceipt.statusCode,201,otherReceipt.body);
+    assert.notEqual(otherReceipt.json().id,receipt.id);
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{
       unitId:unit.id,category:'plumbing',priority:'urgent',description:'Drip under hose fitting',dueDate:'2026-12-05',assignee:null,scheduledDate:null,resolution:null,reviewNote:null,
     }});
+    const link={kind:'board_decision',title:'Board decision: R-09',data:{workOrderId:reported.id,reference:'R-09',decidedOn:'2026-12-04',outcome:'authorized',direction:'Replace the fitting.'}};
+    const crossDecision=await call('POST',property,link,outsider);
+    assert.equal(crossDecision.statusCode,404,crossDecision.body);
+    const decision=await checked('POST',property,link);
+    const changedDecision=await call('PATCH',property+'/'+decision.id,{expectedVersion:decision.version,data:{direction:'Replace everything.'}});
+    assert.equal(changedDecision.statusCode,409,changedDecision.body);
+    const decisions=await checked('GET',property);
+    assert(decisions.records.some((r:IndustryRow)=>r.id===decision.id&&r.data.workOrderId===reported.id));
+    const viewerDecisions=await call('GET',property,undefined,viewer,staff.currentTenantId);
+    assert.equal(viewerDecisions.statusCode,200,viewerDecisions.body);
+    assert(!viewerDecisions.json().records.some((r:IndustryRow)=>r.id===decision.id));
     const assigned=await stage(property,reported,'assigned',{assignee:'Holt Plumbing'});
     const scheduled=await stage(property,assigned,'scheduled',{scheduledDate:'2026-12-05'});
     const reviewed=await stage(property,scheduled,'awaiting_acceptance',{resolution:'Valve fitted.'});

@@ -21,7 +21,9 @@ test('service coverage needs an assignee and confirmation cannot substitute a vo
   assert.throws(() => coverage.validateState({ status: 'confirmed', data: open }), /Assign a volunteer/);
   const assigned = { ...open, assignment: 'Pat Example' };
   coverage.validateState({ status: 'confirmed', data: assigned }, { status: 'assigned', data: assigned });
-  assert.throws(() => coverage.validateState({ status: 'confirmed', data: { ...assigned, assignment: 'New Volunteer' } }, { status: 'confirmed', data: assigned }), /substituting/);
+  assert.throws(() => coverage.validateState({ status: 'confirmed', data: { ...assigned, assignment: 'New Volunteer' } }, { status: 'confirmed', data: assigned }), /replacement assignment/);
+  assert.throws(() => coverage.validateState({ status: 'assigned', data: assigned }, { status:'confirmed',data:assigned }),/different volunteer/);
+  assert.throws(() => coverage.parse({...open,volunteerId:'not-a-roster-id'}));
 });
 
 test('construction permit, inspection and sign-off require their evidence fields', () => {

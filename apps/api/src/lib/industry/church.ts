@@ -38,9 +38,17 @@ const service = record({
   location: required(120), handoff: text(600),
 });
 const volunteer = record({ team: required(90), roleNotes: text(300) });
-const coverage = record({ serviceId: id, assignment: text(160), handoff: text(400) });
+const coverageFields = record({ serviceId: id, assignment: text(160), handoff: text(400), volunteerId: { max: 36, check: value => !value || id.check!(value) } });
+const coverage = (input: unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  return coverageFields({ volunteerId: '', ...input });
+};
 
 export const churchContract = {
+  service_cue: {
+    parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
+    initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
+  },
   service: {
     parse: service, initial: 'planned',
     transitions: { planned: ['completed', 'cancelled'], completed: [], cancelled: [] },
@@ -51,10 +59,13 @@ export const churchContract = {
   },
   coverage: {
     parse: coverage, initial: 'open', parent: { kind: 'service', field: 'serviceId' },
-    transitions: { open: ['assigned'], assigned: ['confirmed', 'open'], confirmed: ['open'] },
+    transitions: { open: ['assigned'], assigned: ['confirmed', 'open'], confirmed: ['open', 'assigned'] },
     validateState({ status, data }, current) {
       if ((status === 'open') !== !data.assignment) throw new Error('Open roles cannot have an assignee. Assign a volunteer before confirming coverage.');
-      if (current && status === 'confirmed' && data.assignment !== current.data.assignment) throw new Error('Reopen this role before substituting another volunteer.');
+      const changed = current && (data.assignment !== current.data.assignment || (data.volunteerId || '') !== (current.data.volunteerId || ''));
+      if (status === 'open' && data.volunteerId) throw new Error('An open role cannot retain a roster assignment.');
+      if (current && status === 'confirmed' && changed) throw new Error('Save the replacement assignment before recording its confirmation.');
+      if (current?.status === 'confirmed' && status === 'assigned' && !changed) throw new Error('Choose a different volunteer for the substitution.');
     },
   },
 } satisfies Record<string, Contract>;

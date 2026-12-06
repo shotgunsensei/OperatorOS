@@ -1,0 +1,52 @@
+'use client';
+import {useRef,useState, type CSSProperties} from 'react';
+import styles from './desk-handoff.module.css';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {HEADER,MAX_BYTES,previewPos,receiptData,type Review} from './pos-reconciliation';
+import type {useIndustryRecords} from './useIndustryRecords';
+const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
+const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
+const usd=(c:number)=>(c/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
+type Ops=ReturnType<typeof useIndustryRecords>;
+export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
+  const [state,setState]=useState<{p:Review;hash:string}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
+  const attempt=useRef(0),saving=useRef(false);
+  const receipts=ops.records.filter(r=>r.kind==='pos_review');
+  const exists=state&&receipts.some(r=>r.data.sourceSha256===state.hash);
+  async function load(file?:File){
+    if(saving.current)return;
+    const version=++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(!!file);
+    if(!file)return;
+    try{
+      if(file.size>MAX_BYTES||file.size===0)throw new Error('Select a nonempty normalized CSV no larger than 1,000,000 bytes.');
+      const bytes=await file.arrayBuffer(),p=previewPos(new Uint8Array(bytes),ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(version===attempt.current)setState({p,hash});
+    }catch(e){if(version===attempt.current)setErr(e instanceof Error?e.message:'Could not review this file.');}
+    finally{if(version===attempt.current)setBusy(false);}
+  }
+  async function save(){
+    if(!canEdit||!ops.canManage||!state||exists||saving.current)return;
+    saving.current=true;setErr('');try{await ops.create({kind:'pos_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:receiptData(state.p,state.hash)});}
+    catch(e){setErr(e instanceof Error?e.message:'Review receipt could not be saved.');}finally{saving.current=false;}
+  }
+  if(!ops.canManage)return null;
+  const p=state?.p,rows=p?.lines.filter(l=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(l.flag):l.flag===filter))??[];
+  return <section className={styles.register} style={box} aria-label="POS reconciliation review">
+    <header className={styles.registerHero}><small>BACK OFFICE / RECONCILIATION</small><h2>Review a register export</h2><p>Match sales and refunds to shop inventory before reconciling the register. No sale, refund, tax entry, or settlement will be posted.</p></header>
+    <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single inventory tag exactly.</p></details></div>
+    <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
+    <div style={box}><strong>3. Save a review receipt</strong><p>Keep the file fingerprint, counts, and reviewed totals in this workspace. Other managers can revisit that summary, not the source file or its rows.</p></div></div>
+    {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}
+    {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>
+      <div style={grid}><div><small>REVIEWED SALES BASIS</small><h3>{usd(p.saleBasisCents)}</h3></div><div><small>REVIEWED REFUNDS BASIS</small><h3>{usd(-p.refundBasisCents)}</h3></div><div><small>NET REVIEWED BASIS · NOT POSTED</small><h3>{usd(p.saleBasisCents-p.refundBasisCents)}</h3></div></div>
+      <div className={styles.resultBar} aria-hidden="true"><span className={styles.matched} style={{width:(p.reviewed/p.lines.length*100)+'%'}}/><span className={styles.repeated} style={{width:(p.duplicate/p.lines.length*100)+'%'}}/><span className={styles.attention} style={{flex:1}}/></div>
+      <p>{p.reviewed} matched · {p.duplicate} repeated · {p.conflict} conflicting · {p.invalid} invalid · {p.unresolved} unresolved. Amounts exclude all exceptions and duplicate copies.</p>
+      <label>Show rows <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>{[['all','All'],['exceptions','Needs attention'],['duplicate','Duplicates'],['reviewed','Matched']].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
+      <ol style={{listStyle:'none',padding:0,display:'grid',gap:space.sm}}>{rows.slice(page*20,page*20+20).map(l=><li key={l.line} style={box}><strong>Row {l.line} · {l.flag}</strong><span>{l.key||'No valid key'} · {l.sku||'No valid SKU'}{l.flag==='reviewed'?' · '+usd(l.basis):''}</span><small>{l.detail}</small></li>)}</ol>
+      {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
+      <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
+    </section>}
+    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code><p>Manager-supplied reconciliation summary. Not a ledger entry or a payment.</p></details>)}</section>
+  </section>;
+}

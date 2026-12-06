@@ -39,7 +39,25 @@ const inspection = record({ permitId: id, date: day, inspector: text(120), resul
 const closeout = record({ projectId: id, due: day, signedBy: text(120), note: text(550) });
 const warranty = record({ projectId: id, reported: day, due: day, contact: required(120), note: text(550), resolution: text(550) });
 
+const evidence = record({
+  inspectionId: id, observed: day, category: { max: 20, required: true, check: value => ['field_note','photo_reference','report_reference','correction'].includes(value) },
+  observation: required(750), reference: text(240),
+});
+
 export const constructionContract = {
+  warranty_term: {
+    parse: record({projectId:id, starts:day, expires:day, provider:required(140), reference:required(240), terms:required(550)}),
+    initial:'recorded', parent:{kind:'project',field:'projectId'}, transitions:{recorded:[]},
+    validateState({data}) { if (String(data.expires) < String(data.starts)) throw new Error('Coverage cannot expire before its start date.'); },
+  },
+  inspection_evidence: {
+    parse: evidence, initial: 'recorded', parent: { kind: 'inspection', field: 'inspectionId' },
+    transitions: { recorded: [] },
+    validateState({ data }, current) {
+      if (current) throw new Error('Inspection evidence is append-only. Record a new note to correct the history.');
+      if (['photo_reference','report_reference'].includes(String(data.category)) && !data.reference) throw new Error('Enter a document or photo reference for the evidence register.');
+    },
+  },
   project: {
     parse: project, initial: 'active',
     transitions: { active: ['on_hold'], on_hold: ['active'] },

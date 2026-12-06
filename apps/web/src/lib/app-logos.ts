@@ -4,44 +4,60 @@ export interface AppIdentity {
   accent: string;
   canvas: string;
   stroke: string;
+  /** Full-width original spot artwork, not a stretched launcher icon. */
+  artwork: string;
+  secondary: string;
+  displayFont: string;
+  motif: string;
 }
 
-const identity = (accent: string, canvas: string, src: string): AppIdentity =>
-  Object.freeze({ accent, canvas, src, stroke: accent + '70' });
+const displayFonts = {
+  technical: "'Cascadia Code', 'SFMono-Regular', Consolas, monospace",
+  humanist: "'Segoe UI', Optima, system-ui, sans-serif",
+  grotesk: "Inter, 'Helvetica Neue', Arial, sans-serif",
+  editorial: "Georgia, 'Times New Roman', serif",
+  compressed: "'Arial Narrow', 'Aptos Narrow', 'Roboto Condensed', system-ui, sans-serif",
+  rounded: "ui-rounded, 'Trebuchet MS', system-ui, sans-serif",
+} as const;
+
+const identity = (accent: string, canvas: string, src: string,
+  key: string, secondary: string, face: keyof typeof displayFonts, motif: string): AppIdentity =>
+  Object.freeze({ accent, canvas, src, stroke: accent + '70', artwork: '/app-art/' + key + '.svg',
+    secondary, displayFont: displayFonts[face], motif });
 
 export const APP_IDENTITIES: Readonly<Record<string, AppIdentity>> = Object.freeze({
-  "operatoros": identity('#51e7ff', '#111a31', '/brand/operatoros-mark.png'),
-  "tradeflowkit": identity('#62b5ff', '#102842', '/app-logos/tradeflowkit.png'),
-  "pulsedesk": identity('#ff867e', '#38233d', '/app-logos/pulsedesk.png'),
-  "techdeck": identity('#5cefd6', '#0f323c', '/app-logos/techdeck.png'),
-  "torqueshed": identity('#ffaf57', '#382720', '/app-logos/torqueshed.png'),
-  "faultlinelab": identity('#e6b3ff', '#362448', '/app-logos/faultlinelab.png'),
-  "snapproofos": identity('#8de6ae', '#123630', '/app-logos/snapproofos.png'),
-  "ninjamation": identity('#fda2c8', '#3f243c', '/app-logos/ninjamation.png'),
-  "ninja-pool-hall": identity('#75efb7', '#103a31', '/app-logos/ninja-pool-hall.svg'),
-  "brandforgeos": identity('#fbb677', '#3e2541', '/app-logos/brandforgeos.svg'),
-  "studyforge-ai": identity('#b0b5ff', '#202853', '/app-logos/studyforge-ai.svg'),
-  "ninja-launch-kit": identity('#a8f58d', '#213b2c', '/app-logos/ninja-launch-kit.svg'),
-  "callcommand-ai": identity('#8badff', '#202a56', '/app-logos/callcommand-ai.svg'),
-  "outcall": identity('#f9ad72', '#482537', '/app-logos/outcall.svg'),
-  "fieldnode": identity('#8beb81', '#193424', '/app-logos/fieldnode.svg'),
-  "church-ops": identity('#f2c884', '#34273e', '/app-logos/church-ops.svg'),
-  "consignment": identity('#ffd18a', '#422d2a', '/app-logos/consignment.svg'),
-  "permit-warranty": identity('#f4b661', '#342d21', '/app-logos/permit-warranty.svg'),
-  "food-truck-ops": identity('#ffb39c', '#432629', '/app-logos/food-truck-ops.svg'),
-  "hoa-property-management": identity('#9de7af', '#20392e', '/app-logos/hoa-property-management.svg'),
-  "pet-service-manager": identity('#f5b8ec', '#3e2a48', '/app-logos/pet-service-manager.svg'),
-  "officeexit": identity('#86dfd8', '#123738', '/app-logos/officeexit.svg'),
-  "vendortrust": identity('#a6bcff', '#29345b', '/app-logos/vendortrust.svg'),
-  "documents": identity('#83c8ff', '#1c3550', '/app-logos/documents.svg'),
-  "sheets": identity('#7ce3b4', '#173c36', '/app-logos/sheets.svg'),
-  "notes": identity('#f8d67e', '#413725', '/app-logos/notes.svg'),
-  "calculator": identity('#cab3ff', '#332c51', '/app-logos/calculator.svg'),
-  "lunch-break": identity('#c2ed77', '#293721', '/app-logos/lunch-break.svg'),
-  "scrapshift": identity('#ffb66d', '#422b24', '/app-logos/scrapshift.svg'),
-  "roaming-garden": identity('#a8eb9d', '#263925', '/app-logos/roaming-garden.svg'),
-  "neon-racer": identity('#f689ed', '#2c2251', '/app-logos/neon-racer.svg'),
-  "kage": identity('#ffa6a0', '#471e32', '/app-logos/kage.svg'),
+  "operatoros": identity('#51e7ff', '#111a31', '/brand/operatoros-mark.png', 'operatoros', '#8e8cff', 'technical', 'orbit'),
+  "tradeflowkit": identity('#62b5ff', '#102842', '/app-logos/tradeflowkit.png', 'tradeflowkit', '#65dfbe', 'humanist', 'weave'),
+  "pulsedesk": identity('#ff867e', '#38233d', '/app-logos/pulsedesk.png', 'pulsedesk', '#cfa1ec', 'grotesk', 'pulse'),
+  "techdeck": identity('#5cefd6', '#0f323c', '/app-logos/techdeck.png', 'techdeck', '#9dc4ff', 'technical', 'circuit'),
+  "torqueshed": identity('#ffaf57', '#382720', '/app-logos/torqueshed.png', 'torqueshed', '#f0d788', 'compressed', 'tread'),
+  "faultlinelab": identity('#e6b3ff', '#362448', '/app-logos/faultlinelab.png', 'faultlinelab', '#f1a0b2', 'technical', 'contour'),
+  "snapproofos": identity('#8de6ae', '#123630', '/app-logos/snapproofos.png', 'snapproofos', '#91c3ff', 'humanist', 'scan'),
+  "ninjamation": identity('#fda2c8', '#3f243c', '/app-logos/ninjamation.png', 'ninjamation', '#cc97ff', 'technical', 'signal'),
+  "ninja-pool-hall": identity('#75efb7', '#103a31', '/app-logos/ninja-pool-hall.svg', 'ninja-pool-hall', '#efc379', 'editorial', 'orbit'),
+  "brandforgeos": identity('#fbb677', '#3e2541', '/app-logos/brandforgeos.svg', 'brandforgeos', '#bfa0ff', 'editorial', 'tread'),
+  "studyforge-ai": identity('#b0b5ff', '#202853', '/app-logos/studyforge-ai.svg', 'studyforge-ai', '#8fdadf', 'editorial', 'weave'),
+  "ninja-launch-kit": identity('#a8f58d', '#213b2c', '/app-logos/ninja-launch-kit.svg', 'ninja-launch-kit', '#8ed3bf', 'technical', 'signal'),
+  "callcommand-ai": identity('#8badff', '#202a56', '/app-logos/callcommand-ai.svg', 'callcommand-ai', '#86e8d9', 'humanist', 'pulse'),
+  "outcall": identity('#f9ad72', '#482537', '/app-logos/outcall.svg', 'outcall', '#f3c88e', 'compressed', 'signal'),
+  "fieldnode": identity('#8beb81', '#193424', '/app-logos/fieldnode.svg', 'fieldnode', '#e5ce84', 'technical', 'circuit'),
+  "church-ops": identity('#f2c884', '#34273e', '/app-logos/church-ops.svg', 'church-ops', '#d69295', 'editorial', 'arch'),
+  "consignment": identity('#ffd18a', '#422d2a', '/app-logos/consignment.svg', 'consignment', '#d994ae', 'editorial', 'weave'),
+  "permit-warranty": identity('#f4b661', '#342d21', '/app-logos/permit-warranty.svg', 'permit-warranty', '#93c4be', 'technical', 'circuit'),
+  "food-truck-ops": identity('#ffb39c', '#432629', '/app-logos/food-truck-ops.svg', 'food-truck-ops', '#f1c36f', 'compressed', 'tread'),
+  "hoa-property-management": identity('#9de7af', '#20392e', '/app-logos/hoa-property-management.svg', 'hoa-property-management', '#deb77f', 'humanist', 'contour'),
+  "pet-service-manager": identity('#f5b8ec', '#3e2a48', '/app-logos/pet-service-manager.svg', 'pet-service-manager', '#9bcfc5', 'rounded', 'orbit'),
+  "officeexit": identity('#86dfd8', '#123738', '/app-logos/officeexit.svg', 'officeexit', '#d0d99b', 'grotesk', 'weave'),
+  "vendortrust": identity('#a6bcff', '#29345b', '/app-logos/vendortrust.svg', 'vendortrust', '#89d1c3', 'editorial', 'scan'),
+  "documents": identity('#83c8ff', '#1c3550', '/app-logos/documents.svg', 'documents', '#9fe0ee', 'editorial', 'weave'),
+  "sheets": identity('#7ce3b4', '#173c36', '/app-logos/sheets.svg', 'sheets', '#bad78a', 'technical', 'circuit'),
+  "notes": identity('#f8d67e', '#413725', '/app-logos/notes.svg', 'notes', '#f5ad86', 'humanist', 'contour'),
+  "calculator": identity('#cab3ff', '#332c51', '/app-logos/calculator.svg', 'calculator', '#91cbe9', 'technical', 'scan'),
+  "lunch-break": identity('#c2ed77', '#293721', '/app-logos/lunch-break.svg', 'lunch-break', '#f6b482', 'rounded', 'orbit'),
+  "scrapshift": identity('#ffb66d', '#422b24', '/app-logos/scrapshift.svg', 'scrapshift', '#a9bb9d', 'compressed', 'tread'),
+  "roaming-garden": identity('#a8eb9d', '#263925', '/app-logos/roaming-garden.svg', 'roaming-garden', '#f0d397', 'editorial', 'contour'),
+  "neon-racer": identity('#f689ed', '#2c2251', '/app-logos/neon-racer.svg', 'neon-racer', '#80ddf3', 'compressed', 'pulse'),
+  "kage": identity('#ffa6a0', '#471e32', '/app-logos/kage.svg', 'kage', '#d6b8da', 'compressed', 'signal'),
 });
 
 const APP_IDENTITY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
