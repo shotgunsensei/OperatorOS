@@ -7365,3 +7365,7 @@ minimum-width override. `git diff --check` passes. These ratios are calculations
 from the declared solid foreground/background colors, not a substitute for the
 required automated browser accessibility check or hosted review. Replacement
 exact-head checks remain required before release.
+
+## 2026-12-07 - Pet Service check-in keeps the booked schedule
+
+Pet Service keeps date, start time, duration, assigned team member, and location fixed at check-in and afterward. Staff can still edit a booked visit before check-in and record follow-up at completion. Focused industry food/pet contract tests passed 7/7 via tsx on personal OperatorOS; no database, schema, billing, hosted build, or deployment changed.

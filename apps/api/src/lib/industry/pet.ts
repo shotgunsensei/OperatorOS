@@ -68,7 +68,12 @@ export const petContract = {
       if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
       if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework)) throw new Error('Follow-up belongs to the completed visit.');
       if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
-      if (current?.status === 'arrived' && (current.data.date !== next.data.date || current.data.startTime !== next.data.startTime)) throw new Error('An arrived visit can no longer be rescheduled.');
+      if (current && (current.status === 'arrived' || next.status === 'arrived')) {
+        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location'] as const;
+        if (scheduleFields.some(field => current.data[field] !== next.data[field])) {
+          throw new Error('A visit can no longer be rescheduled during or after check-in. Save schedule changes before checking in.');
+        }
+      }
     },
     parse(raw: unknown): Data {
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');

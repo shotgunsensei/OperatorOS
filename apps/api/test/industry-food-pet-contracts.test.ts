@@ -57,6 +57,23 @@ test('pet visits enforce duration, attendance, completion follow-up and no post-
   assert.throws(() => spec.validateState({ status: 'completed', data: done }, { status: 'completed', data: done }), /cannot be changed/);
 });
 
+test('pet attendance preserves the saved schedule while allowing notes and pre-arrival edits', () => {
+  const { parse, validateState } = petContract.service_booking;
+  const data = parse(visit);
+  const booked = { status: 'booked', data };
+  const arrived = { status: 'arrived', data };
+  const revised = parse({ ...visit, date: '2028-03-01', startTime: '10:30', duration: 60, staff: 'Rae', location: 'Annex' });
+  assert.doesNotThrow(() => validateState({ status: 'booked', data: revised }, booked));
+  assert.doesNotThrow(() => validateState(arrived, booked));
+  for (const field of ['date', 'startTime', 'duration', 'staff', 'location']) {
+    const changed = { ...data, [field]: revised[field] };
+    assert.throws(() => validateState({ status: 'arrived', data: changed }, booked), /Save schedule changes before checking in/);
+    assert.throws(() => validateState({ status: 'arrived', data: changed }, arrived), /Save schedule changes before checking in/);
+    assert.throws(() => validateState({ status: 'completed', data: { ...changed, followUp: 'None needed.' } }, arrived), /Save schedule changes before checking in/);
+  }
+  assert.doesNotThrow(() => validateState({ status: 'completed', data: { ...data, followUp: 'None needed.' } }, arrived));
+});
+
 test('pet homework is optional for old records, a separate field, and saved on completion', () => {
   const spec = petContract.service_booking;
   const base = spec.parse(visit);
