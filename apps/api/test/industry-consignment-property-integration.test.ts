@@ -3,7 +3,7 @@ import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../src/db.js';
-import { activityFeed, modules, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 const slugs=['consignment','hoa-property-management'] as const;
@@ -28,9 +28,10 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     actors.push(viewer);tenantIds.push(viewer.currentTenantId);
     await db.insert(tenantUsers).values({tenantId:staff.currentTenantId,userId:viewer.id,role:'member'});
     for (const slug of slugs) {
-      const [existing]=await db.select().from(modules).where(eq(modules.slug,slug)).limit(1);
-      const module=existing??await createTestModule(slug);
-      if(!existing) addedModules.push(module.id);
+      // The release gate intentionally leaves the native catalog off.
+      // Exercise explicitly granted access without activating the real catalog.
+      const module=await createTestModule(slug);
+      addedModules.push(module.id);
       await db.insert(tenantModules).values([staff,outsider].map(user=>({
         tenantId:user.currentTenantId,moduleId:module.id,status:'enabled',source:'admin',allowAllMembers:true,
       })));

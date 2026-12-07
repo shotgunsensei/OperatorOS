@@ -38,6 +38,8 @@
   scrollbar-gutter:stable; scrollbar-width:thin; padding:3px 3px 16px; }
 .group { min-width:0; }
 .group h3 { display:flex;align-items:center;gap:10px; margin:0 0 6px; font-size:.77rem; letter-spacing:.055em; font-weight:710; color:#e5f0fb; }
+.group h3 a { color:inherit; text-underline-offset:3px; }
+.group h3 a:focus-visible { outline:2px solid #9ad8e8; outline-offset:3px; }
 .group h3::before { content:''; width:15px;height:2px; border-radius:2px; background:#92c6db; }
 .iconGrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 108px), 114px)); gap:3px 6px; }
 .desktop .appIcon { min-width:0; border:1px solid transparent; background:transparent; border-radius:16px; text-shadow:0 2px 4px #071022;

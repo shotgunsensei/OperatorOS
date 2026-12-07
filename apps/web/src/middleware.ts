@@ -648,7 +648,7 @@ export async function middleware(req: NextRequest) {
       // module root drops /tickets, /settings and all other deep links.
       if (context.surface === 'local-module') return clearLoopCounter(NextResponse.next());
       const modulePath = pathname !== '/' ? pathname : '';
-      return clearLoopCounter(rewriteTo('/modules/'+context.module.slug+modulePath, req));
+      return clearLoopCounter(rewriteTo(`/modules/${context.module.slug}${modulePath}`, req));
     }
     return clearLoopCounter(rewriteTo('/modules/unknown-host', req));
   }

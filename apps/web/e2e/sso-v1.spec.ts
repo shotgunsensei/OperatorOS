@@ -10,6 +10,13 @@ const API = process.env.E2E_API_URL || 'http://127.0.0.1:5001';
 const PASSWORD = 'OperatorOS-E2E-Only-94!';
 let registrationSequence = 0;
 
+async function openMyApps(page: Page) {
+  const nav = page.getByTestId('nav-my-apps');
+  if (!(await nav.isVisible())) await page.getByTestId('button-open-sidebar').click();
+  await nav.click();
+  await expect(page.getByTestId('page-my-apps')).toBeVisible();
+}
+
 /** Follow the visible navigation, including its collapsed secondary groups. */
 async function followModuleLink(page: Page, name: string) {
   const link = page.locator('aside[data-testid$="-module-sidebar"]')
@@ -520,7 +527,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await assertHostOnlySession(context, 'app.operatoros.net');
     await assertNoBrowserCredentialStorage(page);
 
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
     await capturePhase20Evidence(page, 'platform-tool-catalog', { width: 1440, height: 1000 });
 
@@ -613,6 +620,8 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     expect(context.pages()).toHaveLength(initialPageCount + 1);
     await middlePage.close();
 
+    const classic = page.getByRole('button', { name: 'Classic view', exact: true });
+    if (await classic.isVisible()) await classic.click();
     const explicitPagePromise = context.waitForEvent('page');
     await page.getByTestId(`button-launch-new-tab-${ENABLED_MODULES[0]!.slug}`).click();
     const explicitPage = await explicitPagePromise;
@@ -1730,7 +1739,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-faultlinelab').click();
@@ -1825,7 +1834,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-brandforgeos').click();
@@ -1994,7 +2003,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-studyforge-ai').click();
@@ -2178,7 +2187,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-ninja-launch-kit').click();
@@ -2317,7 +2326,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-callcommand-ai').click();
@@ -2423,7 +2432,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-snapproofos').click();
@@ -2586,7 +2595,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await expect(page.getByTestId('page-my-apps')).toBeVisible();
 
     await page.getByTestId('button-launch-ninja-pool-hall').click();
@@ -2692,7 +2701,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       page.waitForURL(/^https:\/\/app\.operatoros\.net\/(?:[?#].*)?$/, { timeout: 30_000 }),
       page.getByTestId('button-login').click(),
     ]);
-    await page.getByTestId('nav-my-apps').click();
+    await openMyApps(page);
     await page.getByTestId('button-launch-ninjamation').click();
     const modulePage = page;
     await expect(modulePage.getByTestId('shell-ninjamation')).toBeVisible({ timeout: 30_000 });

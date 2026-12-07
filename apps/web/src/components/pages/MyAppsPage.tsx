@@ -427,6 +427,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
             {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked />)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
+                data-testid={'button-launch-' + card.registry.slug}
                 className={desktopStyles.appIcon} style={workspaceTileStyle(card.registry.slug, true)}>
                 <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} />
                 <span>{card.name}</span>
@@ -437,7 +438,7 @@ export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, or
       ))}
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
       {(activeCollection === 'All apps' || activeCollection === 'Lunch Break') && <section aria-label="Lunch Break" className={desktopStyles.group}>
-        <h3>Lunch Break</h3>
+        <h3><a href={LUNCH_BREAK_PATH} data-testid="lunch-break-entry">Lunch Break</a></h3>
         <div className={desktopStyles.iconGrid}>
           {games.map(({ id, name }) => (
             <a key={id} href={LUNCH_BREAK_PATH + '#' + id} className={desktopStyles.appIcon}

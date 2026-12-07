@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { activityFeed, moduleWorkflowItems, modules, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 test('manager-only industry rows are excluded before pagination and cannot be patched by staff', async () => {
@@ -19,8 +19,8 @@ test('manager-only industry rows are excluded before pagination and cannot be pa
     const owner = await createTestUser(); actors.push(owner);
     const staff = await createTestUser(); actors.push(staff);
     const tenantId = owner.currentTenantId;
-    const [known] = await db.select().from(modules).where(eq(modules.slug, slug)).limit(1);
-    const module = known ?? (createdModule = await createTestModule(slug));
+    // Use a launchable fixture instead of the disabled-by-default release catalog.
+    const module = createdModule = await createTestModule(slug);
     await db.insert(tenantUsers).values({ tenantId, userId: staff.id, role: 'member' });
     await db.insert(tenantModules).values({ tenantId, moduleId: module.id, source: 'admin', allowAllMembers: true, status: 'enabled' });
     await db.insert(tenantUserModuleAccess).values({ tenantId, userId: staff.id, moduleId: module.id, accessLevel: 'user' });

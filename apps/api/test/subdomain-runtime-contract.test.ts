@@ -103,7 +103,8 @@ test('module host rewrites preserve deep paths and reserve auth/ops endpoints', 
   assert.match(middleware, /context\.surface !== 'module' \|\| !context\.module/);
   assert.match(middleware, /const localPrefix = `\/modules\/\$\{context\.module\.slug\}`/);
   assert.match(middleware, /hostRelativePath \|\| context\.module\.launchPath \|\| '\/'/);
-  assert.match(middleware, /context\.surface === 'module' && pathname !== '\/'/);
+  assert.match(middleware, /context\.surface === 'local-module'\) return clearLoopCounter\(NextResponse\.next\(\)\)/);
+  assert.match(middleware, /const modulePath = pathname !== '\/' \? pathname : ''/);
   assert.match(middleware, /`\/modules\/\$\{context\.module\.slug\}\$\{modulePath\}`/);
   for (const reserved of ['/sso', '/logout', '/healthz', '/readyz']) {
     assert.match(middleware, new RegExp(`pathname === '${reserved.replace('/', '\\/')}'`));
