@@ -14,6 +14,22 @@ Reopen a personal or team view using the search, status, priority and sort it sa
 
 The workday brief now links to today's scheduled or in-progress jobs and calls out past start times for jobs still marked scheduled. This is a review cue, not proof that an appointment was missed. It reads the existing bounded, tenant-scoped operations result and works when the financial read is unavailable. Nothing is written, sent, invoiced, or charged. `playwright test --config playwright.tradeflowkit-workday.config.ts` passed one local 390 px browser fixture covering late and upcoming links, exclusion of canceled and next-day visits, and financial retry. Backend and current live revision are unchanged; no production build or signed-in end-to-end schedule proof on this revision yet.
 
+## 2026-12-06 - NinjaRemote Android privacy policy
+
+The Replit production gateway serves the supplied standalone HTML at
+`https://ninjaremote.operatoros.net/privacy`. GET and HEAD work without a
+session while the application starts and when it is ready. The host root and
+`/privacy/` redirect to `/privacy`. The existing OperatorOS privacy page is
+unchanged. No Android release, database migration or deployment is part of
+this repository change.
+
+Verified with Node 24.19.0. All nine HTTP gateway tests passed using
+`node --test scripts/ninjaremote-privacy.test.mjs`. They cover the exact
+policy bytes, response headers, canonical redirects, forwarded host, allowed
+methods, isolated routes and existing behavior on other hosts. Syntax checks
+passed for both gateway modules. Verifying the public HTTPS URL requires
+pulling this commit into the OperatorOS Replit project and republishing.
+
 ## 2026-11-14 - Exact-host browser and mobile Help correction
 
 Module-mobile Help now stays below content instead of covering headings, with a
