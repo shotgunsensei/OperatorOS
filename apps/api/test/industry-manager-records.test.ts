@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -65,7 +65,22 @@ test('manager-only industry rows are excluded before pagination and cannot be pa
       await db.delete(activityFeed).where(inArray(activityFeed.tenantId, ids));
       await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId, ids));
     }
-    if (createdModule) await cleanupModule(createdModule.id);
+    if (createdModule) {
+      const testTenantId = actors[0]?.currentTenantId;
+      const staffId = actors[1]?.id;
+      if (testTenantId) {
+        if (staffId) await db.delete(tenantUserModuleAccess).where(and(
+          eq(tenantUserModuleAccess.tenantId, testTenantId),
+          eq(tenantUserModuleAccess.moduleId, createdModule.id),
+          eq(tenantUserModuleAccess.userId, staffId),
+        ));
+        await db.delete(tenantModules).where(and(
+          eq(tenantModules.tenantId, testTenantId),
+          eq(tenantModules.moduleId, createdModule.id),
+        ));
+      }
+      await cleanupModule(createdModule.id);
+    }
     for (const actor of actors.reverse()) await cleanupUser(actor.id);
   }
 });

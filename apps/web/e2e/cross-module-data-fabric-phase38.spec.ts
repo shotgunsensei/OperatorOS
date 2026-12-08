@@ -103,7 +103,11 @@ test.describe('Phase 38 cross-module data fabric', () => {
       expect(persisted.rows).toEqual([{ status:'completed',count:'2' }]);
     } finally { await verification.end(); }
     await page.goto(`${APP}/app`, { waitUntil: 'networkidle' });
-    await page.getByTestId('nav-tenant-shared-services').click();
+    const openNavigation = page.getByRole('button', { name: 'Open navigation', exact: true });
+    const sharedServicesNavigation = page.getByTestId('nav-tenant-shared-services');
+    await expect(openNavigation.or(sharedServicesNavigation).first()).toBeVisible();
+    if (await openNavigation.isVisible()) await openNavigation.click();
+    await sharedServicesNavigation.click();
     await expect(page.getByTestId('page-shared-services-admin')).toBeVisible();
     const provenance = page.getByTestId('cross-module-provenance');
     await expect(provenance).toContainText('TradeFlowKit');
