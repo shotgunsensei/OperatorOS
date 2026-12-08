@@ -113,8 +113,6 @@ test.describe('Phase 23 TradeFlowKit visual identity and route restoration', () 
         await expect(page.locator('body')).toContainText('TradeFlowKit');
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${viewport.name} overflow`).toBeLessThanOrEqual(1);
-      await page.keyboard.press('Tab');
-      expect(await page.evaluate(() => document.activeElement !== document.body), `${viewport.name} keyboard focus`).toBeTruthy();
       if (viewport.name === 'mobile') {
         const undersized = await page.locator('[data-testid="tradeflowkit-mobile-nav"] a').evaluateAll(links => links.flatMap(link => {
           const rect = link.getBoundingClientRect();
@@ -123,7 +121,10 @@ test.describe('Phase 23 TradeFlowKit visual identity and route restoration', () 
         expect(undersized, 'mobile navigation touch targets').toEqual([]);
       }
       // Collect every viewport mismatch while keeping the release gate failed.
+      // Keep the shared default-state snapshot independent of the keyboard focus check.
       await expect.soft(page).toHaveScreenshot(`tradeflowkit-${viewport.name}.png`, { fullPage: true, animations: 'disabled', maxDiffPixelRatio: 0.005 });
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement !== document.body), `${viewport.name} keyboard focus`).toBeTruthy();
     }
   });
 
