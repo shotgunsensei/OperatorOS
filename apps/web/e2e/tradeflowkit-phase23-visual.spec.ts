@@ -103,10 +103,17 @@ test.describe('Phase 23 TradeFlowKit visual identity and route restoration', () 
     await establishParitySession(page.request);
     await page.addInitScript(() => localStorage.setItem('tradeflowkit-theme-v1', 'light'));
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+    // Match the shared baseline's canonical app entry. Dedicated deep-link and
+    // navigation coverage remain in the tests above and below.
+    const snapshotRoute = '/app/apps/tradeflowkit';
     for (const viewport of viewports) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await page.goto(`${WEB}/modules/tradeflowkit/dashboard`, { waitUntil: 'domcontentloaded' });
-      await assertTradeFlowKitShell(page, `/modules/tradeflowkit/dashboard (${viewport.name})`);
+      await page.goto(`${WEB}${snapshotRoute}`, { waitUntil: 'domcontentloaded' });
+      await assertTradeFlowKitShell(page, `${snapshotRoute} (${viewport.name})`);
+      await page.waitForFunction(() => {
+        const loading = /(?:loading|preparing)\s+(?:your\s+)?[\w -]+(?:workspace|dashboard|operations|garage|data)(?:\.{3}|…)?/i;
+        return !document.querySelector('[aria-busy="true"]') && !loading.test(document.body.innerText);
+      });
       if (viewport.name === 'desktop') {
         await expect(page.locator('img[alt="TradeFlowKit"]')).toBeVisible();
       } else {
@@ -123,6 +130,14 @@ test.describe('Phase 23 TradeFlowKit visual identity and route restoration', () 
       // Collect every viewport mismatch while keeping the release gate failed.
       // Keep the shared default-state snapshot independent of the keyboard focus check.
       await expect.soft(page).toHaveScreenshot(`tradeflowkit-${viewport.name}.png`, { fullPage: true, animations: 'disabled', maxDiffPixelRatio: 0.005 });
+    }
+    // No keyboard interaction until every neutral screenshot has been captured.
+    // Deep links retain their original keyboard focus check at each viewport.
+    for (const viewport of viewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto(`${WEB}/modules/tradeflowkit/dashboard`, { waitUntil: 'domcontentloaded' });
+      await assertTradeFlowKitShell(page, `/modules/tradeflowkit/dashboard keyboard (${viewport.name})`);
+      await expect(page.locator('#tradeflowkit-overview')).toBeFocused();
       await page.keyboard.press('Tab');
       expect(await page.evaluate(() => document.activeElement !== document.body), `${viewport.name} keyboard focus`).toBeTruthy();
     }
