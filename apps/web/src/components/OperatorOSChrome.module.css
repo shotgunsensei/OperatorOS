@@ -13,3 +13,21 @@
 .navSearch::placeholder { color: #aeb9c7; }
 .overlay { position: fixed; inset: 0; background: #000a; z-index: 1000; }
 @media(max-width:760px) { .accountTrigger span { display: none; } .workspace main > div { max-width: 100%; box-sizing: border-box; } }
+
+/* The navigation drawer still exposes the complete, role-aware system menu. */
+.desktopChrome .systemBar {
+  z-index: 3;
+  min-height: 46px !important;
+  padding: 1px clamp(10px, 2vw, 28px) !important;
+  flex-wrap: nowrap !important;
+  gap: 8px !important;
+  background: #101421 !important;
+  border-bottom-color: #ffffff18 !important;
+}
+.systemBar [aria-label="Switch OperatorOS tool"] { display: none !important; }
+.systemBar > span { flex: 1; letter-spacing: -.03em; }
+.systemTenant { max-width: min(32vw, 260px); }
+.systemTenant :is(button,select) { max-width: 100%; }
+@media(max-width:600px) {
+  .systemBar [aria-label="Open help and support"] { display: none !important; }
+}

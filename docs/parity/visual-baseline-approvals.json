@@ -7,10 +7,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/brandforgeos-desktop-linux.png",
-      "sha256": "06bd55166053a860931929bfd2b41ccd47e3a6e55c770c7d89c4b53a12e8321a",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T18:15:03.117Z",
-      "reason": "Reviewed expected and actual full-page images from exact 7c105891 GitHub release run 43623221975, artifact 14124928867. Shared section filter; intentional embedded workspace removes duplicate padding, background and minimum height; contrast-adjusted actions. Existing accessibility gates and 0.005 screenshot threshold retained; this approval covers Linux desktop only."
+      "sha256": "f7233b7b1753028d419fb31b3915c62016bcc6a21b8d96824a73f25f7ca85be5",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "brandforgeos",
@@ -27,10 +27,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/brandforgeos-mobile-linux.png",
-      "sha256": "4812053b0ce87350105b64afc7901d2ddecf962dcc4563eed055d579e17fe268",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.394Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "a847e53bc5e1ca108bab7579f3822310b042cef1e988e3dc676f844a86cda645",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "brandforgeos",
@@ -47,10 +47,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/brandforgeos-tablet-linux.png",
-      "sha256": "9bf214bab8a4e2b0705609afd7db4536ac7f9dfbb9953c23bfb3d728b696270f",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.068Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Embedded workspace removes duplicate inner padding/background; higher-contrast actions and section search. Responsive text wraps remain legible. Linux tablet only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "ab5ec9b6434039a552b75f0cc1fcc11c7ffd262b9f2d92019e5a61988e0400db",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "brandforgeos",
@@ -67,10 +67,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-desktop-linux.png",
-      "sha256": "c4e1b7e60923dfedceba994bc21b7c358b260904ebfff1877c31dcf5f77107b5",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-09-22T15:21:04.629Z",
-      "reason": "Reviewed PR #102 shared customer header, guided dashboards, collapsed navigation and unavailable-app guidance at desktop, tablet and mobile widths; original accessibility and screenshot thresholds retained."
+      "sha256": "9e23b0c404c4155afa8de63c59c86f3376e76789213a9930d4a67c079c32e2c6",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -87,10 +87,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-mobile-linux.png",
-      "sha256": "5f944ba4e316d895703a11e9f78269e27a4f97f9d5e86c49695a8e25f3bd4af5",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.396Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "32bc19dde3c2e365a8182651442438373fa1d000aa934bf8ab61f4294620d476",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact GitHub blob inspected against both hosted runs; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -107,10 +107,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/callcommand-ai-tablet-linux.png",
-      "sha256": "2064266e131787e438ade0f80ed48317b087d0aca95af08fb32ff0502c2c6d47",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-09-22T15:21:04.644Z",
-      "reason": "Reviewed PR #102 shared customer header, guided dashboards, collapsed navigation and unavailable-app guidance at desktop, tablet and mobile widths; original accessibility and screenshot thresholds retained."
+      "sha256": "3426c177bf6e32a6bd43b4bfe686ab4b9df9d266192f330aeeb635bd2d92c0a1",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "callcommand-ai",
@@ -127,10 +127,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/faultlinelab-desktop-linux.png",
-      "sha256": "5be2eafbbee6b16116f4e96ccca1dee4d8de39d7410dd72c45cedd29cc2e2b31",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.074Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Intentional simulated-case introduction hero, source-scoped workspace styling and section search; mobile journey now two columns. Investigation actions and history preserved. Linux desktop only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "46016c56da28b007bcb1846cd3bf94abb404dd2153e8a49136e19928bd9d6903",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "faultlinelab",
@@ -147,10 +147,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/faultlinelab-mobile-linux.png",
-      "sha256": "201651cbbc27c5a15ebbb0bafa5895e046cdb6e331a77aff9cf35a36275f4668",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.398Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "c313344bb4672bb97f8c33869dc2c61ae5459676ac128e1ec85a49cf6ad1ec0d",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "faultlinelab",
@@ -167,10 +167,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/faultlinelab-tablet-linux.png",
-      "sha256": "af866506cffbb432f4ccb0eb2bdf3c7a40881da36c951fae9f89da320a7cc699",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.075Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Intentional simulated-case introduction hero, source-scoped workspace styling and section search; mobile journey now two columns. Investigation actions and history preserved. Linux tablet only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "8507a8e629c0f9881671f34d5b7dd07c11dcadef7345c4ab2e32730c60cb80b0",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "faultlinelab",
@@ -187,10 +187,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-launch-kit-desktop-linux.png",
-      "sha256": "a6cbecf37ef7a21c289147a9dcfca2c3c671ce2a02760716d078db588ee62516",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.079Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Embedded workspace removes duplicate padding/background; section search and two-column mobile journey. Existing plan/access copy and export workflow preserved. Linux desktop only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "0da23ffd90cd4a742598cd80aaa101bb145edb127c8abbe276c6f91287378166",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-launch-kit",
@@ -207,10 +207,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-launch-kit-mobile-linux.png",
-      "sha256": "8ade0d9779814bad00080c479e24796ea72d74d2c48e41c7aa97815379c51da1",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.399Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "372ded3877a02df19df5f4b541acbf6ccb30bb93713e851605e46bd2dbffc636",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-launch-kit",
@@ -227,10 +227,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-launch-kit-tablet-linux.png",
-      "sha256": "2a201a22bdd22551c4106e5917e9292a7f64dece610fd61007afe8fa41aed406",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.081Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Embedded workspace removes duplicate padding/background; section search and two-column mobile journey. Existing plan/access copy and export workflow preserved. Linux tablet only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "5ebe0ea322bc822421a2a26742ee46ff06000fbc3c31c7728421f93f1546684d",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-launch-kit",
@@ -247,10 +247,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-pool-hall-desktop-linux.png",
-      "sha256": "08bb11186b542a4f6c851e4b28858c6965b9d58846c2d5bd9d9f7222b2af834d",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.084Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Dedicated lobby CSS uses sentence-case title, larger 3/2/1-column mode cards, mobile icon/text rows, readable descriptions and section search. All five modes remain visible. Linux desktop only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "ce0fff45e271c4094e1ebed92d1a4d8966afb41ac635672a811abc06c611d09e",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-pool-hall",
@@ -267,10 +267,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-pool-hall-mobile-linux.png",
-      "sha256": "3a4ac3101e9ab3f2bd9b1cf754c1cf9c6823a3415f2e13cd23b6a084f1486660",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.400Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "ccc7a17de0e819d5056b651721b2cb932d0c72bbbb57b9ab00d1bdaf696fd91f",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-pool-hall",
@@ -287,10 +287,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninja-pool-hall-tablet-linux.png",
-      "sha256": "7489d758b4c904bf2465fdefc6908405c9751cdfca8d4408c74b96e3d57968b8",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.085Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Dedicated lobby CSS uses sentence-case title, larger 3/2/1-column mode cards, mobile icon/text rows, readable descriptions and section search. All five modes remain visible. Linux tablet only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "b4ed5c68ee7a29d838cc58fd95bd8236a9b187d076e8404fab0e84ca50b9bde6",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninja-pool-hall",
@@ -307,10 +307,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninjamation-desktop-linux.png",
-      "sha256": "394ebb0c85a8b06023f83175eb79b8fa64c09ae49987aeb3ccd15fbb7150aa19",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.491Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Embedded layout removes duplicate padding/background; quality typography and readable source/workflow sections. Linux desktop only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "ac7a861b532b221db11c958e4460983c57b218af5598d47a89c39e007bf64a29",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninjamation",
@@ -327,10 +327,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninjamation-mobile-linux.png",
-      "sha256": "d82914a67e5894c1f135aff4349ece551f53002e02c1c2896e8d744ab2235663",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.401Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "d4058c83ba641bf378ae6e112fc16a062200ddbaf98227091e5e3ccb20562870",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninjamation",
@@ -347,10 +347,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/ninjamation-tablet-linux.png",
-      "sha256": "2755157c0a2fa8fe0adc9d75b5b33223fdbe8d16b5bd4ee55547523fad3d779a",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.494Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Embedded layout removes duplicate padding/background; quality typography and readable source/workflow sections. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "13f5f06b8274f42a3a97f71e8689f755b0723f4dba2e54ab9a4893c417003e1d",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "ninjamation",
@@ -367,10 +367,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-desktop-linux.png",
-      "sha256": "67a0e5d5ae62b33bfed8c17cb6b59d2160be053b0bd4bb13244c9b56aed44ded",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.497Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Registry-enabled full workspace intentionally replaces unavailable gate (27589d3b); actual Readiness and safety explicitly states phone verification/calling not connected. Linux desktop only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "9db2c3d5ce13b29067a70b37783966d4328ec0c86d604feab7267a3631704885",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "outcall",
@@ -387,10 +387,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-mobile-linux.png",
-      "sha256": "3eea800bcd10a364a2607566fc024815a5a52651fc25b2a06fb9deefb0d6d5cf",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.402Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "932f5562dc2208cd06dcd70437a57ad98a9d49586f0451ddfaedc025d3e2dd01",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact hosted generic GitHub artifact 16240219516; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "outcall",
@@ -407,10 +407,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/outcall-tablet-linux.png",
-      "sha256": "04d4f5d144fc06ede3d408587c5ff6cb0e89d4284db46f52128ecbbadfb67943",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.498Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Registry-enabled full workspace intentionally replaces unavailable gate (27589d3b); actual Readiness and safety explicitly states phone verification/calling not connected. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "4f82af27f29dfd4ae6c665c2081f9c14f29ccdee0451f071ef2df97a5f0cc245",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "outcall",
@@ -427,10 +427,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-desktop-linux.png",
-      "sha256": "c69ce4efd651bfca4dcb3133f6451a36ff37214aeaceffb17513bb8c479e6103",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-09-22T15:21:04.746Z",
-      "reason": "Reviewed PR #102 shared customer header, guided dashboards, collapsed navigation and unavailable-app guidance at desktop, tablet and mobile widths; original accessibility and screenshot thresholds retained."
+      "sha256": "8cca43f9a794a9123ac39f13c037b439a82c7ecda5faf00238430c3bc86996f4",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "pulsedesk",
@@ -447,10 +447,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-mobile-linux.png",
-      "sha256": "a7defa91acf0a815111affd19859f65e9196927deb05d7beec6f2de4053f762c",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.403Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "ffcb219e60430acf2f33012ff75ce226cc3340fe224cf78b4da4e8c7b77a4210",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact hosted generic GitHub artifact 16240219516; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "pulsedesk",
@@ -467,10 +467,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/pulsedesk-tablet-linux.png",
-      "sha256": "890238b2731a9cf20f8096f740953a896360a8d95c39babc342882286933080a",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.514Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Shared section search and mobile journey geometry; warning icon no longer shrinks. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "2221ff846373c775d7d37aee3bded270a9a3783b93ee7380f6e11de54532c295",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "pulsedesk",
@@ -487,10 +487,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/snapproofos-desktop-linux.png",
-      "sha256": "eeb0a8db52bd8345add98b8dac7a96f5d8bc15a01e807e91b8ecb30fac958df8",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.501Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Shared section search and mobile journey geometry; evidence workspace content remains intact. Linux desktop only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "a315e54c0c409b048aa6e635d2b55c6aa70b4769d6a5c901543ecf7281332143",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "snapproofos",
@@ -507,10 +507,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/snapproofos-mobile-linux.png",
-      "sha256": "98c4b1ece42850dceedce1d9c4543b737d420112e47403586a2d0e1ed9377269",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.404Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "0fd397f22a23003b5998ca202eef4d4bfe124d5bff0669b4ddcd9b2b6d5f4d0f",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact GitHub blob inspected against both hosted runs; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "snapproofos",
@@ -527,10 +527,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/snapproofos-tablet-linux.png",
-      "sha256": "7fb0a5aa1e081219de743dd8d1f5e7da786f43798560d3c4642f914613aaf264",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.503Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Shared section search and mobile journey geometry; evidence workspace content remains intact. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "cf24da3f3938f3d0e11a8c7befa4b08010da4a5780009d287179d1d57016b208",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "snapproofos",
@@ -547,10 +547,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/studyforge-ai-desktop-linux.png",
-      "sha256": "cfd2e8e839386691274815f20b7fb7b42c55423f20b5a1aff82034222207973f",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.518Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Embedded layout removes duplicate padding/background; quality typography and 150 px auto-fit metrics. Linux desktop only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "7dcda952bedf56e93de1c3f8932321369413946086ccaa786dcb698287e9d5d2",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "studyforge-ai",
@@ -567,10 +567,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/studyforge-ai-mobile-linux.png",
-      "sha256": "2813d1e3e3d83a0563841a96b247e016da427861538a0319995b35eb4c1a9cfd",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.405Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "a3ca583dcb493af8ea4f9115e0813da06118791d6f9fe5e33bd2d80b4429f03f",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "studyforge-ai",
@@ -587,10 +587,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/studyforge-ai-tablet-linux.png",
-      "sha256": "9791b75b42a05d01d4fd1069dba6ed76e4c9afc5d4e218e3022f8957218bcc5d",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.520Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Embedded layout removes duplicate padding/background; quality typography and 150 px auto-fit metrics. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "8f6ca46d7f014742bbf25bab7cfa6c37f99f4b5f636877d6f3b2c3b5d8392405",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "studyforge-ai",
@@ -607,10 +607,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/techdeck-desktop-linux.png",
-      "sha256": "68c80462a0b58ce1d203c03eef9f9a4b3163016258a5b50d33b77df791d31657",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-09-22T15:21:04.802Z",
-      "reason": "Reviewed PR #102 shared customer header, guided dashboards, collapsed navigation and unavailable-app guidance at desktop, tablet and mobile widths; original accessibility and screenshot thresholds retained."
+      "sha256": "9ba4754d4682862c0f6a271acfc570537f5f86d38b1484e326f4e11030bcb003",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "techdeck",
@@ -627,10 +627,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/techdeck-mobile-linux.png",
-      "sha256": "3f171ab5c3ec2aa58f5a5f646eea264c5b3421170e729d062dea3ad0467ee674",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.405Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "fe77d60220ddb06399041732633a09e6dc1cdf9b12e84b8f439211758c6b7c68",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact GitHub blob inspected against both hosted runs; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "techdeck",
@@ -647,10 +647,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/techdeck-tablet-linux.png",
-      "sha256": "17b0e171e6d184828423b262f8572ad8a19b9d819f8ed34d0897b66f781bb0db",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.521Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Section search and updated brand font. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "7436028c834f5428d1888887bf4da5252eee114d9dcb900fe7a487a70e864b70",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "techdeck",
@@ -667,10 +667,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-desktop-linux.png",
-      "sha256": "357f67ab013848fac1b5e9de1d1b108fb9310781a6e3ad1593d73f45c302151b",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.508Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Section search, shared mobile journey, and clear private-data/VIN suffix notice. Linux desktop only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "ed6d62fe0bd4ee5cf07820d2702a5ec5f11273777d3271b5902d6ecd113b7765",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "torqueshed",
@@ -687,10 +687,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-mobile-linux.png",
-      "sha256": "3f63d11a5dd4a830e052f4e81067cad7d0b24f3208aa63ce39a9e86a624f2f6b",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.407Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "26201beddef3c8bb6530c0132db04507ea7dfdee5a0092b780f9d0c7560755cc",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against exact hosted generic GitHub artifact 16240219516; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "torqueshed",
@@ -707,10 +707,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/torqueshed-tablet-linux.png",
-      "sha256": "e4468430b870198fa001efa1f544b6b8eb854b5b776063126f2fb019efdd1d38",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:25:31.511Z",
-      "reason": "Independent per-image expected/actual review from a348d99 release 43626320490 artifact 14127836037, traced to beaaf1db/fb35551c/27589d3b. Section search, shared mobile journey, and clear private-data/VIN suffix notice. Linux tablet only; pixel threshold 0.005 and accessibility unchanged."
+      "sha256": "8c766a94b86163ce775975a9f29f84a4f48b7c58c984560f1c831118e993b531",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "torqueshed",
@@ -727,10 +727,10 @@
       "viewport": "desktop",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/tradeflowkit-desktop-linux.png",
-      "sha256": "8749bfd95f1165ad0c5d405078a97ea89db17056797fa8d3db7a7cc81c98b365",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T18:15:03.134Z",
-      "reason": "Reviewed expected and actual full-page images from exact 7c105891 GitHub release run 43623221975, artifact 14124928867. Shared section filter; removed duplicate decorative shield/bell actions; current workflow spacing. Existing accessibility gates and 0.005 screenshot threshold retained; this approval covers Linux desktop only."
+      "sha256": "089db8d7b61f966fc49d93a26d2358e533da3c0fd868c3baa43928afe0b90dfc",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux desktop for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "tradeflowkit",
@@ -747,10 +747,10 @@
       "viewport": "mobile",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/tradeflowkit-mobile-linux.png",
-      "sha256": "f34ec36ba02af60115cadb29ec8156515398564b1307ae8dea7802c1a111a0cf",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:49:54.408Z",
-      "reason": "Individually reviewed Linux mobile capture on 2026-11-14 after scoped in-flow Help repair. Full content and primary controls remain visible; Help clears headings with a 44 px target. Exact reviewed bytes and source hashes recorded in docs/reviews/2026-11-14-linux-mobile-capture.json. Original 0.005 pixel threshold and accessibility gates retained; approval is not a no-update regression-pass claim."
+      "sha256": "99ee93fa4358729a4718a03d0a781dcd544a0b490373f70a460edb31b8dae408",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux mobile for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "tradeflowkit",
@@ -767,10 +767,10 @@
       "viewport": "tablet",
       "platform": "linux",
       "baselinePath": "apps/web/e2e/visual-baselines/tradeflowkit-tablet-linux.png",
-      "sha256": "e328db21d5ed2662dac74246f0bcb011d2d16695e04c6d3d0de4ea2818781b34",
-      "approvedBy": "Codex visual QA",
-      "approvedAt": "2026-11-14T19:24:17.088Z",
-      "reason": "Individually compared old/actual from a348d99 release 43626320490 artifact 14127836037; Section search, removed duplicate decorative shield/bell, settled workday min-height0, responsive toolbar and dashboard spacing. Sidebar remains vertically scrollable; mobile fixed navigation unchanged. Linux tablet only; pixel threshold 0.005 and accessibility gates unchanged."
+      "sha256": "bee2a904476d05011a9f3facb21b18925159f2abffc56bacdf8defda963f1fe0",
+      "approvedBy": "Kairo visual QA",
+      "approvedAt": "2026-12-09T02:29:00.000Z",
+      "reason": "Reviewed Linux tablet for 63bacf7 against prior reviewed GitHub artifact 16223861952; branded header, workspace sidebar and responsive Help. Existing accessibility and 0.005 screenshot threshold retained."
     },
     {
       "moduleSlug": "tradeflowkit",

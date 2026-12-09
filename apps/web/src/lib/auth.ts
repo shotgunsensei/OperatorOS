@@ -3275,3 +3275,25 @@ export const customerWorkspaceApi = {
   run: (tenantId: string, runId: string, signal?: AbortSignal): Promise<CustomerWorkspaceRunResult> =>
     apiFetch(`/tenants/${encodeURIComponent(tenantId)}/data-fabric/runs/${encodeURIComponent(runId)}`, { signal, headers: { 'X-Tenant-Id': tenantId } }),
 };
+
+export type IndustrySlug = 'church-ops' | 'consignment' | 'permit-warranty' | 'food-truck-ops' | 'hoa-property-management' | 'pet-service-manager';
+export type IndustryData = Record<string, string | number | boolean | null>;
+export interface IndustryRecord {
+  id: string; tenantId: string; kind: string; title: string; status: string; data: IndustryData; version: number; updatedAt: string;
+}
+export interface IndustryCreate { kind: string; title: string; status?: string; data: IndustryData }
+export interface IndustryPatch { title?: string; status?: string; data?: IndustryData }
+export const industryOperationsApi = {
+  list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean } }> {
+    return apiFetch(`/modules/${slug}/industry-operations${after ? '?after=' + encodeURIComponent(after) : ''}`,
+      { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store', signal });
+  },
+  create(slug: IndustrySlug, tenantId: string, input: IndustryCreate): Promise<IndustryRecord> {
+    return apiFetch(`/modules/${slug}/industry-operations`, { method: 'POST',
+      headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify(input) });
+  },
+  patch(slug: IndustrySlug, tenantId: string, id: string, input: IndustryPatch & { expectedVersion: number }): Promise<IndustryRecord> {
+    return apiFetch(`/modules/${slug}/industry-operations/${encodeURIComponent(id)}`, { method: 'PATCH',
+      headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify(input) });
+  },
+};

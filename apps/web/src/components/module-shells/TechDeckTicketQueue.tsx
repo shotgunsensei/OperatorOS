@@ -32,6 +32,13 @@ interface TechDeckTicketQueueProps {
 }
 
 type AssignmentFilter = 'all' | 'mine' | 'unassigned';
+type QueueFocus = 'all' | 'overdue' | 'critical' | 'unassigned' | 'waiting';
+
+const QUEUE_FOCUS: Array<{ key: QueueFocus; label: string }> = [
+  { key: 'all', label: 'All tickets' }, { key: 'overdue', label: 'Overdue' },
+  { key: 'critical', label: 'Critical' }, { key: 'unassigned', label: 'Unassigned' },
+  { key: 'waiting', label: 'Waiting on client' },
+];
 
 const PRIORITY_OPTIONS: Array<{ value: TechDeckTicketPriority; label: string }> = [
   { value: 'critical', label: 'Critical' },
@@ -97,20 +104,27 @@ function routeTicketId(): string {
   return window.location.pathname.match(/\/(?:m\/)?tickets\/([a-z0-9-]+)\/?$/)?.[1] ?? '';
 }
 
-function ticketDeadline(ticket: TechDeckTicket): { label: string; value: string; overdue: boolean } | null {
-  if (!ticket.respondedAt && ticket.responseDeadline) {
+function activeTicket(ticket: TechDeckTicket): boolean {
+  return ticket.status !== 'resolved' && ticket.status !== 'closed';
+}
+
+function ticketDeadline(ticket: TechDeckTicket, now: number): { label: string; value: string; overdue: boolean } | null {
+  if (!activeTicket(ticket)) return null;
+  const response = ticket.responseDeadline ? Date.parse(ticket.responseDeadline) : NaN;
+  const resolution = ticket.resolutionDeadline ? Date.parse(ticket.resolutionDeadline) : NaN;
+  if (!ticket.respondedAt && ticket.responseDeadline && Number.isFinite(response)) {
     return {
       label: 'Respond by',
       value: ticket.responseDeadline,
-      overdue: new Date(ticket.responseDeadline).getTime() < Date.now(),
+      overdue: response < now,
     };
   }
 
-  if (!['resolved', 'closed'].includes(ticket.status) && ticket.resolutionDeadline) {
+  if (ticket.resolutionDeadline && Number.isFinite(resolution)) {
     return {
       label: 'Resolve by',
       value: ticket.resolutionDeadline,
-      overdue: new Date(ticket.resolutionDeadline).getTime() < Date.now(),
+      overdue: resolution < now,
     };
   }
 
@@ -136,6 +150,8 @@ export default function TechDeckTicketQueue({
   const [statusFilter, setStatusFilter] = useState<TechDeckTicketStatus | 'all'>('all');
   const [priorityFilter, setPriorityFilter] = useState<TechDeckTicketPriority | 'all'>('all');
   const [assignmentFilter, setAssignmentFilter] = useState<AssignmentFilter>('all');
+  const [queueFocus, setQueueFocus] = useState<QueueFocus>('all');
+  const [now, setNow] = useState(Date.now);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const requestedTicketId = recordId ?? routeTicketId();
 
@@ -175,9 +191,31 @@ export default function TechDeckTicketQueue({
     };
   }, [reloadVersion, requestedTicketId, tenantKey]);
 
+  useEffect(() => {
+    const refresh = () => setNow(Date.now());
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
+  const lanes = useMemo(() => {
+    const active = tickets.filter(activeTicket);
+    return {
+      all: tickets,
+      overdue: active.filter(ticket => ticketDeadline(ticket, now)?.overdue)
+        .sort((a, b) => Date.parse(ticketDeadline(a, now)!.value) - Date.parse(ticketDeadline(b, now)!.value) || a.number - b.number),
+      critical: active.filter(ticket => ticket.priority === 'critical'),
+      unassigned: active.filter(ticket => ticket.assignedToUserId === null),
+      waiting: active.filter(ticket => ticket.status === 'waiting_on_client'),
+    };
+  }, [tickets, now]);
+
   const visibleTickets = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return tickets.filter((ticket) => {
+    return lanes[queueFocus].filter((ticket) => {
       if (statusFilter !== 'all' && ticket.status !== statusFilter) return false;
       if (priorityFilter !== 'all' && ticket.priority !== priorityFilter) return false;
       if (assignmentFilter === 'mine' && ticket.assignedToUserId !== currentUserId) return false;
@@ -186,14 +224,14 @@ export default function TechDeckTicketQueue({
       return [String(ticket.number), ticket.title, ticket.description]
         .some((value) => value?.toLowerCase().includes(needle));
     });
-  }, [assignmentFilter, currentUserId, priorityFilter, search, statusFilter, tickets]);
+  }, [assignmentFilter, currentUserId, lanes, priorityFilter, queueFocus, search, statusFilter]);
 
   const metrics = useMemo(() => ({
     active: tickets.filter((ticket) => !['resolved', 'closed'].includes(ticket.status)).length,
     critical: tickets.filter((ticket) => ticket.priority === 'critical' && !['resolved', 'closed'].includes(ticket.status)).length,
     mine: tickets.filter((ticket) => ticket.assignedToUserId === currentUserId && !['resolved', 'closed'].includes(ticket.status)).length,
-    overdue: tickets.filter((ticket) => ticketDeadline(ticket)?.overdue).length,
-  }), [currentUserId, tickets]);
+    overdue: lanes.overdue.length,
+  }), [currentUserId, lanes.overdue.length, tickets]);
   const requestedTicket = requestedTicketId
     ? tickets.find((ticket) => ticket.id === requestedTicketId)
     : undefined;
@@ -206,6 +244,7 @@ export default function TechDeckTicketQueue({
     setStatusFilter('all');
     setPriorityFilter('all');
     setAssignmentFilter('all');
+    setQueueFocus('all');
   }
 
   async function createTicket(event: React.FormEvent<HTMLFormElement>) {
@@ -388,7 +427,9 @@ export default function TechDeckTicketQueue({
         </div>
       )}
 
-      {canWriteTickets && <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
+      {canWriteTickets && <details className="techdeck-ticket-compose">
+        <summary><Plus size={17} aria-hidden="true" /> New ticket</summary>
+        <form className="techdeck-ticket-form" onSubmit={createTicket} data-testid="techdeck-ticket-create-form">
         <div className="techdeck-ticket-form-title">
           <Plus size={17} aria-hidden="true" />
           <strong>Open a technician ticket</strong>
@@ -470,8 +511,19 @@ export default function TechDeckTicketQueue({
             {submitting ? 'Opening ticket…' : 'Open ticket'}
           </button>
         </div>
-      </form>}
+        </form>
+      </details>}
 
+
+      {!loading && !loadError && <div className="techdeck-queue-focus" aria-label="Ticket triage lanes" role="group">
+        {QUEUE_FOCUS.map(({ key, label }) =>
+          <button key={key} type="button" aria-pressed={queueFocus === key} onClick={() => {
+            clearFilters();
+            setQueueFocus(key);
+          }}><span>{label}</span><strong>{lanes[key].length}</strong></button>)}
+      </div>}
+
+      {!loading && !loadError && tickets.length >= 100 && <p className="techdeck-queue-coverage">Triage counts cover the newest 100 queue records and any ticket opened by direct link.</p>}
       <div className="techdeck-ticket-toolbar" aria-label="Ticket filters">
         <label className="techdeck-ticket-search">
           <Search size={16} aria-hidden="true" />
@@ -556,7 +608,7 @@ export default function TechDeckTicketQueue({
       ) : !loadError ? (
         <div className="techdeck-ticket-list" data-testid="techdeck-ticket-list">
           {visibleTickets.map((ticket) => {
-            const deadline = ticketDeadline(ticket);
+            const deadline = ticketDeadline(ticket, now);
             const isMine = ticket.assignedToUserId === currentUserId;
             const assignmentOwnedByAnother = ticket.assignedToUserId !== null && !isMine;
             const canChangeAssignment = !assignmentOwnedByAnother || canManageTickets;
@@ -586,12 +638,12 @@ export default function TechDeckTicketQueue({
                     {deadline ? (
                       <span className={deadline.overdue ? 'techdeck-ticket-overdue' : undefined}>
                         <CalendarClock size={14} aria-hidden="true" />
-                        {deadline.overdue ? 'Overdue' : deadline.label} {formatDate(deadline.value)}
+                        {deadline.overdue && 'Overdue · '}{deadline.label} {formatDate(deadline.value)}
                       </span>
                     ) : (
                       <span>
                         <CheckCircle2 size={14} aria-hidden="true" />
-                        {ticket.status === 'resolved' || ticket.status === 'closed' ? 'SLA work completed' : 'No active SLA deadline'}
+                        {ticket.status === 'resolved' || ticket.status === 'closed' ? 'No active deadline for completed ticket' : 'No active SLA deadline'}
                       </span>
                     )}
                   </div>
@@ -680,6 +732,18 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 const ticketQueueCss = `
+  .techdeck-queue-coverage { margin:0 0 10px;color:#c5dcef;font-size:.8rem; }
+  .techdeck-queue-focus { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin:0 0 12px; }
+  .techdeck-queue-focus button { display:flex;align-items:center;justify-content:space-between;gap:5px;text-align:left;min-height:46px;padding:7px 10px;color:#c5dcef;background:#173445;border:1px solid #79c5e449;border-radius:9px;font:inherit;cursor:pointer; }
+  .techdeck-queue-focus button[aria-pressed=true] { background:#bdedff;color:#113041;border-color:#c2f0ff; }
+  .techdeck-queue-focus button:focus-visible { outline:2px solid #b5e9ff;outline-offset:2px; }
+  .techdeck-queue-focus strong { font-variant-numeric:tabular-nums;white-space:nowrap; }
+  @media(max-width:700px) { .techdeck-queue-focus {grid-template-columns:repeat(2,minmax(0,1fr));}.techdeck-queue-focus button:last-child {grid-column:1/-1;} }
+
+  .techdeck-ticket-compose > summary { display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;min-height:44px;padding:0 13px;cursor:pointer;color:#dff2ff;background:#15374b;border:1px solid #65b6d18a;border-radius:8px;font:inherit;font-weight:800;list-style:none; }
+  .techdeck-ticket-compose > summary::-webkit-details-marker { display:none; }
+  .techdeck-ticket-compose > summary:focus-visible { outline:2px solid #b5e9ff;outline-offset:2px; }
+  .techdeck-ticket-compose[open] > summary { margin-bottom:8px; }
   .techdeck-ticket-queue { padding: 18px; display: grid; gap: 16px; }
   .techdeck-ticket-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
   .techdeck-ticket-heading h2 { margin: 4px 0 0; color: #e5eefc; font-size: 20px; text-wrap: balance; }

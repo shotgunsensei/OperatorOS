@@ -1,0 +1,77 @@
+'use client';
+
+import { useState, type ComponentType, type CSSProperties } from 'react';
+import { useTenant } from '@/components/TenantProvider';
+import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
+import AppLogo from '@/components/AppLogo';
+import type { IndustrySlug } from '@/lib/auth';
+import { APP_IDENTITIES } from '@/lib/app-logos';
+import ChurchOperations from './ChurchOperations';
+import ConstructionOperations from './ConstructionOperations';
+import ConsignmentOperations from './ConsignmentOperations';
+import FoodTruckOperations from './FoodTruckOperations';
+import PropertyOperations from './PropertyOperations';
+import PetServiceOperations from './PetServiceOperations';
+import styles from './industry-experience.module.css';
+
+const identities = {
+  'church-ops': { name: 'Church Ops', title: 'Ready for the next service', detail: 'Plan the service, cover open roles, and hand off to the next team.' },
+  consignment: { name: 'Consignment', title: 'From rack to settlement', detail: 'Follow an item from your sales floor to its consignor’s payout.' },
+  'permit-warranty': { name: 'Permit & Warranty', title: 'Get the job to sign-off', detail: 'Track permits, inspection results, and the work that stands between a project and closeout.' },
+  'food-truck-ops': { name: 'Food Truck Ops', title: 'Make the next stop run smoothly', detail: 'Bring the stop schedule, prep list, and service closeout onto one run sheet.' },
+  'hoa-property-management': { name: 'HOA & Small Property', title: 'Keep each property moving', detail: 'Find the unit, assign the repair, and follow the work through acceptance.' },
+  'pet-service-manager': { name: 'Pet Service Manager', title: 'Know who’s coming next', detail: 'Keep each household’s care notes with its pets, from booking to pickup.' },
+} satisfies Record<IndustrySlug, { name: string; title: string; detail: string }>;
+
+const workspaces = {
+  'church-ops': ChurchOperations, consignment: ConsignmentOperations, 'permit-warranty': ConstructionOperations,
+  'food-truck-ops': FoodTruckOperations, 'hoa-property-management': PropertyOperations, 'pet-service-manager': PetServiceOperations,
+};
+
+export function isIndustryOperationsSlug(slug: string): slug is IndustrySlug {
+  return Object.hasOwn(identities, slug);
+}
+
+export default function IndustryExperience({ slug, Legacy, baseUrl, routePath }: {
+  slug: IndustrySlug; Legacy: ComponentType<{ baseUrl?: string; routePath?: string }>; baseUrl?: string; routePath?: string;
+}) {
+  const { activeTenant } = useTenant();
+  const access = useModuleAccessLevel();
+  if (!activeTenant || !access || access === 'none') return <p role="status">This workspace is not available for this organization.</p>;
+  return <Experience key={slug + ':' + activeTenant.id} slug={slug} Legacy={Legacy} tenantId={activeTenant.id}
+    canWrite={access === 'manager' || access === 'user'} baseUrl={baseUrl} routePath={routePath} />;
+}
+
+function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
+  slug: IndustrySlug; Legacy: ComponentType<{ baseUrl?: string; routePath?: string }>; tenantId: string;
+  canWrite: boolean; baseUrl?: string; routePath?: string;
+}) {
+  const [showEarlierRecords, setShowEarlierRecords] = useState(false);
+  const { name, title, detail } = identities[slug];
+  const Workspace = workspaces[slug];
+  const brand = APP_IDENTITIES[slug];
+  const palette = { '--industry-accent': brand.accent, '--industry-canvas': brand.canvas,
+    '--industry-secondary': brand.secondary, '--industry-face': brand.displayFont } as CSSProperties;
+  return <main className={styles.workspace} style={palette} data-industry={slug}>
+    <header className={styles.masthead}>
+      <div className={styles.copy}>
+        <div className={styles.identity}><AppLogo name={name} slug={slug} size={30}/><span>{name}</span></div>
+        <h1>{title}</h1>
+        <p>{detail}</p>
+      </div>
+      <div className={styles.print} aria-hidden="true">
+        {/* Local, intrinsically sized SVG with deliberately different art direction for each trade. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={brand.artwork} alt="" width={400} height={168} decoding="async"/>
+      </div>
+      <a className={styles.skip} href="#industry-desk">Skip to the work area</a>
+    </header>
+    {!canWrite && <p className={styles.readOnly} role="status">You have view-only access to this workspace.</p>}
+    <div id="industry-desk" className={styles.desk} tabIndex={-1}><Workspace tenantId={tenantId} canWrite={canWrite}/></div>
+    <details className={styles.history} onToggle={event => { if (event.currentTarget.open) setShowEarlierRecords(true); }}>
+      <summary>Earlier v2 records</summary>
+      <p>Records created in the original board are kept here. They are not automatically moved into the new workspace.</p>
+      {showEarlierRecords && <Legacy baseUrl={baseUrl} routePath={routePath}/>}
+    </details>
+  </main>;
+}

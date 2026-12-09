@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+
+const web = resolve(import.meta.dirname, '..');
+let script: string;
+let css: string;
+
+test.use({ timezoneId: 'America/New_York' });
+
+test.beforeAll(async () => {
+  const result = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents: `
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import Operations from './src/components/module-shells/TradeFlowKitOperations';
+      createRoot(document.querySelector('main')).render(<Operations tenantKey="fixture" canWrite canManage={false} view="dashboard" routePrefix="/trade"/>);
+    ` },
+    bundle: true, write: false, outdir: resolve(web, 'test-results/fixture'),
+    jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'workday-fixture', setup(plugin) {
+      plugin.onResolve({ filter: /^@\/lib\/auth$|^next\/link$|^\.\/OutcomeWorkflowAction$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+      plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
+        if (args.path === 'next/link') return { contents: 'export default function Link(props){return <a {...props}/>}', loader: 'jsx', resolveDir: web };
+        if (args.path === './OutcomeWorkflowAction') return { contents: 'export default function UnusedOutcome(){return null}' };
+        return { contents: `
+          let revenueReads = 0;
+          export const moduleShellApi={tradeflowkit:{
+            operations: async () => ({
+              jobs:[
+                {id:'late-site',title:'Unit 4 inspection',status:'scheduled',scheduledStart:'2026-12-06T12:00:00.000Z'},
+                {id:'next-site',title:'Unit 7 installation',status:'scheduled',scheduledStart:'2026-12-06T17:00:00.000Z'},
+                {id:'canceled-site',title:'Canceled site visit',status:'canceled',scheduledStart:'2026-12-06T16:00:00.000Z'},
+                {id:'tomorrow-site',title:'Next-day visit',status:'scheduled',scheduledStart:'2026-12-07T17:00:00.000Z'}
+              ], payments:[], settings:null,
+              tasks:[{id:'permit',jobId:'roof',title:'Confirm the permit',jobTitle:'Roof inspection',status:'blocked',priority:'urgent',dueAt:'2026-08-15T12:00:00.000Z'}],
+              metrics:{leads:1,jobs:1,tasks:1,completed_tasks:0,invoiced_cents:'80000',collected_cents:'0',outstanding_cents:'80000'},
+              pagination:{limit:50,offset:0,returned:1}
+            }),
+            revenue: async () => {
+              if (++revenueReads === 1) throw new Error('Synthetic revenue outage');
+              return {customers:[],jobs:[],quotes:[],invoices:[{id:'open',number:42,status:'sent',dueDate:'2026-08-20T00:00:00.000Z',balanceCents:80000}]};
+            }
+          }};
+        `};
+      });
+    } }],
+  });
+  script = result.outputFiles.find(file => file.path.endsWith('.js'))!.text;
+  css = result.outputFiles.find(file => file.path.endsWith('.css'))!.text;
+});
+
+test('delivery work remains available during revenue outage and billing priorities return after retry', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-12-06T14:00:00.000Z'));
+  await page.setContent('<main></main>');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: script });
+  const brief = page.getByTestId('tradeflowkit-workday-brief');
+  await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toBeVisible();
+  await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toHaveAttribute('href', '/trade/tasks/permit');
+  await expect(brief.getByText('Delivery blockers')).toBeVisible();
+  await expect(brief.getByRole('link', { name: /Review scheduled start.*Unit 4 inspection/ })).toHaveAttribute('href', '/trade/jobs/late-site');
+  await expect(brief.getByRole('link', { name: /Unit 7 installation/ })).toHaveAttribute('href', '/trade/jobs/next-site');
+  await expect(brief.getByText(/Canceled site visit|Next-day visit/)).toHaveCount(0);
+  await expect(brief.getByText('Cash waiting')).toHaveCount(0);
+  await expect(page.getByText('Outstanding', { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('tradeflowkit-delivery-fallback-mobile.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Retry financial data' }).click();
+  await expect(page.getByTestId('tradeflowkit-revenue-unavailable')).toHaveCount(0);
+  await expect(brief.getByRole('link', { name: /Invoice #42 is overdue/ })).toHaveAttribute('href', '/trade/invoices/open');
+  await expect(brief.getByRole('link', { name: /Confirm the permit/ })).toBeVisible();
+  await expect(brief.getByText('Cash waiting')).toBeVisible();
+});

@@ -5,6 +5,8 @@ import { CreditCard, Grid2X2, LifeBuoy, UserRound } from 'lucide-react';
 import OperatorOSAccountMenu from '@/components/OperatorOSAccountMenu';
 import { useAuth } from '@/components/AuthProvider';
 import OperatorLogo from '@/components/brand/OperatorLogo';
+import AppLogo from '@/components/AppLogo';
+import { getAppIdentity } from '@/lib/app-logos';
 import TenantMessenger from '@/components/TenantMessenger';
 import SharedCustomerPicker from './SharedCustomerPicker';
 import { useTenant } from '@/components/TenantProvider';
@@ -20,6 +22,12 @@ export default function OperatorOSEcosystemHeader({
 }) {
   const { user, logoutEverywhere } = useAuth();
   const { activeTenant } = useTenant();
+  const identity = getAppIdentity(moduleSlug);
+  const chromeStyle = identity ? {
+    '--module-accent': identity.accent, '--module-secondary': identity.secondary,
+    '--module-ground': identity.canvas, '--module-font': identity.displayFont,
+    '--module-art': 'url("' + identity.artwork + '")',
+  } as React.CSSProperties : undefined;
   const [loggingOut, setLoggingOut] = useState(false);
   const [customersOpen, setCustomersOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -48,6 +56,11 @@ export default function OperatorOSEcosystemHeader({
       <style>{`
         .operatoros-ecosystem-header { background:#121820; color:#f1f5f9; border-bottom:1px solid #2b3746; padding:10px 18px; position:relative; z-index:20; }
         .operatoros-ecosystem-header__row { max-width:1320px; margin:0 auto; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+        .operatoros-ecosystem-header[data-brand-motif] { border-top:2px solid var(--module-accent); background:linear-gradient(100deg,color-mix(in srgb,var(--module-ground) 66%,#10151d),#121820 74%); }
+        .operatoros-ecosystem-header__product { display:inline-flex;align-items:center;gap:8px;min-width:0; }
+        .operatoros-ecosystem-header__product strong { color:var(--module-accent,#f1f5f9);font-family:var(--module-font,inherit);font-size:1rem;letter-spacing:-.025em; }
+        .operatoros-ecosystem-header__spot { display:none; }
+        @media(min-width:1100px){ .operatoros-ecosystem-header__spot { display:block;width:68px;height:28px;flex:none;background:var(--module-art) center/cover no-repeat;border-radius:3px; } }
         .operatoros-ecosystem-header__identity { min-width:0; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
         .operatoros-ecosystem-header__brand { display:inline-flex; color:#f1f5f9; text-decoration:none; }
         .operatoros-ecosystem-header__context { color:#aeb9c7; font-size:12px; overflow-wrap:anywhere; }
@@ -59,13 +72,14 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__link { min-height:44px; }
         @media (max-width:760px) { .operatoros-ecosystem-header { padding:10px 12px; } .operatoros-ecosystem-header__nav { width:100%; display:flex; justify-content:flex-end; gap:6px; } .operatoros-ecosystem-header__context { flex-basis:100%; } .operatoros-ecosystem-header__link { justify-content:center; white-space:normal; text-align:center; } }
       `}</style>
-      <header className="operatoros-ecosystem-header" data-testid={`${moduleSlug}-ecosystem-header`}>
+      <header className="operatoros-ecosystem-header" style={chromeStyle} data-brand-motif={identity?.motif} data-testid={`${moduleSlug}-ecosystem-header`}>
         <div className="operatoros-ecosystem-header__row">
           <div className="operatoros-ecosystem-header__identity">
             <a className="operatoros-ecosystem-header__brand" href={PLATFORM_DOMAINS.root} aria-label="OperatorOS home">
               <OperatorLogo size={28} wordmarkSize={13} showDomain={false} />
             </a>
             <span aria-hidden="true">/</span>
+            <AppLogo name={moduleName} slug={moduleSlug} size={28} />
             <strong>{moduleName}</strong>
             <span className="operatoros-ecosystem-header__context">
               Organization: {activeTenant?.name ?? 'None selected'} · Signed in as {user?.name || user?.email || 'Unknown user'}

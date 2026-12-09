@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { consignmentContract } from '../src/lib/industry/consignment.js';
+import { propertyContract } from '../src/lib/industry/property.js';
+
+const stock = consignmentContract.stock_item;
+const intake = {consignorId:'consignor-1',sku:'S-91',askingPriceCents:10049,consignorShareBps:6_025,saleCents:null,saleDate:null,settledDate:null,settlementReference:null};
+const sale = {...intake,saleCents:9501,saleDate:'2026-12-04'};
+
+test('consignment links inventory to consignor and records a sale and external settlement with immutable facts', () => {
+  assert.equal(stock.parent.kind,'consignor');
+  assert.deepEqual(stock.transitions.on_floor,['sold','returned']);
+  assert.deepEqual(stock.transitions.sold,['settled']);
+  stock.validateState({ status:'received',data:stock.parse(intake) });
+  stock.validateState({ status:'sold',data:stock.parse(sale) },{status:'on_floor',data:intake});
+  stock.validateState({ status:'settled',data:stock.parse({...sale,settledDate:'2026-12-05',settlementReference:'CHECK-BATCH-7'}) },{status:'sold',data:sale});
+  assert.throws(()=>stock.validateState({status:'settled',data:stock.parse({...sale,saleCents:5000,settledDate:'2026-12-05',settlementReference:'receipt'})},{status:'sold',data:sale}),/Recorded sale facts/);
+});
+
+test('consignment rejects incomplete sale/settlement, impossible dates, fractional cents and unknown input', () => {
+  assert.throws(()=>stock.validateState({status:'sold',data:stock.parse(intake)}),/Enter the sale date/);
+  assert.throws(()=>stock.validateState({status:'settled',data:stock.parse({...sale,settledDate:'2026-12-03',settlementReference:'receipt'})}),/settlement date on or after/);
+  assert.throws(()=>stock.parse({...sale,saleDate:'2026-02-30'}),/DATE_INVALID/);
+  assert.throws(()=>stock.parse({...sale,saleCents:99.9}),/FIELDS_INVALID/);
+  assert.throws(()=>stock.parse({...sale,paymentMethod:'outside scope'}),/FIELDS_INVALID/);
+});
+
+const jobs=propertyContract.maintenance;
+const report={unitId:'unit-1',category:'plumbing',priority:'urgent',description:'Repair basement water supply',dueDate:'2026-12-05',assignee:null,scheduledDate:null,resolution:null,reviewNote:null};
+const assigned={...report,assignee:'Holt Plumbing'};
+const scheduled={...assigned,scheduledDate:'2026-12-05'};
+const review={...scheduled,resolution:'Replaced valve and checked for drips.'};
+
+test('property links work to a unit and requires assignment, appointment, completion, and explicit review', () => {
+  assert.equal(jobs.parent.kind,'unit');
+  assert.deepEqual(jobs.transitions,{reported:['assigned'],assigned:['scheduled'],scheduled:['awaiting_acceptance'],awaiting_acceptance:['accepted','scheduled'],accepted:[]});
+  jobs.validateState({status:'reported',data:jobs.parse(report)});
+  jobs.validateState({status:'assigned',data:jobs.parse(assigned)});
+  jobs.validateState({status:'scheduled',data:jobs.parse(scheduled)});
+  jobs.validateState({status:'awaiting_acceptance',data:jobs.parse(review)});
+  jobs.validateState({status:'accepted',data:jobs.parse({...review,reviewNote:'Discharge verified with vendor.'})});
+  jobs.validateState({status:'scheduled',data:jobs.parse({...scheduled,reviewNote:'Check downstream fitting.'})},{status:'awaiting_acceptance',data:review});
+});
+
+test('property rejects blank assignee, premature resolution and incomplete acceptance or return', () => {
+  assert.throws(()=>jobs.validateState({status:'assigned',data:jobs.parse(report)}),/responsible staff member/);
+  assert.throws(()=>jobs.validateState({status:'scheduled',data:jobs.parse(assigned)}),/scheduled work date/);
+  assert.throws(()=>jobs.validateState({status:'awaiting_acceptance',data:jobs.parse(scheduled)}),/what was completed/);
+  assert.throws(()=>jobs.validateState({status:'accepted',data:jobs.parse(review)}),/Write a review note/);
+  assert.throws(()=>jobs.validateState({status:'scheduled',data:jobs.parse(scheduled)},{status:'awaiting_acceptance',data:review}),/Write a review note/);
+  assert.throws(()=>jobs.validateState({status:'assigned',data:jobs.parse({...assigned,unitId:'unit-2'})},{status:'reported',data:report}),/cannot be moved/);
+});

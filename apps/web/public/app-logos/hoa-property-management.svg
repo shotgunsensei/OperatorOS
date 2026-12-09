@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" style="--canvas:#20392e;color:#9de7af">
+  <defs><radialGradient id="shade" cx=".2" cy="0" r="1"><stop stop-color="#9de7af" stop-opacity=".26"/><stop offset="1" stop-color="#9de7af" stop-opacity="0"/></radialGradient></defs>
+  <rect width="64" height="64" rx="14" fill="#20392e"/>
+  <rect width="64" height="64" rx="14" fill="url(#shade)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#9de7af" stroke-opacity=".42"/>
+  <g fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9 31 13-12 13 12m-22-3v21h17V28m-12 21V39h7v10m9-21 11-10 11 10M36 49h17V26m-11 8h4v5h-4Z"/><path d="M7 49h50"/></g>
+</svg>

@@ -13,12 +13,21 @@ import {
   Loader2,
   Lock,
   MailCheck,
+  Monitor,
+  Pin,
+  SlidersHorizontal,
+  X,
   Rocket,
+  Search,
   Settings,
   ShieldCheck,
   Store,
 } from 'lucide-react';
 import AppLogo from '@/components/AppLogo';
+import { getAppIdentity, WORKSPACE_START_APPS } from '@/lib/app-logos';
+import { useWorkspaceLayout, setWorkspaceLayout } from '@/lib/workspace-layout';
+import desktopStyles from './WorkspaceDesktop.module.css';
+import { MAX_TASKBAR_PINS, readTaskbarPins, resolveTaskbarApps, saveTaskbarPins } from '@/lib/workspace-taskbar';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import { lunchBreakGames, LUNCH_BREAK_PATH } from '../../../../../packages/modules/lunch-break.js';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -106,8 +115,58 @@ const DESKTOP_GROUPS = [
   { title: 'Industry apps', slugs: ['church-ops', 'consignment', 'permit-warranty', 'food-truck-ops', 'hoa-property-management', 'pet-service-manager'] },
 ] as const;
 
-function WorkspaceStartMenu() {
-  const [tool, setTool] = useState<'documents' | 'notes' | 'sheets' | 'calculator' | null>(null);
+type WorkspaceSearchApp = {
+  id: string;
+  name: string;
+  category: string;
+  href?: string;
+  logoSlug?: string;
+  card?: LaunchpadModule;
+};
+
+function WorkspaceStartMenu({ apps, recent, pinned, pinnedIds, onTogglePin, onLaunch, onBrowse }: {
+  apps: WorkspaceSearchApp[];
+  recent: WorkspaceSearchApp[];
+  pinned: WorkspaceSearchApp[];
+  pinnedIds: readonly string[];
+  onTogglePin?: (id: string) => void;
+  onLaunch: (card: LaunchpadModule) => void;
+  onBrowse: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const dockRoot = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState('');
+  const startButton = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const panelRoot = useRef<HTMLElement>(null);
+  const panelId = 'operatoros-workspace-start-panel';
+  const needle = query.trim().toLowerCase();
+  const matchingApps = apps.filter(app => (app.name + ' ' + app.category).toLowerCase().includes(needle));
+  const matchingTools = WORKSPACE_START_APPS.filter(([, label]) => label.toLowerCase().includes(needle));
+
+  useEffect(() => {
+    if (open) searchField.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !dockRoot.current?.contains(event.target)) {
+        setOpen(false);
+        setQuery('');
+      }
+    }
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+
+  function closeStart() {
+    setOpen(false);
+    setQuery('');
+    startButton.current?.focus();
+  }
+
+  const [tool, setTool] = useState<(typeof WORKSPACE_START_APPS)[number][0] | null>(null);
   const [documentText, setDocumentText] = useState('');
   const [note, setNote] = useState('');
   const [table, setTable] = useState<string[][]>(() => Array.from({ length: 8 }, () => ['', '', '', '']));
@@ -130,13 +189,69 @@ function WorkspaceStartMenu() {
   };
 
   return (
-    <details style={{ ...cardStyle, padding: space.lg }} data-testid="workspace-start">
-      <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Start</summary>
-      <nav aria-label="Start apps" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, margin: '12px 0' }}>
-        {([['documents', 'Documents'], ['sheets', 'Spreadsheets'], ['notes', 'Notes'], ['calculator', 'Calculator']] as const).map(([id, label]) => (
-          <button key={id} type="button" aria-pressed={tool === id} style={buttonStyles.secondary} onClick={() => setTool(id)}>{label}</button>
+    <div ref={dockRoot} className={desktopStyles.dockWrap} data-testid="workspace-start"
+      onKeyDown={event => {
+        if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeStart();
+        }
+      }}>
+      <nav className={desktopStyles.dock} aria-label="Workspace taskbar">
+        <button ref={startButton} type="button" className={desktopStyles.dockAction}
+          aria-controls={open ? panelId : undefined} aria-expanded={open} onClick={() => open ? closeStart() : setOpen(true)}>
+          <AppLogo slug="operatoros" name="OperatorOS" size={26} /> Start
+        </button>
+        {pinned.map(app => (
+          <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href} className={desktopStyles.dockAction}
+            aria-label={app.name} title={app.name} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={26} />
+          </ModuleLaunchLink>
         ))}
+        <button type="button" className={desktopStyles.dockAction} onClick={onBrowse}>
+          <Store size={16} aria-hidden="true" /> Catalog
+        </button>
       </nav>
+      {open && <section ref={panelRoot} id={panelId} className={desktopStyles.startPanel} aria-label="Start menu">
+      <div className={desktopStyles.sheetCap}><strong>App library</strong>
+        <button type="button" aria-label="Close Start menu" onClick={closeStart}><X size={18} /></button>
+      </div>
+      <label className={desktopStyles.startSearch}>
+        <Search size={17} aria-hidden="true" />
+        <input ref={searchField} value={query} onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !needle)) return;
+            const results = Array.from(panelRoot.current?.querySelectorAll<HTMLElement>('[data-workspace-search-result]') ?? []);
+            const exact = results.filter(result => result.dataset.workspaceSearchResult?.toLowerCase() === needle);
+            const selected = event.key === 'ArrowDown' ? results[0] : exact.length === 1 ? exact[0] : results.length === 1 ? results[0] : undefined;
+            if (!selected) return;
+            event.preventDefault();
+            selected.focus();
+            if (event.key === 'Enter') selected.click();
+          }}
+          type="search" aria-label="Search workspace apps" placeholder="Find an app…" />
+      </label>
+      {!needle && recent.length > 0 && <>
+        <h3>Recently opened</h3>
+        <nav className={desktopStyles.startList} aria-label="Recently opened apps">
+          {recent.map(app => <ModuleLaunchLink key={app.id} moduleId={app.card?.registry.id} href={app.href}
+            style={workspaceTileStyle(app.logoSlug ?? app.id, false)} onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+            <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
+          </ModuleLaunchLink>)}
+        </nav>
+      </>}
+      {matchingTools.length > 0 && <>
+      <h3>Quick tools</h3>
+      <div className={desktopStyles.startList} aria-label="Start apps">
+        {matchingTools.map(([id, label]) => (
+          <button key={id} type="button" data-workspace-search-result={label} aria-pressed={tool === id} style={workspaceTileStyle(id, false)} onClick={() => setTool(id)}>
+            <AppLogo slug={id} name={label} size={28} /><span>{label}</span>
+          </button>
+        ))}
+      </div>
+      </>}
+      {needle && matchingApps.length === 0 && matchingTools.length === 0 && <p role="status">No apps match this search.</p>}
       {(tool === 'documents' || tool === 'notes' || tool === 'sheets') &&
         <p style={{ color: semantic.textMuted }}>Drafts stay in this tab. Download a copy before navigating away.</p>}
       {(tool === 'documents' || tool === 'notes') && (
@@ -176,7 +291,29 @@ function WorkspaceStartMenu() {
           <output aria-live="polite">{first === '' || second === '' ? 'Enter two numbers' : Number.isFinite(total) ? String(total) : 'Result unavailable'}</output>
         </div>
       )}
-    </details>
+{matchingApps.length > 0 && <>
+        <h3>Workspace apps</h3>
+
+        {onTogglePin && <p className={desktopStyles.pinSummary} role="status">{pinnedIds.length} of {MAX_TASKBAR_PINS} taskbar pins used.{pinnedIds.length >= MAX_TASKBAR_PINS ? ' Unpin an app to make room.' : ' Pin an app to keep it one tap away.'}</p>}
+        <nav className={desktopStyles.startList} aria-label="Matching workspace apps">
+          {matchingApps.map(app => {
+            const fixed = pinnedIds.includes(app.id);
+            return <div key={app.id} className={desktopStyles.startApp}>
+              <ModuleLaunchLink data-workspace-search-result={app.name} moduleId={app.card?.registry.id} href={app.href} style={workspaceTileStyle(app.logoSlug ?? app.id, false)}
+                onLaunch={() => { if (app.card) onLaunch(app.card); }}>
+                <AppLogo slug={app.logoSlug ?? app.id} name={app.name} size={28} /><span>{app.name}</span>
+              </ModuleLaunchLink>
+              {onTogglePin && <button type="button" className={desktopStyles.pinButton}
+                aria-label={'Pin ' + app.name + ' to taskbar'} aria-pressed={fixed}
+                title={fixed ? 'Unpin ' + app.name : 'Pin ' + app.name}
+                disabled={!fixed && pinnedIds.length >= MAX_TASKBAR_PINS}
+                onClick={() => onTogglePin(app.id)}><Pin size={17} aria-hidden="true" /></button>}
+            </div>;
+          })}
+        </nav>
+      </>}
+      </section>}
+    </div>
   );
 }
 
@@ -189,17 +326,49 @@ const NATIVE_APP_LABELS: Readonly<Record<string, string>> = Object.freeze({
   'pet-service-manager': 'Pet Service Manager',
 });
 
-function NativeLaunchTile({ slug }: { slug: string }) {
+function workspaceTileStyle(slug: string, stacked: boolean): React.CSSProperties {
+  const identity = getAppIdentity(slug);
+  return {
+    ...(stacked ? {} : buttonStyles.secondary),
+    color: '#f2f6ff',
+    display: 'flex',
+    flexDirection: stacked ? 'column' : 'row',
+    justifyContent: stacked ? 'center' : 'flex-start',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: stacked ? 88 : 46,
+    minWidth: 0,
+    padding: stacked ? '8px 3px' : '7px 10px',
+    textAlign: stacked ? 'center' : 'left',
+    textDecoration: 'none',
+    overflowWrap: 'normal',
+    wordBreak: 'normal',
+    lineHeight: 1.22,
+    background: !stacked && identity ? 'linear-gradient(145deg, ' + identity.canvas + ', #111927 85%)' : undefined,
+    borderColor: !stacked ? identity?.stroke : undefined,
+  };
+}
+
+function NativeLaunchTile({ slug, stacked = false }: { slug: string; stacked?: boolean }) {
   const label = NATIVE_APP_LABELS[slug];
   return (
-    <a href={`/app/apps/${slug}`} style={{ ...buttonStyles.secondary, display: 'inline-flex', gap: space.sm, alignItems: 'center', textDecoration: 'none' }}>
-      <AppLogo name={label} slug={slug} size={32} /><span>{label}</span>
+    <a href={`/app/apps/${slug}`} className={stacked ? desktopStyles.appIcon : undefined} style={workspaceTileStyle(slug, stacked)}>
+      <AppLogo name={label} slug={slug} size={stacked ? 42 : 32} /><span>{label}</span>
     </a>
   );
 }
 
-function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
-  cards: LaunchpadModule[]; onLaunch: (card: LaunchpadModule) => void; nativeSlugs: string[];
+export function WorkspaceDesktop({ cards, onLaunch, nativeSlugs, recentCards, organization, pinScope, onBrowse, onControls, needsSetup, onClassic }: {
+  cards: LaunchpadModule[];
+  onLaunch: (card: LaunchpadModule) => void;
+  nativeSlugs: string[];
+  recentCards: LaunchpadModule[];
+  organization?: string;
+  pinScope?: string;
+  onControls: () => void;
+  needsSetup: boolean;
+  onClassic: () => void;
+  onBrowse: () => void;
 }) {
   const primarySlugs = new Set<string>(DESKTOP_GROUPS.flatMap(group => [...group.slugs]));
   const groups = [
@@ -209,20 +378,58 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
     })),
     { title: 'Secondary modules', items: cards.filter(card => !primarySlugs.has(card.registry.slug)) },
   ];
+  const [collection, setCollection] = useState('All apps');
+  const games = lunchBreakGames();
+  const visibleGroups = groups.filter(g => g.items.length || (nativeSlugs.length && g.title === 'Industry apps'));
+  const collections = ['All apps', ...visibleGroups.map(g => g.title), 'Lunch Break'];
+  const activeCollection = collections.includes(collection) ? collection : 'All apps';
+  const canvas = useRef<HTMLDivElement>(null);
+  const changeCollection = (name: string) => { setCollection(name); canvas.current?.scrollTo({ top: 0 }); };
+  const [fixedPins, setFixedPins] = useState<string[] | null>(null);
+  useEffect(() => { setFixedPins(pinScope ? readTaskbarPins({ getItem: key => window.localStorage.getItem(key) }, pinScope) : null); }, [pinScope]);
+  const launchable: WorkspaceSearchApp[] = [
+    ...cards.map(card => ({ id: card.registry.slug, name: card.name, category: card.category, card })),
+    ...nativeSlugs.map(slug => ({ id: slug, name: NATIVE_APP_LABELS[slug], category: 'Industry apps', href: '/app/apps/' + slug })),
+    ...games.map(game => ({ id: 'game-' + game.id, logoSlug: game.id, name: game.name, category: 'Lunch Break games', href: LUNCH_BREAK_PATH + '#' + game.id })),
+  ];
+  const recent = [...new Set(recentCards.map(card => card.registry.slug))]
+    .flatMap(id => launchable.find(app => app.id === id) ?? []).slice(0, 3);
+  const pinIds = (fixedPins ?? []).filter(id => launchable.some(app => app.id === id));
+  const pins = resolveTaskbarApps(launchable, fixedPins === null ? null : pinIds,
+    [...recentCards, ...cards].map(card => card.registry.slug));
+  const togglePin = pinScope ? (id: string) => {
+    if (!launchable.some(app => app.id === id)) return;
+    const next = pinIds.includes(id) ? pinIds.filter(value => value !== id) : [...pinIds, id].slice(0, MAX_TASKBAR_PINS);
+    setFixedPins(next);
+    saveTaskbarPins({ setItem: (key, value) => window.localStorage.setItem(key, value) }, pinScope, next);
+  } : undefined;
   return (
-    <div data-testid="workspace-desktop" style={{ display: 'grid', gap: space.lg, marginBottom: space.xl }}>
-      <WorkspaceStartMenu />
-      {groups.filter(group => group.items.length > 0 || (nativeSlugs.length > 0 && group.title === 'Industry apps')).map(group => (
-        <section key={group.title} aria-label={group.title}
-          style={{ ...cardStyle, padding: space.lg, background: 'rgba(17, 26, 42, .88)' }}>
-          <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>{group.title}</h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(108px, 148px))', gap: space.sm }}>
-            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+    <div data-testid="workspace-desktop" className={desktopStyles.desktop}>
+      <header className={desktopStyles.headline}>
+        <div className={desktopStyles.windowCaption}>
+          <span className={desktopStyles.eyebrow}>OperatorOS / Home</span>
+          <h1>Launchpad</h1>
+          <span className={desktopStyles.org}>{organization || 'Personal workspace'}</span>
+        </div>
+        <div className={desktopStyles.systemActions}>
+          <button type="button" aria-haspopup="dialog" onClick={onControls}><SlidersHorizontal size={16} /> {needsSetup ? 'Workspace setup' : 'Workspace controls'}</button>
+          <button type="button" onClick={onClassic}><Monitor size={15} /> Classic view</button>
+        </div>
+      </header>
+      <div role="group" aria-label="App collections" className={desktopStyles.collections}>
+        {collections.map(name => <button key={name} aria-pressed={activeCollection === name} type="button" onClick={() => changeCollection(name)}>{name}</button>)}
+      </div>
+      <div ref={canvas} className={desktopStyles.groups} role="region" tabIndex={0} aria-label="Desktop applications">
+      {visibleGroups.filter(group => activeCollection === 'All apps' || group.title === activeCollection).map(group => (
+        <section key={group.title} aria-label={group.title} className={desktopStyles.group}>
+          <h3>{group.title}</h3>
+          <div className={desktopStyles.iconGrid}>
+            {group.title === 'Industry apps' && nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} stacked />)}
             {group.items.map(card => (
               <ModuleLaunchLink key={card.registry.slug} moduleId={card.registry.id} onLaunch={() => onLaunch(card)}
-                style={{ ...buttonStyles.secondary, display: 'grid', placeItems: 'center', alignContent: 'center',
-                  gap: space.sm, minHeight: 96, textAlign: 'center', textDecoration: 'none', overflowWrap: 'anywhere' }}>
-                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={36} />
+                data-testid={'button-launch-' + card.registry.slug}
+                className={desktopStyles.appIcon} style={workspaceTileStyle(card.registry.slug, true)}>
+                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={44} />
                 <span>{card.name}</span>
               </ModuleLaunchLink>
             ))}
@@ -230,14 +437,19 @@ function WorkspaceDesktop({ cards, onLaunch, nativeSlugs }: {
         </section>
       ))}
       {cards.length === 0 && nativeSlugs.length === 0 && <p>No apps are available for this organization yet.</p>}
-      <section aria-label="Lunch Break" style={{ ...cardStyle, padding: space.lg }}>
-        <h2 style={{ marginTop: 0, fontSize: fontSize.lg }}>Lunch Break</h2>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-          {lunchBreakGames().map(({ id, name }) => (
-            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} style={{ ...buttonStyles.secondary, display: 'inline-block' }}>{name}</a>
+      {(activeCollection === 'All apps' || activeCollection === 'Lunch Break') && <section aria-label="Lunch Break" className={desktopStyles.group}>
+        <h3><a href={LUNCH_BREAK_PATH} data-testid="lunch-break-entry">Lunch Break</a></h3>
+        <div className={desktopStyles.iconGrid}>
+          {games.map(({ id, name }) => (
+            <a key={id} href={LUNCH_BREAK_PATH + '#' + id} className={desktopStyles.appIcon}
+              style={workspaceTileStyle(id, true)}>
+              <AppLogo name={name} slug={id} size={44} /><span>{name}</span>
+            </a>
           ))}
         </div>
-      </section>
+      </section>}
+      </div>
+      <WorkspaceStartMenu apps={launchable} recent={recent} pinned={pins} pinnedIds={pinIds} onTogglePin={togglePin} onLaunch={onLaunch} onBrowse={onBrowse} />
     </div>
   );
 }
@@ -458,6 +670,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const { activeTenant, activeRole, tenants, allTenants, switchTenant, loading: tenantLoading } = useTenant();
   const { toast } = useToast();
   const tenantId = activeTenant?.id;
+  const pinScope = user?.id && tenantId ? JSON.stringify([user.id, tenantId]) : undefined;
   const mounted = useRef(true);
   const accessRead = useRef(0);
   const scope = useRef({ user, tenantId });
@@ -469,17 +682,10 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
   const summaries = accessCurrent ? access.summaries : [];
   const loading = accessCurrent ? access.loading : Boolean(tenantId);
   const loadError = accessCurrent ? access.error : null;
-  const [desktopView, setDesktopView] = useState(false);
-  useEffect(() => {
-    try { setDesktopView(window.localStorage.getItem('operatoros.workspaceLayout') === 'desktop'); }
-    catch { /* Keep the standard layout when storage is unavailable. */ }
-  }, []);
-  const toggleDesktopView = () => {
-    const next = !desktopView;
-    setDesktopView(next);
-    try { window.localStorage.setItem('operatoros.workspaceLayout', next ? 'desktop' : 'standard'); }
-    catch { /* The layout switch continues to work for this session. */ }
-  };
+  const desktopView = useWorkspaceLayout() === 'desktop';
+  const toggleDesktopView = () => setWorkspaceLayout(desktopView ? 'standard' : 'desktop');
+  const controls = useRef<HTMLDialogElement>(null);
+  const openControls = () => controls.current?.showModal();
   const [recentSlugs, setRecentSlugs] = useState<string[]>([]);
   const [switchingTenant, setSwitchingTenant] = useState(false);
   const [repairingTenant, setRepairingTenant] = useState(false);
@@ -676,27 +882,21 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
     }
   };
 
-  return (
-    <div className="ops-page" data-testid="page-my-apps">
-      {!desktopView && <LunchBreakEntry />}
-      <button type="button" aria-pressed={desktopView} onClick={toggleDesktopView}
-        style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
-        Workspace desktop view
-      </button>
+  const panel = (<>
       <header
         style={{
-          marginBottom: space.xl,
+          marginBottom: desktopView ? space.md : space.xl,
           borderRadius: radius.md,
-          border: `1px solid ${semantic.border}`,
-          background: 'linear-gradient(135deg, rgba(79,140,255,0.11), rgba(75,194,107,0.06)), #121820',
-          padding: '22px',
+          border: desktopView ? 'none' : `1px solid ${semantic.border}`,
+          background: desktopView ? 'transparent' : 'linear-gradient(135deg, rgba(79,140,255,0.11), rgba(75,194,107,0.06)), #121820',
+          padding: desktopView ? '4px 0' : '22px',
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
           gap: space.lg,
           alignItems: 'center',
         }}
       >
-        <div style={{ minWidth: 0 }}>
+        {desktopView ? <h1 style={{ margin: 0, fontSize: 18 }}>Workspace</h1> : <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: fontSize.xs, color: semantic.accent, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
             Workspace home
           </div>
@@ -706,10 +906,10 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           <p style={{ color: semantic.textMuted, margin: '10px 0 0', fontSize: fontSize.md, lineHeight: 1.55, maxWidth: 680 }}>
             Pick a tool and continue your work. OperatorOS keeps access, team membership, and billing together.
           </p>
-        </div>
+        </div>}
 
         <div style={{ display: 'grid', gap: space.sm }}>
-          <div
+          {!desktopView && <div
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -718,7 +918,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           >
             <Metric label="Your tools" value={activeCards.length} tone="success" />
             <Metric label="More tools" value={addableCards.length} tone="info" />
-          </div>
+          </div>}
           {visibleTenants.length > 1 && (
             <label
               data-testid="command-center-tenant-selector"
@@ -920,7 +1120,18 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
         )}
       </section>}
 
-      {recentCards.length > 0 && (
+    </>);
+  return (
+    <div className={desktopView ? desktopStyles.desktopPage : 'ops-page'} data-testid="page-my-apps" data-workspace-surface={desktopView ? 'desktop' : 'classic'}>
+      {!desktopView && <LunchBreakEntry />}
+      {!desktopView && <button type="button" onClick={toggleDesktopView} style={{ ...buttonStyles.secondary, marginBottom: space.lg }}>
+        Workspace desktop view
+      </button>}
+      {desktopView ? <dialog ref={controls} className={desktopStyles.controlsDialog} aria-label="Workspace controls">
+        <div className={desktopStyles.sheetCap}><strong>Control center</strong><button type="button" onClick={() => controls.current?.close()} aria-label="Close workspace controls"><X size={18} /></button></div>
+        {panel}
+      </dialog> : panel}
+      {!desktopView && recentCards.length > 0 && (
         <section style={{ marginBottom: space.xl }} data-testid="my-apps-recent">
           <SectionTitle icon={<Clock size={13} />} title="Recently used" />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
@@ -932,7 +1143,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
                 onLaunch={() => recordLaunch(card)}
                 style={{ ...buttonStyles.secondary, display: 'inline-flex', alignItems: 'center', gap: 7, padding: '7px 12px', textDecoration: 'none' }}
               >
-                <Rocket size={13} />
+                <AppLogo name={card.name} slug={card.registry.slug} iconKey={card.registry.iconName} size={22} />
                 {card.name}
               </ModuleLaunchLink>
             ))}
@@ -965,10 +1176,12 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
       )}
 
       {loading ? (
-        <LoadingGrid />
+        <>{desktopView && <div className={desktopStyles.loadingBar}><span role="status">Loading your applications…</span><button type="button" onClick={openControls}>Workspace controls</button><button type="button" onClick={toggleDesktopView}>Classic view</button></div>}<LoadingGrid /></>
       ) : (
         <>
-          {desktopView ? <WorkspaceDesktop cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs} /> : <ModuleSection
+          {desktopView ? <WorkspaceDesktop key={pinScope ?? 'personal'} pinScope={pinScope} cards={activeCards} onLaunch={recordLaunch} nativeSlugs={nativeSlugs}
+            recentCards={recentCards} organization={activeTenant?.name} onBrowse={() => onNavigate('apps')}
+            onControls={openControls} onClassic={toggleDesktopView} needsSetup={showSetup} /> : <ModuleSection
             title="Your tools"
             icon={<Rocket size={13} />}
             empty="No tools are ready for this organization yet. An organization administrator can add tool access, or you can review available tools."
@@ -983,11 +1196,13 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
           {!desktopView && nativeSlugs.length > 0 && (
             <section aria-label="Industry apps" style={{ marginBottom: space.lg }}>
               <h2 style={{ fontSize: fontSize.lg }}>Industry apps</h2>
-              {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+                {nativeSlugs.map(slug => <NativeLaunchTile key={slug} slug={slug} />)}
+              </div>
             </section>
           )}
 
-          <ModuleSection
+          {!desktopView && <ModuleSection
             title="More tools you can add"
             icon={<Lock size={13} />}
             empty="Every active tool is already available to this organization."
@@ -997,12 +1212,12 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             canManage={userIsTenantAdmin}
             canStartCheckout={userIsTenantOwner}
             canViewBilling={userIsTenantAdmin}
-          />
+          />}
 
         </>
       )}
 
-      <section
+      {!desktopView && <section
         data-testid="command-center-footer-actions"
         style={{
           marginTop: space.xl,
@@ -1031,7 +1246,7 @@ export default function MyAppsPage({ onNavigate }: MyAppsPageProps) {
             <span style={{ display: 'block', color: semantic.textMuted, fontSize: fontSize.body }}>See what each tool does, what is included, and how to add access.</span>
           </span>
         </button>
-      </section>
+      </section>}
     </div>
   );
 }
@@ -1147,6 +1362,7 @@ function ModuleCard({
   canViewBilling: boolean;
 }) {
   const image = marketingBySlug.get(card.registry.slug)?.imageSrc;
+  const identity = getAppIdentity(card.registry.slug);
   const actionButton = renderActionButton({ card, onLaunch, onNavigate, canStartCheckout, canViewBilling });
 
   return (
@@ -1160,6 +1376,7 @@ function ModuleCard({
         display: 'flex',
         flexDirection: 'column',
         minHeight: 328,
+        borderColor: identity?.stroke,
         opacity: card.action === 'disabled' ? 0.78 : 1,
       }}
     >

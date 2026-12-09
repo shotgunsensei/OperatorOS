@@ -129,6 +129,7 @@ test('TradeFlowKit: synthetic ranked priorities preserve every record link and w
 test('TechDeck: synthetic form keeps optional deadlines when folded and submits the existing payload', async ({ page }) => {
   const { requests, errors } = await fixture(page, 'techdeck');
   await page.goto(`${WEB}/modules/techdeck/tickets`);
+  await page.getByText('New ticket', { exact: true }).click();
   const form = page.getByTestId('techdeck-ticket-create-form');
   await form.getByLabel('Title *', { exact: true }).fill('Synthetic printer issue');
   await expect(form.getByLabel('Response deadline', { exact: true })).toBeHidden();

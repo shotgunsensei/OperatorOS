@@ -1,0 +1,96 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getActiveTenantId, industryOperationsApi, type IndustryCreate, type IndustryPatch,
+  type IndustryRecord, type IndustrySlug } from '@/lib/auth';
+
+export type { IndustryData, IndustryRecord } from '@/lib/auth';
+
+function message(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === 'object' && 'error' in error && typeof error.error === 'string') return error.error;
+  return 'Could not confirm the operation. Refresh before retrying.';
+}
+
+export function useIndustryRecords(slug: IndustrySlug, tenantId: string, canWrite: boolean) {
+  const [records, setRecords] = useState<IndustryRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const [mutationError, setMutationError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [canManage, setCanManage] = useState(false);
+  const writing = useRef(false);
+  const selected = () => getActiveTenantId() === tenantId;
+  const reload = useCallback(() => {
+    if (writing.current) return;
+    setReady(false);
+    setMutationError('');
+    setLoading(true);
+    setRevision(current => current + 1);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setRecords([]); setReady(false); setCanManage(false); setLoading(true); setError('');
+    async function load() {
+      if (getActiveTenantId() !== tenantId) throw new Error('Select this organization to view its workspace.');
+      const all = new Map<string, IndustryRecord>();
+      let after: string | undefined;
+      let manager: boolean | undefined;
+      do {
+        const page = await industryOperationsApi.list(slug, tenantId, after, controller.signal);
+        if (!active) return;
+        const pageManager = page.capabilities?.manager === true;
+        if (manager !== undefined && manager !== pageManager) {
+          throw new Error('Workspace permissions changed. Refresh to load the current records.');
+        }
+        manager = pageManager;
+        if (getActiveTenantId() !== tenantId || page.records.some(row => row.tenantId !== tenantId)) {
+          throw new Error('Organization changed. Reopen the workspace.');
+        }
+        for (const row of page.records) all.set(row.id, row);
+        if (page.nextCursor && page.nextCursor === after) throw new Error('Could not finish loading all records.');
+        after = page.nextCursor ?? undefined;
+      } while (after);
+      setRecords([...all.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+      setCanManage(manager === true);
+      setReady(true);
+    }
+    void load().catch(err => { if (active) setError(message(err)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; controller.abort(); };
+  }, [slug, tenantId, revision]);
+
+  async function mutate(run: () => Promise<IndustryRecord>) {
+    if (!canWrite || !ready || writing.current || !selected()) {
+      throw new Error('This workspace is not ready for changes. Refresh or reselect the organization.');
+    }
+    writing.current = true;
+    setWorking(true);
+    setMutationError('');
+    try {
+      const saved = await run();
+      if (!selected() || saved.tenantId !== tenantId) throw new Error('Organization changed. Reopen the workspace.');
+      setRecords(rows => [saved, ...rows.filter(row => row.id !== saved.id)]);
+      return saved;
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+      if (code === 'INDUSTRY_VERSION_CONFLICT' || !(err && typeof err === 'object' && 'status' in err)) setReady(false);
+      const detail = message(err);
+      setMutationError(detail);
+      throw new Error(detail);
+    } finally { writing.current = false; setWorking(false); }
+  }
+
+  async function create(input: IndustryCreate) {
+    return mutate(() => industryOperationsApi.create(slug, tenantId, input));
+  }
+  async function update(record: IndustryRecord, input: IndustryPatch) {
+    if (record.tenantId !== tenantId) throw new Error('Record does not belong to this organization.');
+    return mutate(() => industryOperationsApi.patch(slug, tenantId, record.id, { ...input, expectedVersion: record.version }));
+  }
+  return { records, loading, error, mutationError, working, canManage, refreshRequired: !loading && !error && !ready, reload, create, update };
+}

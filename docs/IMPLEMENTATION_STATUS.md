@@ -1,3 +1,19 @@
+## 2026-12-07 - PR #146 release follow-through
+
+The frozen review head `1432aeb` installed successfully on GitHub, but its release run was cancelled after four API and multiple browser failures. The corrective work keeps the native catalog disabled by default and uses live-status disposable fixtures for Consignment and Food Truck authorization and persistence tests. TechDeck still gates the entire ticket editor and server writes; the check now recognizes the actual disclosure. Exact-host rewrites still preserve deep paths, and already-prefixed local module routes pass through.
+
+Desktop launch icons keep a stable identity for the canonical launch action, Lunch Break has a direct, keyboard-visible link, and hosted browser automation opens the actual system drawer when needed. The existing explicit new-tab check uses the Classic view, where the separate action is shown. No schema, scope, entitlement, or billing changes.
+
+Local Windows evidence: 15/15 focused runtime and write-guard contract checks via the installed tsx CLI; eight changed TypeScript files transpiled with no diagnostics; git diff --check passed. The portfolio keyboard sequence that failed in hosted CI passed using unchanged portfolio source on the local development Chromium surface. The database fixtures, desktop browser correction and portfolio keyboard behavior still need an exact hosted rerun; no clean production build, merge or deployment on this correction.
+
+## 2026-12-06 - PulseDesk saved request queue recall
+
+Reopen a personal or team view using the search, status, priority and sort it saved, or return to All requests. Views that contain unsupported filters are explicitly unavailable instead of silently returning a broader result. Recall uses the existing scoped GET route; it never applies any ticket update. Keyboard focus returns to the chosen view after results arrive. The existing attachment recovery test now also exercises exact query recall, unsupported archived filters, and resetting the result at 390 px: one Playwright browser fixture passed, along with web TypeScript. Authenticated database persistence, full build, and deployment for this change are not established by the fixture.
+
+## 2026-12-06 - TradeFlowKit dispatch priorities
+
+The workday brief now links to today's scheduled or in-progress jobs and calls out past start times for jobs still marked scheduled. This is a review cue, not proof that an appointment was missed. It reads the existing bounded, tenant-scoped operations result and works when the financial read is unavailable. Nothing is written, sent, invoiced, or charged. `playwright test --config playwright.tradeflowkit-workday.config.ts` passed one local 390 px browser fixture covering late and upcoming links, exclusion of canceled and next-day visits, and financial retry. Backend and current live revision are unchanged; no production build or signed-in end-to-end schedule proof on this revision yet.
+
 ## 2026-12-06 - NinjaRemote Android privacy policy
 
 The Replit production gateway serves the supplied standalone HTML at
@@ -7349,3 +7365,7 @@ minimum-width override. `git diff --check` passes. These ratios are calculations
 from the declared solid foreground/background colors, not a substitute for the
 required automated browser accessibility check or hosted review. Replacement
 exact-head checks remain required before release.
+
+## 2026-12-07 - Pet Service check-in keeps the booked schedule
+
+Pet Service keeps date, start time, duration, assigned team member, and location fixed at check-in and afterward. Staff can still edit a booked visit before check-in and record follow-up at completion. Focused industry food/pet contract tests passed 7/7 via tsx on personal OperatorOS; no database, schema, billing, hosted build, or deployment changed.

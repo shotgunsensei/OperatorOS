@@ -28,6 +28,7 @@ import SnapProofShell from '@/components/module-shells/SnapProofShell';
 import ChurchReadinessShell from '@/components/module-shells/ChurchReadinessShell';
 import ConsignmentIntakeShell from '@/components/module-shells/ConsignmentIntakeShell';
 import { nativeIndustryShell } from '@/components/module-shells/NativeIndustryBoardShell';
+import IndustryExperience, { isIndustryOperationsSlug } from '@/components/industry/IndustryExperience';
 import FieldNodeShell from '@/components/module-shells/FieldNodeShell';
 import OperatorOSEcosystemHeader from '@/components/module-shells/OperatorOSEcosystemHeader';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
@@ -250,7 +251,9 @@ function InternalAppContent() {
       <div className="ops-module-experience">
         <OperatorOSEcosystemHeader moduleName={mod.name} moduleSlug={mod.slug} />
         <ModuleAccessProvider accessLevel={moduleAccessLevel}>
-          <Shell baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />
+          {isIndustryOperationsSlug(mod.slug)
+            ? <IndustryExperience slug={mod.slug} Legacy={Shell} baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />
+            : <Shell baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />}
         </ModuleAccessProvider>
       </div>
     );

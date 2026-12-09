@@ -34,6 +34,31 @@ test('BrandForge disabled provider remains idle and does not imply saving', asyn
   expect(await page.evaluate(() => (window as any).fixture.calls.filter((call: any) => call.method === 'generate').length)).toBe(0);
 });
 
+test.describe('BrandForge calendar workday', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' });
+  test('local month retains late-evening work and overdue list excludes closed items', async ({page}) => {
+    await page.clock.setFixedTime(new Date('2026-12-01T07:30:00Z'));
+    await page.setViewportSize({width:390,height:844});
+    const entry = (id:string,title:string,scheduledAt:string,status:string) => ({id,title,scheduledAt,status,version:1,channel:'Email'});
+    await mount(page, 'brandforgeos', '/calendar', false, false, false, [
+      entry('late','Evening rollout','2026-12-01T07:00:00Z','scheduled'),
+      entry('early','Next morning update','2026-12-01T17:00:00Z','scheduled'),
+      entry('done','Already published','2026-11-30T20:00:00Z','published'),
+      entry('cancelled','Cancelled send','2026-11-30T22:00:00Z','cancelled'),
+    ]);
+    await expect(page.getByLabel('Calendar month')).toHaveValue('2026-11');
+    const month=page.getByTestId('brandforge-calendar-month');
+    await expect(month.getByText('Evening rollout',{exact:true})).toBeVisible();
+    await expect(month.getByText('Next morning update',{exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'Overdue (1)',exact:true}).click();
+    const list=page.getByTestId('brandforge-calendar-list');
+    await expect(list.getByRole('article')).toHaveCount(1);
+    await expect(list.getByText('Evening rollout',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Overdue (1)',exact:true}).click();
+    await expect(list.getByRole('article')).toHaveCount(4);
+  });
+});
+
 for (const [module, routes] of Object.entries(closureRoutes)) for (const route of routes) for (const width of [1440, 390]) {
   test(`route closure ${module}${route} at ${width}px`, async ({ page }) => {
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -163,7 +188,7 @@ test.beforeAll(async () => {
   }, null, 2) + '\n');
 });
 
-async function mount(page: Page, module: string, route = '/dashboard', fail = false, viewer = false, populated = false) {
+async function mount(page: Page, module: string, route = '/dashboard', fail = false, viewer = false, populated = false, calendarFixture: unknown[] = []) {
   const launchInput = { businessName: 'Northstar Support', businessType: 'Technical support', targetCustomer: 'Local business owners', offer: 'A support planning appointment', tone: 'professional' as const, painPoint: 'Unclear support priorities', desiredAction: 'Request an appointment' };
   const content = generateDeterministicKit(launchInput);
   const launchFixture = { kit: { id: 'kit-a', title: 'Support planning campaign', status: 'draft', version: 1, content, visualPromos: generateVisualPromos(launchInput, content, 'agency'), input: launchInput }, capabilities: { ownedByCurrentUser: true, canManage: true }, access: { plan: 'agency', source: 'application_stack', limits: NINJA_LAUNCH_PLAN_LIMITS.agency } };
@@ -176,7 +201,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
     return response.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
   });
   await page.goto('http://localhost:55497/');
-  await page.evaluate(({ module, route, fail, viewer, populated, launchFixture }) => {
+  await page.evaluate(({ module, route, fail, viewer, populated, launchFixture, calendarFixture }) => {
     const state = window as any;
     state.fixture = { module, route, fail, viewer, populated, navigation: [], calls: [], folders: [], delayedCase: null };
     const studySet = { id: 'study-set-a', title: 'Network fundamentals', course: 'NET-201', difficulty: 'medium', status: 'active', version: 1, qualityScore: 90, summary: 'Private synthetic notes about switches and local networks.', keyTerms: [{ term: 'Switch', definition: 'Connects devices within a local network.' }], cards: [{ id: 'card-a', question: 'What connects devices in a local network?', answer: 'A network switch.', sourceExcerpt: 'A switch connects devices within a local network.', state: 'new' }], questions: [{ id: 'question-a', question: 'Which device connects a local network?', choices: ['Switch', 'Printer', 'Keyboard', 'Monitor'], correctIndex: 0, explanation: 'The notes identify a switch.', sourceExcerpt: 'A switch connects devices within a local network.' }], shortAnswers: [{ id: 'answer-a', question: 'Describe a switch.', answer: 'It connects devices in a local network.' }], studyPlan: [{ id: 'plan-a', title: 'Review switching', focus: 'Recall the role of a local network switch.', position: 0, estimatedMinutes: 15, completedAt: null }], reviewSheet: { sections: [{ heading: 'Local networks', bullets: ['A switch connects local devices.'] }], cramSection: ['Recall the switch.'] }, attempts: [], generationProvenance: { effectiveMode: 'deterministic' } };
@@ -188,7 +213,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
       if (namespace === 'brandforgeos') {
         if (method === 'dashboard') return { counts: { brands: 0, personas: 0, campaigns: 0, copy_assets: 0, calendar_items: 0, generations: 0 } };
         if (method === 'listCampaigns') return { campaigns: [] };
-        if (method === 'listCalendar') return { calendarItems: [] };
+        if (method === 'listCalendar') return { calendarItems: calendarFixture };
         if (method === 'listBrands') return { brands: [] };
         if (method === 'listPersonas') return { personas: [] };
         if (method === 'listCopyAssets') return { copyAssets: [] };
@@ -248,7 +273,7 @@ async function mount(page: Page, module: string, route = '/dashboard', fail = fa
       }
       return {};
     };
-  }, { module, route, fail, viewer, populated, launchFixture });
+  }, { module, route, fail, viewer, populated, launchFixture, calendarFixture });
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: bundle });
 }

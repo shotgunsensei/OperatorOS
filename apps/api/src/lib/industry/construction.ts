@@ -1,0 +1,97 @@
+type Data = Record<string, string | number | boolean | null>;
+type Contract = {
+  parse: (data: unknown) => Data;
+  initial: string;
+  transitions: Record<string, readonly string[]>;
+  parent?: { kind: string; field: string };
+  validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
+};
+
+type Field = { max: number; required?: boolean; check?: (input: string) => boolean };
+const text = (max: number): Field => ({ max });
+const required = (max: number): Field => ({ max, required: true });
+const day: Field = { max: 10, required: true, check(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+} };
+const record = (schema: Record<string, Field>) => (input: unknown): Record<string, string> => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const source = input as Record<string, unknown>;
+  const keys = Object.keys(source);
+  if (keys.length !== Object.keys(schema).length || keys.some(key => !Object.hasOwn(schema, key))) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const fields: Record<string, string> = {};
+  for (const [name, rule] of Object.entries(schema)) {
+    const raw = source[name];
+    if (typeof raw !== 'string') throw new Error('INDUSTRY_FIELDS_INVALID');
+    const value = raw.trim();
+    if (value.length > rule.max || (rule.required && !value) || (rule.check && !rule.check(value))) {
+      throw new Error('INDUSTRY_FIELDS_INVALID');
+    }
+    fields[name] = value;
+  }
+  return fields;
+};
+const id: Field = { max: 36, required: true, check: value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) };
+const project = record({ site: required(180), owner: required(120), targetDate: day });
+const permit = record({ projectId: id, authority: required(120), number: text(80), nextDate: day, note: text(550) });
+const inspection = record({ permitId: id, date: day, inspector: text(120), result: text(550) });
+const closeout = record({ projectId: id, due: day, signedBy: text(120), note: text(550) });
+const warranty = record({ projectId: id, reported: day, due: day, contact: required(120), note: text(550), resolution: text(550) });
+
+const evidence = record({
+  inspectionId: id, observed: day, category: { max: 20, required: true, check: value => ['field_note','photo_reference','report_reference','correction'].includes(value) },
+  observation: required(750), reference: text(240),
+});
+
+export const constructionContract = {
+  warranty_term: {
+    parse: record({projectId:id, starts:day, expires:day, provider:required(140), reference:required(240), terms:required(550)}),
+    initial:'recorded', parent:{kind:'project',field:'projectId'}, transitions:{recorded:[]},
+    validateState({data}) { if (String(data.expires) < String(data.starts)) throw new Error('Coverage cannot expire before its start date.'); },
+  },
+  inspection_evidence: {
+    parse: evidence, initial: 'recorded', parent: { kind: 'inspection', field: 'inspectionId' },
+    transitions: { recorded: [] },
+    validateState({ data }, current) {
+      if (current) throw new Error('Inspection evidence is append-only. Record a new note to correct the history.');
+      if (['photo_reference','report_reference'].includes(String(data.category)) && !data.reference) throw new Error('Enter a document or photo reference for the evidence register.');
+    },
+  },
+  project: {
+    parse: project, initial: 'active',
+    transitions: { active: ['on_hold'], on_hold: ['active'] },
+  },
+  permit: {
+    parse: permit, initial: 'pending', parent: { kind: 'project', field: 'projectId' },
+    transitions: { pending: ['submitted'], submitted: ['issued', 'denied'], denied: ['submitted'], issued: [] },
+    validateState({ status, data }) {
+      if (status === 'issued' && !data.number) throw new Error('Enter the permit number before recording an issued permit.');
+      if (status === 'denied' && !data.note) throw new Error('Record the denial reason or next correction.');
+    },
+  },
+  inspection: {
+    parse: inspection, initial: 'scheduled', parent: { kind: 'permit', field: 'permitId' },
+    transitions: { scheduled: ['passed', 'failed'], failed: ['scheduled'], passed: [] },
+    validateState({ status, data }, current) {
+      if (status !== 'scheduled' && !data.result) throw new Error('Record the inspection result or required corrections.');
+      if (current?.status === 'passed' && data.result !== current.data.result) throw new Error('A recorded passing result cannot be overwritten.');
+    },
+  },
+  closeout: {
+    parse: closeout, initial: 'open', parent: { kind: 'project', field: 'projectId' },
+    transitions: { open: ['signed'], signed: [] },
+    validateState({ status, data }, current) {
+      if (status === 'signed' && !data.signedBy) throw new Error('Enter who signed off on this turnover item.');
+      if (current?.status === 'signed' && data.signedBy !== current.data.signedBy) throw new Error('A recorded sign-off cannot be overwritten.');
+    },
+  },
+  warranty: {
+    parse: warranty, initial: 'reported', parent: { kind: 'project', field: 'projectId' },
+    transitions: { reported: ['scheduled'], scheduled: ['resolved'], resolved: ['reported'] },
+    validateState({ status, data }) {
+      if (String(data.due) < String(data.reported)) throw new Error('Follow-up cannot precede the date reported.');
+      if (status === 'resolved' && !data.resolution) throw new Error('Record the fix before resolving this warranty callback.');
+    },
+  },
+} satisfies Record<string, Contract>;

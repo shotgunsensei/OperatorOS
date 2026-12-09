@@ -1,0 +1,2 @@
+import {defineConfig} from '@playwright/test';
+export default defineConfig({testDir:'./e2e',testMatch:'consignment-property-daily.spec.ts',timeout:30_000,workers:1,retries:0,outputDir:'./test-results/consignment-property-daily',reporter:'list',use:{browserName:'chromium',headless:true,launchOptions:{args:['--disable-background-networking'],executablePath:process.env.OPOS_TEST_CHROMIUM}}});

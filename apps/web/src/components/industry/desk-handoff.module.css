@@ -1,0 +1,18 @@
+.register,.board{container-type:inline-size;isolation:isolate}
+.registerHero,.boardHero{position:relative;overflow:hidden;isolation:isolate;border-radius:14px;padding:clamp(1.15rem,3vw,2.2rem);color:#fff}
+.registerHero{background:linear-gradient(115deg,#321b13 2%,#5d2b1f 56%,#8b4933);border-bottom:4px solid #e9b96c}
+.boardHero{background:linear-gradient(115deg,#0c2633,#124248 60%,#175e58);border-bottom:4px solid #80d8bb}
+.registerHero:after,.boardHero:after{content:"";pointer-events:none;position:absolute;z-index:-1;inset:0 0 0 53%;opacity:.4;mask-image:linear-gradient(to right,transparent,#000)}
+.registerHero:after{transform:skew(-14deg);background:repeating-linear-gradient(90deg,transparent 0 7px,#f8d995 7px 9px,transparent 9px 15px,#f8d995 15px 19px,transparent 19px 24px)}
+.boardHero:after{background:repeating-linear-gradient(35deg,transparent 0 27px,#81cdaf 27px 29px,transparent 29px 49px),repeating-linear-gradient(-38deg,transparent 0 39px,#90bdba 39px 41px,transparent 41px 66px)}
+.registerHero small,.boardHero small{font-weight:800;font-size:.72rem;letter-spacing:.14em;color:#ffdf9f}
+.boardHero small{color:#b7ffe4}
+.registerHero h2,.boardHero h2{font-size:clamp(1.6rem,4vw,2.9rem);line-height:1.02;margin:.45rem 0;letter-spacing:-.035em;color:#fff}
+.registerHero p,.boardHero p{max-width:58ch;line-height:1.5;margin:.5rem 0 0;color:#fff}
+.register :is(button,input,select):focus-visible,.board :is(button,input,select,textarea):focus-visible{outline:3px solid #4798db;outline-offset:3px}
+.register input[type=file]{display:block;max-width:100%;margin-block-start:.5rem}
+.resultBar{height:9px;width:100%;display:flex;overflow:hidden;border-radius:999px;background:#677484}
+.matched{background:#42aa88}.repeated{background:#79a8d9}.attention{background:#da915c}
+.order{border-inline-start:4px solid #3f9f8f}.late{border-inline-start:4px solid #cb6536}
+@container(max-width:34rem){.registerHero:after,.boardHero:after{inset-inline-start:73%;opacity:.25}}
+@media(forced-colors:active){.registerHero,.boardHero,.order,.late{border:1px solid CanvasText}.registerHero:after,.boardHero:after{display:none}}

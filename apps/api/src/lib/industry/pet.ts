@@ -1,0 +1,85 @@
+type Scalar = string | number | boolean | null;
+type Data = Record<string, Scalar>;
+
+function exact(raw: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('PET_RECORD_INVALID');
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).length !== keys.length || !keys.every(key => Object.hasOwn(row, key))) throw new Error('PET_RECORD_INVALID');
+  return row;
+}
+function string(value: unknown, max: number, required = true) {
+  if (typeof value !== 'string' || value.trim().length > max || (required && !value.trim())) throw new Error('PET_TEXT_INVALID');
+  return value.trim();
+}
+function id(value: unknown) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) throw new Error('PET_LINK_INVALID');
+  return value;
+}
+function date(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('PET_DATE_INVALID');
+  const d = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0, 10) !== value) throw new Error('PET_DATE_INVALID');
+  return value;
+}
+function time(value: unknown) {
+  if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new Error('PET_TIME_INVALID');
+  return value;
+}
+function duration(value: unknown) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 5 || value > 480) throw new Error('PET_DURATION_INVALID');
+  return value;
+}
+
+export const petContract = {
+  visit_package: {
+    managerWriteOnly: true, initial: 'issued', transitions: { issued: [] },
+    parent: { kind: 'pet_profile', field: 'petId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['petId','credits','noShowPolicy']);
+      if (typeof r.credits !== 'number' || !Number.isInteger(r.credits) || r.credits < 1 || r.credits > 1000) throw new Error('PET_CREDITS_INVALID');
+      if (r.noShowPolicy !== 'release' && r.noShowPolicy !== 'consume') throw new Error('PET_NOSHOW_POLICY_INVALID');
+      return { petId: id(r.petId), credits: r.credits, noShowPolicy: r.noShowPolicy };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('Issued package terms are permanent. Issue another package for additional visits.');
+    },
+  },
+  household: {
+    initial: 'active', transitions: { active: [] },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['handoff']);
+      return { handoff: string(r.handoff, 400, false) };
+    },
+  },
+  pet_profile: {
+    initial: 'active', transitions: { active: [] },
+    parent: { kind: 'household', field: 'householdId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['householdId', 'species', 'handling']);
+      if (r.species !== 'Dog' && r.species !== 'Cat' && r.species !== 'Other') throw new Error('PET_SPECIES_INVALID');
+      return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
+    },
+  },
+  service_booking: {
+    initial: 'booked', transitions: { booked: ['arrived', 'cancelled', 'no_show'], arrived: ['completed'], completed: [], cancelled: [], no_show: [] },
+    parent: { kind: 'pet_profile', field: 'petId' },
+    validateState(next: { status: string; data: Data }, current?: { status: string; data: Data }) {
+      if (current && ['completed','cancelled','no_show'].includes(current.status)) throw new Error('Recorded visits cannot be changed.');
+      if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
+      if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework)) throw new Error('Follow-up belongs to the completed visit.');
+      if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
+      if (current && (current.status === 'arrived' || next.status === 'arrived')) {
+        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location'] as const;
+        if (scheduleFields.some(field => current.data[field] !== next.data[field])) {
+          throw new Error('A visit can no longer be rescheduled during or after check-in. Save schedule changes before checking in.');
+        }
+      }
+    },
+    parse(raw: unknown): Data {
+      const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
+      const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : [])]);
+      return { ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}) };
+    },
+  },
+} as const;

@@ -2,18 +2,9 @@
 
 import React, { useState } from 'react';
 import { brand } from '@/lib/brand';
-import { getAppLogoSrc, monogram } from '@/lib/app-logos';
+import { getAppIdentity, monogram } from '@/lib/app-logos';
 
-/**
- * Per-app brand badge. Renders the real logo asset mapped to the app's
- * `iconKey` (see `lib/app-logos.ts`) and gracefully falls back to a
- * monogram of the app's initials when no asset is mapped or the image
- * fails to load. Used by the /apps catalog and any per-app surface so
- * the app's visual identity stays consistent everywhere.
- *
- * Keeps the stable `img-app-logo-<slug>` test id regardless of which
- * variant renders.
- */
+/** Decorative app mark. Keep the visible app name alongside it. */
 export default function AppLogo({
   name,
   slug,
@@ -25,9 +16,10 @@ export default function AppLogo({
   iconKey?: string | null;
   size?: number;
 }) {
-  const src = getAppLogoSrc(iconKey);
-  const [failed, setFailed] = useState(false);
-  const showLogo = !!src && !failed;
+  const identity = getAppIdentity(slug) ?? getAppIdentity(iconKey);
+  const src = identity?.src;
+  const [failedSrc, setFailedSrc] = useState<string | undefined>();
+  const showLogo = !!src && failedSrc !== src;
 
   const box: React.CSSProperties = {
     flexShrink: 0,
@@ -38,46 +30,32 @@ export default function AppLogo({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+    fontFamily: brand.fontDisplay,
+    fontSize: Math.round(size * 0.36),
+    fontWeight: 750,
+    color: identity?.accent ?? brand.accentCyan,
+    background: identity?.canvas ?? brand.bgGlass,
+    border: '1px solid ' + (identity?.stroke ?? brand.borderSoft),
   };
 
-  if (showLogo) {
-    return (
-      <span
-        aria-hidden="true"
-        data-testid={`img-app-logo-${slug}`}
-        style={{
-          ...box,
-          background: brand.bgGlass,
-          border: `1px solid ${brand.borderSoft}`,
-        }}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
+  return (
+    <span
+      aria-hidden="true"
+      data-testid={'img-app-logo-' + slug}
+      data-app-brand={showLogo ? 'logo' : 'monogram'}
+      style={box}
+    >
+      {showLogo ? (
+        // eslint-disable-next-line @next/next/no-img-element
         <img
           src={src}
           alt=""
           width={size}
           height={size}
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(src)}
           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
         />
-      </span>
-    );
-  }
-
-  return (
-    <span
-      aria-hidden="true"
-      data-testid={`img-app-logo-${slug}`}
-      style={{
-        ...box,
-        fontFamily: brand.fontDisplay,
-        fontSize: Math.round(size * 0.36),
-        fontWeight: 700,
-        color: brand.accentInk,
-        background: `linear-gradient(135deg, ${brand.accentCyan}, ${brand.accentViolet})`,
-      }}
-    >
-      {monogram(name)}
+      ) : monogram(name)}
     </span>
   );
 }

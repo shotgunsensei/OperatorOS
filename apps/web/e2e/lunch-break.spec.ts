@@ -218,7 +218,13 @@ test('ordinary free-user UI exposes Lunch Break and preserves the independent Po
   });
   await page.goto('/app');
   await expect(page.getByTestId('page-my-apps')).toBeVisible();
-  await expect(page.getByTestId('nav-lunch-break')).toHaveAttribute('href', '/lunch-break');
+  const desktop = page.getByTestId('workspace-desktop');
+  await expect(desktop).toBeVisible();
+  await page.getByTestId('button-open-sidebar').click();
+  const navEntry = page.getByTestId('nav-lunch-break');
+  await expect(navEntry).toHaveAttribute('href', '/lunch-break');
+  await page.keyboard.press('Escape');
+  await expect(navEntry).not.toBeVisible();
   await expect(page.getByTestId('lunch-break-entry')).toBeVisible();
   await expect(
     page.getByTestId('page-my-apps').getByText('Operator Pool Hall', { exact: true }),

@@ -25,7 +25,28 @@ import CoreSuiteSection from './CoreSuiteSection';
 import OutcomeWorkflowAction from './OutcomeWorkflowAction';
 
 const PHI_WARNING = 'Operational information only. Do not enter patient names, MRNs, dates of birth, diagnoses, insurance details, treatment information, or clinical notes.';
+const EMPTY_QUEUE_FILTERS = { search: '', status: '', priority: '' };
+const QUEUE_SORTS = ['createdAt', 'updatedAt', 'priority', 'status', 'number'];
+const DEFAULT_QUEUE_SORT = { field: 'updatedAt', direction: 'desc' };
+const EMPTY_QUEUE_VIEW = { id: '', filters: EMPTY_QUEUE_FILTERS, sort: DEFAULT_QUEUE_SORT };
 export type PulseDeskServiceView = 'dashboard' | 'tickets' | 'operations' | 'knowledge' | 'admin';
+
+function recallQueueView(view: Record<string, unknown>, configuration: PulseDeskServiceConfiguration | null) {
+  if (!view.filters || typeof view.filters !== 'object' || Array.isArray(view.filters)) return null;
+  const filters = { ...EMPTY_QUEUE_FILTERS };
+  for (const [key, value] of Object.entries(view.filters)) {
+    if (key !== 'search' && key !== 'status' && key !== 'priority') return null;
+    if (typeof value !== 'string') return null;
+    if (key === 'search' && (value.length > 100 || /[\r\n]/.test(value))) return null;
+    if (key === 'status' && !configuration?.defaults.statuses.includes(value)) return null;
+    if (key === 'priority' && !configuration?.defaults.priorities.includes(value)) return null;
+    filters[key] = value;
+  }
+  if (!view.sort || typeof view.sort !== 'object' || Array.isArray(view.sort)) return null;
+  const { field, direction } = view.sort as Record<string, unknown>;
+  if (typeof field !== 'string' || !QUEUE_SORTS.includes(field) || (direction !== 'asc' && direction !== 'desc')) return null;
+  return { id: String(view.id), filters, sort: { field, direction } };
+}
 
 function errorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === 'object') {
@@ -78,10 +99,18 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const [vendors, setVendors] = useState<DirectoryOrganization[]>([]);
   const [preferences, setPreferences] = useState<Record<string, any> | null>(null);
   const [attachments, setAttachments] = useState<Array<Record<string, unknown>>>([]);
+  const [attachmentsLoading, setAttachmentsLoading] = useState(false);
+  const [attachmentFailures, setAttachmentFailures] = useState<string[]>([]);
+  const attachmentRead = useRef(0);
+  const detailResponseScope = useRef('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [requestedAssetId, setRequestedAssetId] = useState('');
   const [assetIssueDeepLink, setAssetIssueDeepLink] = useState(false);
-  const [filters, setFilters] = useState({ search: '', status: '', priority: '' });
+  const [queueState, setQueueState] = useState({ tenantKey, ...EMPTY_QUEUE_VIEW });
+  const activeQueueView = queueState.tenantKey === tenantKey && view === 'tickets' ? queueState : EMPTY_QUEUE_VIEW;
+  const { filters, sort } = activeQueueView;
+  const nextQueueFocus = useRef<{ tenantKey: string; id: string } | null>(null);
+  const loadedQueueScope = useRef('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -90,7 +119,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const lifetime = useRef({ mounted: true, reads: 0, detail: 0, write: 0, writing: false, selectedId: '' });
-  const scope = JSON.stringify([tenantKey, pathname, view, filters, canWriteModule, canManageModule]);
+  const scope = JSON.stringify([tenantKey, pathname, view, filters, sort, canWriteModule, canManageModule]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   useEffect(() => {
@@ -105,31 +134,65 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
   }, []);
 
   const query = useMemo(() => {
-    const params = new URLSearchParams({ limit: '100', sort: 'updatedAt', direction: 'desc' });
+    const params = new URLSearchParams({ limit: '100', sort: sort.field, direction: sort.direction });
     if (filters.search) params.set('search', filters.search);
     if (filters.status) params.set('status', filters.status);
     if (filters.priority) params.set('priority', filters.priority);
     return params.toString();
-  }, [filters]);
+  }, [filters, sort]);
+
+  function changeQueueFilter(key: keyof typeof EMPTY_QUEUE_FILTERS, value: string) {
+    nextQueueFocus.current = null;
+    setQueueState({ tenantKey, id: '', filters: { ...filters, [key]: value }, sort: DEFAULT_QUEUE_SORT });
+  }
+
+  function applyQueueView(next: typeof EMPTY_QUEUE_VIEW) {
+    if (JSON.stringify([next.filters, next.sort]) !== JSON.stringify([filters, sort])) {
+      nextQueueFocus.current = { tenantKey, id: next.id };
+    }
+    setQueueState({ tenantKey, ...next });
+  }
+
+  function restoreQueueFocus(id: string, button: HTMLButtonElement | null) {
+    const intent = nextQueueFocus.current;
+    if (!button || intent?.tenantKey !== tenantKey || intent.id !== id) return;
+    nextQueueFocus.current = null;
+    if (!document.activeElement || document.activeElement === document.body) button.focus();
+  }
+
+  const loadAttachments = useCallback(async (next: PulseDeskServiceTicketDetail, selection: number) => {
+    const request = ++attachmentRead.current;
+    const isCurrent = () => lifetime.current.mounted && currentScope.current === scope
+      && lifetime.current.detail === selection && attachmentRead.current === request;
+    setAttachmentsLoading(true);
+    setAttachmentFailures([]);
+    const groups = next.capabilities.canViewInternal ? ['requester', 'internal'] as const : ['requester'] as const;
+    const results = await Promise.allSettled(groups.map(async group => {
+      const files = await moduleShellApi.pulsedesk.listTicketAttachments(next.ticket.id, group);
+      return files.map(file => ({ ...file, visibility: group }));
+    }));
+    if (!isCurrent()) return;
+    setAttachments(results.flatMap(result => result.status === 'fulfilled' ? result.value : []));
+    setAttachmentFailures(results.flatMap((result, index) => result.status === 'rejected'
+      ? [groups[index] === 'internal' ? 'Internal' : 'Requester-visible'] : []));
+    setAttachmentsLoading(false);
+  }, [scope]);
 
   const loadTicket = useCallback(async (id: string) => {
     const request = ++lifetime.current.detail;
     const isCurrent = () => lifetime.current.mounted && currentScope.current === scope && lifetime.current.detail === request;
     lifetime.current.selectedId = id;
-    setDetail(null); setAttachments([]); setDetailLoading(true); setDetailError('');
+    setDetail(null); setAttachments([]); setAttachmentsLoading(false); setAttachmentFailures([]);
+    setDetailLoading(true); setDetailError('');
     try {
       const next = await moduleShellApi.pulsedesk.getServiceTicket(id);
       if (!isCurrent()) return;
-      const [requesterFiles, internalFiles] = await Promise.all([
-        moduleShellApi.pulsedesk.listTicketAttachments(id, 'requester'),
-        next.capabilities.canViewInternal ? moduleShellApi.pulsedesk.listTicketAttachments(id, 'internal') : Promise.resolve([]),
-      ]);
-      if (!isCurrent()) return;
+      detailResponseScope.current = scope;
       setDetail(next);
-      setAttachments([...requesterFiles.map(file => ({ ...file, visibility: 'requester' })), ...internalFiles.map(file => ({ ...file, visibility: 'internal' }))]);
+      void loadAttachments(next, request);
     } catch (nextError) { if (isCurrent()) setDetailError(errorMessage(nextError, 'Could not load the selected ticket.')); }
     finally { if (isCurrent()) setDetailLoading(false); }
-  }, [scope]);
+  }, [loadAttachments, scope]);
 
   const loadAll = useCallback(async () => {
     const request = ++lifetime.current.reads;
@@ -179,12 +242,13 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
       const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failed) throw failed.reason;
     } catch (nextError) { if (isCurrent()) setReadError(errorMessage(nextError, 'Could not load the PulseDesk service desk.')); }
-    finally { if (isCurrent()) setLoading(false); }
+    finally { if (isCurrent()) { loadedQueueScope.current = scope; setLoading(false); } }
   }, [query, scope, view]);
 
   useEffect(() => {
     lifetime.current.detail += 1; lifetime.current.selectedId = '';
-    setDetail(null); setAttachments([]); setDetailLoading(false); setDetailError('');
+    setDetail(null); setAttachments([]); setAttachmentsLoading(false); setAttachmentFailures([]);
+    setDetailLoading(false); setDetailError('');
     setSelected(new Set()); setError(''); setNotice('');
     void loadAll();
   }, [loadAll]);
@@ -316,7 +380,7 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
 
   async function createSavedView(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-    await mutate('Saved view', () => moduleShellApi.pulsedesk.createSavedView({ name: data.get('name'), filters: Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), sort: { field: 'updatedAt', direction: 'desc' }, shared: data.get('shared') === 'on' }), { reset: form });
+    await mutate('Saved view', () => moduleShellApi.pulsedesk.createSavedView({ name: data.get('name'), filters: Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), sort, shared: data.get('shared') === 'on' }), { reset: form });
   }
 
   async function bulkAction(action: 'archive' | 'status', toStatus?: string) {
@@ -370,17 +434,27 @@ export default function PulseDeskServiceDeskWorkspace({ tenantKey, canWriteModul
 
           <section className="pds-card">
             <Heading icon={Inbox} title={`Ticket queue (${ticketTotal})`} subtitle="Find, filter, sort, save views, and update operational work from one queue." />
-            <div className="pds-filters"><Search size={15} /><input aria-label="Search requests" value={filters.search} onChange={event => setFilters(current => ({ ...current, search: event.target.value }))} placeholder="Search summary or location" /><select aria-label="Filter requests by status" value={filters.status} onChange={event => setFilters(current => ({ ...current, status: event.target.value }))}><option value="">All statuses</option>{configuration?.defaults.statuses.map(value => <option key={value}>{value}</option>)}</select><select aria-label="Filter requests by priority" value={filters.priority} onChange={event => setFilters(current => ({ ...current, priority: event.target.value }))}><option value="">All priorities</option>{configuration?.defaults.priorities.map(value => <option key={value}>{value}</option>)}</select></div>
+            <div className="pds-filters"><Search size={15} /><input aria-label="Search requests" maxLength={100} value={filters.search} onChange={event => changeQueueFilter('search', event.target.value)} placeholder="Search summary or location" /><select aria-label="Filter requests by status" value={filters.status} onChange={event => changeQueueFilter('status', event.target.value)}><option value="">All statuses</option>{configuration?.defaults.statuses.map(value => <option key={value}>{value}</option>)}</select><select aria-label="Filter requests by priority" value={filters.priority} onChange={event => changeQueueFilter('priority', event.target.value)}><option value="">All priorities</option>{configuration?.defaults.priorities.map(value => <option key={value}>{value}</option>)}</select></div>
             {canManageModule && <div className="pds-bulk"><button type="button" className="pds-secondary" onClick={() => void bulkAction('status', 'triage')}><Filter size={13} /> Move selected to triage</button><button type="button" className="pds-danger" onClick={() => void bulkAction('archive')}><Archive size={13} /> Archive selected</button></div>}
             <div className="pds-list">{tickets.length ? tickets.map(ticket => <article key={ticket.id} className={`pds-ticket${detail?.ticket.id === ticket.id ? ' selected' : ''}`}>
               {canManageModule && <input type="checkbox" checked={selected.has(ticket.id)} onChange={() => setSelected(current => { const next = new Set(current); next.has(ticket.id) ? next.delete(ticket.id) : next.add(ticket.id); return next; })} aria-label={`Select ${ticket.humanId}`} />}
               <button type="button" onClick={() => void loadTicket(ticket.id)}><span><strong>{ticket.humanId}</strong> {ticket.summary}</span><small>{ticket.status.replaceAll('_', ' ')} · {ticket.priority} · SLA {ticket.sla.state.replaceAll('_', ' ')}</small></button>
             </article>) : <Empty text="No tickets match the current filters." />}</div>
             {canWriteModule && <form className="pds-inline" onSubmit={createSavedView}><input name="name" required maxLength={100} aria-label="Saved view name" placeholder="Save current filters as…" /><label className="pds-check"><input type="checkbox" name="shared" disabled={!canManageModule} /> Shared</label><button type="submit">Save view</button></form>}
-            {savedViews.length > 0 && <div className="pds-chips">{savedViews.map(view => <span key={String(view.id)}>{String(view.name)}</span>)}</div>}
+            {loadedQueueScope.current === scope && <div className="pds-actions" role="group" aria-label="Saved request views">
+              <button ref={button => restoreQueueFocus('', button)} type="button" className="pds-secondary" aria-pressed={!activeQueueView.id && !Object.values(filters).some(Boolean)} onClick={() => applyQueueView(EMPTY_QUEUE_VIEW)}>All requests</button>
+              {savedViews.map(view => {
+                const matching = recallQueueView(view, configuration);
+                const id = String(view.id);
+                const active = activeQueueView.id === id;
+                return matching
+                  ? <button ref={active ? button => restoreQueueFocus(id, button) : undefined} type="button" className={active ? undefined : 'pds-secondary'} key={id} aria-pressed={active} onClick={() => applyQueueView(matching)}>{String(view.name)}{view.shared === true ? ' · Team' : ''}</button>
+                  : <small key={id}>{String(view.name)} (uses filters unavailable here)</small>;
+              })}
+            </div>}
           </section>
         </div>
-        <TicketDetail detailLoading={detailLoading} detail={detail} busy={busy} attachments={attachments} configuration={configuration} assignees={assignees} vendors={vendors} canWrite={canWriteModule} canManage={canManageModule} onUpdate={event => void updateTicket(event)} onReply={(event, visibility) => void sendMessage(event, visibility)} onTime={event => void logTime(event)} onAssign={event => void assignTicket(event)} onTransition={action => void transition(action)} onEvaluate={() => detail && void mutate('SLA evaluation', () => moduleShellApi.pulsedesk.evaluateServiceTicketSla(detail.ticket.id), { detailId: detail.ticket.id })} onUpload={event => void uploadAttachment(event)} onVendor={event => {
+        <TicketDetail detailLoading={detailLoading} detail={detailResponseScope.current === scope ? detail : null} busy={busy} attachments={attachments} attachmentsLoading={attachmentsLoading} attachmentFailures={attachmentFailures} onRetryAttachments={() => detail && detailResponseScope.current === scope && void loadAttachments(detail, lifetime.current.detail)} configuration={configuration} assignees={assignees} vendors={vendors} canWrite={canWriteModule} canManage={canManageModule} onUpdate={event => void updateTicket(event)} onReply={(event, visibility) => void sendMessage(event, visibility)} onTime={event => void logTime(event)} onAssign={event => void assignTicket(event)} onTransition={action => void transition(action)} onEvaluate={() => detail && void mutate('SLA evaluation', () => moduleShellApi.pulsedesk.evaluateServiceTicketSla(detail.ticket.id), { detailId: detail.ticket.id })} onUpload={event => void uploadAttachment(event)} onVendor={event => {
           event.preventDefault(); if (!detail) return; const form = event.currentTarget; const data = new FormData(form); void mutate('Vendor coordination', () => moduleShellApi.pulsedesk.addVendorEngagement(detail.ticket.id, { vendorOrganizationId: data.get('vendorOrganizationId'), status: data.get('status'), referenceCode: data.get('referenceCode') }), { detailId: detail.ticket.id, reset: form });
         }} />
       </div>}
@@ -441,12 +515,13 @@ function Dashboard({ dashboard, tickets, requestHref, routeHref, canManage, show
   </div>;
 }
 
-function TicketDetail({ detailLoading, detail, busy, attachments, configuration, assignees, vendors, canWrite, canManage, onUpdate, onReply, onTime, onAssign, onTransition, onEvaluate, onUpload, onVendor }: {
-  detailLoading: boolean; detail: PulseDeskServiceTicketDetail | null; busy: string; attachments: Array<Record<string, unknown>>; configuration: PulseDeskServiceConfiguration | null; assignees: PulseDeskAssignee[]; vendors: DirectoryOrganization[];
+function TicketDetail({ detailLoading, detail, busy, attachments, attachmentsLoading, attachmentFailures, onRetryAttachments, configuration, assignees, vendors, canWrite, canManage, onUpdate, onReply, onTime, onAssign, onTransition, onEvaluate, onUpload, onVendor }: {
+  detailLoading: boolean; detail: PulseDeskServiceTicketDetail | null; busy: string; attachments: Array<Record<string, unknown>>;
+  attachmentsLoading: boolean; attachmentFailures: string[]; onRetryAttachments: () => void; configuration: PulseDeskServiceConfiguration | null; assignees: PulseDeskAssignee[]; vendors: DirectoryOrganization[];
   canWrite: boolean; canManage: boolean;
   onUpdate: (event: FormEvent<HTMLFormElement>) => void; onReply: (event: FormEvent<HTMLFormElement>, visibility: 'requester' | 'internal') => void; onTime: (event: FormEvent<HTMLFormElement>) => void; onAssign: (event: FormEvent<HTMLFormElement>) => void; onTransition: (action: string) => void; onEvaluate: () => void; onUpload: (event: FormEvent<HTMLFormElement>) => void; onVendor: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-  if (detailLoading) return <aside className="pds-card pds-detail" role="status" aria-busy="true">Loading selected ticket and attachments.</aside>;
+  if (detailLoading) return <aside className="pds-card pds-detail" role="status" aria-busy="true">Loading selected ticket.</aside>;
   if (!detail) return <aside className="pds-card pds-detail"><Empty text="Select a ticket to view its details, history, and next actions." /></aside>;
   const { ticket } = detail;
   return <aside className="pds-card pds-detail" data-testid="pulsedesk-ticket-workspace"><Heading icon={Inbox} title={`${ticket.humanId} · ${ticket.summary}`} subtitle={`${ticket.status.replaceAll('_', ' ')} · ${ticket.priority} · SLA ${ticket.sla.state.replaceAll('_', ' ')}`} /><p className="pds-description">{ticket.description || 'No additional operational description.'}</p><div className="pds-chips"><span>Created {formatDate(ticket.createdAt)}</span><span>Response due {formatDate(ticket.responseDueAt)}</span><span>Resolution due {formatDate(ticket.resolutionDueAt)}</span></div>
@@ -457,7 +532,7 @@ function TicketDetail({ detailLoading, detail, busy, attachments, configuration,
     {canWrite && <form className="pds-form" onSubmit={event => onReply(event, 'requester')}><textarea name="body" required aria-label="Requester-visible operational reply" placeholder="Requester-visible operational reply" /><label className="pds-ack">{PHI_WARNING}</label><button type="submit">Add requester-visible reply</button></form>}
     {canWrite && detail.capabilities.canViewInternal && <><form className="pds-form" onSubmit={event => onReply(event, 'internal')}><textarea name="body" required aria-label="Internal service-team note" placeholder="Internal service-team note" /><label className="pds-ack">Internal notes are never returned to requester/viewer roles. {PHI_WARNING}</label><button type="submit">Add internal note</button></form><form className="pds-inline" onSubmit={onTime}><input name="minutes" aria-label="Minutes worked" type="number" min={1} max={1440} required placeholder="Minutes" /><select name="workType" aria-label="Work type"><option>onsite</option><option>remote</option><option>vendor</option><option>administrative</option></select><input name="description" aria-label="Operational work summary" placeholder="Operational work summary" /><button type="submit">Log time</button></form></>}
     <section><h4>Activity timeline</h4>{detail.events.map(event => <article className="pds-timeline" key={event.id}><Tag size={13} /><span>{event.eventType.replaceAll('_', ' ')}</span><small>{formatDate(event.createdAt)}</small></article>)}</section>
-    <section><h4>Attachments</h4>{canWrite && <form className="pds-inline" onSubmit={onUpload}><input name="file" aria-label="Attachment file" type="file" required /><select name="visibility" aria-label="Attachment visibility"><option value="requester">Requester-visible</option>{detail.capabilities.canViewInternal && <option value="internal">Internal</option>}</select><button type="submit"><FileUp size={13} /> Upload</button></form>}{attachments.length ? attachments.map(file => <div className="pds-row" key={String(file.id)}><strong>{String(file.original_name ?? file.originalName ?? 'Attachment')}</strong><small>{String(file.visibility)} · {String(file.scan_status ?? file.scanStatus ?? 'scan pending')}</small></div>) : <Empty text="No attachments." />}</section>
+    <section aria-label="Ticket attachments"><h4>Attachments</h4>{attachmentsLoading && <p role="status">Checking attachments…</p>}{attachmentFailures.length > 0 && <div className="pds-warning"><div><strong role="status">{attachmentFailures.join(' and ')} attachments unavailable.</strong><span>You can keep working on this ticket.</span></div><button type="button" onClick={onRetryAttachments}>Retry attachments</button></div>}{canWrite && <form className="pds-inline" onSubmit={onUpload}><input name="file" aria-label="Attachment file" type="file" required /><select name="visibility" aria-label="Attachment visibility"><option value="requester">Requester-visible</option>{detail.capabilities.canViewInternal && <option value="internal">Internal</option>}</select><button type="submit"><FileUp size={13} /> Upload</button></form>}{attachments.length ? attachments.map(file => <div className="pds-row" key={String(file.id)}><strong>{String(file.original_name ?? file.originalName ?? 'Attachment')}</strong><small>{String(file.visibility)} · {String(file.scan_status ?? file.scanStatus ?? 'scan pending')}</small></div>) : !attachmentsLoading && attachmentFailures.length === 0 && <Empty text="No attachments." />}</section>
     {canWrite && detail.capabilities.canViewInternal && <form className="pds-form" onSubmit={onVendor}><h4>Vendor coordination</h4><select name="vendorOrganizationId" aria-label="Vendor organization" required defaultValue=""><option value="" disabled>Select a shared Directory vendor</option>{vendors.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select><div className="pds-grid-3"><select name="status" aria-label="Vendor engagement status"><option>requested</option><option>acknowledged</option><option>scheduled</option><option>waiting</option><option>completed</option><option>cancelled</option></select><input name="referenceCode" aria-label="Vendor reference" placeholder="Vendor reference" /></div><button type="submit">Add vendor engagement</button></form>}
   </aside>;
 }

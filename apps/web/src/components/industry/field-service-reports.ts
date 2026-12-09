@@ -1,0 +1,89 @@
+import type { IndustryRecord } from './useIndustryRecords';
+
+type Row = IndustryRecord;
+const val = (r: Row, k: string) => String(r.data[k] ?? '');
+const field = (r: Row, k: string) => val(r,k) || 'Not recorded';
+const stage = (s: string) => s.replaceAll('_',' ');
+const order = (a: Row,b: Row) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+
+export function receiptPerson(r: Row, side: 'previous'|'replacement') {
+  const label = val(r,side) || 'unfilled';
+  if (r.data.previous && r.data.previous === r.data.replacement && r.data.previousVolunteerId && r.data.replacementVolunteerId && r.data.previousVolunteerId !== r.data.replacementVolunteerId) {
+    return label + ' · roster ' + val(r,side === 'previous' ? 'previousVolunteerId' : 'replacementVolunteerId').slice(-8);
+  }
+  return label;
+}
+
+export function termIncludes(term: Row, reported: string) {
+  return reported >= val(term,'starts') && reported <= val(term,'expires');
+}
+
+export function churchReadiness(service: Row, records: Row[], instant: string): string {
+  const scoped = records.filter(r => r.tenantId === service.tenantId);
+  const slots = scoped.filter(r => r.kind === 'coverage' && r.data.serviceId === service.id).sort(order);
+  const confirmed = slots.filter(r => r.status === 'confirmed').length;
+  return [
+    'SERVICE HANDOFF | ' + service.title,
+    field(service,'date') + ' at ' + field(service,'time') + ' (service local time) | ' + field(service,'location'),
+    'Prepared: ' + instant + ' | Plan: ' + service.status,
+    'Role readiness: ' + (slots.length ? confirmed + '/' + slots.length + ' confirmed' : 'No roles entered; coverage unknown'),
+    'Service handoff: ' + field(service,'handoff'), '',
+    ...slots.flatMap(slot => {
+      const history = scoped.filter(r => r.kind === 'coverage_receipt' && r.data.serviceId === service.id && r.data.coverageId === slot.id)
+        .sort((a,b) => Number(a.data.version) - Number(b.data.version));
+      return [
+        slot.title + ' | ' + stage(slot.status) + ' | ' + (val(slot,'assignment') || 'No assignee'),
+        '  Handoff: ' + field(slot,'handoff'),
+        ...history.map(r => '  v' + r.data.version + ' | ' + r.updatedAt + ' | ' + r.data.fromStatus + ' (' + receiptPerson(r,'previous') + ') -> ' + r.data.toStatus + ' (' + receiptPerson(r,'replacement') + ')'), '',
+      ];
+    }),
+    'SERVICE-DAY CUE SHEET (local time)',
+    ...scoped.filter(r => r.kind === 'service_cue' && r.data.serviceId === service.id).sort((a,b) => val(a,'time').localeCompare(val(b,'time')) || order(a,b))
+      .map(c => field(c,'time') + ' | ' + c.title + ' | ' + c.status + ' | ' + field(c,'owner') + ' | ' + field(c,'instruction')),
+    'This is a dated copy of this service plan. Confirmations are recorded by the coordinator; no volunteer notification is sent.',
+  ].join('\n');
+}
+
+export function projectSource(project: Row, records: Row[]) {
+  const same = records.filter(r => r.tenantId === project.tenantId);
+  const children = (kind: string, key: string, ids: Set<string>) => same.filter(r => r.kind === kind && ids.has(val(r,key))).sort(order);
+  const idsOf = (rows: Row[]) => new Set(rows.map(r => r.id));
+  const projectId = new Set([project.id]);
+  const permits = children('permit','projectId',projectId);
+  const inspections = children('inspection','permitId',idsOf(permits));
+  const evidence = children('inspection_evidence','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'observed').localeCompare(val(b,'observed')) || order(a,b));
+  return { permits, inspections, evidence, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
+}
+
+export function turnoverPacket(project: Row, records: Row[], instant: string): string {
+  const src = projectSource(project, records);
+  const sections = [
+    'FIELD RECORD | TURNOVER PACKET', project.title + ' | ' + field(project,'site'),
+    'Project: ' + project.id + ' | Lead: ' + field(project,'owner') + ' | Target: ' + field(project,'targetDate'),
+    'Prepared: ' + instant + ' | Project status: ' + project.status, '', 'PERMITS / INSPECTIONS',
+    ...(src.permits.length ? src.permits.flatMap(p => [
+      p.title + ' | ' + stage(p.status) + ' | ' + field(p,'authority') + ' | Permit #: ' + field(p,'number'),
+      ...(val(p,'note') ? ['  Permit note: ' + val(p,'note')] : []),
+      ...src.inspections.filter(i => i.data.permitId === p.id).flatMap(i => [
+        '  ' + field(i,'date') + ' | ' + i.title + ' | ' + stage(i.status) + ' | Inspector: ' + field(i,'inspector'),
+        '    Latest inspection result: ' + field(i,'result'),
+        ...src.evidence.filter(e => e.data.inspectionId === i.id).map(e =>
+          '    ' + field(e,'observed') + ' | ' + stage(val(e,'category')) + ' | ' + e.title + ': ' + field(e,'observation') + (val(e,'reference') ? ' | Reference: ' + val(e,'reference') : '')),
+      ]), '',
+    ]) : ['No permits recorded.']),
+    '', 'OWNER HANDOFF',
+    ...(src.turnover.length ? src.turnover.map(r => r.title + ' | ' + stage(r.status) + ' | Due: ' + field(r,'due') + ' | Sign-off: ' + field(r,'signedBy') + ' | Note: ' + field(r,'note')) : ['No turnover items recorded.']),
+    '', 'WARRANTY TERMS ON FILE',
+    ...(src.terms.length ? src.terms.map(t => t.title + ' | ' + field(t,'starts') + ' through ' + field(t,'expires') + ' | ' + field(t,'provider') + ' | ' + field(t,'reference') + ' | ' + field(t,'terms')) : ['No warranty terms recorded.']),
+    '', 'WARRANTY CALLBACKS',
+    ...(src.claims.length ? src.claims.map(r => r.title + ' | ' + stage(r.status) + ' | Reported: ' + field(r,'reported') + ' | Follow up: ' + field(r,'due') + ' | Contact: ' + field(r,'contact') + ' | Issue: ' + field(r,'note') + ' | Resolution: ' + field(r,'resolution')) : ['No warranty callbacks recorded.']),
+    '', 'This is a dated copy of the current register, not an inspection certificate. Document and photo references identify originals; files are not embedded.',
+  ];
+  return sections.join('\n');
+}
+
+export function downloadFieldReport(prefix: string, id: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], {type: 'text/plain;charset=utf-8'}));
+  const a = document.createElement('a'); a.href = url; a.download = prefix + '-' + id + '-' + new Date().toISOString().slice(0,10) + '.txt';
+  document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

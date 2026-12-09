@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+
+test('mobile TechDeck triage separates active breaches and keeps counts current', async ({ page }) => {
+  const web = resolve(import.meta.dirname, '..');
+  const bundle = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents: `
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import Queue from './src/components/module-shells/TechDeckTicketQueue';
+      createRoot(document.querySelector('main')).render(<Queue tenantKey="test-site" currentUserId="tech" canWriteTickets canManageTickets={false}/>);
+    ` },
+    bundle:true, write:false, outdir:resolve(web,'test-results/fixture'), jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"production"'},
+    plugins:[{name:'techdeck-focus-fixture',setup(plugin) {
+      plugin.onResolve({filter:/^@\/lib\/auth$|^\.\/OutcomeWorkflowAction$/},args=>({path:args.path,namespace:'fixture'}));
+      plugin.onLoad({filter:/.*/,namespace:'fixture'},args=>{
+        if(args.path==='./OutcomeWorkflowAction') return {contents:'export default function Outcome(){return null;}'};
+        return {contents: `
+          const ticket = values => ({priority:'medium', status:'open', assignedToUserId:'tech', version:1, createdAt:'2026-12-06T08:00:00Z', ...values});
+          let fixtures = [
+            ticket({id:'later', number:3, title:'Meeting room tablet', responseDeadline:'2026-12-06T11:59:00Z'}),
+            ticket({id:'closed', number:4, title:'Closed printer restore', status:'resolved', priority:'critical', responseDeadline:'2026-12-06T09:00:00Z', assignedToUserId:null}),
+            ticket({id:'old', number:2, title:'Core backup follow-up', priority:'critical', responseDeadline:'2026-12-06T11:00:00Z', assignedToUserId:null}),
+            ticket({id:'waiting', number:5, title:'Awaiting rack photos', status:'waiting_on_client'}),
+            ticket({id:'soon', number:6, title:'Website follow-up', responseDeadline:'2026-12-06T12:00:30Z'}),
+          ];
+          export const moduleShellApi = {techdeck:{
+            list: async () => ({tickets:fixtures}),
+            updateStatus: async (id, status) => {
+              fixtures = fixtures.map(ticket => ticket.id === id ? {...ticket,status} : ticket);
+              return fixtures.find(ticket => ticket.id === id);
+            },
+          }};
+        `};
+      });
+    }}],
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.clock.install({time:new Date('2026-12-06T12:00:00Z')});
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const composer=page.getByText('New ticket',{exact:true});
+  const draft=page.getByTestId('techdeck-ticket-title');
+  await expect(draft).toBeHidden();
+  await composer.focus();
+  await page.keyboard.press('Enter');
+  await draft.fill('Printer test draft');
+  await composer.click();
+  await expect(draft).toBeHidden();
+  await composer.click();
+  await expect(draft).toHaveValue('Printer test draft');
+  await composer.click();
+  const lanes=page.getByRole('group',{name:'Ticket triage lanes'});
+  const list=page.getByTestId('techdeck-ticket-list');
+  const overdue=lanes.getByRole('button',{name:'Overdue 2'});
+  await overdue.click();
+  await expect(overdue).toHaveAttribute('aria-pressed','true');
+  await expect(list.getByRole('heading')).toHaveText(['#2 Core backup follow-up','#3 Meeting room tablet']);
+  await page.getByTestId('techdeck-ticket-status-old').selectOption('resolved');
+  await expect(lanes.getByRole('button',{name:'Overdue 1'})).toHaveAttribute('aria-pressed','true');
+  await expect(list.getByRole('heading')).toHaveText(['#3 Meeting room tablet']);
+  await page.clock.fastForward(60_000);
+  await expect(list.getByRole('heading')).toHaveText(['#3 Meeting room tablet','#6 Website follow-up']);
+  await lanes.getByRole('button',{name:'Waiting on client 1'}).click();
+  await expect(list.getByRole('heading')).toHaveText(['#5 Awaiting rack photos']);
+  await lanes.getByRole('button',{name:'Unassigned 0'}).click();
+  await expect(page.getByText('No tickets match this view')).toBeVisible();
+  await page.getByRole('button',{name:'Clear filters'}).click();
+  await expect(list.getByRole('heading')).toHaveCount(5);
+  await page.screenshot({path:test.info().outputPath('techdeck-mobile-triage.png'),fullPage:true});
+});
+

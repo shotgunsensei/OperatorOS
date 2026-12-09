@@ -1,0 +1,321 @@
+import { expect, test } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+
+const web = resolve(import.meta.dirname, '..');
+const require = createRequire(resolve(web, 'package.json'));
+const { build } = require('esbuild') as typeof import('esbuild');
+let js: string, css: string;
+
+const modules = [
+  ['church-ops', 'Ready for the next service', 'Service Planning & Volunteer Coverage'],
+  ['consignment', 'From rack to settlement', 'Stock queue'],
+  ['permit-warranty', 'Get the job to sign-off', 'Project Control Desk'],
+  ['food-truck-ops', 'Make the next stop run smoothly', 'Stop schedule'],
+  ['hoa-property-management', 'Keep each property moving', 'Maintenance due queue'],
+  ['pet-service-manager', 'Know who’s coming next', 'Visit agenda'],
+] as const;
+
+test.beforeAll(async () => {
+  const fixture = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents: `
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import Experience from './src/components/industry/IndustryExperience';
+      import { ModuleAccessProvider } from './src/components/ModuleAccessContext';
+      import {brandCssVariables} from './src/lib/brand';
+      import './src/app/globals.css';
+      const style=document.createElement('style');style.textContent=':root{'+brandCssVariables+'}';document.head.append(style);
+      localStorage.setItem('activeTenantId', 'fictional-industry-tenant');
+      const slug = location.pathname.split('/').at(-1);
+      createRoot(document.getElementById('root')).render(<ModuleAccessProvider accessLevel="manager">
+        <Experience slug={slug} Legacy={() => <p>Earlier record fixture</p>} />
+      </ModuleAccessProvider>);
+    `},
+    bundle: true, write: false, outfile: 'industry-fixture.js', format: 'iife', platform: 'browser', jsx: 'automatic',
+    loader: { '.woff2': 'dataurl', '.woff': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env': '{}' },
+    nodePaths: [resolve(web, 'node_modules'), resolve(web, '../../node_modules')],
+    alias: { '@': resolve(web, 'src'), react: dirname(require.resolve('react')), 'react-dom': dirname(require.resolve('react-dom')) },
+    plugins: [{ name: 'tenant-fixture', setup(plugin) {
+      plugin.onResolve({ filter: /^@\/components\/TenantProvider$/ }, () => ({ path: 'tenant', namespace: 'fixture' }));
+      plugin.onLoad({ filter: /^tenant$/, namespace: 'fixture' }, () => ({
+        loader: 'js', contents: 'export const useTenant = () => ({activeTenant:{id:"fictional-industry-tenant",name:"Fictional operations"}})',
+      }));
+    } }],
+  });
+  js = fixture.outputFiles.find(file => file.path.endsWith('.js'))!.text;
+  css = fixture.outputFiles.find(file => file.path.endsWith('.css'))!.text;
+});
+
+for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded work area at desktop and mobile widths', async ({ page }, info) => {
+  const failures: string[] = [];
+  page.on('pageerror', err => failures.push(err.message));
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== 'industry.invalid') return route.abort();
+    if (/^\/(?:app-logos|app-art)\/[a-z-]+\.svg$/.test(url.pathname)) {
+      return route.fulfill({ body: readFileSync(resolve(web, 'public' + url.pathname)), contentType: 'image/svg+xml' });
+    }
+    if (url.pathname === '/app/apps/' + slug) return route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>',
+    });
+    if (url.pathname === '/api/modules/' + slug + '/industry-operations' && route.request().method() === 'GET') {
+      expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
+      return route.fulfill({ json: { records: [], nextCursor: null } });
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('http://industry.invalid/app/apps/' + slug);
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: js });
+  await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: workArea, exact: true })).toBeVisible();
+  const main = page.locator('main[data-industry]');
+  await expect(main).toHaveAttribute('data-industry', slug);
+  await expect.poll(() => main.locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  const artwork = main.locator('header img[src="/app-art/' + slug + '.svg"]');
+  await expect.poll(() => artwork.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  const hero = main.locator(':scope > header');
+  await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(205);
+  await page.screenshot({ path: info.outputPath(slug + '-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await expect.poll(() => hero.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(220);
+  await page.screenshot({ path: info.outputPath(slug + '-mobile.png'), fullPage: true });
+  await page.getByText('Earlier v2 records', { exact: true }).click();
+  await expect(page.getByText('Earlier record fixture')).toBeVisible();
+  expect(failures).toEqual([]);
+});
+test('church desk opens the next service and filters plans missing confirmed coverage', async ({page}) => {
+  const slug='church-ops', tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const service = (id:string,title:string,date:string) => ({...base,id,title,kind:'service',status:'planned',data:{date,time:'09:00',location:'Fictional sanctuary',handoff:''}});
+  const writes:unknown[]=[];
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'&&route.request().method()==='POST'){
+      const input=route.request().postDataJSON();writes.push(input);
+      return route.fulfill({json:{...base,id:'new-service',...input}});
+    }
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      service('old','Unclosed older service','2026-11-29'),
+      service('next','This Sunday','2026-12-06'),
+      service('later','Coming week','2026-12-13'),
+      {...base,id:'slot',title:'Greeter',kind:'coverage',status:'confirmed',data:{serviceId:'next',assignment:'Example',handoff:''}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await expect(page.getByRole('heading',{name:'This Sunday: Coverage & handoff'})).toBeVisible();
+  await page.getByRole('button',{name:'Use as starting point'}).click();
+  const planning=page.locator('#church-service-plan-form');
+  await expect(planning.getByLabel('Service name')).toHaveValue('This Sunday');
+  await expect(planning.getByLabel('Local start')).toHaveValue('09:00');
+  await expect(planning.getByLabel('Location')).toHaveValue('Fictional sanctuary');
+  await expect(planning.getByLabel('Local date')).toHaveValue('');
+  await expect(planning.getByLabel('Team handoff')).toHaveValue('');
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button',{name:'Hide service form'}).click();
+  await page.getByLabel('Show services').selectOption('attention');
+  const schedule=page.getByRole('region',{name:'Service schedule'});
+  await expect(schedule.getByRole('button',{name:/This Sunday/})).toHaveCount(0);
+  await expect(schedule.getByRole('button',{name:/Coming week/})).toHaveAttribute('aria-pressed','true');
+  await expect(schedule.getByRole('button',{name:/Unclosed older service/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Coming week: Coverage & handoff'})).toBeVisible();
+  await page.getByRole('button',{name:'Use as starting point'}).click();
+  await planning.getByLabel('Local date').fill('2026-12-20');
+  await planning.getByRole('button',{name:'Save service plan'}).click();
+  await expect(schedule.getByRole('button',{name:/2026-12-20.*Coming week/})).toHaveAttribute('aria-pressed','true');
+  expect(writes).toEqual([{kind:'service',status:'planned',title:'Coming week',data:{date:'2026-12-20',time:'09:00',location:'Fictional sanctuary',handoff:''}}]);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('food truck crew sees today first and can find stops with blocked prep', async ({page}) => {
+  const slug = 'food-truck-ops', tenantId = 'fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base = {tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const event = (id:string,title:string,date:string,status:string) => ({
+    ...base,id,title,status,kind:'service_event',data:{date,startTime:'11:00',location:'Fictional venue',lead:'Example'},
+  });
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== 'industry.invalid') return route.abort();
+    if (url.pathname === '/app/apps/'+slug) return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if (url.pathname === '/api/modules/'+slug+'/industry-operations') return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
+      event('old','Yesterday unclosed','2026-12-05','serving'),
+      event('today','Serving at the park','2026-12-06','serving'),
+      event('next','Tomorrow at market','2026-12-07','prepping'),
+      event('closed','Closed fair','2026-12-04','closed'),
+      event('partial','Partial receipts','2026-12-03','closed'),
+      event('done','Zero sales confirmed','2026-12-02','closed'),
+      {...base,id:'partial-actuals',title:'Actuals',kind:'event_actuals',status:'recorded',data:{eventId:'partial',salesCents:8800,foodCents:null,laborCents:0,feesCents:0}},
+      {...base,id:'done-actuals',title:'Actuals',kind:'event_actuals',status:'recorded',data:{eventId:'done',salesCents:0,foodCents:0,laborCents:0,feesCents:0}},
+      {...base,id:'prep',title:'Pack drink cups',kind:'prep_item',status:'blocked',data:{eventId:'next',quantity:30,unit:'cups',assignedTo:'Example',handoff:'Waiting for delivery'}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css}); await page.addScriptTag({content:js});
+  const schedule = page.getByRole('region',{name:'Stop schedule'});
+  await expect(schedule.getByRole('button',{name:/Serving at the park/})).toHaveAttribute('aria-pressed','true');
+  await expect(schedule.getByRole('button',{name:/Tomorrow at market/})).toContainText('1 blocked prep');
+  await page.getByLabel('Show stops').selectOption('blocked');
+  await expect(schedule.getByRole('button')).toHaveCount(1);
+  await expect(page.getByRole('heading',{name:'Tomorrow at market'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Update Pack drink cups',exact:true})).toBeVisible();
+  await page.getByLabel('Show stops').selectOption('history');
+  await expect(schedule.getByRole('button',{name:/Closed fair/})).toBeVisible();
+  await page.getByLabel('Show stops').selectOption('missingActuals');
+  await expect(schedule.getByRole('button')).toHaveCount(2);
+  await expect(schedule.getByRole('button',{name:/Closed fair/})).toContainText('Manager actuals missing');
+  await expect(schedule.getByRole('button',{name:/Partial receipts/})).toContainText('Manager actuals incomplete');
+  await expect(schedule.getByRole('button',{name:/Zero sales confirmed/})).toHaveCount(0);
+  await schedule.getByRole('button',{name:/Partial receipts/}).click();
+  const contribution=page.getByRole('region',{name:'Manager stop contribution'});
+  await expect(contribution.getByText('Not calculated')).toBeVisible();
+  await expect(contribution.getByRole('button',{name:'Update recorded actuals'})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('consignment manager downloads one consignor’s outstanding and recorded sales', async ({page}) => {
+  const slug='consignment', tenantId='fictional-industry-tenant';
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const owner=(id:string,title:string)=>({...base,id,title,kind:'consignor',status:'active',data:{reference:id}});
+  const sale=(id:string,title:string,consignorId:string,status:string)=>({...base,id,title,status,kind:'stock_item',
+    data:{consignorId,sku:id,consignorShareBps:6000,saleCents:1550,saleDate:'2026-12-05',settledDate:'2026-12-06',settlementReference:'Receipt 14'}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
+      owner('apple','Apple Workshop'),owner('beech','Beech Workshop'),
+      sale('apple-new','Stoneware mug','apple','sold'),sale('apple-done','Tea tray','apple','settled'),
+      sale('beech-new','Birch stool','beech','sold'),
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Consignors',exact:true}).click();
+  await page.getByRole('button',{name:'Open settlements for Apple Workshop'}).click();
+  await expect(page.getByText('$9.30 owed across 1 visible sales')).toBeVisible();
+  await expect(page.getByText('Birch stool')).toHaveCount(0);
+  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download settlement summary'}).click()]);
+  const body=readFileSync((await file.path())!,'utf8');
+  expect(body).toContain('OUTSTANDING: $9.30');
+  expect(body).toContain('Stoneware mug');
+  expect(body).toContain('Tea tray');
+  expect(body).toContain('Receipt 14');
+  expect(body).not.toMatch(/Beech Workshop|Birch stool/);
+  await page.getByLabel('Show settlements for').selectOption('');
+  await expect(page.getByText('Birch stool')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Download settlement summary'})).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('construction commitment queue opens the exact due record across jobs', async ({page}) => {
+  const slug='permit-warranty', tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const job=(id:string,title:string)=>({...base,id,title,kind:'project',status:'active',data:{owner:'Example',site:'Fictional site',targetDate:'2026-12-11'}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      job('library','Library renovation'),job('market','Market hall'),
+      {...base,id:'city',title:'City electrical permit',kind:'permit',status:'submitted',data:{projectId:'library',nextDate:'2026-12-10'}},
+      {...base,id:'door',title:'Door closer callback',kind:'warranty',status:'reported',data:{projectId:'market',reported:'2026-12-01',due:'2026-12-05',contact:'Example'}},
+      {...base,id:'resolved',title:'Resolved hinge callback',kind:'warranty',status:'resolved',data:{projectId:'market',due:'2026-12-04'}},
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const queue=page.getByRole('region',{name:'Open commitments'});
+  await expect(queue.getByRole('button').first()).toHaveText('Door closer callback');
+  await page.getByLabel('Show commitments').selectOption('due');
+  await expect(queue.getByRole('button')).toHaveCount(1);
+  await expect(queue.getByText(/Overdue 2026-12-05/)).toBeVisible();
+  await queue.getByRole('button',{name:'Door closer callback'}).click();
+  await expect(page.getByRole('combobox',{name:/^Current project/})).toHaveValue('market');
+  await expect(page.getByRole('button',{name:'Warranty callbacks'})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('heading',{name:'Door closer callback'})).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('property visit agenda separates scheduled work from deadlines and review', async ({page}) => {
+  const slug='hoa-property-management',tenantId='fictional-industry-tenant';
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const order=(id:string,title:string,status:string,scheduledDate:string|null,dueDate:string)=>({
+    ...base,id,title,status,kind:'maintenance',data:{unitId:'unit',scheduledDate,dueDate,assignee:'Example Maintenance',
+      category:'plumbing',priority:'standard',description:'Fictional repair',resolution:status==='awaiting_acceptance'?'Replaced valve':null},
+  });
+  let visit=order('today','Valve visit','scheduled','2026-12-06','2026-12-08');
+  const received:unknown[]=[];
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations/today'&&route.request().method()==='PATCH'){
+      const body=route.request().postDataJSON();
+      received.push(body);
+      visit={...visit,version:2,data:{...visit.data,...body.data}};
+      return route.fulfill({json:visit});
+    }
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+      {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
+      order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
+      visit,
+      order('next','Upcoming inspection','scheduled','2026-12-07','2026-12-05'),
+      order('review','Pump repair','awaiting_acceptance','2026-12-05','2026-12-08'),
+      order('not-ready','Awaiting a schedule','assigned',null,'2026-12-04'),
+      order('closed','Closed repair','accepted','2026-12-05','2026-12-06'),
+    ]}});
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  const agenda=page.getByRole('region',{name:'Maintenance visit agenda'});
+  await expect(agenda.getByRole('region',{name:'Past scheduled date'})).toContainText('Earlier visit');
+  await expect(agenda.getByRole('region',{name:'Scheduled today'})).toContainText('Valve visit');
+  await expect(agenda.getByRole('region',{name:'Upcoming visits'})).toContainText('Upcoming inspection');
+  await expect(agenda.getByRole('region',{name:'Ready for acceptance'})).toContainText('Pump repair');
+  await expect(agenda).not.toContainText('Awaiting a schedule');
+  await expect(agenda).not.toContainText('Closed repair');
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  await agenda.getByRole('button',{name:'Review work: Pump repair'}).click();
+  const details=page.getByRole('region',{name:'Work order details'});
+  await expect(details).toBeFocused();
+  await expect(details.getByRole('heading',{name:'Pump repair'})).toBeVisible();
+  await expect(details.getByRole('button',{name:'Accept completed work'})).toBeVisible();
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  await agenda.getByRole('button',{name:'Open visit: Valve visit'}).click();
+  await details.getByText('Change visit date',{exact:true}).click();
+  await details.getByLabel('New visit date').fill('2026-12-09');
+  await details.getByRole('button',{name:'Save new visit date'}).click();
+  await expect(details.getByText('Scheduled: 2026-12-09',{exact:true})).toBeVisible();
+  expect(received).toEqual([{status:'scheduled',data:{scheduledDate:'2026-12-09'},expectedVersion:1}]);
+  await page.reload();
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  const upcoming=agenda.getByRole('region',{name:'Upcoming visits'});
+  await expect(upcoming.getByText('Scheduled: 2026-12-09 · Due: 2026-12-08')).toBeVisible();
+  await expect(agenda.getByRole('region',{name:'Scheduled today'})).not.toContainText('Valve visit');
+});

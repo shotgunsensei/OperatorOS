@@ -1,0 +1,267 @@
+'use client';
+
+import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
+import { useIndustryRecords } from './useIndustryRecords';
+
+type Row = ReturnType<typeof useIndustryRecords>['records'][number];
+const slug = 'food-truck-ops';
+const css = {
+  shell: { display: 'grid', gap: 18 },
+  panel: { ...cardStyle, padding: 'clamp(12px, 3vw, 20px)', display: 'grid', gap: 14, alignContent: 'start' },
+  grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: 16, alignItems: 'start' },
+  fields: { display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))' },
+  label: { display: 'grid', gap: 4, fontWeight: 600, fontSize: 13 },
+  input: { width: '100%', minHeight: 38, boxSizing: 'border-box', padding: '7px 9px', color: semantic.text, background: semantic.bg, border: '1px solid ' + semantic.border, borderRadius: 6 },
+  small: { color: semantic.textMuted, margin: 0, overflowWrap: 'anywhere' },
+  pills: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
+  chip: { border: '1px solid ' + semantic.border, borderRadius: 16, padding: '4px 9px', fontSize: 12 },
+  row: { padding: '10px 0', borderBottom: '1px solid ' + semantic.border, display: 'grid', gap: 7 },
+} satisfies Record<string, CSSProperties>;
+
+const eventName: Record<string, string> = { planned: 'Planned', prepping: 'In prep', serving: 'Serving', closed: 'Closed', cancelled: 'Cancelled' };
+const prepName: Record<string, string> = { pending: 'To prep', blocked: 'Blocked', ready: 'Packed and ready' };
+const text = (data: FormData, key: string) => String(data.get(key) ?? '').trim();
+const str = (row: Row, key: string) => String(row.data[key] ?? '');
+const stop = (event: FormEvent<HTMLFormElement>) => {
+  event.preventDefault();
+  return new FormData(event.currentTarget);
+};
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label style={css.label}>{label}{children}</label>;
+}
+
+export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
+  const store = useIndustryRecords(slug, tenantId, canWrite);
+  const { records, loading, error, working, reload } = store;
+  const [eventId, setEventId] = useState('');
+  const [newStop, setNewStop] = useState(false);
+  const [stopView,setStopView] = useState<'active'|'blocked'|'history'|'missingActuals'>('active');
+
+  const [addPrep, setAddPrep] = useState(false);
+  const [editingStop, setEditingStop] = useState(false);
+  const stops = records.filter(row => row.kind === 'service_event').sort((a, b) => (str(a, 'date') + str(a, 'startTime')).localeCompare(str(b, 'date') + str(b, 'startTime')));
+  const active = stops.filter(row => row.status !== 'closed' && row.status !== 'cancelled');
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const blockedByStop = new Map<string, number>();
+  for (const row of records) if (row.kind === 'prep_item' && row.status === 'blocked' && typeof row.data.eventId === 'string') {
+    const stopId = row.data.eventId;
+    blockedByStop.set(stopId, (blockedByStop.get(stopId) ?? 0) + 1);
+  }
+  const priority = (row: Row) => {
+    const date = str(row, 'date');
+    if (date === today && row.status === 'serving') return 0;
+    if (date === today) return 1;
+    if (date > today) return 2;
+    return 3;
+  };
+  const actualsByStop = new Map(records.filter(row => row.kind === 'event_actuals').map(row => [row.data.eventId,row]));
+  const needsActuals = (row:Row) => row.status === 'closed' && !actualsComplete(actualsByStop.get(row.id));
+  const view = stopView === 'missingActuals' && !store.canManage ? 'active' : stopView;
+  const visible = view === 'history' ? stops : view === 'missingActuals'
+    ? stops.filter(needsActuals).reverse()
+    : active.filter(row => view !== 'blocked' || blockedByStop.has(row.id)).sort((a, b) => priority(a) - priority(b));
+  const selected = visible.find(row => row.id === eventId) ?? visible[0];
+  const ready = !loading && !working;
+  const prep = selected ? records.filter(row => row.kind === 'prep_item' && row.data.eventId === selected.id) : [];
+  const prepared = prep.filter(item => item.status === 'ready').length;
+  const blocked = prep.filter(item => item.status === 'blocked').length;
+  const allowPrep = selected?.status === 'planned' || selected?.status === 'prepping';
+
+  function exportRunSheet() {
+    if (!selected) return;
+    const lines = [
+      selected.title, eventName[selected.status],
+      str(selected, 'date') + ' ' + str(selected, 'startTime') + ' (local)',
+      'Location: ' + str(selected, 'location'), 'Crew lead: ' + str(selected, 'lead'),
+      'Stop planning note: ' + (str(selected, 'brief') || 'None recorded'),
+      ...briefsFor(records, selected.id).slice(0,1).map(b => 'Published crew brief, edition '+str(b,'revision')+': '+str(b,'instructions')), '',
+      'PREP SHEET',
+      ...(prep.length ? prep.map(row =>
+        row.title + ' — ' + str(row, 'quantity') + ' ' + str(row, 'unit') + ' — ' +
+        str(row, 'assignedTo') + ' — ' + prepName[row.status] +
+        (row.data.handoff ? ' — ' + str(row, 'handoff') : '')) : ['No prep lines recorded.']),
+    ];
+    if (selected.status === 'closed') lines.push('', 'SERVICE RECAP',
+      'Orders served: ' + str(selected, 'ordersServed'), str(selected, 'closeout'));
+    const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' }));
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = 'food-truck-run-sheet-' + str(selected, 'date') + '.txt';
+    document.body.append(download);
+    try { download.click(); } finally { download.remove(); setTimeout(() => URL.revokeObjectURL(url), 1_000); }
+  }
+
+  async function addEvent(event: FormEvent<HTMLFormElement>) {
+    const f = stop(event);
+    try {
+      const saved = await store.create({ kind: 'service_event', title: text(f, 'name'), status: 'planned', data: {
+        date: text(f, 'date'), startTime: text(f, 'start'), location: text(f, 'location'), lead: text(f, 'lead'),
+        brief: text(f, 'brief'), ordersServed: null, closeout: '',
+      } });
+      setEventId(saved.id);
+      setEdit('');
+      setEditingStop(false);
+      setNewStop(false);
+      setStopView('active');
+
+    } catch { /* The workspace keeps the entered data and reports the failed save. */ }
+  }
+
+  const [edit, setEdit] = useState('');
+  async function addPrepItem(event: FormEvent<HTMLFormElement>) {
+    const f = stop(event);
+    if (!selected) return;
+    try {
+      await store.create({ kind: 'prep_item', title: text(f, 'item'), status: 'pending', data: {
+        eventId: selected.id, quantity: Number(text(f, 'quantity')), unit: text(f, 'unit'), assignedTo: text(f, 'assignedTo'), handoff: text(f, 'handoff'),
+      } });
+      setAddPrep(false);
+    } catch { /* Keep form open. */ }
+  }
+  async function progress(status: string) {
+    if (!selected) return;
+    try {
+      await store.update(selected, { status });
+      if (status === 'cancelled') { setEventId(selected.id); setStopView('history'); }
+    } catch { /* Shared record operation reports error. */ }
+  }
+  async function savePrep(event: FormEvent<HTMLFormElement>, row: Row) {
+    const f = stop(event);
+    try {
+      await store.update(row, { status: text(f, 'state'), data: { ...row.data, quantity: Number(text(f, 'quantity')), unit: text(f, 'unit'), assignedTo: text(f, 'assignedTo'), handoff: text(f, 'handoff') } });
+      setEdit('');
+    } catch { /* Keep form open. */ }
+  }
+  async function editStop(event: FormEvent<HTMLFormElement>) {
+    const f = stop(event);
+    if (!selected) return;
+    try {
+      await store.update(selected, { title: text(f, 'name'), data: { ...selected.data, date: text(f, 'date'), startTime: text(f, 'start'), location: text(f, 'location'), lead: text(f, 'lead'), brief: text(f, 'brief') } });
+      setEditingStop(false);
+    } catch { /* Keep the stop details for correction. */ }
+  }
+  async function closeService(event: FormEvent<HTMLFormElement>) {
+    const f = stop(event);
+    if (!selected) return;
+    try {
+      await store.update(selected, { status: 'closed', data: { ...selected.data, ordersServed: Number(text(f, 'orders')), closeout: text(f, 'notes') } });
+      setEventId(selected.id);
+      setStopView('history');
+    } catch { /* Do not clear unconfirmed closeout. */ }
+  }
+
+  return <section aria-label="Food Truck Operations" style={css.shell}>
+    <header style={css.panel}>
+      <div style={css.pills}>
+        <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
+        <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span>
+        {canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
+        <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
+      </div>
+    </header>
+
+    {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
+    {loading && <p role="status">Loading the run sheet…</p>}
+
+    {canWrite && newStop && <form aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
+      <h2 style={{ margin: 0 }}>New service stop</h2>
+      <div style={css.fields}>
+        <Field label="Event name"><input name="name" required minLength={2} maxLength={160} style={css.input} placeholder="Friday food truck rodeo" /></Field>
+        <Field label="Service date"><input name="date" required type="date" style={css.input} /></Field>
+        <Field label="Local start time"><input name="start" required type="time" style={css.input} /></Field>
+        <Field label="Venue or service location"><input name="location" required maxLength={160} style={css.input} /></Field>
+        <Field label="Crew lead"><input name="lead" required maxLength={100} style={css.input} /></Field>
+      </div>
+      <Field label="Planning note (optional; publish separately on the crew board)"><textarea name="brief" maxLength={700} style={css.input} placeholder="Load-in, menu changes, or who has the keys" /></Field>
+      <div><button disabled={!ready} style={buttonStyles.primary}>Save planned stop</button></div>
+    </form>}
+
+    <div style={css.grid}>
+      <section style={css.panel} aria-label="Stop schedule">
+        <header style={css.pills}><h2 style={{ margin: 0, flexGrow: 1 }}>Stop schedule</h2>
+          <label style={css.label}>Show stops<select style={css.input} value={view} onChange={event => {
+            const next=event.target.value;
+            setStopView(next==='history'||next==='blocked'||next==='missingActuals'?next:'active');
+            setAddPrep(false); setEdit(''); setEditingStop(false);
+          }}><option value="active">Active · today first</option><option value="blocked">Blocked prep</option><option value="history">All stops and history</option>{store.canManage&&<option value="missingActuals">Closed stops needing actuals</option>}</select></label>
+        </header>
+        {!loading && visible.length === 0 && <p style={css.small}>{view==='history' ? 'No service stops recorded.' : view==='missingActuals' ? 'No closed stops are missing manager actuals.' : view==='blocked' ? 'No blocked prep recorded for active stops in this view.' : 'No active stops. Plan a stop or open history.'}</p>}
+        {visible.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected?.id} style={{ ...buttonStyles.secondary, textAlign: 'left', display: 'grid', gap: 4, padding: 12, borderColor: row.id === selected?.id ? '#db8f49' : semantic.border }} onClick={() => { setEventId(row.id); setAddPrep(false); setEdit(''); setEditingStop(false); }}>
+          <strong>{row.title}</strong><span>{str(row, 'date')} · {str(row, 'startTime')} local · {eventName[row.status]}</span>
+          <span style={css.small}>{str(row, 'location')}</span>
+          {store.canManage&&needsActuals(row)&&<span style={css.chip}>{actualsByStop.has(row.id)?'Manager actuals incomplete':'Manager actuals missing'}</span>}
+          {!!blockedByStop.get(row.id) && <span style={css.chip}>{blockedByStop.get(row.id)} blocked prep</span>}
+        </button>)}
+      </section>
+
+      {selected && <section key={selected.id} style={css.panel} aria-label="Selected stop run sheet">
+        <header><p style={css.small}>{eventName[selected.status]} · {str(selected, 'date')}</p><h2 style={{ margin: '3px 0' }}>{selected.title}</h2>
+          <p style={css.small}>{str(selected, 'location')} · Crew lead: {str(selected, 'lead')}</p></header>
+        {selected.data.brief && <p style={css.small}>Planning note: {str(selected, 'brief')}</p>}
+        <StopCrewDesk stop={selected} store={store} canWrite={canWrite} />
+        <StopActuals stop={selected} store={store} canWrite={canWrite} />
+        {canWrite && allowPrep && <div><button type="button" style={buttonStyles.secondary} aria-expanded={editingStop} disabled={!ready} onClick={() => setEditingStop(v => !v)}>{editingStop ? 'Hide stop changes' : 'Edit stop details'}</button></div>}
+        {canWrite && allowPrep && editingStop && <form key={selected.version} aria-label="Edit stop details" onSubmit={editStop} style={css.row}>
+          <div style={css.fields}>
+            <Field label="Event name"><input name="name" required minLength={2} maxLength={160} defaultValue={selected.title} style={css.input} /></Field>
+            <Field label="Service date"><input name="date" required type="date" defaultValue={str(selected, 'date')} style={css.input} /></Field>
+            <Field label="Local start time"><input name="start" required type="time" defaultValue={str(selected, 'startTime')} style={css.input} /></Field>
+            <Field label="Venue or service location"><input name="location" required maxLength={160} defaultValue={str(selected, 'location')} style={css.input} /></Field>
+            <Field label="Crew lead"><input name="lead" required maxLength={100} defaultValue={str(selected, 'lead')} style={css.input} /></Field>
+          </div>
+          <Field label="Planning note (optional; does not change the published edition)"><textarea name="brief" maxLength={700} defaultValue={str(selected, 'brief')} style={css.input} /></Field>
+          <div><button disabled={!ready} style={buttonStyles.primary}>Save stop changes</button></div>
+        </form>}
+        <div style={css.pills}>
+          <span style={css.chip}>{prepared}/{prep.length} ready</span>
+          <button type="button" style={buttonStyles.secondary} onClick={exportRunSheet}>Download run sheet</button>
+          {blocked > 0 && <strong role="status">{blocked} blocked</strong>}
+          {canWrite && allowPrep && <button type="button" style={buttonStyles.secondary} aria-expanded={addPrep} onClick={() => setAddPrep(v => !v)} disabled={!ready}>{addPrep ? 'Hide prep form' : 'Add prep item'}</button>}
+        </div>
+        {canWrite && allowPrep && addPrep && <form aria-label="Add prep item" style={css.row} onSubmit={addPrepItem}>
+          <div style={css.fields}>
+            <Field label="Item or task"><input name="item" minLength={2} maxLength={160} required style={css.input} /></Field>
+            <Field label="Prep quantity"><input name="quantity" type="number" min={1} max={1000000} step={1} required style={css.input} /></Field>
+            <Field label="Unit"><input name="unit" required maxLength={32} style={css.input} placeholder="portions, tubs, cases" /></Field>
+            <Field label="Crew owner"><input name="assignedTo" required maxLength={100} style={css.input} /></Field>
+          </div>
+          <Field label="Handoff (optional)"><textarea name="handoff" maxLength={700} style={css.input} /></Field>
+          <div><button style={buttonStyles.primary} disabled={!ready}>Save prep item</button></div>
+        </form>}
+        {prep.length === 0 && <p style={css.small}>No prep lines yet. Add at least one before opening service.</p>}
+        {prep.map(row => <article key={row.id} style={css.row}>
+          <strong>{row.title} · {str(row, 'quantity')} {str(row, 'unit')}</strong>
+          <p style={css.small}>{str(row, 'assignedTo')} · {prepName[row.status]}</p>
+          {row.data.handoff && <p style={css.small}>{str(row, 'handoff')}</p>}
+          {canWrite && allowPrep && (edit === row.id ? <form key={row.version} aria-label={'Update ' + row.title} onSubmit={e => void savePrep(e, row)} style={css.row}>
+            <Field label="Prep outcome"><select name="state" defaultValue={row.status} style={css.input}>{Object.entries(prepName).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+            <div style={css.fields}>
+              <Field label="Quantity"><input name="quantity" type="number" min={1} max={1000000} step={1} defaultValue={str(row, 'quantity')} required style={css.input} /></Field>
+              <Field label="Unit"><input name="unit" defaultValue={str(row, 'unit')} required maxLength={32} style={css.input} /></Field>
+              <Field label="Crew owner"><input name="assignedTo" defaultValue={str(row, 'assignedTo')} required maxLength={100} style={css.input} /></Field>
+            </div>
+            <Field label="Crew handoff (required if blocked)"><textarea name="handoff" defaultValue={str(row, 'handoff')} maxLength={700} style={css.input} /></Field>
+            <div style={css.pills}><button style={buttonStyles.primary} disabled={!ready}>Save prep outcome</button><button type="button" style={buttonStyles.secondary} onClick={() => setEdit('')}>Cancel</button></div>
+          </form> : <div><button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={() => setEdit(row.id)}>Update {row.title}</button></div>)}
+        </article>)}
+        {canWrite && <div style={css.pills}>
+          {selected.status === 'planned' && <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void progress('prepping')}>Start prep</button>}
+          {selected.status === 'prepping' && <button type="button" disabled={!ready || prep.length === 0 || prepared !== prep.length} style={buttonStyles.primary} onClick={() => void progress('serving')}>Open service</button>}
+          {allowPrep && <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this stop as cancelled? Its prep and brief will remain in history.')) void progress('cancelled'); }}>Cancel stop</button>}
+        </div>}
+        {selected.status === 'prepping' && (prep.length === 0 || prepared !== prep.length) && <p style={css.small}>Add prep lines and mark each ready to open service.</p>}
+        {canWrite && selected.status === 'serving' && <form aria-label="Close service" style={css.row} onSubmit={closeService}>
+          <h3 style={{ margin: 0 }}>Close service</h3>
+          <Field label="Actual orders served"><input name="orders" required type="number" min={0} max={1000000} step={1} style={css.input} /></Field>
+          <Field label="Closeout note for the crew"><textarea name="notes" required maxLength={700} style={css.input} placeholder="Stock to replenish, issues, or no exceptions" /></Field>
+          <p style={css.small}>This crew closeout records orders and notes. After closing, managers can add actual sales and direct costs separately.</p>
+          <div><button disabled={!ready} style={buttonStyles.primary}>Record closeout</button></div>
+        </form>}
+        {selected.status === 'closed' && <aside style={css.row}><strong>Service recap: {str(selected, 'ordersServed')} orders</strong><p style={css.small}>{str(selected, 'closeout')}</p></aside>}
+      </section>}
+    </div>
+  </section>;
+}
