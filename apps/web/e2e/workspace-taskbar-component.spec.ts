@@ -92,3 +92,41 @@ test('taskbar pins persist on reload and never follow another workspace or withd
   await expect(taskbar.getByRole('link',{name:/Church/})).toHaveCount(0);
 });
 
+
+test('catalog opens entitled native apps and keeps an unknown module from crashing the workspace', async ({page}) => {
+  const web=resolve(import.meta.dirname,'..');
+  const bundle=await build({
+    stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import AppsPage from './src/components/pages/AppsPage';
+      createRoot(document.querySelector('main')).render(<AppsPage/>);
+    `},
+    bundle:true,write:false,outdir:resolve(web,'test-results/catalog-fixture'),
+    jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
+    plugins:[{name:'catalog-fixture',setup(plugin){
+      plugin.onResolve({filter:/^@\/components\/(AuthProvider|Toast|LunchBreakEntry|IndependentToolsCatalog)$|^@\/lib\/auth$|^\.\/auth$/},
+        args=>({path:args.path.split('/').at(-1)!,namespace:'catalog'}));
+      plugin.onLoad({filter:/.*/,namespace:'catalog'},args=>{
+        const stubs:Record<string,string>={
+          AuthProvider:'export const useAuth=()=>({user:{id:"fixture"}});',
+          Toast:'export const useToast=()=>({toast:()=>{}});',
+          LunchBreakEntry:'export default function Entry(){return null;}',
+          IndependentToolsCatalog:'export default function Entry(){return null;}',
+          auth:`const module=(slug,name,status='live',unlocked=true,cta='open')=>({module:{slug,name,status,baseUrl:'https://untrusted.invalid',component:null},unlocked,cta,access_source:'plan'});export const authApi={},tenantApi={},setActiveTenantId=()=>{};export const getActiveTenantId=()=>null;export const meApi={tenants:async()=>({tenants:[]})};export const modulesApi={list:async()=>({modules:[module('consignment','Consignment','beta'),module('pulsedesk','PulseDesk'),module('unknown-fixture','Unknown fixture'),module('church-ops','Church Ops','disabled',false,'disabled')]})};`,
+        };return{contents:stubs[args.path],loader:'js'};
+      });
+    }}],
+  });
+  const errors:string[]=[]; page.on('pageerror',e=>errors.push(e.message));
+  const site='http://operatoros-catalog.test/';
+  await page.route('**/*',r=>r.request().url()===site?r.fulfill({contentType:'text/html',body:'<main></main>'}):r.abort());
+  await page.goto(site);
+  await page.addScriptTag({content:'globalThis.process={env:{NODE_ENV:"production"}};'+bundle.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+  await expect(page.getByTestId('button-launch-consignment')).toHaveAttribute('href','/app/apps/consignment',{timeout:5000});
+  await expect(page.getByTestId('button-launch-new-tab-consignment')).toHaveAttribute('target','_blank');
+  await expect(page.getByTestId('button-launch-pulsedesk')).toHaveAttribute('href','https://pulsedesk.operatoros.net/dashboard');
+  await expect(page.getByTestId('module-card-unknown-fixture')).toContainText('Launch unavailable');
+  await expect(page.getByTestId('button-launch-church-ops')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
