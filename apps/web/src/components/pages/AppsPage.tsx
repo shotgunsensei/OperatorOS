@@ -9,7 +9,7 @@ import { colors } from '@/lib/design-tokens';
 import { MARKETING_MODULES } from '@/lib/marketing-catalog';
 import { EmptyState, ErrorState, PageHeader } from '@/components/ExperiencePrimitives';
 import ModuleLaunchLink from '@/components/ModuleLaunchLink';
-import { getModuleBySlug } from '../../../../../packages/modules/registry.js';
+import { getModuleById } from '../../../../../packages/modules/registry.js';
 import LunchBreakEntry from '@/components/LunchBreakEntry';
 import IndependentToolsCatalog from '@/components/IndependentToolsCatalog';
 
@@ -70,11 +70,11 @@ const nativeIndustrySlugs = new Set([
   'hoa-property-management', 'pet-service-manager',
 ]);
 
-function catalogLaunchHref(module: ModuleSummary['module'], unlocked: boolean, cta: ModuleCta): string | undefined {
+function catalogLaunchTarget(module: ModuleSummary['module'], unlocked: boolean, cta: ModuleCta): 'native' | 'hosted' | undefined {
   if (!unlocked || cta !== 'open' || !['live', 'beta'].includes(module.status)) return;
-  if (nativeIndustrySlugs.has(module.slug)) return '/app/apps/' + module.slug;
-  const canonical = getModuleBySlug(module.slug);
-  return canonical?.status === 'active' ? canonical.launchUrl : undefined;
+  if (nativeIndustrySlugs.has(module.slug)) return 'native';
+  const canonical = getModuleById(module.slug);
+  return canonical?.status === 'active' ? 'hosted' : undefined;
 }
 
 const marketingBySlug = new Map(MARKETING_MODULES.map((m) => [m.slug, m]));
@@ -224,7 +224,8 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
     const src = sourceLabel[srcKey] || sourceLabel.locked;
     const status = statusLabel[m.status] || statusLabel.coming_soon;
     const marketing = marketingBySlug.get(m.slug);
-    const launchHref = catalogLaunchHref(m, unlocked, cta);
+    const launchTarget = catalogLaunchTarget(m, unlocked, cta);
+    const nativeHref = launchTarget === 'native' ? '/app/apps/' + m.slug : undefined;
 
     return (
       <div
@@ -300,9 +301,10 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
         )}
 
         <div style={{ display: 'flex', gap: 8, marginTop: 'auto', padding: '0 20px 20px' }}>
-          {launchHref && (
+          {launchTarget && (
             <ModuleLaunchLink
-              href={launchHref}
+              moduleId={m.slug}
+              href={nativeHref}
               data-testid={`button-launch-${m.slug}`}
               style={{
                 flex: 1, minHeight: 40, padding: '8px 14px', borderRadius: 8, border: 'none',
@@ -314,9 +316,10 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               Open {m.name}
             </ModuleLaunchLink>
           )}
-          {launchHref && (
+          {launchTarget && (
             <ModuleLaunchLink
-              href={launchHref}
+              moduleId={m.slug}
+              href={nativeHref}
               openInNewTab
               data-testid={`button-launch-new-tab-${m.slug}`}
               aria-label={`Open ${m.name} in new tab`}
@@ -331,7 +334,7 @@ export default function AppsPage({ onNavigate }: { onNavigate?: (page: string) =
               <ExternalLink size={14} aria-hidden="true" />
             </ModuleLaunchLink>
           )}
-          {cta === 'open' && !launchHref && <span>Launch unavailable</span>}
+          {cta === 'open' && !launchTarget && <span>Launch unavailable</span>}
           {isTenantAdmin && (
             <button
               data-testid={`button-manage-${m.slug}`}
