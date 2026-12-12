@@ -111,6 +111,7 @@ const offlineRefusals = {
   REGISTER_OFFLINE_TOTAL_MISMATCH: [409, 'The recorded cash does not match the pinned menu total. Keep the original journal.'],
   REGISTER_DRAWER_ORDERS_PENDING: [409, 'Resolve the unfinished tickets before preparing this drawer.'],
   REGISTER_DRAWER_OFFLINE_PENDING: [409, 'Reconcile the existing offline drawer session first.'],
+  REGISTER_DRAWER_OFFLINE_ALREADY_USED: [409, 'This drawer has already reconciled an offline session. Keep using it online or close it before opening a new drawer.'],
 } as const satisfies Record<RegisterOfflineError['code'], readonly [number, string]>;
 
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {

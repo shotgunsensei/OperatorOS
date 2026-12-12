@@ -27,3 +27,15 @@ for the specific assigned drawer and keep a human recovery path for money
 physically accepted but not durably recorded. The opening pilot supports one
 offline session per drawer. The same browser that created the unresolved
 journal must reconcile it; an empty browser is not an empty drawer.
+
+The disposable server enforces one offline enrollment per drawer, even after
+reconciliation and from a fresh launcher. Reconciliation releases the hold
+for normal online work and closing; it does not re-arm the old drawer.
+Exact signed cash retries still return the original receipt after close.
+A new assigned drawer can enroll independently. No schema change is needed.
+
+Before a physical cash pilot, verify persistent browser storage when reopening
+the intended launcher. If unavailable or denied, that launcher stays
+online-only. Persistence does not guard against manual clearing, device loss,
+or reinstallation. Missing local data must never clear an outstanding server
+hold or invite another collection.

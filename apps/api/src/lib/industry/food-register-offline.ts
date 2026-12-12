@@ -17,7 +17,7 @@ type Enrollment=z.infer<typeof enrollment>;
 type Reply={grantId:string;menuId:string;soldOutItemIds:string[];expiresAt:string|Date};
 type Code='REGISTER_OFFLINE_UNAVAILABLE'|'REGISTER_OFFLINE_DEVICE_PROOF'|'REGISTER_OFFLINE_MENU_CHANGED'|
   'REGISTER_OFFLINE_BATCH_INVALID'|'REGISTER_OFFLINE_BATCH_CONFLICT'|'REGISTER_OFFLINE_TOTAL_MISMATCH'|
-  'REGISTER_OFFLINE_GRANT_CONFLICT'|'REGISTER_DRAWER_ORDERS_PENDING'|'REGISTER_DRAWER_OFFLINE_PENDING';
+  'REGISTER_OFFLINE_GRANT_CONFLICT'|'REGISTER_DRAWER_ORDERS_PENDING'|'REGISTER_DRAWER_OFFLINE_PENDING'|'REGISTER_DRAWER_OFFLINE_ALREADY_USED';
 export class RegisterOfflineError extends Error {
   constructor(readonly code:Code){super(code);}
 }
@@ -138,6 +138,11 @@ export async function enrollOfflineDrawer(s:Scope,input:unknown) {
       return serialize(row);
     }
     if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_PENDING');
+    // Enrollment and reconciliation both lock the drawer. A reconciled session
+    // releases the online hold, not the drawer's one offline admission.
+    const completed=await tx.execute(sql`SELECT 1 FROM food_register_offline_grants
+      WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND reconciled_at IS NOT NULL LIMIT 1`);
+    if(completed.rows.length)throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_ALREADY_USED');
     const pending=await tx.execute(sql`SELECT 1 FROM food_register_orders
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`);
     if(pending.rows.length)throw new RegisterOfflineError('REGISTER_DRAWER_ORDERS_PENDING');

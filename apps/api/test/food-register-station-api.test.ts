@@ -520,10 +520,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const offlineDrawer=check(await open(cashier,randomUUID(),2500),201).id;
     const offlineScope={tenant:t,actor:cashier.id,drawer:offlineDrawer};
     const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
-    function enrollment(grantId:string,scope=offlineScope) {
-      const command={grantId,expectedMenuId:next,devicePublicKey:publicKey.export({type:'spki',format:'der'}).toString('base64url')};
+    function enrollment(grantId:string,scope=offlineScope,device={privateKey,publicKey}) {
+      const command={grantId,expectedMenuId:next,devicePublicKey:device.publicKey.export({type:'spki',format:'der'}).toString('base64url')};
       return {...command,signature:sign('sha256',offlineEnrollmentMessage(scope,command),
-        {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')};
+        {key:device.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')};
     }
     const request=enrollment(randomUUID());
     await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_OFFLINE_UNAVAILABLE'});
@@ -581,6 +581,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.ok(check(await call('PUT',held,cashier,clientOrder),200).voidedAt);
       assert.equal(check(await call('POST',partial+'/cash',cashier,finalCash),200).receiptId,finalPayment.receiptId);
       await assert.rejects(enrollOfflineDrawer(offlineScope,enrollment(randomUUID())),{code:'REGISTER_DRAWER_OFFLINE_PENDING'});
+      // A fresh launcher has neither the original key nor the local journal.
+      const freshLauncher=enrollment(randomUUID(),offlineScope,otherDevice);
+      assert.equal(check(await call('PUT',enrollPath,cashier,freshLauncher),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
       assert.equal(check(await call('PUT',url+'/close',cashier,{countedCents:2500}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
       assert.equal(check(await call('PUT',url+'/movements/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
       assert.equal(check(await call('PUT',availability,manager,{...restock,revision:2,soldOut:true,commandId:randomUUID()}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
@@ -636,11 +639,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(prep.rows.length,1);
       await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[{...sale,receivedCents:sale.receivedCents+1}]})),
         {code:'REGISTER_OFFLINE_BATCH_CONFLICT'});
+      assert.equal(check(await call('PUT',enrollPath,cashier,freshLauncher),409).code,'REGISTER_DRAWER_OFFLINE_ALREADY_USED');
+      assert.equal(check(await call('PUT',enrollPath,cashier,request),409).code,'REGISTER_OFFLINE_GRANT_CONFLICT');
+      assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
+      const grants=await db.execute(sql`SELECT id FROM food_register_offline_grants
+        WHERE tenant_id=${t} AND drawer_id=${offlineDrawer}`);
+      assert.deepEqual(grants.rows.map(row=>row.id),[request.grantId]);
       const counted=2500+quoteCents*2;
       const closed=check(await call('PUT',url+'/close',cashier,{countedCents:counted}),201);
       assert.equal(closed.varianceCents,0);
       assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
       assert.deepEqual(await reconcileOfflineCash(offlineScope,signed()),posted);
+      const nextDrawer=check(await open(cashier,randomUUID(),500),201).id;
+      assert.notEqual(nextDrawer,offlineDrawer);
+      const nextGrant=enrollment(randomUUID(),{...offlineScope,drawer:nextDrawer},otherDevice);
+      const nextUrl='/drawers/'+nextDrawer;
+      assert.equal(check(await call('PUT',nextUrl+'/offline/enrollment',cashier,nextGrant),200).grantId,nextGrant.grantId);
+      const empty={grantId:nextGrant.grantId,menuId:next,complete:true as const,sales:[]};
+      const emptySignature=sign('sha256',offlineCashMessage({...offlineScope,drawer:nextDrawer},empty),
+        {key:otherDevice.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+      assert.deepEqual(check(await call('PUT',nextUrl+'/offline/cash',cashier,{...empty,signature:emptySignature}),200).sales,[]);
+      assert.equal(check(await call('PUT',nextUrl+'/close',cashier,{countedCents:500}),201).varianceCents,0);
 
     } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
 
