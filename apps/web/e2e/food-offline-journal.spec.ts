@@ -74,6 +74,11 @@ test('signed cash journal refuses a second tab and preserves sealed bytes across
   },{scope})).rejects.toThrow('JOURNAL_BUSY');
   // Actual page closure releases the lock without a stale tab taking over.
   await page.close();
+  // The renderer can close before the browser's lock registry has removed
+  // its owner. Poll the registry, never force/take over or retry a sale.
+  await expect.poll(()=>second.evaluate(async ({scope})=>(await navigator.locks.query()).held?.some(
+    lock=>lock.name==='operatoros-food-register-cash-journal:'+scope.tenant+':'+scope.drawer,
+  )??false,{scope})).toBe(false);
   const firstSeal=await second.evaluate(({scope,orderId})=>{
     const api=globalThis as unknown as {journal:typeof import('../src/components/industry/food-offline-journal').withOfflineCashJournal};
     return api.journal(scope,async j=>{

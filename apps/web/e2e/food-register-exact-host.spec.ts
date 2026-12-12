@@ -105,9 +105,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const appOrigin = 'https://app.operatoros.net';
   await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
   expect(logins).toBe(1);
+  // The callback initially lands at the correct origin before redeeming
+  // the code. Wait for the session cookie, not merely the first URL match.
+  await expect.poll(async ()=>(await context.cookies(appOrigin)).some(c=>c.name==='operatoros_session')).toBe(true);
   const cookie = (await context.cookies(appOrigin)).find(c => c.name === 'operatoros_session');
   expect(cookie).toMatchObject({ domain: 'app.operatoros.net', secure: true, httpOnly: true, sameSite: 'Lax', path: '/' });
-  expect(new URL(page.url()).searchParams.has('code')).toBe(false);
+  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
 
   const nav = page.getByTestId('nav-my-apps');
   if (!(await nav.isVisible())) await page.getByTestId('button-open-sidebar').click();

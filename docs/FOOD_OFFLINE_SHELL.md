@@ -1,0 +1,29 @@
+# Food Truck offline screen: internal shell checkpoint
+
+The same-origin test screen is `/food-register-offline/index.html`. It is
+only a public static screen. It does not arm a drawer, expose a cashier
+journal, or enable taking payment. There is no Workspace link or customer
+checkout in this checkpoint.
+
+The worker's registration cannot cover the rest of Workspace. Its cache
+contains exactly the three public shell files identified in the worker.
+Installation requires the expected content type, byte length and SHA-256
+for every file. No credentials go into those downloads. Incomplete or
+changed responses do not qualify. Requests for API data, authenticated
+pages, arbitrary paths, queries, and non-GET requests are not handled by
+the worker. Readiness is distinct from being controlled: the exact
+controlling script rechecks its current release's complete cache.
+
+For a shell update, bump the HTML's `data-register-shell` and the worker's
+`VERSION`, then update the byte lengths and SHA-256 pins in `sw.js` after
+editing the final files. Preserve LF bytes. Do not delete older caches to
+force activation. No `skipWaiting` shortcut. Prove a cold install and
+offline reopen, wrong/missing assets, exact scope, and readiness loss after
+eviction before connecting cashier controls.
+
+Browser readiness is not a guarantee that storage cannot be cleared or
+evicted later. Before any cash is accepted, test durable handoff recording
+for the specific assigned drawer and keep a human recovery path for money
+physically accepted but not durably recorded. The opening pilot supports one
+offline session per drawer. The same browser that created the unresolved
+journal must reconcile it; an empty browser is not an empty drawer.
