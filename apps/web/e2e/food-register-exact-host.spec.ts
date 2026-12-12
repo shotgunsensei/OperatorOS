@@ -1,11 +1,37 @@
-import { expect, test } from '@playwright/test';
+import { expect, test as base } from '@playwright/test';
 import { randomInt, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
+const test=base.extend<{foodRegisterCatalog:boolean}>({
+  foodRegisterCatalog:async ({},use)=>{
+    const {database}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+    const connection=new Client({connectionString:database.url});
+    await connection.connect();
+    let promoted=false;
+    try{
+      // Activate just the seeded canonical Food Truck row inside the
+      // disposable suite. Do not flip all six offerings for unrelated tests.
+      const changed=await connection.query(`UPDATE modules SET status='beta'
+        WHERE slug='food-truck-ops' AND base_url='/app/apps/food-truck-ops'
+          AND category='industry' AND plan_min='operatoros-v2' AND archived_at IS NULL
+          AND entitlement_webhook_url IS NULL AND status='coming_soon'`);
+      promoted=changed.rowCount===1;
+      await use(promoted);
+    }finally{
+      try{
+        if(promoted)await connection.query(`UPDATE modules SET status='coming_soon'
+          WHERE slug='food-truck-ops' AND base_url='/app/apps/food-truck-ops'
+            AND category='industry' AND plan_min='operatoros-v2' AND archived_at IS NULL
+            AND entitlement_webhook_url IS NULL AND status='beta'`);
+      }finally{await connection.end();}
+    }
+  },
+});
 test.use({ actionTimeout: 12_000 });
 
-test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser }) => {
+test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser, foodRegisterCatalog }) => {
+  void foodRegisterCatalog;
   test.setTimeout(100_000);
   const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const pilotTenant=process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
