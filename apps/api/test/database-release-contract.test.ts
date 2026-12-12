@@ -12,17 +12,58 @@ process.env.SESSION_SECRET ||= 'database-release-contract-test-secret-32-plus';
 test('database release plan is explicit, ordered, additive, and reusable by startup', async () => {
   const release = await import('../src/lib/database-release.js');
   assert.equal(release.DATABASE_RELEASE_CONTRACT.contractVersion, 1);
-  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 69);
+  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 82);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, release.DATABASE_RELEASE_STEPS.length);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.destructive, false);
-  assert.equal(release.DATABASE_RELEASE_STEPS.length, 69);
-  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 69);
+  assert.equal(release.DATABASE_RELEASE_STEPS.length, 82);
+  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 82);
   assert.equal(release.DATABASE_RELEASE_STEPS[0].id, 'base_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[58].id, 'core_suite_trial_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[59].id, 'forward_commerce_contract');
   assert.equal(release.DATABASE_RELEASE_STEPS[66].id, 'outcall_resource_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[67].id, 'tool_purchase_ledger');
   assert.equal(release.DATABASE_RELEASE_STEPS[68].id, 'native_v2_catalog');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[69], { id: 'food_register_tables', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[70], { id: 'food_register_stations', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[71], { id: 'food_register_menus', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[72], { id: 'food_register_order_scope', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[81], { id: 'food_register_offline_cash_batches', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,81))).digest('hex'),
+    'a080c53330529b0419e47fa6554b220a502cb6ba0515cef13baef15180b2d581', 'v82 preserves every v81 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[80], { id: 'food_register_offline_grants', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,80))).digest('hex'),
+    '3bf8d0072394ceb68ccb36b5e96002e1f4b6843f354c981a475858b65074cb5c', 'v81 preserves every v80 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[79], { id: 'food_register_availability', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,79))).digest('hex'),
+    '541ab5d1236c43b27d0aa8c0a9bafab358de629e0fc53e301610b213dc97af11', 'v80 preserves every v79 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[78], { id: 'food_register_kitchen_actions', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,78))).digest('hex'),
+    '4c97f6ad2a7b471fea052ea9bd0f069c34ee0ec0c90e7cb6509a3c0978ff665e', 'v79 preserves every v78 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[77], { id: 'food_register_kitchen_staff', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,77))).digest('hex'),
+    'b82ab4860713530dadd780f42f1741eb105c36dc4f58d9707a1b23576a3d8f8e', 'v78 preserves every v77 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[76], { id: 'food_register_kitchen_tickets', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,76))).digest('hex'),
+    'a52dbe080caf107f5c7dc35aa4fff31f5db8e3e7e5ced3ef88ee56e520dca93a', 'v77 preserves every v76 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[75], { id: 'food_register_movements', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,75))).digest('hex'),
+    '030e77ad21a63e7707219cf48f2b0781d4c2be51ca5e450566b29aba0f1331d3', 'v76 preserves every v75 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[74], { id: 'food_register_voids', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,74))).digest('hex'),
+    '95818ce111a1e928e2e14d6a219e8c7c3f06aa524af8f05476271107c164759e', 'v75 preserves every v74 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[73], { id: 'food_register_closes', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,73))).digest('hex'),
+    '6cef4ac2a24cd5b93d6a1a0e4bd1b8c2de04dc464aad511e789f78c8c4059874', 'v74 preserves every v73 step');
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,72))).digest('hex'),
+    'dd77bbf8b7639de564ded333806dcab0d4c8cb28e8f329ae720c3242cf35abde', 'v73 preserves every v72 step');
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,71))).digest('hex'),
+    '4716557070e00762563eb62311bdf3cb2eec437d53ba22f838602b6fa46f60dc', 'v72 preserves every v71 step');
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,70))).digest('hex'),
+    '3993f53f0245e2a593fe86215c4b39450149abc9fc36dea95f6ec8a575aa1942', 'v71 preserves every v70 step');
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,69))).digest('hex'),
+    'd6788df115ffa5ee303d706b2657143a2f8a3d8309f90ef2f4edf67f3011b20a', 'v70 preserves every v69 step');
+  assert.match(read('apps/api/src/lib/database-release.ts'), /food_register_tables: ensureFoodRegisterTables/);
+  assert.match(read('apps/api/src/lib/database-release.ts'), /await verifyFoodRegisterTables\(\)/);
   assert.match(read('apps/api/src/lib/database-release.ts'), /tool_purchase_ledger: ensureToolPurchaseTables/);
   assert.match(read('apps/api/src/lib/database-release.ts'), /await verifyToolPurchaseTables\(\)/);
   assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,66))).digest('hex'),

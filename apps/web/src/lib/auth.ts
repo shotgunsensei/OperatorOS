@@ -3297,3 +3297,121 @@ export const industryOperationsApi = {
       headers: { 'X-Tenant-Id': tenantId }, body: JSON.stringify(input) });
   },
 };
+
+export interface FoodRegisterDrawer { id: string; floatCents: number; closedAt: string | null }
+export interface FoodRegisterStation { id: string; label: string; assignedToYou: boolean; activeDrawer: FoodRegisterDrawer | null }
+export type FoodRegisterPrepLane = 'hot' | 'cold';
+export interface FoodRegisterItem {
+  id: string; name: string; allergyNotes: string; prepLane?: FoodRegisterPrepLane;
+  variants: { id: string; name: string; priceCents: number }[];
+  modifierGroups: { id: string; name: string; minimum: number; maximum: number;
+    options: { id: string; name: string; cents: number }[] }[];
+}
+export interface FoodRegisterMenuDefinition {
+  label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
+}
+export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number};
+export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string};
+export interface FoodRegisterMenu {
+  id:string; effectiveAt:string; definition:FoodRegisterMenuDefinition; availability:FoodRegisterItemAvailability[];
+}
+export interface FoodRegisterSelection { itemId: string; variantId: string; quantity: number; modifierIds: string[] }
+export interface FoodRegisterOrderInput {
+  expectedMenuId: string; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
+}
+export interface FoodRegisterQuote {
+  totalCents: number; taxCents: number; tipCents: number;
+  lines: { name: string; quantity: number; lineCents: number; variantName?: string;
+    modifiers?: { name: string; cents: number }[] }[];
+}
+export interface FoodRegisterOrder {
+  id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null;
+}
+export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
+export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
+export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
+export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
+  quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
+}
+export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number }
+export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string }
+export interface FoodRegisterMovementInput { kind: 'pay-in'|'pay-out'|'drop'; amountCents: number; reason: string }
+export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
+  id:string; actorName:string|null; actorId:string|null; movedAt:string;
+}
+
+export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPrepLane};
+export type FoodKitchenCursor = {drawerId:string;orderId:string};
+export type FoodKitchenAssignment = {staffId:string|null;revision:number};
+export type FoodKitchenState = 'active'|'ready';
+export type FoodKitchenCommand = {action:'ready'|'recall';revision:number;commandId:string};
+export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;lines:{
+  name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
+}[]};
+const kitchenPath=(station:string,lane:FoodRegisterPrepLane)=>'/stations/'+encodeURIComponent(station)+'/kitchen/'+lane;
+const registerParams = (after?: string) => after ? '?after=' + encodeURIComponent(after) : '';
+function foodRegisterFetch<T>(tenant: string, path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  if (getActiveTenantId() !== tenant) return Promise.reject(new Error('Organization changed. Reopen the register.'));
+  return apiFetch('/modules/food-truck-ops/register' + path, {
+    method, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store',
+    headers: { 'X-Tenant-Id': tenant }, signal,
+  }).then(value => {
+    if (getActiveTenantId() !== tenant) throw new Error('Organization changed. Reopen the register.');
+    return value as T;
+  });
+}
+const registerDrawer = (id: string) => '/drawers/' + encodeURIComponent(id);
+const registerOrder = (drawer: string,order: string) => registerDrawer(drawer) + '/orders/' + encodeURIComponent(order);
+export const foodRegisterApi = {
+  kitchenLanes:(tenant:string,after?:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen'+registerParams(after),'GET',undefined,signal),
+  kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
+    foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
+      '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
+  actOnKitchenTicket:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
+    foodRegisterFetch<Pick<FoodKitchenTicket,'revision'|'readyAt'>>(tenant,kitchenPath(station,lane)+'/tickets/'+
+      encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action','PUT',command),
+  kitchenAssignment:(tenant:string,station:string,lane:FoodRegisterPrepLane,signal?:AbortSignal)=>
+    foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','GET',undefined,signal),
+  assignKitchen:(tenant:string,station:string,lane:FoodRegisterPrepLane,command:FoodKitchenAssignment & {commandId:string})=>
+    foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','PUT',command),
+
+  stations: (tenant: string, after?: string, signal?: AbortSignal) =>
+    foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
+  cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{cashiers:{id:string;name:string}[];nextCursor:string|null}>(tenant,'/stations/cashiers'+registerParams(after),'GET',undefined,signal),
+  createStation:(tenant:string,id:string,label:string,cashierId:string)=>
+    foodRegisterFetch<{id:string;label:string;cashierId:string}>(tenant,'/stations/'+encodeURIComponent(id),'PUT',{label,cashierId}),
+  menu: (tenant: string, station: string, signal?: AbortSignal) =>
+    foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
+  setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>
+    foodRegisterFetch<FoodRegisterItemAvailability>(tenant,'/stations/'+encodeURIComponent(station)+'/availability/'+encodeURIComponent(item),'PUT',command),
+  publishMenu:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition)=>
+    foodRegisterFetch<Omit<FoodRegisterMenu,'availability'>>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/'+encodeURIComponent(id)+
+      '?base='+encodeURIComponent(base??'none'),'PUT',definition),
+  open: (tenant: string, station: string, drawer: string, floatCents: number) =>
+    foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
+  orders: (tenant: string,drawer: string,after?: string,signal?: AbortSignal) =>
+    foodRegisterFetch<{orders:FoodRegisterOrder[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/orders'+registerParams(after),'GET',undefined,signal),
+  create: (tenant: string, drawer: string, id: string, order: FoodRegisterOrderInput) =>
+    foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,id),'PUT',order),
+  cash: (tenant: string, drawer: string, id: string, command: FoodRegisterCashCommand) =>
+    foodRegisterFetch<FoodRegisterCashResult>(tenant,registerOrder(drawer,id)+'/cash','POST',command),
+  void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
+    foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
+  receipt: (tenant: string, drawer: string, id: string) =>
+    foodRegisterFetch<FoodRegisterReceipt>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
+  receipts: (tenant: string, drawer: string, after?: string) =>
+    foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
+  closedShifts:(tenant:string,station:string,after?:string)=>
+    foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
+  stationReceipt:(tenant:string,station:string,kind:'receiptId'|'orderId',reference:string)=>
+    foodRegisterFetch<FoodRegisterReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-lookup?'+kind+'='+encodeURIComponent(reference)),
+  closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
+    foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),
+  close: (tenant: string, drawer: string, countedCents:number) =>
+    foodRegisterFetch<FoodRegisterClose>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents}),
+  move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
+    foodRegisterFetch<unknown>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
+};

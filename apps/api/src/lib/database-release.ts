@@ -72,6 +72,19 @@ import { ensureTechDeckResolutionTables, verifyTechDeckResolutionTables } from '
 import { ensureResolutionSemanticTables, verifyResolutionSemanticTables } from './techdeck-resolution-semantic-db.js';
 import { ensureSharedAiBudgetTables, verifySharedAiBudgetTables } from './shared-ai-budget-db-init.js';
 import { ensureOutCallResourceTables, verifyOutCallResourceTables } from './outcall-resource-db-init.js';
+import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './industry/food-register-offline-cash.js';
+import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
+import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from './industry/food-register-availability.js';
+import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
+import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
+import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
+import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
+import { ensureFoodRegisterVoids, verifyFoodRegisterVoids } from './industry/food-register-void-db-init.js';
+import { ensureFoodRegisterCloses, verifyFoodRegisterCloses } from './industry/food-register-close-db-init.js';
+import { ensureFoodRegisterOrders, verifyFoodRegisterOrders } from './industry/food-register-order-db-init.js';
+import { ensureFoodRegisterMenus, verifyFoodRegisterMenus } from './industry/food-register-menu-db-init.js';
+import { ensureFoodRegisterStations, verifyFoodRegisterStations } from './industry/food-register-station-db-init.js';
+import { ensureFoodRegisterTables, verifyFoodRegisterTables } from './industry/food-register-db-init.js';
 import { ensureToolPurchaseTables, verifyToolPurchaseTables } from './tool-purchase-db-init.js';
 
 export { DATABASE_RELEASE_CONTRACT, DATABASE_RELEASE_STEPS };
@@ -147,6 +160,19 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   shared_ai_budget_tables: ensureSharedAiBudgetTables,
   outcall_resource_tables: ensureOutCallResourceTables,
   tool_purchase_ledger: ensureToolPurchaseTables,
+  food_register_tables: ensureFoodRegisterTables,
+  food_register_stations: ensureFoodRegisterStations,
+  food_register_menus: ensureFoodRegisterMenus,
+  food_register_order_scope: ensureFoodRegisterOrders,
+  food_register_closes: ensureFoodRegisterCloses,
+  food_register_voids: ensureFoodRegisterVoids,
+  food_register_movements: ensureFoodRegisterMovements,
+  food_register_kitchen_tickets: ensureFoodRegisterKitchenTickets,
+  food_register_kitchen_staff: ensureFoodRegisterKitchenStaff,
+  food_register_kitchen_actions: ensureFoodRegisterKitchenActions,
+  food_register_availability: ensureFoodRegisterAvailability,
+  food_register_offline_grants: ensureFoodRegisterOffline,
+  food_register_offline_cash_batches: ensureFoodRegisterOfflineCash,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -730,6 +756,19 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyOutCallResourceTables();
   await verifyToolPurchaseTables();
   await verifyNativeV2Catalog();
+  await verifyFoodRegisterTables();
+  await verifyFoodRegisterStations();
+  await verifyFoodRegisterMenus();
+  await verifyFoodRegisterOrders();
+  await verifyFoodRegisterCloses();
+  await verifyFoodRegisterVoids();
+  await verifyFoodRegisterMovements();
+  await verifyFoodRegisterKitchenTickets();
+  await verifyFoodRegisterKitchenStaff();
+  await verifyFoodRegisterKitchenActions();
+  await verifyFoodRegisterAvailability();
+  await verifyFoodRegisterOffline();
+  await verifyFoodRegisterOfflineCash();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

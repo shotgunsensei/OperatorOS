@@ -1,0 +1,631 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import test from 'node:test';
+import { eq, sql } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { ensureFoodRegisterVoids } from '../src/lib/industry/food-register-void-db-init.js';
+import { ensureFoodRegisterTables } from '../src/lib/industry/food-register-db-init.js';
+import { ensureFoodRegisterStations, verifyFoodRegisterStations } from '../src/lib/industry/food-register-station-db-init.js';
+import { ensureFoodRegisterMenus } from '../src/lib/industry/food-register-menu-db-init.js';
+import { ensureFoodRegisterOrders } from '../src/lib/industry/food-register-order-db-init.js';
+import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from '../src/lib/industry/food-register-availability.js';
+import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from '../src/lib/industry/food-register-kitchen-actions.js';
+import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from '../src/lib/industry/food-register-kitchen-access.js';
+import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from '../src/lib/industry/food-register-kitchen-db-init.js';
+import { ensureFoodRegisterMovements } from '../src/lib/industry/food-register-movement-db-init.js';
+import { ensureFoodRegisterCloses } from '../src/lib/industry/food-register-close-db-init.js';
+import { deleteFoodRegisterTenantData } from '../src/lib/industry/food-register-lifecycle.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+type User = Awaited<ReturnType<typeof createTestUser>>;
+
+test('station cash keeps accepted tickets intact across sold-out, restock and close', async () => {
+  await ensureSchemaReady();
+  await ensureFoodRegisterTables();
+  await ensureFoodRegisterVoids();
+  await ensureFoodRegisterStations();
+  await verifyFoodRegisterStations();
+  await ensureFoodRegisterMenus();
+  await ensureFoodRegisterOrders();
+  await ensureFoodRegisterCloses();
+  await ensureFoodRegisterMovements();
+  await ensureFoodRegisterKitchenTickets();
+  await ensureFoodRegisterKitchenTickets();
+  await verifyFoodRegisterKitchenTickets();
+  await ensureFoodRegisterKitchenStaff();
+  await verifyFoodRegisterKitchenStaff();
+  await ensureFoodRegisterKitchenActions();
+  await verifyFoodRegisterKitchenActions();
+  await ensureFoodRegisterAvailability();
+  await verifyFoodRegisterAvailability();
+  const { ensureFoodRegisterOffline, verifyFoodRegisterOffline } = await import('../src/lib/industry/food-register-offline.js');
+  await ensureFoodRegisterOffline();
+  await verifyFoodRegisterOffline();
+  const { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } = await import('../src/lib/industry/food-register-offline-cash.js');
+  await ensureFoodRegisterOfflineCash();
+  await verifyFoodRegisterOfflineCash();
+  const { default: Fastify } = await import('fastify');
+  const { default: cookie } = await import('@fastify/cookie');
+  const { signToken } = await import('../src/lib/auth.js');
+  const { registerModuleShellRoutes } = await import('../src/routes/module-shell-routes.js');
+  const app = Fastify(), actors: User[] = [];
+  const actor = async () => {
+    const user = await createTestUser(); actors.push(user); return user;
+  };
+  let tenantId: string | undefined, moduleId: string | undefined;
+  const slug = 'food-truck-ops', base = `/v1/modules/${slug}/register`;
+  try {
+    const manager = await actor(), cashier = await actor(), coworker = await actor(), outsider = await actor();
+    const t = tenantId = manager.currentTenantId;
+    const m = moduleId = (await createTestModule(slug)).id;
+    for (const u of [cashier, coworker]) {
+      await db.insert(tenantUsers).values({ tenantId: t, userId: u.id, role: 'member' });
+      await db.insert(tenantUserModuleAccess).values({ tenantId: t, userId: u.id, moduleId: m, accessLevel: 'user' });
+    }
+    await db.insert(tenantModules).values([t, outsider.currentTenantId].map(tenantId => ({
+      tenantId, moduleId: m, status: 'enabled' as const, source: 'admin' as const, allowAllMembers: true,
+    })));
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    await app.ready();
+    const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
+      app.inject({ method, url: base + path, payload, headers: {
+        authorization: 'Bearer ' + signToken({ userId: user.id, email: user.email, role: user.role,
+          tokenVersion: user.tokenVersion, sessionType: 'platform' }), 'x-tenant-id': tenant,
+      } });
+    const check = (r: Awaited<ReturnType<typeof call>>, status: number) => {
+      assert.equal(r.statusCode, status, r.body);
+      assert.equal(r.headers['cache-control'], 'no-store');
+      return r.json();
+    };
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'})
+      .where(eq(tenantUserModuleAccess.userId,coworker.id));
+    const eligible = check(await call('GET','/stations/cashiers',manager),200);
+    assert.deepEqual(eligible.cashiers.map((entry: { id: string })=>entry.id).sort(),[manager.id,cashier.id].sort());
+    assert.ok(eligible.cashiers.every((entry: Record<string,unknown>) => Object.keys(entry).sort().join(',')==='id,name'));
+    assert.equal(eligible.nextCursor,null);
+    check(await call('GET','/stations/cashiers',cashier),403);
+    check(await call('PUT','/stations/'+randomUUID(),manager,{label:'Read only',cashierId:coworker.id}),404);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'})
+      .where(eq(tenantUserModuleAccess.userId,coworker.id));
+    const s = randomUUID(), spot = '/stations/' + s;
+    const setup = { label: 'Truck 12 · Side window', cashierId: cashier.id };
+    check(await call('PUT', spot, coworker, setup), 403);
+    check(await call('PUT', spot, manager, { ...setup, cashierId: outsider.id }), 404);
+    const configured = check(await call('PUT', spot, manager, setup), 201);
+    assert.deepEqual(configured, { id: s, ...setup });
+    assert.deepEqual(check(await call('PUT', spot, manager, setup), 200), configured);
+    check(await call('PUT', spot, manager, { ...setup, label: 'Different setup' }), 409);
+    assert.deepEqual(check(await call('GET','/stations', coworker),200), { stations: [], nextCursor: null });
+    assert.deepEqual(check(await call('GET','/stations', outsider, undefined, outsider.currentTenantId),200), { stations: [], nextCursor: null });
+    const open = (user: User, drawer: string, cash: number, tenant = t) =>
+      call('PUT', spot + '/drawers/' + drawer, user, { floatCents: cash }, tenant);
+    const d = randomUUID();
+    check(await open(coworker, d, 5000),404);
+    check(await open(outsider, d, 5000, outsider.currentTenantId),404);
+    check(await open(cashier, d, 4999.5),400);
+    const opening = await Promise.all([open(cashier,d,5000),open(cashier,d,5000)]);
+    assert.deepEqual(opening.map(r=>r.statusCode).sort(),[200,201]);
+    const session = opening[0].json();
+    assert.deepEqual(opening[1].json(),session);
+    assert.equal(session.id,d);
+    assert.equal(session.stationId,s);
+    assert.equal(session.floatCents,5000);
+    assert.equal(session.closedAt,null);
+    check(await open(cashier,d,5001),409);
+    assert.equal(check(await open(cashier, randomUUID(), 5000),409).code,'REGISTER_STATION_HAS_OPEN_DRAWER');
+    const list = check(await call('GET','/stations', cashier),200);
+    assert.deepEqual(list,{ stations:[{ ...configured, assignedToYou:true, activeDrawer:session }], nextCursor: null });
+    const totals = await db.execute(sql`SELECT count(*)::int AS count FROM food_register_drawers WHERE tenant_id=${t}`);
+    assert.deepEqual(totals.rows,[{ count:1 }]);
+    const stationTwo = randomUUID(), second = '/stations/' + stationTwo;
+    check(await call('PUT',second,manager,{...setup,label:'Truck 14'}),201);
+    const race = await Promise.all([randomUUID(),randomUUID()].map(drawerId =>
+      call('PUT',second+'/drawers/'+drawerId,cashier,{floatCents:25})));
+    assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409]);
+    assert.equal(race.find(r=>r.statusCode===409)?.json().code,'REGISTER_STATION_HAS_OPEN_DRAWER');
+    const taco = {
+      id: 'taco', name: 'Taco combo', allergyNotes: 'Contains wheat', prepLane: 'hot',
+      variants: [{ id: 'regular', name: 'Regular', priceCents: 400 }],
+      modifierGroups: [{ id: 'side', name: 'Pick a side', minimum: 1, maximum: 1,
+        options: [{ id: 'beans', name: 'Beans', cents: 25 }, { id: 'rice', name: 'Rice', cents: 0 }] }],
+    };
+    const salsa = { ...taco, id:'salsa', name:'Cold salsa', allergyNotes:'', prepLane:'cold',
+      variants:[{id:'regular',name:'Regular',priceCents:100}], modifierGroups:[] };
+    const v1 = randomUUID(), v2 = randomUUID(), menus = spot + '/menus/';
+    const definition = { label: 'Lunch specials', taxBasisPoints: 800, effectiveAt: null,
+      favoriteItemIds: ['taco'], items: [taco,salsa] };
+    check(await call('GET',menus+'active',cashier),404);
+    check(await call('PUT',menus+v1,cashier,definition),403);
+    check(await call('PUT',menus+v1,manager,{...definition,favoriteItemIds:['missing']}),400);
+    check(await call('PUT',menus+v1,manager,{...definition,items:[taco,taco]}),400);
+    check(await call('PUT',menus+v1,manager,{...definition,items:[{...taco,priceCents:500}]}),400);
+    const first = check(await call('PUT',menus+v1,manager,definition),201);
+    assert.deepEqual(check(await call('PUT',menus+v1,manager,definition),200),first);
+    check(await call('PUT',menus+v1,manager,{...definition,taxBasisPoints:900}),409);
+    assert.equal(check(await call('GET',menus+'active',cashier),200).id,v1);
+    check(await call('GET',menus+'active',coworker),404);
+    check(await call('GET',menus+'active',outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',second+'/menus/active',cashier),404);
+    const future = new Date(Date.now()+24*3600_000).toISOString();
+    const scheduled = check(await call('PUT',menus+v2,manager,{...definition,effectiveAt:future,taxBasisPoints:900}),201);
+    assert.equal(scheduled.effectiveAt,future);
+    assert.equal(check(await call('GET',menus+'active',cashier),200).id,v1);
+    check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:future}),409);
+    check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:'2020-01-01T00:00:00Z'}),409);
+    const orderId = randomUUID(), orderBase = '/drawers/'+d+'/orders', orderPath = orderBase+'/'+orderId;
+    const orderInput = { expectedMenuId:v1, channel:'pickup', note:'Collect at side window', tipCents:0,
+      lines:[{ itemId:'taco', variantId:'regular', quantity:1, modifierIds:['beans'] },
+        { itemId:'salsa', variantId:'regular', quantity:1, modifierIds:[] }] };
+    check(await call('PUT',orderPath,coworker,orderInput),404);
+    check(await call('PUT',orderPath,outsider,orderInput,outsider.currentTenantId),404);
+    check(await call('PUT',orderPath,cashier,{...orderInput,totalCents:1}),400);
+    check(await call('PUT',orderPath,cashier,{...orderInput,lines:[{...orderInput.lines[0],modifierIds:[]}]}),400);
+    check(await call('PUT',orderPath,cashier,{...orderInput,lines:[{...orderInput.lines[0],variantId:'missing'}]}),400);
+    check(await call('PUT',orderPath,cashier,{...orderInput,expectedMenuId:v2}),409);
+    const saves = await Promise.all([call('PUT',orderPath,cashier,orderInput),call('PUT',orderPath,cashier,orderInput)]);
+    assert.deepEqual(saves.map(r=>r.statusCode).sort(),[200,201]);
+    const order = saves[0].json();
+    assert.deepEqual(saves[1].json(),order);
+    assert.equal(order.quote.subtotalCents,525);
+    assert.equal(order.quote.taxCents,42);
+    assert.equal(order.quote.totalCents,567);
+    assert.equal(order.quote.lines[0].allergyNotes,'Contains wheat');
+    assert.equal(order.quote.lines[0].prepLane,'hot');
+    assert.equal(order.channel,'pickup');
+    assert.deepEqual(check(await call('GET',orderBase,cashier),200),{orders:[order],nextCursor:null});
+    assert.deepEqual(check(await call('GET',orderPath,cashier),200),order);
+    check(await call('GET',orderPath,coworker),404);
+    check(await call('GET',orderPath,outsider,undefined,outsider.currentTenantId),404);
+    const availability = spot+'/availability/taco';
+    const sellOut = { expectedMenuId:v1, soldOut:true, revision:0, commandId:randomUUID() };
+    assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[]);
+    check(await call('PUT',availability,cashier,sellOut),403);
+    check(await call('PUT',availability,outsider,sellOut,outsider.currentTenantId),404);
+    check(await call('PUT',second+'/availability/taco',manager,sellOut),409);
+    check(await call('PUT',spot+'/availability/missing',manager,sellOut),404);
+    const contender = {...sellOut,commandId:randomUUID()};
+    const [flag, competing] = await Promise.all([sellOut,contender]
+      .map(cmd=>call('PUT',availability,manager,cmd)));
+    assert.deepEqual([flag.statusCode,competing.statusCode].sort(),[200,409]);
+    const winning = flag.statusCode===200?sellOut:contender;
+    const soldState = (flag.statusCode===200?flag:competing).json();
+    assert.deepEqual(soldState,{itemId:'taco',soldOut:true,revision:1});
+    assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[soldState]);
+    const secondMenuId=randomUUID();
+    check(await call('PUT',second+'/menus/'+secondMenuId,manager,definition),201);
+    assert.deepEqual(check(await call('GET',second+'/menus/active',cashier),200).availability,[]);
+    assert.equal(check(await call('PUT',orderBase+'/'+randomUUID(),cashier,orderInput),409).code,'REGISTER_ITEM_SOLD_OUT');
+    assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);
+    const next = randomUUID();
+    check(await call('PUT',menus+next+'?base=none',manager,{...definition,taxBasisPoints:850}),409);
+    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold'},salsa] };
+    check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),201);
+    check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),200);
+    const stale = check(await call('PUT',menus+randomUUID()+'?base='+v1,manager,definition),409);
+    assert.equal(stale.code,'REGISTER_MENU_BASE_CHANGED');
+    assert.equal(check(await call('GET',menus+'active',cashier),200).id,next);
+    const earlier = await db.execute(sql`SELECT definition FROM food_register_menus WHERE tenant_id=${t} AND station_id=${s} AND id=${v1}`);
+    assert.deepEqual(earlier.rows,[{ definition }]);
+    assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);
+    check(await call('PUT',orderPath,cashier,{...orderInput,note:'Changed retry'}),409);
+    assert.equal(check(await call('PUT',orderBase+'/'+randomUUID(),cashier,orderInput),409).code,'REGISTER_MENU_CHANGED');
+    assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[soldState]);
+    assert.deepEqual(check(await call('PUT',availability,manager,winning),200),soldState);
+    assert.equal(check(await call('PUT',availability,manager,{...winning,soldOut:false}),409).code,'REGISTER_AVAILABILITY_COMMAND_CONFLICT');
+    assert.equal(check(await call('PUT',availability,manager,{...sellOut,revision:1,commandId:randomUUID()}),409).code,'REGISTER_AVAILABILITY_MENU_CHANGED');
+    assert.equal(check(await call('PUT',orderBase+'/'+randomUUID(),cashier,{...orderInput,expectedMenuId:next}),409).code,'REGISTER_ITEM_SOLD_OUT');
+    const restock = {expectedMenuId:next,revision:1,soldOut:false,commandId:randomUUID()};
+    const available = check(await call('PUT',availability,manager,restock),200);
+    assert.deepEqual(available,{itemId:'taco',soldOut:false,revision:2});
+    assert.deepEqual(check(await call('PUT',availability,manager,winning),200),soldState);
+    assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[available]);
+    const receipts = '/drawers/'+d+'/receipts';
+    const closePath = '/drawers/'+d+'/close', countInput = { countedCents:5550 };
+    check(await call('GET',closePath,cashier),404);
+    check(await call('PUT',closePath,cashier,{...countInput,expectedCents:5567}),400);
+    check(await call('PUT',closePath,coworker,countInput),404);
+    check(await call('PUT',closePath,outsider,countInput,outsider.currentTenantId),404);
+    const unpaid = check(await call('PUT',closePath,cashier,countInput),409);
+    assert.equal(unpaid.code,'REGISTER_DRAWER_ORDERS_PENDING');
+    assert.equal('expectedCents' in unpaid,false);
+
+    const abandonedId = randomUUID(), abandoned = orderBase+'/'+abandonedId;
+    const voidRoute = abandoned+'/void', reason = { expectedVersion:1, reason:'Customer canceled' };
+    check(await call('PUT',abandoned,cashier,{...orderInput,expectedMenuId:next}),201);
+    check(await call('PUT',voidRoute,coworker,reason),404);
+    check(await call('PUT',voidRoute,outsider,reason,outsider.currentTenantId),404);
+    check(await call('PUT',voidRoute,cashier,{...reason,reason:' '}),400);
+    const voidRace = await Promise.all([call('PUT',voidRoute,manager,reason),call('PUT',voidRoute,manager,reason)]);
+    assert.deepEqual(voidRace.map(r=>r.statusCode).sort(),[200,201],voidRace[0].body);
+    const voided = voidRace[0].json();
+    assert.deepEqual(voidRace[1].json(),voided);
+    assert.equal(voided.reason,reason.reason);
+    assert.equal(voided.actorId,manager.id);
+    assert.equal(voided.version,2);
+    assert.equal(check(await call('GET',abandoned,cashier),200).voidedAt,voided.voidedAt);
+    assert.ok(check(await call('GET',abandoned,cashier),200).remainingCents > 0);
+    assert.deepEqual(check(await call('GET',orderBase,cashier),200).orders.map((o: { id: string })=>o.id),[orderId]);
+    check(await call('PUT',voidRoute,manager,{...reason,reason:'Changed reason'}),409);
+    assert.equal(check(await call('POST',abandoned+'/cash',cashier,{
+      operationId:'cannot-pay-void', expectedVersion:2, receivedCents:700 }),409).code,'REGISTER_ORDER_VOIDED');
+    assert.deepEqual(check(await call('GET',receipts+'?orderId='+abandonedId,cashier),200).receipts,[]);
+
+    const prep = () => db.execute(sql`SELECT lane, lines FROM food_register_kitchen_tickets
+      WHERE tenant_id=${t} AND drawer_id=${d} AND order_id=${orderId} ORDER BY lane`);
+    assert.deepEqual((await prep()).rows,[]);
+    const pendingCash = check(await call('POST',orderPath+'/cash',cashier,{ operationId:'first-cash', expectedVersion:1, receivedCents:200 }),200);
+    assert.equal(pendingCash.receiptId,null);
+    assert.equal(check(await call('PUT',orderPath+'/void',cashier,{...reason,expectedVersion:2}),409).code,'REGISTER_ORDER_HAS_TENDER');
+    check(await call('PUT',closePath,cashier,countInput),409);
+    assert.deepEqual(check(await call('GET',receipts+'?orderId='+orderId,cashier),200),{ receipts:[], nextCursor:null });
+    assert.deepEqual((await prep()).rows,[]);
+    const finish = { operationId:'actual-checkout', expectedVersion:2, receivedCents:500 };
+    // Deliberate failure in the synthetic tenant proves a queue failure does
+    // not leave a receipt/partial lane behind or consume the payment reference.
+    await db.execute(sql`CREATE FUNCTION food_register_test_reject_hot() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN IF NEW.lane = 'hot' THEN RAISE EXCEPTION 'synthetic prep queue failure';
+      END IF; RETURN NEW; END; $$`);
+    try {
+      await db.execute(sql`CREATE TRIGGER food_register_test_reject_hot BEFORE INSERT ON food_register_kitchen_tickets
+        FOR EACH ROW EXECUTE FUNCTION food_register_test_reject_hot()`);
+      const failed = await call('POST',orderPath+'/cash',cashier,finish);
+      assert.equal(check(failed,503).code,'REGISTER_CASH_RETRY');
+      assert.deepEqual((await prep()).rows,[]);
+      assert.equal(check(await call('GET',orderPath,cashier),200).remainingCents,367);
+      assert.deepEqual(check(await call('GET',receipts+'?orderId='+orderId,cashier),200).receipts,[]);
+    } finally {
+      await db.execute(sql`DROP TRIGGER IF EXISTS food_register_test_reject_hot ON food_register_kitchen_tickets`);
+      await db.execute(sql`DROP FUNCTION food_register_test_reject_hot()`);
+    }
+    const [result, replay] = await Promise.all([call('POST',orderPath+'/cash',cashier,finish),call('POST',orderPath+'/cash',cashier,finish)]);
+    const final = check(result,200);
+    assert.deepEqual(check(replay,200),final);
+    assert.deepEqual((await prep()).rows,[
+      {lane:'cold',lines:[{name:'Cold salsa',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]},
+      {lane:'hot',lines:[{name:'Taco combo',variantName:'Regular',quantity:1,allergyNotes:'Contains wheat',modifiers:['Beans']}]},
+    ]);
+    const kitchen='/stations/kitchen';
+    const hot=spot+'/kitchen/hot', cold=spot+'/kitchen/cold';
+    assert.deepEqual(check(await call('GET',kitchen,cashier),200),{lanes:[],nextCursor:null});
+    check(await call('GET',hot,cashier),404);
+    check(await call('GET',cold,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',hot+'/assignment',coworker),403);
+    const staff=(staffId:string|null,revision:number)=>({staffId,revision,commandId:randomUUID()});
+    const hotAssignment=staff(cashier.id,0),coldAssignment=staff(coworker.id,0);
+    check(await call('PUT',hot+'/assignment',cashier,hotAssignment),403);
+    check(await call('PUT',hot+'/assignment',manager,staff(outsider.id,0)),404);
+    assert.deepEqual(check(await call('PUT',hot+'/assignment',manager,hotAssignment),200),{staffId:cashier.id,revision:1});
+    assert.deepEqual(check(await call('PUT',hot+'/assignment',manager,hotAssignment),200),{staffId:cashier.id,revision:1});
+    check(await call('PUT',hot+'/assignment',manager,{...hotAssignment,staffId:coworker.id}),409);
+    check(await call('PUT',hot+'/assignment',manager,staff(null,0)),409);
+    check(await call('PUT',cold+'/assignment',manager,coldAssignment),200);
+    const hotQueue=check(await call('GET',hot,cashier),200);
+    const ticketPath=hot+'/tickets/'+d+'/'+orderId+'/action';
+    const readyCommand={action:'ready',revision:0,commandId:randomUUID()};
+    check(await call('PUT',ticketPath,coworker,readyCommand),404);
+    const results=await Promise.all([call('PUT',ticketPath,cashier,readyCommand),call('PUT',ticketPath,cashier,readyCommand)]);
+    const ready=check(results[0],200);
+    assert.deepEqual(check(results[1],200),ready);
+    assert.equal(ready.revision,1);
+    assert.match(ready.readyAt,/Z$/);
+    assert.deepEqual(check(await call('GET',hot,cashier),200).tickets,[]);
+    const completed=check(await call('GET',hot+'?state=ready',cashier),200);
+    assert.equal(completed.tickets[0].readyAt,ready.readyAt);
+    assert.equal(completed.tickets[0].queuedAt,hotQueue.tickets[0].queuedAt);
+    assert.deepEqual(completed.tickets[0].lines,hotQueue.tickets[0].lines);
+    check(await call('GET',hot+'?drawerId='+d+'&orderId='+orderId,cashier),404);
+    check(await call('PUT',ticketPath,cashier,{...readyCommand,action:'recall'}),409);
+    check(await call('PUT',ticketPath,cashier,{action:'recall',revision:0,commandId:randomUUID()}),409);
+    const recallCommand={action:'recall',revision:1,commandId:randomUUID()};
+    const recalled=check(await call('PUT',ticketPath,cashier,recallCommand),200);
+    assert.deepEqual(recalled,{revision:2,readyAt:null});
+    assert.deepEqual(check(await call('PUT',ticketPath,cashier,readyCommand),200),ready);
+    assert.deepEqual(check(await call('GET',hot+'?state=ready',cashier),200).tickets,[]);
+    const liveHotQueue=check(await call('GET',hot,cashier),200);
+    assert.deepEqual(liveHotQueue.tickets,[{...hotQueue.tickets[0],revision:2}]);
+    check(await call('PUT',ticketPath,manager,readyCommand),409);
+    check(await call('PUT',ticketPath,outsider,readyCommand,outsider.currentTenantId),404);
+    const auditActions=await db.execute(sql`SELECT action,revision,actor_id AS "actorId" FROM food_register_kitchen_actions
+      WHERE tenant_id=${t} AND drawer_id=${d} AND order_id=${orderId} AND lane='hot' ORDER BY revision`);
+    assert.deepEqual(auditActions.rows,[{action:'ready',revision:1,actorId:cashier.id},{action:'recall',revision:2,actorId:cashier.id}]);
+
+    assert.equal(hotQueue.tickets.length,1);
+    assert.equal(hotQueue.tickets[0].lines[0].name,'Taco combo');
+    assert.deepEqual(Object.keys(hotQueue.tickets[0]).sort(),['drawerId','lines','orderId','queuedAt','readyAt','revision']);
+    assert.equal(check(await call('GET',cold,coworker),200).tickets[0].lines[0].name,'Cold salsa');
+    const validAnchor='?drawerId='+d+'&orderId='+orderId;
+    assert.deepEqual(check(await call('GET',hot+validAnchor,cashier),200),{tickets:[],next:null});
+    check(await call('GET',hot+'?drawerId='+d+'&orderId='+randomUUID(),cashier),404);
+    check(await call('GET',hot+'?drawerId='+d,cashier),400);
+    check(await call('GET',hot,coworker),404);
+    check(await call('GET',cold,cashier),404);
+    check(await call('GET',second+'/kitchen/cold',coworker),404);
+    assert.deepEqual(check(await call('GET',kitchen,coworker),200).lanes,[{stationId:s,label:setup.label,lane:'cold'}]);
+    // Account access and lane assignment remain independently necessary.
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+    check(await call('GET',cold,coworker),403);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+    const contenders=await Promise.all([
+      call('PUT',cold+'/assignment',manager,staff(null,1)),
+      call('PUT',cold+'/assignment',manager,staff(coworker.id,1)),
+    ]);
+    assert.deepEqual(contenders.map(r=>r.statusCode).sort(),[200,409]);
+    const current=check(await call('GET',cold+'/assignment',manager),200);
+    if(current.staffId)check(await call('PUT',cold+'/assignment',manager,staff(null,current.revision)),200);
+    check(await call('GET',cold,coworker),404);
+    assert.deepEqual(check(await call('GET',kitchen,coworker),200),{lanes:[],nextCursor:null});
+    assert.deepEqual(check(await call('GET',hot,cashier),200),liveHotQueue);
+    assert.equal(check(await call('GET',cold,manager),200).tickets[0].lines[0].name,'Cold salsa');
+    const unassigned=check(await call('GET',cold+'/assignment',manager),200);
+    check(await call('PUT',cold+'/assignment',manager,staff(coworker.id,unassigned.revision)),200);
+    await db.execute(sql`DELETE FROM tenant_users WHERE tenant_id=${t} AND user_id=${coworker.id}`);
+    await db.insert(tenantUsers).values({tenantId:t,userId:coworker.id,role:'member'});
+    assert.equal(check(await call('GET',cold+'/assignment',manager),200).staffId,null);
+    check(await call('GET',cold,coworker),404);
+
+
+    const forbidden = await db.execute(sql`SELECT count(*)::int AS count FROM food_register_kitchen_tickets
+      WHERE tenant_id=${t} AND drawer_id=${d} AND order_id=${abandonedId}`);
+    assert.deepEqual(forbidden.rows,[{count:0}]);
+    assert.equal(final.changeCents,133);
+    assert.ok(final.receiptId);
+    const receiptPath = receipts+'/'+final.receiptId;
+    const receipt = check(await call('GET',receiptPath,cashier),200);
+    assert.deepEqual(check(await call('GET',receiptPath,manager),200),receipt);
+    assert.equal(receipt.orderId,orderId);
+    assert.equal(receipt.menuId,v1);
+    assert.equal(receipt.channel,'pickup');
+    assert.deepEqual(receipt.quote,order.quote);
+    assert.deepEqual(receipt.tenders.map(({kind,receivedCents,appliedCents,changeCents}: Record<string,unknown>) =>
+      ({kind,receivedCents,appliedCents,changeCents})),[
+      {kind:'cash',receivedCents:200,appliedCents:200,changeCents:0},
+      {kind:'cash',receivedCents:500,appliedCents:367,changeCents:133},
+    ]);
+    assert.ok(receipt.tenders.every((row: Record<string,unknown>)=>!('operationId' in row)&&!('actorId' in row)));
+    assert.equal('note' in receipt,false);
+    assert.equal(check(await call('GET',receipts+'?orderId='+orderId,cashier),200).receipts[0].id,receipt.id);
+    assert.deepEqual(check(await call('GET',receipts+'?after='+receipt.id,cashier),200),{ receipts:[], nextCursor:null });
+    const missing = check(await call('GET',receipts+'/'+randomUUID(),cashier),404);
+    assert.deepEqual(check(await call('GET',receiptPath,coworker),404),missing);
+    assert.deepEqual(check(await call('GET',receiptPath,outsider,undefined,outsider.currentTenantId),404),missing);
+    assert.deepEqual(check(await call('GET','/drawers/'+race.find(r=>r.statusCode===201)?.json().id+'/receipts/'+receipt.id,cashier),404),missing);
+    check(await call('GET',receipts,coworker),404);
+    check(await call('GET',receipts+'?after='+randomUUID(),cashier),404);
+    assert.deepEqual(check(await call('GET',orderBase,cashier),200),{orders:[],nextCursor:null});
+    const paid = check(await call('GET',orderPath,cashier),200);
+    assert.deepEqual(paid.quote,order.quote);
+    assert.equal(paid.version,3);
+    assert.equal(paid.remainingCents,0);
+    const count = await db.execute(sql`SELECT count(*)::int AS count FROM food_register_orders WHERE tenant_id=${t} AND drawer_id=${d}`);
+    assert.deepEqual(count.rows,[{ count:2 }]);
+    const movements = '/drawers/'+d+'/movements';
+    const payIn = { kind:'pay-in', amountCents:1000, reason:'Change from manager' };
+    const drop = { kind:'drop', amountCents:2500, reason:'Moved to safe' };
+    const moveId = randomUUID(), payInPath = movements+'/'+moveId, dropPath = movements+'/'+randomUUID();
+    check(await call('PUT',payInPath,coworker,payIn),404);
+    check(await call('PUT',payInPath,outsider,payIn,outsider.currentTenantId),404);
+    check(await call('PUT',payInPath,cashier,{...payIn,amountCents:-1000}),400);
+    check(await call('PUT',payInPath,cashier,{...payIn,expectedCents:5567}),400);
+    const moves = await Promise.all([call('PUT',payInPath,cashier,payIn),call('PUT',payInPath,cashier,payIn)]);
+    assert.deepEqual(moves.map(r=>r.statusCode).sort(),[200,201],moves[0].body);
+    const sameMove = moves[0].json();
+    assert.deepEqual(moves[1].json(),sameMove);
+    assert.equal('expectedCents' in sameMove,false);
+    check(await call('PUT',payInPath,cashier,{...payIn,amountCents:1001}),409);
+    check(await call('PUT',dropPath,cashier,drop),201);
+    check(await call('PUT',movements+'/'+randomUUID(),cashier,{...drop,kind:'pay-out',amountCents:50,reason:'Ice'}),201);
+    const overdraft = check(await call('PUT',movements+'/'+randomUUID(),cashier,{...drop,amountCents:4018}),409);
+    assert.equal(overdraft.code,'REGISTER_MOVEMENT_EXCEEDS_CASH');
+    assert.equal('expectedCents' in overdraft,false);
+    const listed = check(await call('GET',movements,manager),200);
+    assert.equal(listed.movements.length,3);
+    assert.equal('expectedCents' in listed,false);
+    check(await call('GET',movements,coworker),404);
+    const closeRace = await Promise.all([call('PUT',closePath,cashier,countInput),call('PUT',closePath,cashier,countInput)]);
+    assert.deepEqual(closeRace.map(r=>r.statusCode).sort(),[200,201]);
+    const closed = closeRace[0].json();
+    assert.deepEqual(closeRace[1].json(),closed);
+    assert.deepEqual(closed,{ drawerId:d, cashierId:cashier.id, closedAt:closed.closedAt,
+      openingFloatCents:5000, appliedCashCents:567, movementNetCents:-1550, expectedCents:4017, countedCents:5550, varianceCents:1533 });
+    assert.match(closed.closedAt,/Z$/);
+    assert.deepEqual(check(await call('PUT',payInPath,cashier,payIn),200),sameMove);
+    assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_CLOSED');
+    check(await call('PUT',closePath,cashier,{countedCents:5551}),409);
+    assert.deepEqual(check(await call('GET',closePath,manager),200),closed);
+    check(await call('GET',closePath,coworker),404);
+    assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+    const refused = check(await call('POST',orderPath+'/cash',cashier,
+      {operationId:'after-close',expectedVersion:3,receivedCents:50}),409);
+    assert.equal(refused.code,'REGISTER_DRAWER_CLOSED');
+    const alreadyPosted = check(await call('POST',orderPath+'/cash',cashier,
+      {operationId:'actual-checkout',expectedVersion:2,receivedCents:500}),200);
+    assert.deepEqual(alreadyPosted,final);
+    assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
+    const nextDrawer = check(await open(cashier,randomUUID(),4500),201).id;
+    const history = spot+'/history', lookup = spot+'/receipt-lookup';
+    const historyResult = { shifts:[{ ...closed, openedAt:session.openedAt }], nextCursor:null };
+    assert.deepEqual(check(await call('GET',history,cashier),200),historyResult);
+    assert.deepEqual(check(await call('GET',history,manager),200),historyResult);
+    assert.deepEqual(check(await call('GET',history+'?after='+d,cashier),200),{shifts:[],nextCursor:null});
+    check(await call('GET',history+'?after='+nextDrawer,manager),404);
+    check(await call('GET',history,coworker),404);
+    check(await call('GET',history,outsider,undefined,outsider.currentTenantId),404);
+    for (const [field,value] of [['receiptId',receipt.id],['orderId',orderId]]) {
+      assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,cashier),200),receipt);
+      assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,manager),200),receipt);
+      check(await call('GET',lookup+'?'+field+'='+value,coworker),404);
+      check(await call('GET',lookup+'?'+field+'='+value,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',second+'/receipt-lookup?'+field+'='+value,manager),404);
+    }
+    check(await call('GET',lookup+'?receiptId='+receipt.id+'&orderId='+orderId,cashier),400);
+    const auditPath = (stationPath: string, drawer:string) => stationPath+'/history/'+drawer+'/movements';
+    const audit = auditPath(spot,d);
+    const auditItems = check(await call('GET',audit,manager),200);
+    assert.equal(auditItems.nextCursor,null);
+    assert.deepEqual(auditItems.movements.map((movement: {kind:string})=>movement.kind),['pay-in','drop','pay-out']);
+    assert.ok(auditItems.movements.every((movement: {actorName:string;actorId:string;movedAt:string})=>
+      movement.actorId===cashier.id && movement.actorName.length>0 && /Z$/.test(movement.movedAt)));
+    assert.ok(auditItems.movements.every((movement:Record<string,unknown>)=>!('expectedCents' in movement) && !('email' in movement)));
+    assert.deepEqual(check(await call('GET',audit+'?after='+moveId,manager),200).movements,
+      auditItems.movements.slice(1));
+    check(await call('GET',audit+'?after='+randomUUID(),manager),404);
+    check(await call('GET',audit,cashier),404);
+    check(await call('GET',audit,coworker),404);
+    check(await call('GET',audit,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',auditPath(second,d),manager),404);
+    check(await call('GET',auditPath(spot,nextDrawer),manager),404);
+    const contestedId = randomUUID(), contested = '/drawers/'+nextDrawer+'/orders/'+contestedId;
+    check(await call('PUT',contested,cashier,{...orderInput,expectedMenuId:next}),201);
+    const [voidAttempt,cashAttempt] = await Promise.all([
+      call('PUT',contested+'/void',cashier,reason),
+      call('POST',contested+'/cash',cashier,{operationId:'void-versus-pay',expectedVersion:1,receivedCents:700}),
+    ]);
+    const state = check(await call('GET',contested,cashier),200);
+    if (voidAttempt.statusCode === 201) {
+      check(voidAttempt,201);
+      assert.equal(check(cashAttempt,409).code,'REGISTER_ORDER_VOIDED');
+      assert.ok(state.voidedAt);
+      assert.ok(state.remainingCents > 0);
+    } else {
+      assert.equal(check(voidAttempt,409).code,'REGISTER_VERSION_CONFLICT');
+      assert.ok(check(cashAttempt,200).receiptId);
+      assert.equal(state.voidedAt,null);
+      assert.equal(state.remainingCents,0);
+    }
+    const nextBase = '/drawers/'+nextDrawer;
+    const [lastMovement,nextClose] = await Promise.all([
+      call('PUT',nextBase+'/movements/'+randomUUID(),cashier,payIn),
+      call('PUT',nextBase+'/close',cashier,{countedCents:4500}),
+    ]);
+    const recorded = check(nextClose,201);
+    if (lastMovement.statusCode === 201) check(lastMovement,201);
+    else assert.equal(check(lastMovement,409).code,'REGISTER_DRAWER_CLOSED');
+    assert.equal(recorded.movementNetCents,lastMovement.statusCode === 201 ? 1000 : 0);
+    assert.equal(recorded.expectedCents,4500+recorded.appliedCashCents+recorded.movementNetCents);
+    assert.equal(recorded.varianceCents,4500-recorded.expectedCents);
+    const { enrollOfflineDrawer, offlineEnrollmentMessage } =
+      await import('../src/lib/industry/food-register-offline.js');
+
+    const offlineDrawer=check(await open(cashier,randomUUID(),2500),201).id;
+    const offlineScope={tenant:t,actor:cashier.id,drawer:offlineDrawer};
+    const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    function enrollment(grantId:string,scope=offlineScope) {
+      const command={grantId,expectedMenuId:next,devicePublicKey:publicKey.export({type:'spki',format:'der'}).toString('base64url')};
+      return {...command,signature:sign('sha256',offlineEnrollmentMessage(scope,command),
+        {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')};
+    }
+    const request=enrollment(randomUUID());
+    await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_OFFLINE_UNAVAILABLE'});
+    process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
+    try {
+      await assert.rejects(enrollOfflineDrawer({...offlineScope,tenant:outsider.currentTenantId},request),{code:'REGISTER_OFFLINE_UNAVAILABLE'});
+      const invalidSignature=Buffer.alloc(64).toString('base64url');
+      await assert.rejects(enrollOfflineDrawer(offlineScope,{...request,signature:invalidSignature}),{code:'REGISTER_OFFLINE_DEVICE_PROOF'});
+      const url='/drawers/'+offlineDrawer, clientOrder={...orderInput,expectedMenuId:next,lines:orderInput.lines.slice(0,1)};
+      const salsaFlag=spot+'/availability/salsa';
+      check(await call('PUT',salsaFlag,manager,{expectedMenuId:next,soldOut:true,revision:0,commandId:randomUUID()}),200);
+      await assert.rejects(enrollOfflineDrawer({...offlineScope,actor:coworker.id},request),{code:'REGISTER_OFFLINE_DEVICE_PROOF'});
+      await assert.rejects(enrollOfflineDrawer({...offlineScope,actor:coworker.id},enrollment(randomUUID(),{...offlineScope,actor:coworker.id})),
+        {code:'REGISTER_OFFLINE_UNAVAILABLE'});
+      const held=url+'/orders/'+randomUUID();
+      check(await call('PUT',held,cashier,clientOrder),201);
+      await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_DRAWER_ORDERS_PENDING'});
+      check(await call('PUT',held+'/void',cashier,reason),201);
+      const partial=url+'/orders/'+randomUUID();
+      check(await call('PUT',partial,cashier,clientOrder),201);
+      assert.ok(check(await call('POST',partial+'/cash',cashier,{operationId:'partial-offline',expectedVersion:1,receivedCents:200}),200).remainingCents);
+      await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_DRAWER_ORDERS_PENDING'});
+      const finalCash={operationId:'finish-offline',expectedVersion:2,receivedCents:500};
+      const finalPayment=check(await call('POST',partial+'/cash',cashier,finalCash),200);
+      assert.ok(finalPayment.receiptId);
+      const racedOrder=url+'/orders/'+randomUUID();
+      const raced=await Promise.allSettled([
+        enrollOfflineDrawer(offlineScope,request),
+        call('PUT',racedOrder,cashier,clientOrder),
+      ] as const);
+      const result=raced[1];
+      assert.equal(result.status,'fulfilled');
+      if (raced[0].status==='rejected') {
+        assert.equal(raced[0].reason.code,'REGISTER_DRAWER_ORDERS_PENDING');
+        check(result.value,201);
+        check(await call('PUT',racedOrder+'/void',cashier,reason),201);
+      } else assert.equal(check(result.value,409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      const grant=await enrollOfflineDrawer(offlineScope,request);
+      assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
+      assert.equal(grant.menuId,next);
+      assert.deepEqual(grant.soldOutItemIds,['salsa']);
+      const otherDevice=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+      const changed={...request,devicePublicKey:otherDevice.publicKey.export({type:'spki',format:'der'}).toString('base64url')};
+      const changedSignature=sign('sha256',offlineEnrollmentMessage(offlineScope,changed),
+        {key:otherDevice.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+      await assert.rejects(enrollOfflineDrawer(offlineScope,{...changed,signature:changedSignature}),{code:'REGISTER_OFFLINE_GRANT_CONFLICT'});
+      assert.ok(check(await call('PUT',held,cashier,clientOrder),200).voidedAt);
+      assert.equal(check(await call('POST',partial+'/cash',cashier,finalCash),200).receiptId,finalPayment.receiptId);
+      await assert.rejects(enrollOfflineDrawer(offlineScope,enrollment(randomUUID())),{code:'REGISTER_DRAWER_OFFLINE_PENDING'});
+      assert.equal(check(await call('PUT',url+'/close',cashier,{countedCents:2500}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      assert.equal(check(await call('PUT',url+'/movements/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      assert.equal(check(await call('PUT',availability,manager,{...restock,revision:2,soldOut:true,commandId:randomUUID()}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      await db.execute(sql`UPDATE food_register_offline_grants SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 hour'
+        WHERE tenant_id=${t} AND drawer_id=${offlineDrawer}`);
+      assert.equal(check(await call('PUT',url+'/orders/'+randomUUID(),cashier,clientOrder),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      assert.equal(check(await call('PUT',url+'/close',cashier,{countedCents:2500}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      assert.equal(await app.inject({method:'PUT',url:base+url+'/offline/'+request.grantId}).then(r=>r.statusCode),404);
+      const { offlineCashMessage, reconcileOfflineCash } =
+        await import('../src/lib/industry/food-register-offline-cash.js');
+      const quoteCents = finalPayment.appliedCents + 200;
+      const sale = {orderId:randomUUID(),receivedCents:quoteCents+133,expectedTotalCents:quoteCents,
+        tipCents:clientOrder.tipCents,lines:clientOrder.lines};
+      const batch = {grantId:request.grantId,menuId:next,complete:true as const,sales:[sale]};
+      const signed = (body= batch,key=privateKey) => ({...body,signature:sign('sha256',
+        offlineCashMessage(offlineScope,body),{key,dsaEncoding:'ieee-p1363'}).toString('base64url')});
+      await assert.rejects(reconcileOfflineCash(offlineScope,signed(batch,otherDevice.privateKey)),{code:'REGISTER_OFFLINE_DEVICE_PROOF'});
+      await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[sale,sale]})),
+        {code:'REGISTER_OFFLINE_BATCH_INVALID'});
+      await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[{...sale,lines:[orderInput.lines[1]]}]})),
+        {code:'REGISTER_OFFLINE_BATCH_INVALID'});
+      await assert.rejects(reconcileOfflineCash({...offlineScope,actor:coworker.id},signed()),
+        {code:'REGISTER_OFFLINE_UNAVAILABLE'});
+      const badLate={...sale,orderId:randomUUID(),receivedCents:1};
+      await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[sale,badLate]})),
+        {code:'REGISTER_OFFLINE_TOTAL_MISMATCH'});
+      for (const table of ['food_register_orders','food_register_cash_postings','food_register_kitchen_tickets']) {
+        const idColumn=table==='food_register_orders'?'id':'order_id';
+        const result=await db.execute(sql`SELECT 1 FROM ${sql.identifier(table)}
+          WHERE tenant_id=${t} AND drawer_id=${offlineDrawer} AND ${sql.identifier(idColumn)}=${sale.orderId}`);
+        assert.equal(result.rows.length,0);
+      }
+      assert.equal(check(await call('PUT',url+'/close',cashier,{countedCents:2500}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      const [posted,retried]=await Promise.all([reconcileOfflineCash(offlineScope,signed()),reconcileOfflineCash(offlineScope,signed())]);
+      assert.deepEqual(posted,retried);
+      assert.equal(posted.sales[0].changeCents,133);
+      const receiptId=posted.sales[0].receiptId;
+      assert.ok(receiptId);
+      const rows=await db.execute(sql`SELECT 1 FROM food_register_cash_postings WHERE tenant_id=${t}
+        AND drawer_id=${offlineDrawer} AND order_id=${sale.orderId} AND receipt_id=${receiptId}`);
+      assert.equal(rows.rows.length,1);
+      const prep=await db.execute(sql`SELECT lane FROM food_register_kitchen_tickets
+        WHERE tenant_id=${t} AND drawer_id=${offlineDrawer} AND order_id=${sale.orderId}`);
+      assert.equal(prep.rows.length,1);
+      await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[{...sale,receivedCents:sale.receivedCents+1}]})),
+        {code:'REGISTER_OFFLINE_BATCH_CONFLICT'});
+      const counted=2500+quoteCents*2;
+      const closed=check(await call('PUT',url+'/close',cashier,{countedCents:counted}),201);
+      assert.equal(closed.varianceCents,0);
+      assert.deepEqual(await reconcileOfflineCash(offlineScope,signed()),posted);
+
+    } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
+
+
+  } finally {
+    await app.close();
+    if (tenantId) {
+      const t = tenantId;
+      await db.transaction(tx => deleteFoodRegisterTenantData(tx,t));
+      await db.delete(tenantUsers).where(eq(tenantUsers.tenantId,t));
+    }
+    for (const user of actors.reverse()) await cleanupUser(user.id);
+    if (moduleId) await cleanupModule(moduleId);
+  }
+});

@@ -22,7 +22,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
-   if(!u.pathname.includes('/industry-operations'))return r.abort();
+   if(!u.pathname.includes('/industry-operations'))return r.fallback();
    expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
    const body=r.request().postDataJSON();
@@ -39,7 +39,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
    }
    return r.abort();
  });
- await page.goto('http://daily.invalid/'+app);await page.addScriptTag({content:bundle});
+ await page.goto('https://daily.invalid/'+app);await page.addScriptTag({content:bundle});
 }
 test('food shift instructions are issued, acknowledged, and superseded without copying prior receipts',async({page},info)=>{
  await page.setViewportSize({width:390,height:844});
@@ -112,4 +112,101 @@ test('pet front desk can isolate a staff agenda and jump past days with no activ
   await agenda.getByRole('button',{name:'Show all dates'}).click();
   await expect(agenda.getByRole('article')).toHaveCount(2);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('phone register holds a real-shaped ticket and recovers a lost final cash response without asking for cash again',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={label:'Lunch menu',favoriteItemIds:['taco'],taxBasisPoints:800,items:[{
+   id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',variants:[{id:'regular',name:'Regular',priceCents:500}],
+   modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:25}]}],
+ }]};
+ const drawer={id:'drawer-one',floatCents:5000};
+ const quote={totalCents:567,taxCents:42,tipCents:0,lines:[{name:'Taco combo',quantity:1,lineCents:525}]};
+ let active=false;
+ let ticket:{id:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
+ const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number}>();
+ let lost=false;
+ await page.route('**/api/modules/food-truck-ops/register/**',async r=>{
+   const path=new URL(r.request().url()).pathname.split('/register/')[1];
+   const method=r.request().method();
+   expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
+   if(path==='stations')return r.fulfill({json:{stations:[{id:'station-one',label:'Side window',assignedToYou:true,activeDrawer:active?drawer:null}],nextCursor:null}});
+   if(path.endsWith('/menus/active'))return r.fulfill({json:{id:'menu-one',definition,availability:[]}});
+   if(path.startsWith('stations/station-one/drawers/')){
+     expect(r.request().postDataJSON()).toEqual({floatCents:5000});active=true;
+     return r.fulfill({status:201,json:drawer});
+   }
+   if(path==='drawers/drawer-one/orders')return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
+   if(path.includes('/orders/')&&method==='PUT'){
+     expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
+     ticket={id:path.split('/').at(-1)!,version:1,remainingCents:567,quote,channel:'walk-up',voidedAt:null};
+     return r.fulfill({status:201,json:ticket});
+   }
+   if(path.endsWith('/cash')){
+     const {receivedCents,expectedVersion,operationId}=r.request().postDataJSON();
+     const prior=commands.get(operationId);
+     if(prior)return r.fulfill({json:prior});
+     expect(expectedVersion).toBe(ticket!.version);
+     const applied=Math.min(receivedCents,ticket!.remainingCents);
+     ticket!.remainingCents-=applied;ticket!.version++;
+     const result={remainingCents:ticket!.remainingCents,version:ticket!.version,receiptId:ticket!.remainingCents?null:'receipt-one',changeCents:receivedCents-applied};
+     commands.set(operationId,result);
+     if(result.receiptId&&!lost){lost=true;return r.abort();}
+     return r.fulfill({json:result});
+   }
+   if(path.startsWith('drawers/drawer-one/movements/')) {
+     expect(r.request().postDataJSON()).toEqual({kind:'drop',amountCents:2000,reason:'Moved to safe'});
+     return r.fulfill({status:201,json:{id:'movement-one'}});
+   }
+   if(path.endsWith('/close')){
+     expect(r.request().postDataJSON()).toEqual({countedCents:3550});
+     return r.fulfill({status:201,json:{countedCents:3550,expectedCents:3567,varianceCents:-17,movementNetCents:-2000}});
+   }
+   if(path.endsWith('/receipts/receipt-one'))return r.fulfill({json:{id:'receipt-one',orderId:ticket!.id,totalCents:567,quote,tenders:[
+     {receivedCents:200,appliedCents:200,changeCents:0},{receivedCents:500,appliedCents:367,changeCents:133},
+   ]}});
+   return r.abort();
+ });
+ await openFixture(page,'food',[]);
+ await page.getByRole('button',{name:'Open register'}).click();
+ await page.getByLabel('Opening cash').fill('50.00');
+ await page.getByRole('button',{name:'Open drawer'}).click();
+ await page.getByRole('button',{name:/Taco combo/}).click();
+ await page.getByLabel(/Beans/).check();
+ await page.getByRole('button',{name:'Add to ticket'}).click();
+ await page.getByRole('button',{name:'Hold ticket'}).click();
+ await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
+ await page.reload();await page.addScriptTag({content:bundle});
+ await page.getByRole('button',{name:'Open register'}).click();
+ await page.getByRole('button',{name:/Resume.*5.67/}).click();
+ await page.getByLabel('Cash received').fill('2.00');
+ await page.getByRole('button',{name:'Record cash'}).click();
+ await expect(page.getByText('Balance due $3.67')).toBeVisible();
+ await page.getByLabel('Cash received').fill('5.00');
+ await page.getByRole('button',{name:'Record cash'}).click();
+ await expect(page.getByRole('button',{name:'Recover cash result'})).toBeVisible();
+ await page.reload();await page.addScriptTag({content:bundle});
+ await page.getByRole('button',{name:'Open register'}).click();
+ await expect(page.getByLabel('Cash received')).toHaveCount(0);
+ await page.getByRole('button',{name:'Recover cash result'}).click();
+ await expect(page.getByText('Change due $1.33',{exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Original receipt'})).toBeVisible();
+ expect(commands.size).toBe(2);
+ const [receiptDownload]=await Promise.all([
+   page.waitForEvent('download'),page.getByRole('button',{name:'Download original receipt'}).click(),
+ ]);
+ expect(receiptDownload.suggestedFilename()).toBe('receipt-receipt-one.txt');
+ await page.getByText('Cash movements',{exact:true}).click();
+ await page.getByLabel('Movement type').selectOption('drop');
+ await page.getByLabel('Movement amount').fill('20.00');
+ await page.getByLabel('Movement reason').fill('Moved to safe');
+ await page.getByRole('button',{name:'Record cash movement'}).click();
+ await expect(page.getByText('Cash movement recorded.')).toBeVisible();
+ await expect(page.getByText('Expected $35.67',{exact:true})).toHaveCount(0);
+ await page.getByLabel('Counted cash').fill('35.50');
+ await page.getByRole('button',{name:'Close drawer'}).click();
+ await expect(page.getByText('Expected $35.67',{exact:true})).toBeVisible();
+ await expect(page.getByText('Short $0.17',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:/Taco combo/})).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

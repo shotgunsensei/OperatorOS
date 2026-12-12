@@ -1,3 +1,5 @@
+import { registerFoodRegisterStationRoutes } from './food-register-station-routes.js';
+import { registerFoodRegisterRoutes } from './food-register-routes.js';
 import { registerIndustryOperationsRoutes } from '../routes/industry-operations-routes.js';
 import { createRevenueReadRepository } from '../lib/tradeflowkit-revenue-reads.js';
 import { registerTradeFlowKitRevenueReadRoutes } from './tradeflowkit-revenue-read-routes.js';
@@ -631,6 +633,8 @@ async function createLinkedTradeFlowKitCustomer(
 
 export async function registerModuleShellRoutes(app: FastifyInstance) {
   await registerIndustryOperationsRoutes(app);
+  await registerFoodRegisterRoutes(app);
+  await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);
   await registerCallCommandCommercialRoutes(app);

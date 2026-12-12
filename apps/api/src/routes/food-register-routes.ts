@@ -1,0 +1,272 @@
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import { databasePool } from '../db.js';
+import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
+import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
+import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
+import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
+import { registerCashInDatabase } from '../lib/industry/food-register-postgres.js';
+import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
+import {
+  requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
+  type TenantContext,
+} from '../lib/tenant-auth.js';
+
+const slug = 'food-truck-ops';
+const drawerPath = `/v1/modules/${slug}/register/drawers/:drawerId`;
+const orderListPath = drawerPath + '/orders';
+const orderPath = orderListPath + '/:orderId';
+const receiptListPath = drawerPath + '/receipts';
+const closePath = drawerPath + '/close';
+const id = z.string().uuid().transform(value => value.toLowerCase());
+const drawerSchema = z.object({ drawerId: id }).strict();
+const pathSchema = z.object({
+  drawerId: id,
+  orderId: id,
+}).strict();
+const querySchema = z.object({}).strict();
+const bodySchema = z.object({
+  operationId: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/),
+  receivedCents: z.number().int().min(1).max(999_999_999),
+  expectedVersion: z.number().int().min(1).max(2_147_483_646),
+}).strict();
+
+const refusals = {
+  REGISTER_ORDER_NOT_FOUND: [404, 'The order is not available on this drawer.'],
+  CASH_REPLAY_CONFLICT: [409, 'This cash reference already has a different amount or version.'],
+  REGISTER_DRAWER_CLOSED: [409, 'The drawer is closed.'],
+  REGISTER_VERSION_CONFLICT: [409, 'The order changed. Reload it before posting cash.'],
+  REGISTER_ORDER_VOIDED: [409, 'This ticket was voided. Do not take payment.'],
+  REGISTER_ORDER_SETTLED: [409, 'The order is already paid.'],
+  REGISTER_INVALID_CASH_COMMAND: [400, 'Check the cash amount and order version.'],
+} as const satisfies Record<RegisterSettlementError['code'], readonly [number, string]>;
+
+const orderRefusals = {
+  REGISTER_DRAWER_OFFLINE_PENDING: [409, 'Reconcile offline cash before starting a new ticket.'],
+  REGISTER_ORDER_NOT_FOUND: [404, 'The order or drawer is not available.'],
+  REGISTER_ORDER_CONFLICT: [409, 'This ticket reference already has different details.'],
+  REGISTER_DRAWER_CLOSED: [409, 'The drawer is closed.'],
+  REGISTER_MENU_CHANGED: [409, 'The active menu changed. Refresh it before starting a new ticket.'],
+  REGISTER_ITEM_SOLD_OUT: [409, 'A menu item sold out. Remove unavailable items before holding this ticket.'],
+  REGISTER_INVALID_ORDER: [400, 'Check the items, modifiers and amounts on the ticket.'],
+} as const satisfies Record<RegisterOrderError['code'], readonly [number,string]>;
+
+function orderFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  if (error instanceof RegisterOrderError) {
+    const [status,message] = orderRefusals[error.code];
+    return reply.code(status).send({ code: error.code, error: message });
+  }
+  request.log.error('Food Truck order operation could not be confirmed');
+  return reply.code(503).send({ code: 'REGISTER_ORDER_RETRY', error: 'Could not confirm the ticket. Retry with the same reference.' });
+}
+
+const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control', 'no-store'); };
+const scope = (request: FastifyRequest, drawer: string) => {
+  const actor = request as FastifyRequest & { tenantContext: TenantContext; user: { id: string } };
+  return { tenant: actor.tenantContext.tenantId, actor: actor.user.id, drawer };
+};
+
+const registerReadScope = (request: FastifyRequest, drawer: string) => {
+  const auth = request as FastifyRequest & { tenantContext: TenantContext; tenantModuleAccessLevel: string };
+  const manager = auth.tenantModuleAccessLevel === 'manager' ||
+    (auth.tenantModuleAccessLevel === 'user' && ['owner','admin'].includes(auth.tenantContext.role));
+  return { ...scope(request,drawer), manager };
+};
+
+function receiptFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  if (error instanceof RegisterReceiptNotFound) {
+    return reply.code(404).send({ code: 'REGISTER_RECEIPT_NOT_FOUND', error: 'The receipt is not available on this drawer.' });
+  }
+  request.log.error('Food Truck receipt lookup could not be confirmed');
+  return reply.code(503).send({ code: 'REGISTER_RECEIPT_RETRY', error: 'Could not open the receipt. Try again.' });
+}
+
+const closeRefusals = {
+  REGISTER_DRAWER_OFFLINE_PENDING: [409, 'Reconcile offline cash before closing the drawer.'],
+  REGISTER_DRAWER_NOT_FOUND: [404,'The drawer is not available.'],
+  REGISTER_DRAWER_CLOSE_NOT_FOUND: [404,'No closing count is available for this drawer.'],
+  REGISTER_DRAWER_CLOSE_CONFLICT: [409,'This drawer already has a closing count.'],
+  REGISTER_DRAWER_ORDERS_PENDING: [409,'Resolve the unfinished tickets before closing the drawer.'],
+} as const satisfies Record<RegisterCloseError['code'],readonly [number,string]>;
+
+function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  if (error instanceof RegisterCloseError) {
+    const [status,message] = closeRefusals[error.code];
+    return reply.code(status).send({ code: error.code, error: message });
+  }
+  request.log.error('Food Truck close count could not be confirmed');
+  return reply.code(503).send({ code: 'REGISTER_DRAWER_CLOSE_RETRY', error: 'Could not confirm the closing count. Retry with the original count.' });
+}
+
+export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
+  const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess(slug)] };
+  const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess] };
+  const listQuery = z.object({ after: id.optional() }).strict();
+  app.get(orderListPath, read, async (request, reply) => {
+    const path = drawerSchema.safeParse(request.params), query = listQuery.safeParse(request.query);
+    if (!path.success || !query.success) return orderFailure(request,reply,new RegisterOrderError('REGISTER_INVALID_ORDER'));
+    try { return await listPendingRegisterOrders(scope(request,path.data.drawerId),query.data.after); }
+    catch (error) { return orderFailure(request,reply,error); }
+  });
+  app.get(orderPath, read, async (request, reply) => {
+    const path = pathSchema.safeParse(request.params);
+    if (!path.success || !querySchema.safeParse(request.query).success) {
+      return orderFailure(request,reply,new RegisterOrderError('REGISTER_INVALID_ORDER'));
+    }
+    try { return await readRegisterOrder(scope(request,path.data.drawerId),path.data.orderId); }
+    catch (error) { return orderFailure(request,reply,error); }
+  });
+  app.put(orderPath, { ...write, bodyLimit: 32768 }, async (request, reply) => {
+    const path = pathSchema.safeParse(request.params), body = registerOrderInput.safeParse(request.body);
+    if (!path.success || !body.success || !querySchema.safeParse(request.query).success) {
+      return orderFailure(request,reply,new RegisterOrderError('REGISTER_INVALID_ORDER'));
+    }
+    try {
+      const result = await createRegisterOrder(scope(request,path.data.drawerId),path.data.orderId,body.data);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return orderFailure(request,reply,error); }
+  });
+  const receiptQuery = z.object({ after: id.optional(), orderId: id.optional() }).strict();
+  const receiptPath = drawerSchema.extend({ receiptId: id });
+  const invalidReceipt = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_RECEIPT', error: 'Check the receipt reference.' });
+  const station = `/v1/modules/${slug}/register/stations/:stationId`;
+  const stationSchema = z.object({ stationId: id }).strict();
+  const referenceQuery = z.union([z.object({ receiptId: id }).strict(), z.object({ orderId: id }).strict()]);
+  app.get(station + '/receipt-lookup', read, async (request, reply) => {
+    const path = stationSchema.safeParse(request.params), query = referenceQuery.safeParse(request.query);
+    if (!path.success || !query.success) return invalidReceipt(reply);
+    try { return await findStationReceipt(registerReadScope(request,''),path.data.stationId,query.data); }
+    catch (error) { return receiptFailure(request,reply,error); }
+  });
+  app.get(station + '/history', read, async (request, reply) => {
+    const path = stationSchema.safeParse(request.params), query = listQuery.safeParse(request.query);
+    if (!path.success || !query.success) {
+      return reply.code(400).send({ code:'REGISTER_INVALID_HISTORY', error:'Check the station or history reference.' });
+    }
+    try { return await listClosedRegisterShifts(registerReadScope(request,''),path.data.stationId,query.data.after); }
+    catch (error) { return closeFailure(request,reply,error); }
+  });
+  app.get(receiptListPath, read, async (request, reply) => {
+    const path = drawerSchema.safeParse(request.params), query = receiptQuery.safeParse(request.query);
+    if (!path.success || !query.success) return invalidReceipt(reply);
+    try { return await listRegisterReceipts(registerReadScope(request,path.data.drawerId),query.data); }
+    catch (error) { return receiptFailure(request,reply,error); }
+  });
+  app.get(receiptListPath + '/:receiptId', read, async (request, reply) => {
+    const path = receiptPath.safeParse(request.params);
+    if (!path.success || !querySchema.safeParse(request.query).success) return invalidReceipt(reply);
+    try { return await readRegisterReceipt(registerReadScope(request,path.data.drawerId),path.data.receiptId); }
+    catch (error) { return receiptFailure(request,reply,error); }
+  });
+  const closeBody = z.object({ countedCents: z.number().int().min(0).max(999_999_999) }).strict();
+  const invalidCount = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_CLOSE', error: 'Enter counted cash as whole cents.' });
+  app.put(closePath, { ...write, bodyLimit: 2048 }, async (request, reply) => {
+    const path = drawerSchema.safeParse(request.params), count = closeBody.safeParse(request.body);
+    if (!path.success || !count.success || !querySchema.safeParse(request.query).success) return invalidCount(reply);
+    try {
+      const result = await closeRegisterDrawer(scope(request,path.data.drawerId),count.data.countedCents);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return closeFailure(request,reply,error); }
+  });
+  app.get(closePath, read, async (request, reply) => {
+    const path = drawerSchema.safeParse(request.params);
+    if (!path.success || !querySchema.safeParse(request.query).success) return invalidCount(reply);
+    try { return await readRegisterDrawerClose(registerReadScope(request,path.data.drawerId)); }
+    catch (error) { return closeFailure(request,reply,error); }
+  });
+  const movementPath = drawerPath + '/movements';
+  const movementIdPath = drawerSchema.extend({ movementId: id });
+  const movementRefusals = {
+    REGISTER_DRAWER_NOT_FOUND: [404,'The drawer is not available.'],
+    REGISTER_DRAWER_CLOSED: [409,'The drawer is closed.'],
+    REGISTER_MOVEMENT_CONFLICT: [409,'This reference already has a different cash movement.'],
+    REGISTER_MOVEMENT_EXCEEDS_CASH: [409,'Not enough cash for this movement. Check your amount.'],
+    REGISTER_DRAWER_OFFLINE_PENDING: [409,'Reconcile offline cash before moving money in this drawer.'],
+    REGISTER_MOVEMENT_LIMIT: [409,'Cash limit reached. Review the drawer.'],
+  } as const satisfies Record<RegisterMovementError['code'], readonly [number,string]>;
+  const invalidMovement = (reply: FastifyReply) => reply.code(400).send({
+    code: 'REGISTER_INVALID_MOVEMENT', error: 'Check the movement reference, amount and reason.',
+  });
+  function movementFailure(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+    if (error instanceof RegisterMovementError) {
+      const [status,message] = movementRefusals[error.code];
+      return reply.code(status).send({ code: error.code, error: message });
+    }
+    request.log.error('Food Truck cash movement could not be confirmed');
+    return reply.code(503).send({ code: 'REGISTER_MOVEMENT_RETRY', error: 'Could not confirm the movement. Retry using the same reference.' });
+  }
+  app.get(station + '/history/:drawerId/movements', read, async (request, reply) => {
+    const path = stationSchema.extend({ drawerId:id }).safeParse(request.params), query = listQuery.safeParse(request.query);
+    if (!path.success || !query.success) return invalidMovement(reply);
+    try {
+      return await listClosedRegisterMovements(registerReadScope(request,path.data.drawerId),path.data.stationId,query.data.after);
+    } catch (error) { return movementFailure(request,reply,error); }
+  });
+  app.put(movementPath + '/:movementId', { ...write, bodyLimit: 2048 }, async (request, reply) => {
+    const path = movementIdPath.safeParse(request.params), body = registerMovementInput.safeParse(request.body);
+    if (!path.success || !body.success || !querySchema.safeParse(request.query).success) return invalidMovement(reply);
+    try {
+      const result = await recordRegisterMovement(registerReadScope(request,path.data.drawerId),path.data.movementId,body.data);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return movementFailure(request,reply,error); }
+  });
+  app.get(movementPath, read, async (request, reply) => {
+    const path = drawerSchema.safeParse(request.params), query = listQuery.safeParse(request.query);
+    if (!path.success || !query.success) return invalidMovement(reply);
+    try { return await listRegisterMovements(registerReadScope(request,path.data.drawerId),query.data.after); }
+    catch (error) { return movementFailure(request,reply,error); }
+  });
+  const voidBody = z.object({
+    expectedVersion: z.number().int().min(1).max(2_147_483_646),
+    reason: z.string().trim().min(1).max(240),
+  }).strict();
+  const voidRefusals = {
+    REGISTER_ORDER_NOT_FOUND: [404,'The order is not available on this drawer.'],
+    REGISTER_ORDER_HAS_TENDER: [409,'A ticket with tender cannot be voided here.'],
+    REGISTER_DRAWER_CLOSED: [409,'The drawer is closed.'],
+    REGISTER_VERSION_CONFLICT: [409,'The ticket changed. Reload it before voiding.'],
+    REGISTER_VOID_CONFLICT: [409,'This ticket already has a different void.'],
+  } as const satisfies Record<RegisterVoidError['code'], readonly [number,string]>;
+  app.put(orderPath + '/void', { ...write, bodyLimit: 2048 }, async (request, reply) => {
+    const path = pathSchema.safeParse(request.params), body = voidBody.safeParse(request.body);
+    if (!path.success || !body.success || !querySchema.safeParse(request.query).success) {
+      return reply.code(400).send({ code: 'REGISTER_INVALID_VOID', error: 'Enter a reason and check the order version.' });
+    }
+    try {
+      const result = await voidRegisterOrder(registerReadScope(request,path.data.drawerId),path.data.orderId,body.data);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) {
+      if (error instanceof RegisterVoidError) {
+        const [status,message] = voidRefusals[error.code];
+        return reply.code(status).send({ code: error.code, error: message });
+      }
+      request.log.error('Food Truck ticket void could not be confirmed');
+      return reply.code(503).send({ code: 'REGISTER_VOID_RETRY', error: 'Could not confirm the void. Retry with the original reason.' });
+    }
+  });
+  app.post(orderPath + '/cash', { ...write, bodyLimit: 2048 }, async (request, reply) => {
+    const path = pathSchema.safeParse(request.params);
+    const query = querySchema.safeParse(request.query);
+    const body = bodySchema.safeParse(request.body);
+    if (!path.success || !query.success || !body.success) {
+      return reply.code(400).send({ code: 'REGISTER_INVALID_CASH_COMMAND', error: 'Check the order and cash details.' });
+    }
+    const actor = request as typeof request & { tenantContext: TenantContext; user: { id: string } };
+    const { drawerId, orderId } = path.data;
+    try {
+      const result = await registerCashInDatabase(databasePool, {
+        tenantId: actor.tenantContext.tenantId, actorId: actor.user.id, drawerId,
+      }, { ...body.data, orderId });
+      return reply.code(200).send(result);
+    } catch (error) {
+      if (error instanceof RegisterSettlementError) {
+        const [status, guidance] = refusals[error.code];
+        return reply.code(status).send({ code: error.code, error: guidance });
+      }
+      // No raw error, secret, cash command, or database statement is returned or logged.
+      request.log.error('Food Truck cash settlement failed; retry with the same operation ID');
+      return reply.code(503).send({ code: 'REGISTER_CASH_RETRY', error: 'Could not confirm cash. Retry with the same cash reference.' });
+    }
+  });
+}
