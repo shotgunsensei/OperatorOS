@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { randomUUID, verify, createPublicKey } from 'node:crypto';
 
 const origin='http://127.0.0.1:41779';
-test('signed cash journal refuses a second tab and preserves sealed bytes across restart',async({context,browser,page})=>{
+test('signed cash journal preserves pending handoffs and sealed bytes across tab closure',async({context,browser,page})=>{
   const bundle=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'ts',
     contents:`import { withOfflineCashJournal } from './food-offline-journal';
@@ -32,8 +32,10 @@ test('signed cash journal refuses a second tab and preserves sealed bytes across
       const stale=new Date(Date.now()-1000).toISOString();
       await j.confirm({grantId,menuId,soldOutItemIds:['empty'],expiresAt:stale}).then(()=>{throw new Error('replaced grant');},
         (error:Error)=>{if(error.message!=='GRANT_CONFLICT')throw error;});
+      await j.record(sale).then(()=>{throw new Error('recorded without a handoff');},
+        (error:Error)=>{if(error.message!=='HANDOFF_REQUIRED')throw error;});
       const sold={...sale,lines:[{...sale.lines[0],itemId:'empty'}]};
-      await j.record(sold).then(()=>{throw new Error('sold out accepted');},
+      await j.beginHandoff(sold).then(()=>{throw new Error('sold out accepted');},
         (error:Error)=>{if(error.message!=='INVALID_SALE')throw error;});
       const originalPut=IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put=function(...args:Parameters<IDBObjectStore['put']>){
@@ -42,19 +44,29 @@ test('signed cash journal refuses a second tab and preserves sealed bytes across
         return result;
       };
       try {
-        await j.record(sale).then(()=>{throw new Error('aborted write reported saved');},
+        await j.beginHandoff(sale).then(()=>{throw new Error('aborted marker offered collection');},
+          (error:Error)=>{if(error.message!=='JOURNAL_NOT_SAVED')throw error;});
+        if((await j.inspect()).state!=='active')throw new Error('failed marker persisted');
+      } finally {IDBObjectStore.prototype.put=originalPut;}
+      const first=await j.beginHandoff(sale);
+      const retry=await j.beginHandoff(sale);
+      IDBObjectStore.prototype.put=function(...args:Parameters<IDBObjectStore['put']>){
+        const result=originalPut.apply(this,args);
+        this.transaction.abort();
+        return result;
+      };
+      try {
+        await j.record(sale).then(()=>{throw new Error('aborted payment reported saved');},
           (error:Error)=>{if(error.message!=='JOURNAL_NOT_SAVED')throw error;});
       } finally {IDBObjectStore.prototype.put=originalPut;}
-      if((await j.inspect()).orderIds.length!==0)throw new Error('aborted ticket survived');
-      const first=await j.record(sale);
-      const retry=await j.record(sale);
-      await j.record({...sale,receivedCents:301}).then(()=>{throw new Error('duplicate changed');},
-        (error:Error)=>{if(error.message!=='SALE_CONFLICT')throw error;});
+      const status=await j.inspect();
+      if(status.orderIds.length!==0||status.state!=='handoff_pending'||status.pendingOrderId!==sale.orderId)
+        throw new Error('failed final write lost pending handoff');
       return {request,first,retry};
     });
   },{scope,menuId,grantId,sale});
-  expect(ready.first).toEqual({sequence:1,replayed:false});
-  expect(ready.retry).toEqual({sequence:1,replayed:true});
+  expect(ready.first).toEqual('collect');
+  expect(ready.retry).toEqual('pending');
   const publicKey=createPublicKey({key:Buffer.from(ready.request.devicePublicKey,'base64url'),format:'der',type:'spki'});
   expect(verify('sha256',Buffer.from(JSON.stringify([
     'operatoros-food-register-offline-enroll-v1',scope.tenant,scope.actor,scope.drawer,grantId,menuId,ready.request.devicePublicKey,
@@ -79,14 +91,29 @@ test('signed cash journal refuses a second tab and preserves sealed bytes across
   await expect.poll(()=>second.evaluate(async ({scope})=>(await navigator.locks.query()).held?.some(
     lock=>lock.name==='operatoros-food-register-cash-journal:'+scope.tenant+':'+scope.drawer,
   )??false,{scope})).toBe(false);
-  const firstSeal=await second.evaluate(({scope,orderId})=>{
+  const firstSeal=await second.evaluate(({scope,sale})=>{
     const api=globalThis as unknown as {journal:typeof import('../src/components/industry/food-offline-journal').withOfflineCashJournal};
     return api.journal(scope,async j=>{
-      await j.seal([]).then(()=>{throw new Error('discarded cash');},
-        (error:Error)=>{if(error.message!=='JOURNAL_CHANGED')throw error;});
-      return j.seal([orderId]);
+      const status=await j.inspect();
+      if(status.state!=='handoff_pending'||status.pendingOrderId!==sale.orderId)throw new Error('handoff lost on reopen');
+      await j.seal([]).then(()=>{throw new Error('discarded pending cash');},
+        (error:Error)=>{if(error.message!=='HANDOFF_PENDING')throw error;});
+      await j.beginHandoff({...sale,orderId:crypto.randomUUID()}).then(()=>{throw new Error('offered a second collection');},
+        (error:Error)=>{if(error.message!=='HANDOFF_PENDING')throw error;});
+      if(await j.beginHandoff(sale)!=='pending')throw new Error('offered the same collection again');
+      await j.record({...sale,receivedCents:301}).then(()=>{throw new Error('pending amount overwritten');},
+        (error:Error)=>{if(error.message!=='SALE_CONFLICT')throw error;});
+      // An already marked cash handoff can still be completed after expiry.
+      const realNow=Date.now;
+      Date.now=()=>realNow()+240_000;
+      try {
+        const first=await j.record(sale),retry=await j.record(sale);
+        if(first.sequence!==1||first.replayed||!retry.replayed)throw new Error('did not record exactly once');
+        if(await j.beginHandoff(sale)!=='recorded')throw new Error('offered recorded handoff again');
+      } finally {Date.now=realNow;}
+      return j.seal([sale.orderId]);
     });
-  },{scope,orderId});
+  },{scope,sale});
   const parsed=JSON.parse(firstSeal);
   expect(verify('sha256',Buffer.from(JSON.stringify([
     'operatoros-food-offline-cash-v1',scope.tenant,scope.actor,scope.drawer,grantId,menuId,true,

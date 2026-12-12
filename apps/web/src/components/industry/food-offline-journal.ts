@@ -9,6 +9,7 @@ type Receipt = {grantId:string;sales:Array<{orderId:string;receiptId:string;appl
 type Entry = {
   key:string; privateKey:CryptoKey; enrollment:Enrollment; grant?:Grant;
   sales:Sale[]; lastCaptureAt:number; serialized?:string; receipt?:Receipt;
+  handoff?:{sale:Sale;startedAt:number};
 };
 
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -78,7 +79,8 @@ function batchPayload(grant:Grant,sales:Sale[],signature:string) {
 }
 
 type Journal = {
-  inspect:()=>Promise<{state:'missing'|'prepared'|'active'|'sealed'|'settled';orderIds:string[]}>;
+  inspect:()=>Promise<{state:'missing'|'prepared'|'active'|'handoff_pending'|'sealed'|'settled';orderIds:string[];pendingOrderId?:string}>;
+  beginHandoff:(sale:Sale)=>Promise<'collect'|'pending'|'recorded'>;
   prepare:(menuId:string,grantId:string)=>Promise<Enrollment>;
   confirm:(grant:Grant)=>Promise<void>;
   record:(sale:Sale)=>Promise<{sequence:number;replayed:boolean}>;
@@ -115,8 +117,8 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
     const journal:Journal={
       inspect:()=>use(async()=>{
         const e=await read(db,key);
-        return {state:!e?'missing':e.receipt?'settled':e.serialized?'sealed':e.grant?'active':'prepared',
-          orderIds:e?.sales.map(sale=>sale.orderId)??[]};
+        return {state:!e?'missing':e.receipt?'settled':e.serialized?'sealed':e.handoff?'handoff_pending':e.grant?'active':'prepared',
+          orderIds:e?.sales.map(sale=>sale.orderId)??[],...(e?.handoff?{pendingOrderId:e.handoff.sale.orderId}:{})};
       }),
       prepare:(menuId,grantId)=>use(async()=>{
         if(!UUID.test(menuId)||!UUID.test(grantId))failure('GRANT_CONFLICT');
@@ -153,6 +155,36 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
         }
         await persist(db,{...e,grant:pinned});
       }),
+      beginHandoff:sale=>use(async()=>{
+        const e=await required();
+        const grant=e.grant;
+        if(!grant||e.serialized)failure('JOURNAL_NOT_OPEN');
+        const normalized=normalizeSale(sale,grant);
+        const prior=e.sales.find(row=>row.orderId===normalized.orderId);
+        if(prior){
+          if(serialize(prior)!==serialize(normalized))failure('SALE_CONFLICT');
+          return 'recorded';
+        }
+        if(e.handoff){
+          if(e.handoff.sale.orderId!==normalized.orderId)failure('HANDOFF_PENDING');
+          if(serialize(e.handoff.sale)!==serialize(normalized))failure('SALE_CONFLICT');
+          return 'pending'; // Never offer to collect again, even in the same tab.
+        }
+        const now=Date.now();
+        const expiry=Date.parse(grant.expiresAt);
+        if(now>=expiry||now<e.lastCaptureAt)failure('GRANT_NOT_CURRENT');
+        const sales=[...e.sales,normalized];
+        if(sales.length>maxSales||sales.reduce((count,entry)=>count+entry.lines.length,0)>maxLines||
+          new TextEncoder().encode(serialize(batchPayload(grant,sales,'x'.repeat(86)))).byteLength>maxBytes)
+          failure('JOURNAL_FULL');
+        const handoff={sale:normalized,startedAt:now};
+        await persist(db,{...e,handoff});
+        // If the write or readback is uncertain, no collection permission is returned.
+        if(serialize((await required()).handoff)!==serialize(handoff))failure('JOURNAL_NOT_SAVED');
+        const observed=Date.now();
+        if(observed>=expiry||observed<now)failure('HANDOFF_PENDING');
+        return 'collect';
+      }),
       record:sale=>use(async()=>{
         const e=await required();
         const grant=e.grant;
@@ -163,19 +195,19 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
           if(serialize(e.sales[i])!==serialize(normalized))failure('SALE_CONFLICT');
           return {sequence:i+1,replayed:true};
         }
-        const now=Date.now();
-        if(now>=Date.parse(grant.expiresAt)||now<e.lastCaptureAt)failure('GRANT_NOT_CURRENT');
-        const sales=[...e.sales,normalized];
-        if(sales.length>maxSales||sales.reduce((count,entry)=>count+entry.lines.length,0)>maxLines||
-          new TextEncoder().encode(serialize(batchPayload(grant,sales,'x'.repeat(86)))).byteLength>maxBytes)
-          failure('JOURNAL_FULL');
-        await persist(db,{...e,sales,lastCaptureAt:now});
+        if(!e.handoff)failure('HANDOFF_REQUIRED');
+        if(serialize(e.handoff.sale)!==serialize(normalized))failure('SALE_CONFLICT');
+        // Completing an already marked physical handoff is not a new sale.
+        // Expiry prevents new handoffs, not recovery of money already received.
+        const sales=[...e.sales,e.handoff.sale];
+        await persist(db,{...e,sales,lastCaptureAt:e.handoff.startedAt,handoff:undefined});
         return {sequence:sales.length,replayed:false};
       }),
       seal:confirmedOrderIds=>use(async()=>{
         const e=await required();
         const grant=e.grant;
         if(!grant)failure('JOURNAL_NOT_OPEN');
+        if(e.handoff)failure('HANDOFF_PENDING');
         if(serialize(confirmedOrderIds)!==serialize(e.sales.map(sale=>sale.orderId)))failure('JOURNAL_CHANGED');
         if(e.serialized)return e.serialized;
         const canonical=e.sales.map(sale=>[sale.orderId,sale.expectedTotalCents,sale.receivedCents,sale.tipCents,

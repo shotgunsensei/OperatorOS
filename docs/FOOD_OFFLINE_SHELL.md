@@ -39,3 +39,12 @@ the intended launcher. If unavailable or denied, that launcher stays
 online-only. Persistence does not guard against manual clearing, device loss,
 or reinstallation. Missing local data must never clear an outstanding server
 hold or invite another collection.
+
+The journal must persist the exact sale as a pending handoff before the
+cashier can be instructed to collect. Only the first confirmed marker write
+can return permission to collect. A retry or reopen with a pending marker
+means cash may already have changed hands: do not collect again or seal the
+batch. If an attended count confirms cash was received, recording the same
+sale atomically stores it and clears the marker, even after the grant expires.
+A failed final write leaves the marker intact. There is no automatic
+cancellation or assumption of payment, and no cashier-facing UI in this slice.
