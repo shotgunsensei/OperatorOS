@@ -1,0 +1,177 @@
+import { test, expect } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const api=resolve(web,'../api');
+const {build}=req('esbuild') as typeof import('esbuild');
+const origin='https://food-register.invalid';
+let fixture: {url:string;tenant:string;session:string;cookieName:string};
+let server:ChildProcess;
+let bundle:string;
+
+test.beforeAll(async()=>{
+  const compiled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react'; import {createRoot} from 'react-dom/client';
+    import Food from './src/components/industry/FoodTruckOperations';
+    import {setActiveTenantId} from '@/lib/auth';
+    const tenant=document.documentElement.dataset.tenant;
+    setActiveTenantId(tenant);
+    createRoot(document.getElementById('root')).render(<Food tenantId={tenant} canWrite={true}/>);
+  `},bundle:true,write:false,outfile:'register-browser.js',format:'iife',platform:'browser',jsx:'automatic',
+  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  bundle=compiled.outputFiles[0].text;
+  server=spawn(process.execPath,['--import','tsx','test/fixtures/serve-food-register-browser.ts'],{
+    cwd:api,env:process.env,stdio:['ignore','pipe','pipe'],
+  });
+  fixture=await new Promise((resolveReady,reject)=>{
+    const stdout=createInterface({input:server.stdout!});
+    let errors='';
+    server.stderr?.on('data',data=>{errors+=String(data);});
+    server.once('error',reject);
+    server.once('exit',value=>reject(new Error('Register fixture exited '+value+': '+errors.slice(-1500))));
+    stdout.on('line',line=>{
+      const prefix='register-fixture-ready ';
+      if(line.startsWith(prefix))resolveReady(JSON.parse(line.slice(prefix.length)));
+    });
+  });
+  expect(new URL(fixture.url).hostname).toBe('127.0.0.1');
+});
+
+test.afterAll(async()=>{
+  if(!server||server.exitCode!==null)return;
+  const exiting=once(server,'exit');
+  server.kill('SIGTERM');
+  const [code]=await exiting;
+  expect(code).toBe(0);
+});
+
+test('signed-in phone recovers the actual persisted receipt after a dropped final cash response',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
+  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='';
+  await page.route('**/*',async route=>{
+    const request=route.request(), url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`
+      <!doctype html><html data-tenant="${fixture.tenant}"><meta name="viewport" content="width=device-width, initial-scale=1">
+      <body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>`});
+    if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
+    const response=await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0});
+    if(url.pathname.endsWith('/cash')) {
+      cashAttempts++;
+      const command=request.postDataJSON() as {operationId:string;expectedVersion:number};
+      if(command.expectedVersion===2) {
+        expect(response.status()).toBe(200);
+        const value=await response.json();
+        expect(value.changeCents).toBe(133);
+        if(!dropped){dropped=true;finalKey=command.operationId;receiptId=value.receiptId;return route.abort();}
+        expect(command.operationId).toBe(finalKey);
+        expect(value.receiptId).toBe(receiptId);
+      }
+    }
+    if(url.pathname.endsWith('/close')) {
+      closeAttempts++;
+      expect(request.postDataJSON()).toEqual({countedCents:3550});
+      expect(response.status()).toBe(closeAttempts===1?201:200);
+      if(closeAttempts===1)return route.abort();
+    }
+    return route.fulfill({response});
+  });
+  async function openRegister() {
+    await page.goto(origin);
+    await page.addScriptTag({content:bundle});
+    await page.getByRole('button',{name:'Open register'}).click();
+  }
+  await openRegister();
+  await page.getByLabel('Opening cash').fill('50.00');
+  await page.getByRole('button',{name:'Open drawer'}).click();
+  await page.getByRole('button',{name:/Taco combo/}).click();
+  await page.getByLabel(/Beans/).check();
+  await page.getByRole('button',{name:'Add to ticket'}).click();
+  await page.getByRole('button',{name:'Hold ticket'}).click();
+  await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
+  await page.getByRole('button',{name:'Edit station menu'}).click();
+  const editor=page.getByRole('form',{name:'Station menu editor'});
+  await editor.getByLabel('Menu name').fill('Afternoon menu');
+  await editor.getByLabel('Variant price').fill('6.00');
+  await editor.getByRole('button',{name:'Add menu item'}).click();
+  await editor.getByText('Item 2',{exact:true}).click();
+  const second=editor.locator('details').filter({has:page.getByText('Item 2',{exact:true})});
+  await second.getByLabel('Variant price').fill('2.00');
+  await second.getByLabel('Pin as favorite').check();
+  await second.getByLabel('Item name').fill('Sweet tea');
+  await editor.getByRole('button',{name:'Move Sweet tea earlier'}).click();
+  await editor.getByRole('button',{name:'Publish menu'}).click();
+  await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
+  await expect(page.getByRole('group',{name:'Menu tiles'}).getByRole('button').first()).toHaveAccessibleName(/Sweet tea.*2.00/);
+  await expect(page.getByRole('button',{name:/Taco combo.*6.00/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
+  await openRegister();
+  await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
+  await page.getByRole('button',{name:/Resume.*5.67/}).click();
+  await page.getByLabel('Cash received').fill('2.00');
+  await page.getByRole('button',{name:'Record cash'}).click();
+  await expect(page.getByText('Balance due $3.67')).toBeVisible();
+  await page.getByLabel('Cash received').fill('5.00');
+  await page.getByRole('button',{name:'Record cash'}).click();
+  await expect(page.getByRole('button',{name:'Recover cash result'})).toBeVisible();
+  await openRegister();
+  await expect(page.getByLabel('Cash received')).toHaveCount(0);
+  await page.getByRole('button',{name:'Recover cash result'}).click();
+  await expect(page.getByText('Change due $1.33',{exact:true})).toBeVisible();
+  const original=page.getByRole('article',{name:'Receipt'});
+  await expect(original.getByText('Receipt '+receiptId,{exact:true})).toBeVisible();
+  await expect(original.getByText(/Applied/)).toHaveCount(2);
+  expect(cashAttempts).toBe(3);
+  await page.getByText('Cash movements',{exact:true}).click();
+  await page.getByLabel('Movement type').selectOption('drop');
+  await page.getByLabel('Movement amount').fill('20.00');
+  await page.getByLabel('Movement reason').fill('Moved to safe');
+  await page.getByRole('button',{name:'Record cash movement'}).click();
+  await expect(page.getByText('Cash movement recorded.')).toBeVisible();
+  await page.getByLabel('Counted cash').fill('35.50');
+  await expect(page.getByText('Expected $35.67',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Close drawer'}).click();
+  const recoverClose=page.getByRole('button',{name:'Recover closing count'});
+  await expect(recoverClose).toBeEnabled();
+  await expect(page.getByRole('button',{name:/Taco combo/})).toHaveCount(0);
+  await recoverClose.click();
+  await expect(page.getByText('Expected $35.67',{exact:true})).toBeVisible();
+  expect(closeAttempts).toBe(2);
+  await expect(page.getByText('Short $0.17',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Hide receipt'}).click();
+  await page.getByText('Original receipts',{exact:true}).click();
+  await page.getByRole('button',{name:'Find recent receipts'}).click();
+  await expect(page.getByRole('button',{name:/Receipt .* \$5\.67/})).toHaveCount(1);
+  await page.getByRole('button',{name:/Receipt .* \$5\.67/}).click();
+  await expect(original.getByText('Receipt '+receiptId,{exact:true})).toBeVisible();
+  await openRegister();
+  await page.getByText('Shift history and receipt lookup',{exact:true}).click();
+  const history=page.getByRole('region',{name:'Shift history and receipt lookup'});
+  await history.getByRole('button',{name:'Load closed shifts'}).click();
+  await expect(history.getByText('Counted $35.50 · Expected $35.67 · Short $0.17',{exact:true})).toBeVisible();
+  await history.getByRole('button',{name:'View cash movement audit'}).click({timeout:3000});
+  const audit=history.getByRole('region',{name:'Cash movement audit'});
+  await expect(audit.getByText('Safe drop · $20.00',{exact:true})).toBeVisible();
+  await expect(audit.getByText('Moved to safe',{exact:true})).toBeVisible();
+  await expect(audit.getByText(/^By .+ · /)).toBeVisible();
+  await history.getByLabel('Receipt or order ID').fill(receiptId);
+  await history.getByRole('button',{name:'Find original receipt'}).click();
+  await expect(history.getByText('Original receipt '+receiptId,{exact:true})).toBeVisible();
+  await expect(history.getByRole('button',{name:'Download original receipt'})).toBeVisible();
+  await page.getByRole('button',{name:'Set up a register station'}).click();
+  const setup=page.getByRole('form',{name:'Station setup'});
+  await setup.getByLabel('Station name').fill('Festival window');
+  await expect(setup.getByLabel('Assigned cashier').locator('option')).toHaveCount(2);
+  await setup.getByLabel('Assigned cashier').selectOption({index:1});
+  await setup.getByRole('button',{name:'Create station'}).click();
+  await expect(setup.getByText('Station Festival window created.')).toBeVisible();
+  await expect(page.getByLabel('Register station').locator('option',{hasText:'Festival window'})).toHaveCount(1);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

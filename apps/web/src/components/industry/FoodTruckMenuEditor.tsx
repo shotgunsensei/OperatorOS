@@ -1,0 +1,206 @@
+'use client';
+
+import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
+import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane } from '@/lib/auth';
+import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+
+const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
+const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
+  background:semantic.bg,border:'1px solid '+semantic.border,borderRadius:6} satisfies CSSProperties;
+const btn={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
+const actions={display:'flex',flexWrap:'wrap',gap:8} satisfies CSSProperties;
+const id=()=>crypto.randomUUID();
+const asCurrency=(value:number)=>Number.isInteger(value)?(value/100).toFixed(2):'';
+function asCents(text:string) {
+  const m=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(text.trim());
+  return m?Number(m[1])*100+Number((m[2]??'').padEnd(2,'0')):NaN;
+}
+type Variant={id:string;name:string;price:string};
+type Option={id:string;name:string;price:string};
+type Group={id:string;name:string;minimum:number;maximum:number;options:Option[]};
+type Item={id:string;name:string;allergyNotes:string;prepLane?:FoodRegisterPrepLane;variants:Variant[];groups:Group[]};
+const newVariant=():Variant=>({id:id(),name:'Regular',price:''});
+const newOption=():Option=>({id:id(),name:'',price:'0.00'});
+const newItem=():Item=>({id:id(),name:'',allergyNotes:'',variants:[newVariant()],groups:[]});
+const newGroup=():Group=>({id:id(),name:'',minimum:0,maximum:1,options:[newOption()]});
+function draft(item:FoodRegisterItem):Item {
+  return {...item,variants:item.variants.map(v=>({id:v.id,name:v.name,price:asCurrency(v.priceCents)})),
+    groups:item.modifierGroups.map(g=>({...g,options:g.options.map(o=>({id:o.id,name:o.name,price:asCurrency(o.cents)}))}))};
+}
+function message(error:unknown) {
+  return error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'?error.error:
+    'Could not confirm the menu revision. Retry without changing the draft.';
+}
+const code=(e:unknown)=>e&&typeof e==='object'&&'code'in e?e.code:null;
+function reorder(list:string[],target:string,delta:number) {
+  const at=list.indexOf(target), to=at+delta;
+  if(at<0||to<0||to>=list.length)return list;
+  const out=[...list];[out[at],out[to]]=[out[to],out[at]];
+  return out;
+}
+
+export default function FoodTruckMenuEditor({tenant,station,updated}:{
+  tenant:string;station:string;updated:()=>void;
+}) {
+  const [shown,setShown]=useState(false);
+  const [nonce,setNonce]=useState(0);
+  const [loading,setLoading]=useState(false);
+  const [basis,setBasis]=useState<string|null|undefined>(undefined);
+  const [name,setName]=useState('');
+  const [rate,setRate]=useState('0.00');
+  const [when,setWhen]=useState('');
+  const [items,setItems]=useState<Item[]>([]);
+  const [favorites,setFavorites]=useState<string[]>([]);
+  const [status,setStatus]=useState('');
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [pending,setPending]=useState<{id:string;base:string|null;definition:FoodRegisterMenuDefinition}|null>(null);
+  const locked=useRef(false);
+  useEffect(()=>{
+    if(!shown)return;
+    const controller=new AbortController();
+    api.menu(tenant,station,controller.signal).then(menu=>{
+      if(controller.signal.aborted)return;
+      setBasis(menu.id);setName(menu.definition.label);setRate(asCurrency(menu.definition.taxBasisPoints));
+      setItems(menu.definition.items.map(draft));setFavorites(menu.definition.favoriteItemIds);setWhen('');
+    }).catch(error=>{
+      if(controller.signal.aborted)return;
+      if(code(error)==='REGISTER_MENU_NOT_FOUND'){
+        setBasis(null);setName('');setRate('0.00');setItems([newItem()]);setFavorites([]);setWhen('');
+      }else {setBasis(undefined);setError(message(error));}
+    }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return()=>controller.abort();
+  },[shown,tenant,station,nonce]);
+  const change=(itemId:string,fn:(value:Item)=>Item)=>setItems(values=>values.map(x=>x.id===itemId?fn(x):x));
+
+  function prepare():FoodRegisterMenuDefinition {
+    const taxBasisPoints=asCents(rate);
+    if(!name.trim()||!Number.isFinite(taxBasisPoints)||taxBasisPoints>10000||!items.length)
+      throw new Error('Enter a menu name, tax rate from 0 to 100, and at least one item.');
+    const scheduled=when?new Date(when):null;
+    if(scheduled&&(!Number.isFinite(scheduled.valueOf())||scheduled.valueOf()<=Date.now()))
+      throw new Error('Choose a future local start time or publish now.');
+    return {label:name.trim(),taxBasisPoints,effectiveAt:scheduled?.toISOString()??null,favoriteItemIds:favorites,
+      items:items.map(item=>{
+        if(!item.name.trim())throw new Error('Name every menu item.');
+        return {id:item.id,name:item.name.trim(),allergyNotes:item.allergyNotes.trim(),
+          ...(item.prepLane?{prepLane:item.prepLane}:{}),
+          variants:item.variants.map(v=>{
+            const priceCents=asCents(v.price);
+            if(!v.name.trim()||!priceCents)throw new Error('Give every variant a name and positive price.');
+            return {id:v.id,name:v.name.trim(),priceCents};
+          }),
+          modifierGroups:item.groups.map(g=>{
+            if(!g.name.trim()||!Number.isInteger(g.minimum)||!Number.isInteger(g.maximum)||
+              g.minimum<0||g.maximum<1||g.maximum>8||g.minimum>g.maximum||g.maximum>g.options.length)
+              throw new Error('Check modifier names and minimum/maximum choices.');
+            return {id:g.id,name:g.name.trim(),minimum:g.minimum,maximum:g.maximum,options:g.options.map(o=>{
+              const amount=asCents(o.price);
+              if(!o.name.trim()||!Number.isFinite(amount))throw new Error('Name each modifier and enter its add-on price (0 allowed).');
+              return {id:o.id,name:o.name.trim(),cents:amount};
+            })};
+          })};
+      })};
+  }
+
+  async function publish(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(locked.current||basis===undefined)return;
+    let command=pending;
+    if(!command) {
+      try{command={id:id(),base:basis,definition:prepare()};}
+      catch(error){setError(error instanceof Error?error.message:'Check the menu fields.');return;}
+    }
+    locked.current=true;setPending(command);setBusy(true);setError('');setStatus('');
+    try{
+      const result=await api.publishMenu(tenant,station,command.id,command.base,command.definition);
+      setPending(null);
+      if(command.definition.effectiveAt) setStatus('Scheduled for '+new Date(result.effectiveAt).toLocaleString()+'. The active menu is unchanged.');
+      else {setBasis(result.id);setStatus('Active menu published. Existing tickets keep their original price.');updated();}
+    }catch(error){
+      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST'].includes(String(code(error))))
+        setPending(null);
+      setError(message(error));
+    }finally{locked.current=false;setBusy(false);}
+  }
+
+  if(!shown)return <div><button type="button" style={btn} onClick={()=>{setLoading(true);setShown(true);}}>Edit station menu</button></div>;
+  return <form aria-label="Station menu editor" style={panel} onSubmit={e=>void publish(e)}>
+    <h3 style={{margin:0}}>Station menu</h3>
+    {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
+    {loading&&<p role="status">Loading the active menu…</p>}
+    <div><button type="button" style={btn} disabled={loading||busy||!!pending} onClick={()=>{
+      setError('');setStatus('');setLoading(true);setBasis(undefined);setNonce(value=>value+1);
+    }}>Reload active menu and discard draft</button></div>
+    {basis!==undefined&&<fieldset style={{...panel,margin:0}} disabled={busy||!!pending}>
+      <legend>New menu revision</legend>
+      <label>Menu name<input style={input} maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label>Sales tax percent<input style={input} inputMode="decimal" value={rate} onChange={e=>setRate(e.target.value)}/></label>
+      <label>Start time (optional, this device’s local time)<input style={input} type="datetime-local" value={when} onChange={e=>setWhen(e.target.value)}/></label>
+      <h4 style={{margin:0}}>Favorite tiles, in register order</h4>
+      {!favorites.length&&<p>No items pinned yet.</p>}
+      {favorites.map((favorite,i)=>{const label=items.find(item=>item.id===favorite)?.name||'Unnamed item';
+        return <div style={actions} key={favorite}><span>{i+1}. {label}</span>
+          <button type="button" style={btn} disabled={i===0} onClick={()=>setFavorites(v=>reorder(v,favorite,-1))} aria-label={'Move '+label+' earlier'}>Earlier</button>
+          <button type="button" style={btn} disabled={i===favorites.length-1} onClick={()=>setFavorites(v=>reorder(v,favorite,1))} aria-label={'Move '+label+' later'}>Later</button>
+        </div>;})}
+      {items.map((item,i)=><details key={item.id} open={items.length===1||undefined} style={panel}>
+        <summary>{item.name||'Item '+(i+1)}</summary>
+        <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
+        <label>Allergy notes<input style={input} maxLength={300} value={item.allergyNotes} onChange={e=>change(item.id,v=>({...v,allergyNotes:e.target.value}))}/></label>
+        <label>Kitchen routing<select style={input} value={item.prepLane??''} onChange={e=>{
+          const selected=e.currentTarget.value;
+          change(item.id,v=>({...v,prepLane:selected==='hot'||selected==='cold'?selected:undefined}));
+        }}>
+          <option value="">No prep station</option>
+          <option value="hot">Hot prep</option>
+          <option value="cold">Cold prep</option>
+        </select></label>
+        <label><input type="checkbox" checked={favorites.includes(item.id)} disabled={favorites.length>=24&&!favorites.includes(item.id)}
+          onChange={e=>{const pin=e.target.checked;setFavorites(v=>pin?[...v,item.id]:v.filter(x=>x!==item.id));}}/> Pin as favorite</label>
+        {item.variants.map(v=><div style={panel} key={v.id}>
+          <label>Variant name<input style={input} maxLength={100} value={v.name} onChange={e=>{
+            const name=e.target.value;change(item.id,x=>({...x,variants:x.variants.map(y=>y.id===v.id?{...y,name}:y)}));
+          }}/></label>
+          <label>Variant price<input style={input} inputMode="decimal" value={v.price} onChange={e=>{
+            const price=e.target.value;change(item.id,x=>({...x,variants:x.variants.map(y=>y.id===v.id?{...y,price}:y)}));
+          }}/></label>
+          {item.variants.length>1&&<div><button type="button" style={btn}
+            onClick={()=>change(item.id,x=>({...x,variants:x.variants.filter(y=>y.id!==v.id)}))}>Remove variant</button></div>}
+        </div>)}
+        <div><button type="button" style={btn} disabled={item.variants.length>=10}
+          onClick={()=>change(item.id,x=>({...x,variants:[...x.variants,newVariant()]}))}>Add variant</button></div>
+        {item.groups.map(g=><GroupEditor key={g.id} group={g}
+          update={value=>change(item.id,x=>({...x,groups:x.groups.map(y=>y.id===g.id?value:y)}))}
+          remove={()=>change(item.id,x=>({...x,groups:x.groups.filter(y=>y.id!==g.id)}))}/>)}
+        <div style={actions}><button type="button" style={btn} disabled={item.groups.length>=8}
+          onClick={()=>change(item.id,x=>({...x,groups:[...x.groups,newGroup()]}))}>Add modifier group</button>
+          {items.length>1&&<button type="button" style={btn} onClick={()=>{
+            setItems(list=>list.filter(x=>x.id!==item.id));setFavorites(list=>list.filter(x=>x!==item.id));
+          }}>Remove item</button>}
+        </div>
+      </details>)}
+      <div><button type="button" style={btn} disabled={items.length>=60} onClick={()=>setItems(list=>[...list,newItem()])}>Add menu item</button></div>
+    </fieldset>}
+    {basis!==undefined&&<div><button style={btn} disabled={busy||loading}>{pending?'Retry publishing menu':when?'Schedule menu':'Publish menu'}</button></div>}
+  </form>;
+}
+
+function GroupEditor({group,update,remove}:{group:Group;update:(value:Group)=>void;remove:()=>void}) {
+  function option(optionId:string,change:Partial<Option>){
+    update({...group,options:group.options.map(x=>x.id===optionId?{...x,...change}:x)});
+  }
+  return <fieldset style={{...panel,margin:0}}>
+    <legend>Modifier group</legend>
+    <label>Group name<input style={input} maxLength={100} value={group.name} onChange={e=>update({...group,name:e.target.value})}/></label>
+    <label>Minimum selections<input style={input} type="number" min={0} max={8} value={group.minimum} onChange={e=>update({...group,minimum:e.target.valueAsNumber||0})}/></label>
+    <label>Maximum selections<input style={input} type="number" min={1} max={8} value={group.maximum} onChange={e=>update({...group,maximum:e.target.valueAsNumber||1})}/></label>
+    {group.options.map(o=><div style={panel} key={o.id}>
+      <label>Option name<input style={input} maxLength={100} value={o.name} onChange={e=>option(o.id,{name:e.target.value})}/></label>
+      <label>Add-on price<input style={input} inputMode="decimal" value={o.price} onChange={e=>option(o.id,{price:e.target.value})}/></label>
+      {group.options.length>1&&<div><button type="button" style={btn} onClick={()=>update({...group,options:group.options.filter(x=>x.id!==o.id)})}>Remove option</button></div>}
+    </div>)}
+    <div style={actions}><button type="button" style={btn} disabled={group.options.length>=12} onClick={()=>update({...group,options:[...group.options,newOption()]})}>Add option</button>
+      <button type="button" style={btn} onClick={remove}>Remove group</button></div>
+  </fieldset>;
+}

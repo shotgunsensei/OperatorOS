@@ -213,3 +213,87 @@ test('hard-delete: 403 PLATFORM_ROLE_REQUIRED for non-super-admin', async () => 
     try { await db.delete(tenants).where(eq(tenants.id, t.id)); } catch {}
   }
 });
+
+test('hard-delete: v82 removes only the authorized tenant’s Food Truck register ledger', async () => {
+  const [{ randomUUID }, { ensureFoodRegisterTables }, { sql }] = await Promise.all([
+    import('node:crypto'), import('../src/lib/industry/food-register-db-init.js'), import('drizzle-orm'),
+  ]);
+  await ensureFoodRegisterTables();
+  const { ensureFoodRegisterStations } = await import('../src/lib/industry/food-register-station-db-init.js');
+  await ensureFoodRegisterStations();
+  const { ensureFoodRegisterMenus } = await import('../src/lib/industry/food-register-menu-db-init.js');
+  await ensureFoodRegisterMenus();
+  const { ensureFoodRegisterOrders } = await import('../src/lib/industry/food-register-order-db-init.js');
+  await ensureFoodRegisterOrders();
+  const { ensureFoodRegisterCloses } = await import('../src/lib/industry/food-register-close-db-init.js');
+  await ensureFoodRegisterCloses();
+  const { ensureFoodRegisterMovements } = await import('../src/lib/industry/food-register-movement-db-init.js');
+  await ensureFoodRegisterMovements();
+  const { ensureFoodRegisterKitchenTickets } = await import('../src/lib/industry/food-register-kitchen-db-init.js');
+  await ensureFoodRegisterKitchenTickets();
+  const { ensureFoodRegisterKitchenStaff } = await import('../src/lib/industry/food-register-kitchen-access.js');
+  await ensureFoodRegisterKitchenStaff();
+  const { ensureFoodRegisterKitchenActions } = await import('../src/lib/industry/food-register-kitchen-actions.js');
+  await ensureFoodRegisterKitchenActions();
+  const { ensureFoodRegisterAvailability } = await import('../src/lib/industry/food-register-availability.js');
+  await ensureFoodRegisterAvailability();
+  const { ensureFoodRegisterOffline } = await import('../src/lib/industry/food-register-offline.js');
+  await ensureFoodRegisterOffline();
+  const { ensureFoodRegisterOfflineCash } = await import('../src/lib/industry/food-register-offline-cash.js');
+  await ensureFoodRegisterOfflineCash();
+  const target = await makeTenant();
+  const neighbor = await makeTenant();
+  const drawer = randomUUID(), order = randomUUID(), receipt = randomUUID(), station = randomUUID(), menu = randomUUID(), movement = randomUUID();
+  const erase = (tenant: typeof target) => app.inject({
+    method: 'DELETE', url: `/v1/platform/tenants/${tenant.id}?confirm=${tenant.slug}`,
+    headers: bearer(admin),
+  });
+  try {
+    for (const tenant of [target,neighbor]) {
+      await db.execute(sql`INSERT INTO food_register_stations(tenant_id,id,label,cashier_id)
+        VALUES (${tenant.id},${station},'Fixture truck',${admin.id})`);
+      await db.execute(sql`INSERT INTO food_register_menus(tenant_id,station_id,id,definition,effective_at,published_by)
+        VALUES (${tenant.id},${station},${menu},'{}',now(),${admin.id})`);
+      await db.execute(sql`INSERT INTO food_register_availability(tenant_id,station_id,item_id,revision,menu_id,command_id,actor_id,sold_out)
+        VALUES (${tenant.id},${station},'fixture-item',1,${menu},${randomUUID()}::uuid,${admin.id},true)`);
+      await db.execute(sql`INSERT INTO food_register_drawers(tenant_id,id,cashier_id,float_cents,station_id)
+        VALUES (${tenant.id},${drawer},${admin.id},5000,${station})`);
+      const grant = randomUUID();
+      await db.execute(sql`INSERT INTO food_register_offline_grants
+        (tenant_id,drawer_id,station_id,id,actor_id,menu_id,device_public_key,sold_out_item_ids,expires_at,reconciled_at)
+        VALUES (${tenant.id},${drawer},${station},${grant}::uuid,${admin.id},${menu},
+          repeat('a',122),'[]',now()+interval '1 hour',statement_timestamp())`);
+      await db.execute(sql`INSERT INTO food_register_offline_cash_batches(tenant_id,drawer_id,grant_id,digest,result)
+        VALUES (${tenant.id},${drawer},${grant}::uuid,repeat('a',64),${JSON.stringify({grantId:grant,sales:[]})}::jsonb)`);
+      await db.execute(sql`INSERT INTO food_register_orders
+        (tenant_id,drawer_id,id,total_cents,remaining_cents,quote,station_id,menu_id,create_request)
+        VALUES (${tenant.id},${drawer},${order},500,0,'{}',${station},${menu},'{}')`);
+      await db.execute(sql`INSERT INTO food_register_cash_postings
+        (tenant_id,drawer_id,order_id,operation_id,actor_id,expected_version,received_cents,
+         applied_cents,remaining_cents,receipt_id,receipt_quote)
+        VALUES (${tenant.id},${drawer},${order},'fixture-cash',${admin.id},1,500,500,0,${receipt},'{}')`);
+      await db.execute(sql`INSERT INTO food_register_kitchen_staff (tenant_id,station_id,lane,revision,last_command)
+        VALUES (${tenant.id},${station},'hot',1,${randomUUID()}::uuid)`);
+      await db.execute(sql`INSERT INTO food_register_kitchen_tickets(tenant_id,station_id,drawer_id,order_id,lane,lines)
+        VALUES (${tenant.id},${station},${drawer},${order},'hot','[{"name":"Fixture item"}]')`);
+      await db.execute(sql`INSERT INTO food_register_kitchen_actions (tenant_id,drawer_id,order_id,lane,command_id,action,revision,ready_at)
+        VALUES (${tenant.id},${drawer},${order},'hot',${randomUUID()}::uuid,'ready',1,now())`);
+      await db.execute(sql`INSERT INTO food_register_movements(tenant_id,drawer_id,operation_id,actor_id,kind,amount_cents,reason)
+        VALUES (${tenant.id},${drawer},${movement},${admin.id},'drop',200,'First drop')`);
+      await db.execute(sql`INSERT INTO food_register_closes(tenant_id,drawer_id,cashier_id,opening_float_cents,
+        applied_cash_cents,expected_cents,counted_cents,variance_cents,movement_net_cents)
+        VALUES (${tenant.id},${drawer},${admin.id},5000,500,5500,5300,-200,-200)`);
+    }
+    const response = await erase(target);
+    assert.equal(response.statusCode, 200, response.body);
+    for (const table of ['food_register_offline_cash_batches','food_register_offline_grants','food_register_availability','food_register_kitchen_actions','food_register_kitchen_staff','food_register_kitchen_tickets','food_register_cash_postings','food_register_movements','food_register_orders','food_register_closes','food_register_drawers','food_register_menus','food_register_stations']) {
+      const result = await db.execute(sql`SELECT tenant_id FROM ${sql.identifier(table)} WHERE tenant_id IN (${target.id},${neighbor.id})`);
+      assert.deepEqual(result.rows, [{ tenant_id: neighbor.id }]);
+    }
+  } finally {
+    for (const tenant of [target,neighbor]) {
+      const exists = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenant.id));
+      if (exists.length) assert.equal((await erase(tenant)).statusCode, 200);
+    }
+  }
+});

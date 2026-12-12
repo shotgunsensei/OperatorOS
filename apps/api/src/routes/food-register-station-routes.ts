@@ -1,0 +1,200 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import {
+  createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
+} from '../lib/industry/food-register-stations.js';
+import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError } from '../lib/industry/food-register-menu.js';
+import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
+import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
+import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
+import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
+
+const root = '/v1/modules/food-truck-ops/register/stations';
+const identifier = z.string().uuid().transform(s => s.toLowerCase());
+const stationPath = z.object({ stationId: identifier }).strict();
+const drawerPath = stationPath.extend({ drawerId: identifier });
+const menuPath = stationPath.extend({ menuId: identifier });
+const availabilityPath=stationPath.extend({itemId:z.string().regex(/^[A-Za-z0-9_-]{1,48}$/)});
+const availabilityBody=z.object({expectedMenuId:identifier,soldOut:z.boolean(),
+  revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+const availabilityFailures={
+  REGISTER_DRAWER_OFFLINE_PENDING:[409,'Reconcile offline cash before changing item availability.'],
+  REGISTER_AVAILABILITY_NOT_FOUND:[404,'This register item is not available.'],
+  REGISTER_AVAILABILITY_MENU_CHANGED:[409,'The active menu changed. Reload before updating availability.'],
+  REGISTER_AVAILABILITY_CHANGED:[409,'Item availability changed. Review its current status before trying again.'],
+  REGISTER_AVAILABILITY_COMMAND_CONFLICT:[409,'This change reference already belongs to another action.'],
+} as const satisfies Record<RegisterAvailabilityError['code'],readonly [number,string]>;
+const emptyQuery = z.object({}).strict();
+const publishQuery=z.object({base:z.union([z.literal('none'),identifier]).optional()}).strict();
+const stationBody = z.object({ label: z.string().trim().min(1).max(100), cashierId: identifier }).strict();
+const drawerBody = z.object({ floatCents: z.number().int().min(0).max(999_999_999) }).strict();
+const pageQuery = z.object({ after: identifier.optional() }).strict();
+const kitchenPath=stationPath.extend({lane:z.enum(['hot','cold'])});
+const ticketPage=z.object({state:z.enum(['active','ready']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
+  .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId));
+const actionPath=kitchenPath.extend({drawerId:identifier,orderId:identifier});
+const actionBody=z.object({action:z.enum(['ready','recall']),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+const assignmentBody=z.object({staffId:identifier.nullable(),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+
+const failure = {
+  REGISTER_STATION_NOT_FOUND: [404,'This register station is not available.'],
+  REGISTER_CASHIER_NOT_FOUND: [404,'Choose an eligible cashier in this workspace.'],
+  REGISTER_STATION_CONFLICT: [409,'This station reference is already in use.'],
+  REGISTER_DRAWER_CONFLICT: [409,'This drawer reference is already in use.'],
+  REGISTER_STATION_HAS_OPEN_DRAWER: [409,'Resume the open drawer for this station.'],
+} as const satisfies Record<RegisterStationError['code'], readonly [number, string]>;
+
+const menuFailures = {
+  REGISTER_MENU_NOT_FOUND: [404,'No active menu is available at this station.'],
+  REGISTER_STATION_NOT_FOUND: [404,'This register station is not available.'],
+  REGISTER_MENU_BASE_CHANGED: [409,'The active menu changed. Reload it before publishing this draft.'],
+  REGISTER_MENU_CONFLICT: [409,'This menu revision was already published with different details.'],
+  REGISTER_MENU_TIME_TAKEN: [409,'Another menu already starts at that time at this station.'],
+  REGISTER_MENU_TIME_IN_PAST: [409,'Schedule a future start or choose to publish now.'],
+} as const satisfies Record<RegisterMenuError['code'], readonly [number, string]>;
+
+const context = (request: FastifyRequest) => request as FastifyRequest & {
+  tenantContext: TenantContext; user: { id: string }; tenantModuleAccessLevel: string;
+};
+function manager(request: FastifyRequest) {
+  const { tenantContext, tenantModuleAccessLevel: level } = context(request);
+  return level === 'manager' || (level === 'user' && ['owner','admin'].includes(tenantContext.role));
+}
+
+function errorResponse(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  if (error instanceof RegisterStationError) {
+    const [status, guidance] = failure[error.code];
+    return reply.code(status).send({ code: error.code, error: guidance });
+  }
+  if (error instanceof RegisterMenuError) {
+    const [status, guidance] = menuFailures[error.code];
+    return reply.code(status).send({ code: error.code, error: guidance });
+  }
+  if (error instanceof RegisterAvailabilityError) {
+    const [status,guidance]=availabilityFailures[error.code];
+    return reply.code(status).send({code:error.code,error:guidance});
+  }
+  if (error instanceof KitchenAccessError) {
+    const status=['KITCHEN_ASSIGNMENT_CHANGED','KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT'].includes(error.code)?409:404;
+    const guidance=error.code==='KITCHEN_ASSIGNMENT_CHANGED'?'Reload the lane assignment before editing it.':
+      error.code==='KITCHEN_TICKET_CHANGED'?'This ticket changed. Refresh the prep queue.':
+      error.code==='KITCHEN_COMMAND_CONFLICT'?'This action reference already belongs to a different change.':
+      error.code==='KITCHEN_STAFF_NOT_AVAILABLE'?'Choose an eligible staff member in this workspace.':'This prep lane is not available.';
+    return reply.code(status).send({code:error.code,error:guidance});
+  }
+  request.log.error('Food Truck station operation could not be confirmed');
+  return reply.code(503).send({ code: 'REGISTER_STATION_RETRY', error: 'Could not confirm the register. Retry with the same reference.' });
+}
+
+function invalid(reply: FastifyReply) {
+  return reply.code(400).send({ code: 'REGISTER_INVALID_STATION_COMMAND', error: 'Check the station or opening cash details.' });
+}
+
+export async function registerFoodRegisterStationRoutes(app: FastifyInstance): Promise<void> {
+  const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control','no-store'); };
+  const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess('food-truck-ops')] };
+  const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess], bodyLimit: 2048 };
+  const kitchenScope=(request:FastifyRequest)=>{
+    const {tenantContext,user}=context(request);
+    return {tenantId:tenantContext.tenantId,actorId:user.id,manager:manager(request)};
+  };
+  const managerRequired=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to assign prep staff.'});
+  app.get(root+'/kitchen',write,async (request,reply)=>{
+    const query=pageQuery.safeParse(request.query);
+    if(!query.success)return invalid(reply);
+    try{return await readKitchenLanes(kitchenScope(request),query.data.after);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen/:lane',write,async (request,reply)=>{
+    const path=kitchenPath.safeParse(request.params),query=ticketPage.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await readKitchenQueue(kitchenScope(request),path.data.stationId,path.data.lane,query.data.state,
+      query.data.drawerId&&query.data.orderId?{drawerId:query.data.drawerId,orderId:query.data.orderId}:undefined);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action',write,async(request,reply)=>{
+    const path=actionPath.safeParse(request.params),body=actionBody.safeParse(request.body);
+    if(!path.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {stationId,lane,drawerId,orderId}=path.data;
+    try{return await changeKitchenTicket(kitchenScope(request),stationId,lane,drawerId,orderId,body.data);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root+'/:stationId/kitchen/:lane/assignment',write,async (request,reply)=>{
+    if(!manager(request))return managerRequired(reply);
+    const path=kitchenPath.safeParse(request.params);
+    if(!path.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await readKitchenAssignment(kitchenScope(request).tenantId,path.data.stationId,path.data.lane);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/assignment',write,async (request,reply)=>{
+    if(!manager(request))return managerRequired(reply);
+    const path=kitchenPath.safeParse(request.params),body=assignmentBody.safeParse(request.body);
+    if(!path.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    try{return await updateKitchenAssignment(kitchenScope(request).tenantId,path.data.stationId,path.data.lane,body.data);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root, read, async (request, reply) => {
+    const input = pageQuery.safeParse(request.query);
+    if (!input.success) return invalid(reply);
+    const { tenantContext, user } = context(request);
+    try { return await readRegisterStations(tenantContext.tenantId, user.id, manager(request), input.data.after); }
+    catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.get(root + '/cashiers', read, async (request, reply) => {
+    if (!manager(request)) return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to list cashiers.'});
+    const input=pageQuery.safeParse(request.query);
+    if(!input.success)return invalid(reply);
+    try{return await readRegisterCashiers(context(request).tenantContext.tenantId,input.data.after);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root + '/:stationId', write, async (request, reply) => {
+    if (!manager(request)) return reply.code(403).send({ code: 'REGISTER_MANAGER_REQUIRED', error: 'Manager access is required to set up registers.' });
+    const path = stationPath.safeParse(request.params), data = stationBody.safeParse(request.body);
+    if (!path.success || !data.success || !emptyQuery.safeParse(request.query).success) return invalid(reply);
+    const { tenantContext } = context(request);
+    try {
+      const result = await createRegisterStation(tenantContext.tenantId, path.data.stationId, data.data);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root + '/:stationId/drawers/:drawerId', write, async (request, reply) => {
+    const path = drawerPath.safeParse(request.params), data = drawerBody.safeParse(request.body);
+    if (!path.success || !data.success || !emptyQuery.safeParse(request.query).success) return invalid(reply);
+    const { tenantContext, user } = context(request);
+    try {
+      const result = await openRegisterDrawer(tenantContext.tenantId,user.id,path.data.stationId,path.data.drawerId,data.data.floatCents);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root + '/:stationId/menus/:menuId', { ...write, bodyLimit: 65536 }, async (request, reply) => {
+    if (!manager(request)) return reply.code(403).send({ code: 'REGISTER_MANAGER_REQUIRED', error: 'Manager access is required to publish menus.' });
+    const path = menuPath.safeParse(request.params), data = registerMenuDefinition.safeParse(request.body);
+    const query=publishQuery.safeParse(request.query);
+    if (!path.success || !data.success || !query.success) {
+      return reply.code(400).send({ code: 'REGISTER_INVALID_MENU', error: 'Check item IDs, prices, favorites, and modifier limits.' });
+    }
+    const { tenantContext, user } = context(request);
+    try {
+      const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    } catch (error) { return errorResponse(request,reply,error); }
+  });
+  app.put(root+'/:stationId/availability/:itemId',write,async(request,reply)=>{
+    if (!manager(request)) return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to change item availability.'});
+    const path=availabilityPath.safeParse(request.params),body=availabilityBody.safeParse(request.body);
+    if (!path.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user,tenantModuleAccessLevel}=context(request);
+    try {
+      return await setRegisterAvailability(tenantContext.tenantId,user.id,path.data.stationId,path.data.itemId,body.data,
+        tenantModuleAccessLevel==='manager');
+    } catch(error){return errorResponse(request,reply,error);}
+  });
+  app.get(root + '/:stationId/menus/active', read, async (request, reply) => {
+    const path = stationPath.safeParse(request.params);
+    if (!path.success || !emptyQuery.safeParse(request.query).success) return invalid(reply);
+    const { tenantContext, user } = context(request);
+    try { return await readActiveRegisterMenu(tenantContext.tenantId,user.id,manager(request),path.data.stationId); }
+    catch (error) { return errorResponse(request,reply,error); }
+  });
+
+}
