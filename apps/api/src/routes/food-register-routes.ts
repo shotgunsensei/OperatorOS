@@ -8,6 +8,8 @@ import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovem
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
+import { disposablePilotDatabase, enrollOfflineDrawer, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
+import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
   type TenantContext,
@@ -99,9 +101,50 @@ function closeFailure(request: FastifyRequest, reply: FastifyReply, error: unkno
   return reply.code(503).send({ code: 'REGISTER_DRAWER_CLOSE_RETRY', error: 'Could not confirm the closing count. Retry with the original count.' });
 }
 
+const offlineRefusals = {
+  REGISTER_OFFLINE_UNAVAILABLE: [404, 'The offline register is not available on this drawer.'],
+  REGISTER_OFFLINE_DEVICE_PROOF: [403, 'Return to the browser that prepared this drawer.'],
+  REGISTER_OFFLINE_MENU_CHANGED: [409, 'Refresh the register menu before preparing this drawer.'],
+  REGISTER_OFFLINE_GRANT_CONFLICT: [409, 'The offline session no longer matches this request.'],
+  REGISTER_OFFLINE_BATCH_INVALID: [400, 'Keep the original journal and review the invalid cash entries.'],
+  REGISTER_OFFLINE_BATCH_CONFLICT: [409, 'Keep the original journal and reconcile against the original reference.'],
+  REGISTER_OFFLINE_TOTAL_MISMATCH: [409, 'The recorded cash does not match the pinned menu total. Keep the original journal.'],
+  REGISTER_DRAWER_ORDERS_PENDING: [409, 'Resolve the unfinished tickets before preparing this drawer.'],
+  REGISTER_DRAWER_OFFLINE_PENDING: [409, 'Reconcile the existing offline drawer session first.'],
+} as const satisfies Record<RegisterOfflineError['code'], readonly [number, string]>;
+
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess(slug)] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess] };
+  // Only an explicitly bound disposable loopback database can mount these.
+  // Each operation independently rechecks the actual DB, effective tenant,
+  // membership and drawer; this is not production offline checkout.
+  const pilotTenant = process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
+  if (pilotTenant && id.safeParse(pilotTenant).success && disposablePilotDatabase(pilotTenant)) {
+    for (const [suffix,limit,processOffline] of [
+      ['enrollment',2048,enrollOfflineDrawer],
+      ['cash',131072,reconcileOfflineCash],
+    ] as const) {
+      app.put(drawerPath+'/offline/'+suffix, { ...write, bodyLimit:limit }, async (request,reply) => {
+        const path = drawerSchema.safeParse(request.params);
+        if (!path.success || !querySchema.safeParse(request.query).success)
+          return reply.code(400).send({code:'REGISTER_OFFLINE_REQUEST_INVALID',error:'Check the offline drawer request.'});
+        const authorized=scope(request,path.data.drawerId);
+        if (authorized.tenant!==pilotTenant)
+          return reply.code(404).send({code:'REGISTER_OFFLINE_UNAVAILABLE',error:offlineRefusals.REGISTER_OFFLINE_UNAVAILABLE[1]});
+        try { return await processOffline(authorized,request.body); }
+        catch (error) {
+          if (error instanceof RegisterOfflineError) {
+            const [status,message]=offlineRefusals[error.code];
+            return reply.code(status).send({code:error.code,error:message});
+          }
+          request.log.error('Food Truck offline register result could not be confirmed');
+          return reply.code(503).send({code:'REGISTER_OFFLINE_RETRY',error:'Keep and retry the original request. Do not collect cash again.'});
+        }
+      });
+    }
+  }
+
   const listQuery = z.object({ after: id.optional() }).strict();
   app.get(orderListPath, read, async (request, reply) => {
     const path = drawerSchema.safeParse(request.params), query = listQuery.safeParse(request.query);

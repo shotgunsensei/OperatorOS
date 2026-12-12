@@ -67,7 +67,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       tenantId, moduleId: m, status: 'enabled' as const, source: 'admin' as const, allowAllMembers: true,
     })));
     await app.register(cookie);
-    await registerModuleShellRoutes(app);
+    // Test-only route registration captures a loopback pilot configuration.
+    const unarmed=Fastify();
+    try {
+      const { registerFoodRegisterRoutes }=await import('../src/routes/food-register-routes.js');
+      await registerFoodRegisterRoutes(unarmed);
+      assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
+    } finally { await unarmed.close(); }
+    process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
+    try { await registerModuleShellRoutes(app); }
+    finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
       app.inject({ method, url: base + path, payload, headers: {
@@ -552,7 +561,15 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         check(result.value,201);
         check(await call('PUT',racedOrder+'/void',cashier,reason),201);
       } else assert.equal(check(result.value,409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
-      const grant=await enrollOfflineDrawer(offlineScope,request);
+      const enrollPath=url+'/offline/enrollment';
+      const unauthenticated=await app.inject({method:'PUT',url:base+enrollPath,payload:request});
+      assert.equal(unauthenticated.statusCode,401);
+      assert.equal(unauthenticated.headers['cache-control'],'no-store');
+      check(await call('PUT',enrollPath+'?token=no',cashier,request),400);
+      check(await call('PUT',enrollPath,outsider,request,outsider.currentTenantId),404);
+      check(await call('PUT',enrollPath,coworker,enrollment(randomUUID(),{...offlineScope,actor:coworker.id})),404);
+      const grant=check(await call('PUT',enrollPath,cashier,request),200);
+      assert.deepEqual(check(await call('PUT',enrollPath,cashier,request),200),grant);
       assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
       assert.equal(grant.menuId,next);
       assert.deepEqual(grant.soldOutItemIds,['salsa']);
@@ -597,7 +614,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         assert.equal(result.rows.length,0);
       }
       assert.equal(check(await call('PUT',url+'/close',cashier,{countedCents:2500}),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
-      const [posted,retried]=await Promise.all([reconcileOfflineCash(offlineScope,signed()),reconcileOfflineCash(offlineScope,signed())]);
+      const syncPath=url+'/offline/cash';
+      check(await call('PUT',syncPath,cashier,signed(batch,otherDevice.privateKey)),403);
+      check(await call('PUT',syncPath,outsider,signed(),outsider.currentTenantId),404);
+      check(await call('PUT',syncPath,cashier,{...signed(),unused:'x'.repeat(140000)}),413);
+      // Discard the accepted response and ask again through the same surface.
+      const discarded=await call('PUT',syncPath,cashier,signed());
+      assert.equal(discarded.statusCode,200);
+      const [posted,retried]=(await Promise.all([
+        call('PUT',syncPath,cashier,signed()),call('PUT',syncPath,cashier,signed()),
+      ])).map(reply=>check(reply,200));
       assert.deepEqual(posted,retried);
       assert.equal(posted.sales[0].changeCents,133);
       const receiptId=posted.sales[0].receiptId;
@@ -613,6 +639,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const counted=2500+quoteCents*2;
       const closed=check(await call('PUT',url+'/close',cashier,{countedCents:counted}),201);
       assert.equal(closed.varianceCents,0);
+      assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
       assert.deepEqual(await reconcileOfflineCash(offlineScope,signed()),posted);
 
     } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }

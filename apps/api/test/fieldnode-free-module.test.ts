@@ -120,8 +120,9 @@ test('FieldNode keeps its existing free grant through the v69 catalog migration'
   const freeRow = { moduleId: 'fieldnode-id', source: 'included', status: 'enabled', metadata: NEW_FREE_ACCOUNT_GRANT_METADATA };
   assert.deepEqual(selectPlanModuleReconciliation([freeRow], new Set()), { dropped: [], reEnabled: [] });
   assert.deepEqual(selectPlanModuleReconciliation([{ ...freeRow, status: 'disabled' }], new Set(['fieldnode-id'])), { dropped: [], reEnabled: [] });
-  assert.equal(DATABASE_RELEASE_CONTRACT.releaseVersion, 69);
-  assert.equal(DATABASE_RELEASE_STEPS.length, 69);
+  assert.ok(DATABASE_RELEASE_CONTRACT.releaseVersion >= 69);
+  assert.equal(DATABASE_RELEASE_STEPS.length, DATABASE_RELEASE_CONTRACT.releaseVersion);
+  assert.equal(DATABASE_RELEASE_STEPS.at(68)?.id, 'native_v2_catalog');
   assert.equal(DATABASE_RELEASE_STEPS.at(66)?.id, 'outcall_resource_tables');
   assert.equal(DATABASE_RELEASE_STEPS.at(67)?.id, 'tool_purchase_ledger');
   assert.equal(DATABASE_RELEASE_STEPS.some(step => /fieldnode/i.test(step.id)), false);

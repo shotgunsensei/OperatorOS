@@ -8,6 +8,11 @@ test.use({ actionTimeout: 12_000 });
 test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser }) => {
   test.setTimeout(100_000);
   const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  const pilotTenant=process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
+  if(pilotTenant){
+    expect(pilotTenant).toMatch(/^[a-f0-9-]{36}$/);
+    expect(new URL(database.url).pathname).toMatch(/(?:^|[/_-])(?:test|disposable)(?:[-_]|$)/);
+  }
   const email = 'food-register-' + randomUUID() + '@example.test';
   const password = 'FoodRegister-Disposable-Only-91!';
   const registered = await request.post(apiUrl + '/v1/auth/register', {
@@ -32,6 +37,15 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       'select id,current_tenant_id as tenant_id from users where email=$1', [email]);
     expect(rows).toHaveLength(1);
     actor = rows[0];
+    if(pilotTenant){
+      // Preselect a disposable tenant that the compiled server was allowed
+      // to arm at boot. The browser still enters through normal SSO.
+      await pg.query('INSERT INTO tenants(id,name,slug,type,owner_user_id) VALUES ($1,$2,$3,$4,$5)',
+        [pilotTenant,'Disposable Food Register Pilot','register-pilot-'+pilotTenant,'company',actor.id]);
+      await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'owner')",[pilotTenant,actor.id]);
+      await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[pilotTenant,actor.id]);
+      actor.tenant_id=pilotTenant;
+    }
     const grant = await pg.query(`
       insert into tenant_modules (tenant_id,module_id,status,source,allow_all_members)
       select $1,id,'enabled','admin',true from modules where slug='food-truck-ops' and status in ('beta','live','active')
@@ -245,6 +259,72 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(staffPage.getByRole('alert').filter({hasText:'This prep lane is not available.'})).toBeVisible();
     await expect(staffPage.getByText('Iced tea',{exact:false})).toHaveCount(0);
   }finally{await staffContext.close();}
+  if(pilotTenant) await test.step('signed pilot cash survives a lost response through the compiled same-origin gateway',async()=>{
+    const drawer=randomUUID();
+    await write(station+'/drawers/'+drawer,{floatCents:1000});
+    const pg=new Client({connectionString:database.url});
+    await pg.connect();
+    try{
+      const menu=(await pg.query<{id:string}>(`SELECT id FROM food_register_menus
+        WHERE tenant_id=$1 AND station_id=$2 AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1`,
+      [actor.tenant_id,stationId])).rows[0].id;
+      const grantId=randomUUID(),orderId=randomUUID();
+      const signed=await page.evaluate(async ({actor,drawer,menu,grantId,orderId})=>{
+        const key=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+        const encode=(bytes:ArrayBuffer)=>btoa(String.fromCharCode(...new Uint8Array(bytes)))
+          .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+        const sign=async (payload:unknown[])=>encode(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},
+          key.privateKey,new TextEncoder().encode(JSON.stringify(payload))));
+        const pub=encode(await crypto.subtle.exportKey('spki',key.publicKey));
+        const scope=[actor.tenant_id,actor.id,drawer,grantId,menu];
+        const enrollment={grantId,expectedMenuId:menu,devicePublicKey:pub,
+          signature:await sign(['operatoros-food-register-offline-enroll-v1',...scope,pub])};
+        const sales=[{orderId,expectedTotalCents:250,receivedCents:300,tipCents:0,
+          lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:[]}]}];
+        const batch={grantId,menuId:menu,complete:true,sales,
+          signature:await sign(['operatoros-food-offline-cash-v1',...scope,true,[[orderId,250,300,0,[['tea','standard',1,[]]]]]])};
+        return {enrollment,batch};
+      },{actor,drawer,menu,grantId,orderId});
+      const path='/api/modules/food-truck-ops/register/drawers/'+drawer;
+      const put=(path:string,body:unknown)=>page.evaluate(async ({path,body,tenant})=>{
+        const res=await fetch(path,{method:'PUT',credentials:'same-origin',
+          headers:{'Content-Type':'application/json','X-Tenant-Id':tenant},body:JSON.stringify(body)});
+        return {status:res.status,cache:res.headers.get('cache-control'),body:await res.json()};
+      },{path,body,tenant:actor.tenant_id});
+      const enrolled=await put(path+'/offline/enrollment',signed.enrollment);
+      expect(enrolled.status,JSON.stringify(enrolled.body)).toBe(200);
+      expect(enrolled.body).toMatchObject({grantId,menuId:menu,soldOutItemIds:[]});
+      expect(enrolled.cache).toContain('no-store');
+      const locked=await put(path+'/close',{countedCents:1000});
+      expect(locked).toMatchObject({status:409,body:{code:'REGISTER_DRAWER_OFFLINE_PENDING'}});
+      const requests:string[]=[];
+      let committed:{sales:Array<{receiptId:string;changeCents:number}>}|undefined;
+      await page.route(appOrigin+path+'/offline/cash',async route=>{
+        requests.push(route.request().postData()??'');
+        if(requests.length>1) return route.continue();
+        const response=await route.fetch({url:webUrl+path+'/offline/cash',maxRedirects:0,headers:{
+          ...await route.request().allHeaders(),host:'app.operatoros.net',
+          'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+        }});
+        expect(response.status(),await response.text()).toBe(200);
+        committed=await response.json();
+        return route.abort('failed');
+      });
+      await expect(put(path+'/offline/cash',signed.batch)).rejects.toThrow(/fetch/i);
+      expect(committed?.sales[0]).toMatchObject({changeCents:50,receiptId:expect.any(String)});
+      const replay=await put(path+'/offline/cash',signed.batch);
+      expect(replay.status).toBe(200);
+      expect(replay.cache).toContain('no-store');
+      expect(replay.body).toEqual(committed);
+      expect(requests).toEqual([requests[0],requests[0]]);
+      const proof=await pg.query(`SELECT
+        (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3) AS cash,
+        (SELECT count(*)::int FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane='cold') AS prep`,
+      [actor.tenant_id,drawer,orderId]);
+      expect(proof.rows).toEqual([{cash:1,prep:1}]);
+      expect(await put(path+'/close',{countedCents:1250})).toMatchObject({status:201,body:{varianceCents:0}});
+    }finally{await pg.end();}
+  });
   expect(logins).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
