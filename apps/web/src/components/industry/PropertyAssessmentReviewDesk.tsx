@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyReceivableReviewEntry from './PropertyReceivableReviewEntry';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -12,7 +13,7 @@ const printableCents=(c:number)=>'$'+Math.floor(c/100)+'.'+String(c%100).padStar
 type Unit={id:string;name:string};
 type Pin={unitId:string;ownershipReceiptId:string};
 type Review={id:string;effectiveOn:string;label:string;centsPerUnit:number;totalCents:number;units:Pin[];state:'previewed'|'approved';
-  reviewDigest:string;createdAt:string;approvedAt:string|null};
+  reviewDigest:string;createdAt:string;approvedAt:string|null;receivableSourceReviewAvailable?:true};
 type Preview={label:string;effectiveOn:string;centsPerUnit:number;unitIds:string[]};
 type Pending={kind:'preview';id:string;body:Preview}|{kind:'confirm';id:string;body:{reviewDigest:string;internalOnlyConfirmed:true}};
 class ReviewError extends Error{
@@ -179,6 +180,10 @@ function Desk({tenantId}:{tenantId:string}){
         <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void run(signal=>downloadApprovedReceipt(tenantId,current.id,signal))}>
           Download approved receipt (JSON)
         </button>
+        {current.receivableSourceReviewAvailable===true&&current.approvedAt&&<PropertyReceivableReviewEntry
+          key={current.id+':'+current.reviewDigest} tenantId={tenantId} reviewId={current.id}
+          units={current.units.flatMap(pin=>{const label=units?.find(unit=>unit.id===pin.unitId)?.name.trim();
+            return label?[{id:pin.unitId,label}]:[];})}/>}
       </>}
       <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)} onClick={reset}>
         Reload choices and start a fresh preview
