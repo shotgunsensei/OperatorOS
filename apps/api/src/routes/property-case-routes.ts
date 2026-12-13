@@ -2,12 +2,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { databasePool } from '../db.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
+import { propertyModuleSlug as slug } from '../lib/industry/property-case-fence.js';
 import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
 
-const slug = 'hoa-property-management';
 const base = `/v1/modules/${slug}/private-cases`;
 const uuid = z.string().uuid().transform(s=>s.toLowerCase());
 const casePath = z.object({caseId:uuid}).strict();
+const principalPath=z.object({userId:uuid}).strict();
 const grantPath = z.object({unitId:uuid,userId:uuid}).strict();
 const version = z.number().int().min(1).max(2147483646);
 const empty = z.object({}).strict();
@@ -18,9 +19,9 @@ const review = z.object({expectedVersion:version,status:z.enum(['under_review','
   residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable()}).strict();
 
 function actor(request: FastifyRequest): PropertyActor {
-  const auth = request as FastifyRequest & { tenantContext: TenantContext; user:{id:string}; tenantModuleAccessLevel:string };
-  const manager = auth.tenantModuleAccessLevel==='manager' || (auth.tenantModuleAccessLevel==='user' &&
-    ['owner','admin'].includes(auth.tenantContext.role));
+  const auth = request as FastifyRequest & { tenantContext: TenantContext; user:{id:string}; tenantModuleAccessLevel:string; hoaPortalOnly?:boolean };
+  const manager = !auth.hoaPortalOnly && (auth.tenantModuleAccessLevel==='manager' || (auth.tenantModuleAccessLevel==='user' &&
+    ['owner','admin'].includes(auth.tenantContext.role)));
   return { tenantId:auth.tenantContext.tenantId, userId:auth.user.id, manager };
 }
 function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
@@ -39,9 +40,24 @@ function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
 export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool)) {
   const read = {
     onRequest: async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
-    preHandler:[requireTenantMember,requireTenantModuleAccess(slug)],
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
   };
   const write = { ...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess] };
+  app.get(base+'/access',read,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const access=await service.access(actor(request));
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      return {...access,canReview:access.canReview&&(level==='user'||level==='manager')};
+    } catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/portal-only/:userId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      empty.parse(request.body);
+      return await service.restrictToPortal(actor(request),principalPath.parse(request.params).userId);
+    } catch(error){return respond(reply,request,error);}
+  });
   app.put(base+'/residency/:unitId/:userId',write,async(request,reply)=>{
     try {
       empty.parse(request.query);

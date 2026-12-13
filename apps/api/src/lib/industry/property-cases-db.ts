@@ -3,6 +3,13 @@ import type { PoolClient } from 'pg';
 /** Additive HOA-only schema; root allocates this an ordered release step. */
 export async function applyPropertyCasesSchema(db: Pick<PoolClient, 'query'>) {
   await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_case_portal_principals (
+      tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      user_id varchar(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      limited_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      limited_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (tenant_id,user_id)
+    );
     CREATE TABLE IF NOT EXISTS hoa_case_residents (
       tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
       unit_id varchar(36) NOT NULL REFERENCES module_workflow_items(id) ON DELETE CASCADE,
@@ -50,6 +57,10 @@ export async function verifyPropertyCasesSchema(db: Pick<PoolClient, 'query'>) {
   const result=await db.query<{ready:boolean}>(`
     SELECT NOT EXISTS (
       SELECT 1 FROM (VALUES
+        ('hoa_case_portal_principals','hoa_case_portal_principals_pkey','p',NULL),
+        ('hoa_case_portal_principals','hoa_case_portal_principals_tenant_id_fkey','f','c'),
+        ('hoa_case_portal_principals','hoa_case_portal_principals_user_id_fkey','f','c'),
+        ('hoa_case_portal_principals','hoa_case_portal_principals_limited_by_fkey','f','n'),
         ('hoa_case_residents','hoa_case_residents_pkey','p',NULL),
         ('hoa_case_residents','hoa_case_residents_tenant_id_fkey','f','c'),
         ('hoa_case_residents','hoa_case_residents_unit_id_fkey','f','c'),

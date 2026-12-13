@@ -28,7 +28,8 @@
 
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { eq, and } from 'drizzle-orm';
-import { db } from '../db.js';
+import { databasePool, db } from '../db.js';
+import { readPropertyPortalBoundary, propertyModuleSlug } from './industry/property-case-fence.js';
 import { tenants, tenantUsers, modules, addonSubscriptions } from '../schema.js';
 import { authenticate } from './auth.js';
 import { isAddonPurchasable } from './billing-service.js';
@@ -318,7 +319,7 @@ export const requireTenantMember = requireTenantRole('member');
  * Super admins bypass tenant grants, but never the platform-wide module
  * disabled/archive kill switch enforced by the central resolver.
  */
-export function requireTenantModuleAccess(moduleSlug: string) {
+export function requireTenantModuleAccess(moduleSlug: string, scope?: 'hoa-private-portal') {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     await authenticate(request, reply);
     if (reply.sent) return reply;
@@ -349,6 +350,17 @@ export function requireTenantModuleAccess(moduleSlug: string) {
 
     try {
       const decision = await requireTenantModuleAccessDecision(request, ctx.tenantId, moduleSlug);
+      if(decision.moduleSlug===propertyModuleSlug) {
+        const portal=scope==='hoa-private-portal';
+        // Platform authority is not a substitute for actual membership in a
+        // resident/board case. Generic platform administration is unchanged.
+        if(portal && !ctx.membershipRole) return denyTenantNotFound(reply);
+        let limited:boolean;
+        try { limited=await readPropertyPortalBoundary(databasePool,ctx.tenantId,user.id,portal); }
+        catch { return reply.code(503).send({code:'HOA_CASE_ACCESS_UNAVAILABLE',error:'Property access could not be confirmed.'}); }
+        (request as any).hoaPortalOnly=limited;
+        if(limited && !portal) return reply.code(403).send({code:'HOA_PORTAL_ONLY',error:'Use the private property portal.'});
+      }
       (request as any).tenantContext = ctx;
       (request as any).tenantModuleAccessLevel = decision.accessLevel;
       return;

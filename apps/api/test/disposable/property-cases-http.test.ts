@@ -4,7 +4,7 @@ import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { databasePool, db } from '../../src/db.js';
-import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess, users as accounts } from '../../src/schema.js';
 import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
@@ -26,7 +26,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
   const users:FixtureUser[]=[];
   const tenants:string[]=[];
-  let moduleId:string | undefined;
+  const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
     for(let index=0;index<5;index++) users.push(await createTestUser());
@@ -34,13 +34,16 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
-    moduleId=module.id;
+    modules.push(module.id);
+    const otherModule=await createTestModule('consignment');
+    modules.push(otherModule.id);
     await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
       tenantId:tenant,userId:user.id,role:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
+    await db.insert(tenantModules).values({tenantId:tenant,moduleId:otherModule.id,status:'enabled',source:'admin',allowAllMembers:true});
     await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
@@ -52,22 +55,65 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     const cookie=(await import('@fastify/cookie')).default;
     const {signToken}=await import('../../src/lib/auth.js');
     const {registerPropertyCaseRoutes}=await import('../../src/routes/property-case-routes.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
     app=Fastify();
     await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    const {registerSharedPlatformRoutes}=await import('../../src/routes/shared-platform-routes.js');
+    await registerSharedPlatformRoutes(app);
     registerPropertyCaseRoutes(app);
     await app.ready();
     const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const savedResidentHeaders=signed(resident);
+    const readGeneric=(user:FixtureUser,kind:'industry-operations'|'work-items',moduleSlug=slug)=>
+      api.inject({method:'GET',url:'/v1/modules/'+moduleSlug+'/'+kind,headers:user===resident?savedResidentHeaders:signed(user)});
+    const shared='/v1/tenants/'+tenant+'/shared-platform/';
+    const {upsertSharedSearchDocument}=await import('../../src/lib/shared-platform-control-plane.js');
+    await upsertSharedSearchDocument({tenantId:tenant,moduleId:module.id,objectType:'test',objectId:'hoa',title:'Synthetic scope marker HOA',deepLink:'/private-hoa'});
+    await upsertSharedSearchDocument({tenantId:tenant,moduleId:otherModule.id,objectType:'test',objectId:'consignment',title:'Synthetic scope marker consignment',deepLink:'/consignment'});
+    const search=()=>api.inject({method:'GET',url:shared+'search?q=scope%20marker',headers:savedResidentHeaders});
+    const legacy=()=>api.inject({method:'GET',url:shared+'legacy-reference?moduleSlug='+slug,headers:savedResidentHeaders});
     const call=(method:'GET'|'PUT'|'PATCH',path:string,user?:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
-      api.inject({method,url:base+path,payload,headers:user?{
-        authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
-        'x-tenant-id':tenantId,
-      }:{}});
+      api.inject({method,url:base+path,payload,headers:user?signed(user,tenantId):{}});
     const description='Synthetic private concern for only the named reviewer.';
     const id=randomUUID();
     assert.equal((await call('GET','/'+id)).statusCode,401);
     assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,vendor,{active:true})).statusCode,403);
+    const genericBefore=await readGeneric(resident,'industry-operations');
+    assert.equal(genericBefore.statusCode,200,genericBefore.body);
+    assert.equal(genericBefore.json().records[0].id,unit.id);
+    assert.equal((await readGeneric(resident,'work-items')).statusCode,200);
+    assert.deepEqual((await search()).json().results.map((row:{module_slug:string})=>row.module_slug).sort(),['consignment',slug]);
+    assert.equal((await call('PUT','/portal-only/'+manager.id,manager,{})).statusCode,409);
+    assert.equal((await call('PUT','/portal-only/'+vendor.id,manager,{})).statusCode,200);
+    assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await readGeneric(vendor,'work-items')).json().code,'HOA_PORTAL_ONLY');
     const grant=await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:true});
     assert.equal(grant.statusCode,200,grant.body);
+    assert.deepEqual((await call('GET','/access',resident)).json(),{portalOnly:true,canRoute:false,canReview:false});
+    assert.equal((await readGeneric(resident,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await readGeneric(resident,'work-items')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await readGeneric(manager,'industry-operations')).statusCode,200);
+    assert.equal((await readGeneric(resident,'industry-operations','consignment')).statusCode,200);
+    const filtered=await search();
+    assert.equal(filtered.statusCode,200,filtered.body);
+    assert.equal(filtered.headers['cache-control'],'no-store');
+    assert.deepEqual(filtered.json().results.map((row:{module_slug:string})=>row.module_slug),['consignment']);
+    assert.equal((await legacy()).json().code,'HOA_PORTAL_ONLY');
+    // A later promotion or a retained token cannot remove the module fence.
+    await db.update(tenantUsers).set({role:'admin'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,resident.id)));
+    const exportAttempt=await api.inject({method:'POST',url:shared+'exports',
+      headers:{...savedResidentHeaders,'idempotency-key':'hoa-export-guard-fixture'},
+      payload:{moduleSlug:slug,exportType:'control-plane-history'},
+    });
+    assert.equal(exportAttempt.statusCode,403,exportAttempt.body);
+    assert.equal(exportAttempt.json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await call('GET','/routing',resident)).statusCode,403);
+    await db.update(tenantUsers).set({role:'member'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,resident.id)));
     const intake=await call('PUT','/'+id,resident,{unitId:unit.id,description});
     assert.equal(intake.statusCode,201,intake.body);
     assert.equal(intake.headers['cache-control'],'no-store');
@@ -96,6 +142,8 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal(review.statusCode,200,review.body);
     const status=await call('GET','/'+id,resident);
     assert.deepEqual(status.json(),{id,status:'under_review',version:3,update:'Review underway'});
+    assert.equal((await call('PUT','/portal-only/'+reviewer.id,manager,{})).statusCode,200);
+    assert.equal((await readGeneric(reviewer,'work-items')).json().code,'HOA_PORTAL_ONLY');
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,reviewer.id),eq(tenantUserModuleAccess.moduleId,module.id),
     ));
@@ -107,15 +155,24 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:3,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);
+    assert.equal((await call('GET','/'+id,resident)).statusCode,404);
+    await db.update(accounts).set({platformRole:'super_admin'}).where(eq(accounts.id,outsider.id));
+    assert.equal((await call('GET','/access',outsider,undefined,tenant)).statusCode,404);
+    await db.update(accounts).set({platformRole:'user'}).where(eq(accounts.id,outsider.id));
+    assert.equal((await readGeneric(resident,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.equal((await readGeneric(resident,'work-items')).json().code,'HOA_PORTAL_ONLY');
   } finally {
     await app?.close();
     if(tenants.length) {
+      await databasePool.query('DELETE FROM shared_search_documents WHERE tenant_id=ANY($1)',[tenants]);
       await databasePool.query('DELETE FROM hoa_case_audit WHERE tenant_id=ANY($1)',[tenants]);
       await databasePool.query('DELETE FROM hoa_private_cases WHERE tenant_id=ANY($1)',[tenants]);
       await databasePool.query('DELETE FROM hoa_case_residents WHERE tenant_id=ANY($1)',[tenants]);
+      await databasePool.query('DELETE FROM hoa_case_portal_principals WHERE tenant_id=ANY($1)',[tenants]);
       await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
     }
     for(const user of users.reverse()) await cleanupUser(user.id);
-    if(moduleId) await cleanupModule(moduleId);
+    for(const id of modules.reverse()) await cleanupModule(id);
   }
 });

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { isPropertyPortalOnly } from './property-case-fence.js';
 
 export type PropertyActor = { tenantId: string; userId: string; manager: boolean };
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
@@ -45,6 +46,16 @@ async function hasResidencyConflict(client: PoolClient, tenant: string, unit: st
   `,[tenant,unit,user]);
   return result.rows.length>0;
 }
+async function limitPrincipal(client: PoolClient, actor: PropertyActor, user: string) {
+  const role=await member(client,actor.tenantId,user);
+  // This command is for residents, vendors, and separately admitted reviewers,
+  // never a silent downgrade of the tenant owner or an administrator.
+  if (role==='owner'||role==='admin'||user===actor.userId) throw conflict();
+  await client.query(`
+    INSERT INTO hoa_case_portal_principals (tenant_id,user_id,limited_by) VALUES ($1,$2,$3)
+    ON CONFLICT (tenant_id,user_id) DO NOTHING
+  `,[actor.tenantId,user,actor.userId]);
+}
 async function log(client: PoolClient, actor: PropertyActor, action: Event, unit: string|null, row: Row|null) {
   await client.query(`
     INSERT INTO hoa_case_audit (tenant_id,actor_id,case_id,unit_id,event,case_version) VALUES ($1,$2,$3,$4,$5,$6)
@@ -76,6 +87,10 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     return rows[0];
   }
 
+  async function assertRouting(client:PoolClient,actor:PropertyActor) {
+    if(await isPropertyPortalOnly(client,actor.tenantId,actor.userId)) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+  }
+
   async function canReview(client: PoolClient, actor: PropertyActor, row: Row) {
     return row.reviewer_id === actor.userId && row.reporter_id !== actor.userId &&
       (await member(client,actor.tenantId,actor.userId)) !== 'viewer' &&
@@ -83,10 +98,35 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
   }
 
   return {
+    async restrictToPortal(actor:PropertyActor,user:string) {
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        await limitPrincipal(client,actor,user);
+        return {portalOnly:true};
+      });
+    },
+
+    async access(actor:PropertyActor) {
+      return transaction(actor,async client=>{
+        const portalOnly=await isPropertyPortalOnly(client,actor.tenantId,actor.userId);
+        const reviewer=await client.query(`
+          SELECT 1 FROM hoa_private_cases c WHERE c.tenant_id=$1 AND c.reviewer_id=$2
+            AND c.reporter_id IS DISTINCT FROM $2
+            AND NOT EXISTS (SELECT 1 FROM hoa_case_residents r
+              WHERE r.tenant_id=c.tenant_id AND r.unit_id=c.unit_id AND r.user_id=$2 AND r.active)
+            LIMIT 1
+        `,[actor.tenantId,actor.userId]);
+        const role=await member(client,actor.tenantId,actor.userId);
+        return {portalOnly,canRoute:actor.manager&&!portalOnly,canReview:role!=='viewer'&&reviewer.rows.length>0};
+      });
+    },
+
     async setResident(actor: PropertyActor, unit: string, user: string, active: boolean) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
-        if (active) await member(client,actor.tenantId,user);
+        await assertRouting(client,actor);
+        if (active) await limitPrincipal(client,actor,user);
         const { rows } = await client.query(`
           SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management'
             AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE
@@ -172,6 +212,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     async listRoutingQueue(actor: PropertyActor) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
+        await assertRouting(client,actor);
         const { rows } = await client.query<Row>(`
           SELECT case_id,status,version,public_note,reviewer_id FROM hoa_private_cases
           WHERE tenant_id=$1 AND status!='closed' ORDER BY created_at DESC,case_id LIMIT 100
@@ -183,6 +224,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     async assignReviewer(actor: PropertyActor, id: string, expectedVersion: number, reviewerId: string|null) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
+        await assertRouting(client,actor);
         const row = await find(client,actor.tenantId,id,true);
         if ((row.status === 'closed' && reviewerId !== null) || row.version !== expectedVersion) throw conflict();
         if (reviewerId !== null) {

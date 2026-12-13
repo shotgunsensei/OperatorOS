@@ -248,3 +248,41 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
     </div>}
   </section>;
 }
+
+/** Launch only from the approved, separate portal route; never mount the
+ * tenant-wide operations app behind this component. */
+export function PropertyResidentPortal({tenantId}:{tenantId:string}) {
+  return <ResidentPortal key={tenantId} tenantId={tenantId}/>;
+}
+
+function ResidentPortal({tenantId}:{tenantId:string}) {
+  const [ready,setReady]=useState<{portalOnly:boolean;canReview:boolean}|null>(null);
+  const [error,setError]=useState('');
+  const [revision,setRevision]=useState(0);
+  const [mode,setMode]=useState<'resident'|'reviewer'>('resident');
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    setReady(null);setError('');setMode('resident');
+    void request<{portalOnly:boolean;canReview:boolean}>(tenantId,'/access',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setReady(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[tenantId,revision]);
+
+  return <section style={{display:'grid',gap:space.md}} aria-label="Resident portal">
+    {error&&<p role="alert">{error}</p>}
+    {!ready&&!error&&<p role="status">Checking your portal access…</p>}
+    {ready&&!ready.portalOnly&&<p>This login is not scoped to the resident portal.</p>}
+    <div><button type="button" style={buttonStyles.secondary} onClick={()=>setRevision(n=>n+1)}>Recheck portal access</button></div>
+    {ready?.portalOnly&&<>
+      {ready.canReview&&<nav aria-label="Portal workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+        <button type="button" style={mode==='resident'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='resident'} onClick={()=>setMode('resident')}>My private reports</button>
+        <button type="button" style={mode==='reviewer'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='reviewer'} onClick={()=>setMode('reviewer')}>Assigned reviews</button>
+      </nav>}
+      <PropertyPrivateCases tenantId={tenantId} mode={ready.canReview?mode:'resident'}/>
+    </>}
+  </section>;
+}

@@ -4,8 +4,31 @@ import test from 'node:test';
 import { Pool } from 'pg';
 import { applyPropertyCasesSchema, verifyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
 import { propertyCaseService } from '../../src/lib/industry/property-cases.js';
+import { isPropertyPortalOnly, readPropertyPortalBoundary } from '../../src/lib/industry/property-case-fence.js';
+import type { PoolClient } from 'pg';
 
 const url = process.env.HOA_CASE_DISPOSABLE_PG_URL;
+
+test('old-schema omission is limited to legacy staff and does not swallow unexpected errors', async () => {
+  const prior=process.env.OPERATOROS_HOA_PRIVATE_CASES_ENABLED;
+  delete process.env.OPERATOROS_HOA_PRIVATE_CASES_ENABLED;
+  try {
+    const mock=(code:string,legacy=true)=>({query:async(text:string)=>{
+      if(text.includes('to_regclass'))return {rows:[{legacy}]};
+      throw Object.assign(new Error(code),{code});
+    }} as Pick<PoolClient,'query'>);
+    const [tenant,user]=[randomUUID(),randomUUID()];
+    assert.equal(await readPropertyPortalBoundary(mock('42P01'),tenant,user),false);
+    await assert.rejects(readPropertyPortalBoundary(mock('42P01',false),tenant,user),{code:'42P01'});
+    await assert.rejects(readPropertyPortalBoundary(mock('42P01'),tenant,user,true),{code:'42P01'});
+    await assert.rejects(readPropertyPortalBoundary(mock('42501'),tenant,user),{code:'42501'});
+    process.env.OPERATOROS_HOA_PRIVATE_CASES_ENABLED='1';
+    await assert.rejects(readPropertyPortalBoundary(mock('42P01'),tenant,user),{code:'42P01'});
+  } finally {
+    if(prior===undefined)delete process.env.OPERATOROS_HOA_PRIVATE_CASES_ENABLED;
+    else process.env.OPERATOROS_HOA_PRIVATE_CASES_ENABLED=prior;
+  }
+});
 
 test('private HOA cases: resident receipt, explicit reviewer, revocation, and cross-tenant isolation', async () => {
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE, '1');
@@ -99,6 +122,8 @@ test('private HOA cases: resident receipt, explicit reviewer, revocation, and cr
     await svc.setResident(admin,unit,reporter,false);
     await assert.rejects(svc.readResidentReceipt(resident,id),notFound);
     await assert.rejects(svc.submit(resident,id,unit,description),notFound);
+    assert.equal(await isPropertyPortalOnly(pool,tenant,reporter),true);
+    assert.equal(await isPropertyPortalOnly(pool,foreign,reporter),false);
     const audit=await pool.query('SELECT event,count(*)::int AS count FROM hoa_case_audit GROUP BY event ORDER BY event');
     assert.deepEqual(audit.rows,[
       {event:'resident_granted',count:2},{event:'resident_revoked',count:1},{event:'review_updated',count:1},
