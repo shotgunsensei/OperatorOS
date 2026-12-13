@@ -516,6 +516,40 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(privateManager.find((r:{id:string})=>r.id===waiverReceipt.id).data.waiverId,v1.id);
     const staffList=check(await list(pet,staff),200).records;
     assert.equal(staffList.some((r:{kind:string})=>['household_intake','waiver_edition'].includes(r.kind)),false);
+    const practiceTopic=(revision:number,instructions:string,video='https://www.youtube.com/watch?v=AbCdEfGhI01')=>({
+      kind:'homework_edition',title:'Lead practice',data:{topic:'loose-lead',label:'Lead practice',revision,instructions,video},
+    });
+    check(await post(pet,practiceTopic(1,'Practice one calm step.'),staff),403);
+    for(const video of ['https://youtube.com/watch?v=AbCdEfGhI01','https://www.youtube.com/watch?v=AbCdEfGhI01&token=private',
+      'https://www.youtube.com.attacker.invalid/watch?v=AbCdEfGhI01','https://person@vimeo.com/123456','javascript:alert(1)'])
+      check(await post(pet,practiceTopic(1,'Practice one calm step.',video)),400);
+    const versionRace=await Promise.all([post(pet,practiceTopic(1,'Practice one calm step.')),post(pet,practiceTopic(1,'Practice one calm step.'))]);
+    assert.deepEqual(versionRace.map(r=>r.statusCode).sort(),[201,409]);
+    const practice1=versionRace.find(r=>r.statusCode===201)!.json();
+    check(await patch(pet,practice1,{data:{instructions:'Cannot change the original instructions.'}}),409);
+    const foreignEdition=check(await post(pet,practiceTopic(1,'Not visible across tenants.'),other),201);
+    const practicePet=await extra('Synthetic practice pet');
+    const practiceVisit=(startTime:string)=>({...visit,data:{...visit.data,petId:practicePet.id,date:'2027-12-01',startTime}});
+    const appointment=check(await post(pet,practiceVisit('10:00'),staff),201);
+    const checkedIn=check(await patch(pet,appointment,{status:'arrived'},staff),200);
+    const materialReport=(id:string)=>({status:'completed',data:{followUp:'Private synthetic trainer memo',careOutcome:'as_planned',
+      ownerSummary:'Short lead practice.',homeworkEditionId:id}});
+    check(await patch(pet,checkedIn,{status:'completed',data:{followUp:'Not shared',homeworkEditionId:practice1.id}},staff),400);
+    check(await patch(pet,checkedIn,materialReport(foreignEdition.id),staff),404);
+    check(await patch(pet,checkedIn,{...materialReport(practice1.id),data:{...materialReport(practice1.id).data,
+      homeworkLabelSnapshot:'Forged',homeworkRevisionSnapshot:9,homeworkInstructionsSnapshot:'Forged',homeworkVideoSnapshot:''}},staff),409);
+    const firstMaterialReport=check(await patch(pet,checkedIn,materialReport(practice1.id),staff),200);
+    assert.deepEqual([firstMaterialReport.data.homeworkLabelSnapshot,firstMaterialReport.data.homeworkRevisionSnapshot,firstMaterialReport.data.homeworkInstructionsSnapshot,
+      firstMaterialReport.data.homeworkVideoSnapshot],['Lead practice',1,'Practice one calm step.','https://www.youtube.com/watch?v=AbCdEfGhI01']);
+    const practice2=check(await post(pet,practiceTopic(2,'Practice two calm steps.','https://vimeo.com/123456')),201);
+    assert.equal(check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===firstMaterialReport.id).data.homeworkRevisionSnapshot,1);
+    const scheduledAgain=check(await post(pet,practiceVisit('11:20'),staff),201);
+    const checkedAgain=check(await patch(pet,scheduledAgain,{status:'arrived'},staff),200);
+    check(await patch(pet,checkedAgain,materialReport(practice1.id),staff),409);
+    check(await patch(pet,practice2,{status:'retired'},staff),403);
+    check(await patch(pet,practice2,{status:'retired'}),200);
+    check(await patch(pet,checkedAgain,materialReport(practice2.id),staff),409);
+    check(await patch(pet,firstMaterialReport,{data:{homeworkEditionId:practice2.id}},staff),409);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

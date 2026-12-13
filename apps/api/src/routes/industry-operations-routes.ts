@@ -14,6 +14,7 @@ import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
+import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -260,7 +261,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This record needs manager access.');
         }
         if(slug==='consignment'&&input.kind==='stock_item'&&
-          ['holdBy','holdUntil','heldByMe'].some(key=>Object.hasOwn(input.data,key)))
+          ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
@@ -270,6 +271,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
           await enforceChurchResourceReservation({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:resourceManagerRequired});
+          if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
             // Uses the same per-tenant/module transaction lock as intake and
             // updates, so agreement activation and intake cannot race.
@@ -399,12 +401,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if (current.version !== input.expectedVersion) throw conflict();
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
+          if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
           }
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
-            ['holdBy','holdUntil','heldByMe'].some(key=>Object.hasOwn(input.data!,key)))
+            ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Use the stock hold action to reserve an item.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))

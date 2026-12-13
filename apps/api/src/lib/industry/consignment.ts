@@ -32,6 +32,7 @@ function parseStock(raw:unknown):Data {
   const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
+  const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
   const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
   const hasHandoff=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'handoffOn');
   const hasAuthorization=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'donationAuthorization');
@@ -40,7 +41,7 @@ function parseStock(raw:unknown):Data {
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
-    ...(hasAuthorization?['donationAuthorization']:[])]);
+    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[])]);
   if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
@@ -69,6 +70,7 @@ function parseStock(raw:unknown):Data {
     ...(hasHandoff?{handoffOn:date(row.handoffOn),handoffReference:textField(row.handoffReference,90),
       handoffRecipient:textField(row.handoffRecipient,80)}:{}),
     ...(hasAuthorization?{donationAuthorization:textField(row.donationAuthorization,90)}:{}),
+    ...(linkedCheckout?{checkoutReceiptId:textField(row.checkoutReceiptId,36),checkoutTenderRef:textField(row.checkoutTenderRef,90)}:{}),
   };
 }
 
@@ -113,6 +115,8 @@ export function applyConsignmentSaleReturn(next:Stage,current:Stage,utcToday:str
   if(typeof saleReceiptReference!=='string'||typeof refundReceiptReference!=='string'||
     saleReceiptReference.toLowerCase()===refundReceiptReference.toLowerCase())
     throw new Error('Enter distinct references for the original sale and its refund.');
+  if(typeof current.data.checkoutTenderRef==='string'&&current.data.checkoutTenderRef.toLowerCase()!==saleReceiptReference.toLowerCase())
+    throw new Error('Use the original external tender reference saved at checkout.');
   const split=consignmentAllocation(refundedItemCents,Number(current.data.consignorShareBps));
   next.data.returnConsignorCents=split.consignorCents;
   next.data.returnShopCents=split.shopCents;
@@ -174,6 +178,9 @@ function validateStock(next: Stage, current?:Stage) {
     throw new Error('Return details can only be recorded against a sale return.');
   }
   const sold = next.status === 'sold' || next.status === 'settled' || reversed;
+  if(!sold&&(data.checkoutReceiptId||data.checkoutTenderRef))throw new Error('Checkout linkage belongs to a recorded sale.');
+  if(current?.data.checkoutReceiptId&&['checkoutReceiptId','checkoutTenderRef'].some(key=>current.data[key]!==data[key]))
+    throw new Error('The original checkout receipt cannot change.');
   if (sold ? data.saleCents === null || !data.saleDate : data.saleCents !== null || data.saleDate !== null) throw new Error('Enter the sale date and positive item proceeds when recording a sale.');
   if (next.status === 'settled') {
     if (typeof data.settledDate !== 'string' || typeof data.saleDate !== 'string' || data.settledDate < data.saleDate || !data.settlementReference) throw new Error('Use a settlement date on or after the sale and include an external receipt reference.');
@@ -250,7 +257,42 @@ export function snapshotConsignmentPeriod(month:string,rows:readonly LedgerRow[]
     recordedPaidCents:paid,recordedReturnCents:refunds,closingCents:closing,saleCount,paidCount,refundCount,adjustmentCents,adjustmentCount},events};
 }
 
+const receiptItemId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export type CheckoutLine={id:string;version:number;askingCents:number};
+export function readConsignmentCheckoutLines(wire:unknown):CheckoutLine[]{
+  if(typeof wire!=='string'||wire.length>2000)throw new Error('CONSIGNMENT_FIELDS_INVALID');
+  let input:unknown;
+  try {input=JSON.parse(wire);}catch{throw new Error('CONSIGNMENT_FIELDS_INVALID');}
+  if(!Array.isArray(input)||input.length<1||input.length>8)throw new Error('CONSIGNMENT_FIELDS_INVALID');
+  const lines=input.map(line=>{
+    const d=strict(line,['id','version','askingCents']);
+    const id=textField(d.id,36);
+    if(!receiptItemId.test(id))throw new Error('CONSIGNMENT_FIELDS_INVALID');
+    return {id,version:integer(d.version,1,2_147_483_647),askingCents:integer(d.askingCents,1,dollarsLimit)};
+  });
+  if(new Set(lines.map(line=>line.id)).size!==lines.length)throw new Error('CONSIGNMENT_FIELDS_INVALID');
+  return lines.sort((a,b)=>a.id.localeCompare(b.id));
+}
+export function validateRecordedConsignmentTender(data:Data,proceeds:number) {
+  const tax=integer(data.externalTaxCents,0,dollarsLimit);
+  if(!Number.isSafeInteger(proceeds)||proceeds<=0||data.recordedTenderCents!==proceeds+tax)
+    throw new Error('The already recorded tender must equal listed item proceeds plus entered external tax.');
+}
+
 export const consignmentContract = {
+  recorded_cart:{
+    initial:'recorded',transitions:{recorded:[]},
+    parse(raw:unknown):Data{
+      const r=strict(raw,['tenderReference','tenderMethod','recordedOn','itemRefs','externalTaxCents','recordedTenderCents']);
+      if(r.tenderMethod!=='cash'&&r.tenderMethod!=='external_card')throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      return {tenderReference:textField(r.tenderReference,90),tenderMethod:r.tenderMethod,recordedOn:date(r.recordedOn),
+        itemRefs:JSON.stringify(readConsignmentCheckoutLines(r.itemRefs)),externalTaxCents:integer(r.externalTaxCents,0,dollarsLimit),
+        recordedTenderCents:integer(r.recordedTenderCents,1,9*dollarsLimit)};
+    },
+    validateState(_next:Stage,current?:Stage){
+      if(current)throw new Error('An OperatorOS checkout receipt cannot be rewritten.');
+    },
+  },
   pos_review: {
     initial:'recorded', managerOnly:true, transitions:{recorded:[]},
     parse(raw:unknown):Data {

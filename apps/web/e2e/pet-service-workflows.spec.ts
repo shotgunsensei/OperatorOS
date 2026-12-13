@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_dispatch'){
        const visit=rows.find(r=>r.id===body.data.visitId)!;
@@ -61,6 +61,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
           minimumTrialsSnapshot:goal.data.minimumTrials});
       }
 
+      if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.homeworkEditionId){
+        const edition=rows.find(r=>r.id===body.data.homeworkEditionId&&r.kind==='homework_edition');
+        if(edition)Object.assign(saved.data,{homeworkLabelSnapshot:edition.data.label,homeworkRevisionSnapshot:edition.data.revision,
+          homeworkInstructionsSnapshot:edition.data.instructions,homeworkVideoSnapshot:edition.data.video});
+      }
       if(old.kind==='visit_dispatch'&&body.status==='reassigned'){
         const backup=rows.find(r=>r.id===body.data.replacementQualificationId)!;
         const booking=rows.find(r=>r.id===old.data.visitId)!;
@@ -422,4 +427,40 @@ test('pet manager records two pets against exact waiver terms and keeps private 
   await intake.getByText('Private intake record',{exact:true}).click();
   await expect(intake.getByText('Synthetic private notes')).toBeVisible();
   expect(records.find(item=>item.kind==='household_intake')?.data.waiverId).toBe(records.find(item=>item.kind==='waiver_edition')?.id);
+});
+
+test('pet owner report downloads pinned approved practice without staff notes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling detail'}),
+    row('visit','service_booking','Practice visit','arrived',{petId:'pet',date:'2027-12-01',startTime:'10:00',
+      duration:45,staff:'Morgan',location:'North studio',instruction:'Private staff instruction',followUp:''})];
+  await openFixture(page,'pet',records);
+  const library=page.getByLabel('Approved practice library');
+  await library.getByText('Approved practice library',{exact:true}).click();
+  await library.getByLabel('New topic key').fill('quiet-door');
+  await library.getByLabel('Practice title').fill('Calm doorway');
+  await library.getByLabel('Owner-safe practice instructions').fill('Take one calm step at the doorway.');
+  await library.getByLabel(/Public YouTube/).fill('https://www.youtube.com/watch?v=AbCdEfGhI01');
+  await library.getByRole('button',{name:'Approve edition 1'}).click();
+  await page.getByLabel('Agenda date').fill('2027-12-01');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const completion=page.getByRole('form',{name:'Complete visit'});
+  await expect(completion.getByLabel('Include approved practice')).toHaveCount(0);
+  await completion.getByLabel('Follow-up for staff').fill('Internal-only practice memo');
+  await completion.getByLabel('Add an owner-facing visit report').check();
+  await completion.getByLabel('Visit outcome').selectOption('as_planned');
+  await completion.getByLabel('Summary to share with owner').fill('We practiced waiting at the door.');
+  await completion.getByLabel('Include approved practice').selectOption({label:'Calm doorway · edition 1'});
+  await completion.getByRole('button',{name:'Complete visit'}).click();
+  await library.getByLabel('Practice topic').selectOption('quiet-door');
+  await library.getByLabel('Owner-safe practice instructions').fill('Take two calm steps at the doorway.');
+  await library.getByRole('button',{name:'Approve edition 2'}).click();
+  await expect(library.getByText(/edition 2 · Current/)).toBeVisible();
+  await page.getByText('Owner visit reports',{exact:true}).click();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download owner report'}).click()]);
+  const chunks:Buffer[]=[];
+  for await(const chunk of await download.createReadStream())chunks.push(Buffer.from(chunk));
+  expect(Buffer.concat(chunks).toString('utf8')).toBe(
+    'Visit report for Moss\nVisit date: 2027-12-01\nOutcome: Completed as planned\n\nWe practiced waiting at the door.\n\nAt-home practice: Calm doorway (edition 1)\nTake one calm step at the doorway.\nPublic video reference: https://www.youtube.com/watch?v=AbCdEfGhI01\n');
 });

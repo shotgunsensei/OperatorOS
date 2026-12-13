@@ -312,6 +312,48 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert(!staffRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
     const outsiderRead=await call('GET',inventory,undefined,outsider);
     assert(!outsiderRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
+    const cartA=await stage(inventory,await prepareCustody('Cart lamp'),'held');
+    const cartB=await stage(inventory,await prepareCustody('Cart vase'),'held');
+    const entries=[cartA,cartB].map(row=>({id:row.id,version:row.version,askingCents:Number(row.data.askingPriceCents)}));
+    const cart={kind:'recorded_cart',title:'Record cash checkout',data:{
+      tenderReference:'SYNTH-OUTSIDE-CASH-28',tenderMethod:'cash',recordedOn:today,itemRefs:JSON.stringify(entries),
+      externalTaxCents:123,recordedTenderCents:19_123,
+    }};
+    assert.equal((await call('POST',inventory,cart,coworker,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('POST',inventory,cart,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...cart,data:{...cart.data,recordedTenderCents:19_122}})).statusCode,409);
+    const badSecond=await call('POST',inventory,{...cart,data:{...cart.data,itemRefs:JSON.stringify([
+      entries[0],{...entries[1],version:entries[1].version-1},
+    ])}});
+    assert.equal(badSecond.statusCode,409,badSecond.body);
+    const before=await checked('GET',inventory);
+    assert.equal(before.records.find((r:IndustryRow)=>r.id===cartA.id).status,'held');
+    assert.equal(before.records.find((r:IndustryRow)=>r.id===cartB.id).status,'held');
+    assert(!before.records.some((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference));
+    const attempts=await Promise.all([call('POST',inventory,cart),call('POST',inventory,cart)]);
+    assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201],attempts.map(r=>r.body).join(' '));
+    const checkout=attempts[0].json();
+    assert.equal(checkout.id,attempts[1].json().id);
+    assert.equal(checkout.data.proceedsCents,19_000);
+    assert.equal(checkout.data.recordedTenderCents,19_123);
+    assert.equal(JSON.parse(checkout.data.receiptLines).length,2);
+    const altered=await call('POST',inventory,{...cart,data:{...cart.data,externalTaxCents:124,recordedTenderCents:19_124}});
+    assert.equal(altered.statusCode,409,altered.body);
+    assert.equal((await call('PATCH',inventory+'/'+checkout.id,{expectedVersion:checkout.version,title:'Rewrite receipt'})).statusCode,409);
+    const after=await checked('GET',inventory);
+    for(const item of [cartA,cartB]){
+      const savedLine=after.records.find((r:IndustryRow)=>r.id===item.id);
+      assert.equal(savedLine.status,'sold');
+      assert.equal(savedLine.data.checkoutReceiptId,checkout.id);
+      assert.equal(savedLine.data.consignorShareBps,item.data.consignorShareBps);
+      assert.equal(savedLine.data.saleCents,item.data.askingPriceCents);
+      assert.equal(savedLine.data.holdUntil,undefined);
+    }
+    assert.equal(after.records.filter((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference).length,1);
+    const reportedBack=await call('PATCH',inventory+'/'+cartA.id,{expectedVersion:cartA.version+1,status:'sale_returned',data:{
+      returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
+    }});
+    assert.equal(reportedBack.statusCode,409,reportedBack.body);
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{
