@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
@@ -77,6 +77,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
   const [scan,setScan]=useState('');
+  const scanInput=useRef<HTMLInputElement>(null);
   const [,setClock]=useState(0);
   useEffect(()=>{
     if(!ops.records.some(record=>record.kind==='stock_item'&&record.status==='held'))return;
@@ -134,7 +135,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   lastMonth.setUTCMonth(lastMonth.getUTCMonth()-1);
   const latestClosedMonth=lastMonth.toISOString().slice(0,7);
   const exactScan=matchConsignmentTag(stock,scannedSku);
-  const visibleStock=scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
+  // An edited scan is not a match. Hide old item actions while the next tag is being entered.
+  const scanPending=scan.trim()!==scannedSku;
+  const visibleStock=scanPending ? [] : scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
     [r.title,r.data.sku,r.data.binCode,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
     const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
@@ -142,7 +145,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     const seller=Math.floor((sale*share+5000)/10_000);
     return {sale,seller,store:sale-seller};
   };
-  const selectedItem=stock.find(r=>r.id===selected);
+  const selectedItem=scanPending?undefined:stock.find(r=>r.id===selected);
   const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
   async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard') {
@@ -293,15 +296,21 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <h2 style={{margin:0}}>Stock queue</h2>
         {tagPrintError&&<p role="alert">{tagPrintError}</p>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
-        <form style={row} onSubmit={event=>{event.preventDefault();setSelected(null);setScannedSku(scan.trim());}}>
-          <label style={field}>Scan or enter a tag<input value={scan} onChange={event=>setScan(event.target.value)} required maxLength={48}/></label>
-          <button type="submit" style={buttonStyles.secondary}>Find exact tag</button>
-          {scannedSku&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setScan('');setScannedSku('');}}>Clear tag lookup</button>}
+        <form style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
+          setSelected(null);setScannedSku(candidate);}}>
+          <label style={field}>Scan or enter a tag<input ref={scanInput} value={scan} onChange={event=>{
+            const entered=event.target.value;setScan(entered);if(entered.trim()!==scannedSku)setSelected(null);
+          }} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" required maxLength={48}/></label>
+          <button type="submit" style={buttonStyles.secondary} disabled={!scan.trim()}>Find exact tag</button>
+          {(scannedSku||scan)&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+            setScan('');setScannedSku('');setSelected(null);scanInput.current?.focus();
+          }}>Clear tag lookup</button>}
         </form>
-        {scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. Verify the item before recording a change.'}</p>}
-        <label style={field}>Search inventory<input disabled={Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
-        <label style={field}>Show stage<select disabled={Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-        {!scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
+        {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
+          scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. Verify the item before recording a change.'}</p>}
+        <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
+        <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        {!scanPending && !scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
         <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>
