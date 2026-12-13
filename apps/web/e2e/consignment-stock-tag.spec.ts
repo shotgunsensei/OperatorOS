@@ -96,6 +96,14 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='pickup_queue_review'){
+      expect(d.data).toMatchObject({stockId:'desk-queue-open',expectedVersion:1,lastReviewId:null,
+        outcome:'escalate_review',reference:'QUEUE-PHONE-01',reviewed:true});
+      const saved=row('saved-queue-review','pickup_queue_review','Internal pickup follow-up','recorded',{
+        ...d.data,reviewNumber:1,reviewedOn:new Date().toISOString().slice(0,10),reviewerId:'manager-fixture',
+      });
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='cycle_discrepancy_review'){
       expect(d.data).toEqual({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
         outcome:'still_missing',reference:'RECOUNT-PHONE-001',reason:'Checked both floor bins and the fitting-room shelf.',reviewed:true});
@@ -294,6 +302,43 @@ test('manager schedules a future markdown then independently applies a previousl
  await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
  await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
+
+test('manager works the pickup deadline queue, records an internal check and opens the original custody case',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const due=new Date(Date.now()-2*86_400_000).toISOString().slice(0,10);
+ const noticeOn=new Date(Date.now()-8*86_400_000).toISOString().slice(0,10);
+ const item=row('desk-queue-open','stock_item','Display chair','withdrawn',{sku:'QUEUE-CHAIR',askingPriceCents:1600,consignorShareBps:6000,
+  pickupDueOn:due,noticeSentOn:noticeOn,noticeReference:'NOTICE-SYNTH-01',custodyCause:'consignor_request'});
+ const done=row('desk-queue-done','stock_item','Completed chair','picked_up',{sku:'QUEUE-CLOSED',askingPriceCents:1200,consignorShareBps:6000,
+  pickupDueOn:due,noticeSentOn:noticeOn,noticeReference:'NOTICE-SYNTH-02',custodyCause:'recall',handoffOn:today,handoffReference:'PICKUP-PROOF-02'});
+ const rows=[item,done];
+ await start(page,'custody-queue',rows);
+ await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+ const queue=page.getByRole('region',{name:'Internal pickup queue'});
+ await queue.getByText('Overdue · QUEUE-CHAIR · Display chair',{exact:true}).click();
+ await expect(queue.getByText('Original pickup deadline: '+due+' UTC',{exact:true})).toBeVisible();
+ const form=queue.getByRole('form',{name:'Review pickup QUEUE-CHAIR'});
+ await form.getByLabel('Next internal check (UTC)').fill(today);
+ await form.getByLabel('Internal outcome').selectOption('escalate_review');
+ await form.getByLabel('Internal review reference').fill('QUEUE-PHONE-01');
+ await form.getByLabel('Review reason').fill('Manager will check the original custody paperwork.');
+ await form.getByRole('checkbox',{name:/reviewed the original deadline/}).check();
+ await form.getByRole('button',{name:'Record internal follow-up'}).click();
+ await expect(queue.getByText('Internal follow-up recorded. No notice or handoff was sent or approved.',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+ await queue.getByText('Overdue · QUEUE-CHAIR · Display chair',{exact:true}).click();
+ await expect(queue.getByText('Next internal check: '+today+' UTC · Escalate for internal review',{exact:true})).toBeVisible();
+ await queue.getByRole('button',{name:'Open original custody record'}).click();
+ await expect(page.getByRole('region',{name:'Selected stock item'}).getByText('Pickup due '+due+' (UTC). Passing the deadline never transfers ownership.')).toBeVisible();
+ await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+ await queue.getByLabel('Pickup queue view').selectOption('completed');
+ await queue.getByText('Pickup recorded · QUEUE-CLOSED · Completed chair',{exact:true}).click();
+ await expect(queue.getByText('Actual handoff: '+today+' UTC · PICKUP-PROOF-02',{exact:true})).toBeVisible();
+ await expect(queue.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ expect(rows.find(record=>record.id===item.id)).toEqual(item);
 });
 
 test('independent manager records a missing-item recount without stock changes and reopens the audit',async({page})=>{
