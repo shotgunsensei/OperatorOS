@@ -3345,6 +3345,7 @@ export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:nu
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
+export type FoodRegisterDrawerReceiptSummary=FoodRegisterReceiptSummary&{drawerId:string;stationId:string;issuedAt:string};
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
   drawerId:string; issuedAt:string;
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
@@ -3666,7 +3667,7 @@ export const foodRegisterApi = {
   recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
-    foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
+    foodRegisterFetch<{receipts:FoodRegisterDrawerReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
   voidReviews:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{entries:FoodVoidReview[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/void-review'+registerParams(after)),
   sealVoidReview:(tenant:string,station:string,drawer:string,order:string,id:string,input:FoodVoidReviewInput)=>
