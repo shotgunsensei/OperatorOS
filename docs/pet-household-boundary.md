@@ -25,3 +25,39 @@ customer identity lifecycle, and verify hosted signed route/session behavior
 as well as explicit revoke and cross-household denial. The signed integration
 fixture mounts the registrar only in a disposable Fastify server; browser
 proof separately renders synthetic approved output with no API calls.
+
+## Default-off non-member parent pilot
+
+The separate `registerPetParentPilotRoutes` registrar is disabled unless a
+fixture explicitly passes `{syntheticPilot:true}`. The web entry is also
+unmounted. This is not a live customer portal and creates no login, contact,
+invite, role, module grant, outbound link or customer token. Do not mount it by
+reusing the ordinary Pet/tenant shell.
+
+A tenant manager must confirm the existing opaque platform user ID and the
+exact completed visit, version and household. The target must be an active,
+ordinary platform user without membership in the business tenant or generic Pet
+access. This is different from the earlier staged Viewer projection above.
+An account has at most one active pilot grant across tenants. The signed parent
+only sees admission status until explicitly accepting this one-report scope;
+there is no URL-selected household, report, or tenant. A read resolves the grant
+again and returns only pet display name, local service date, an allowed care
+outcome and the report's previously designated owner summary. It does not
+include homework, employee identity, locations, notes, payment information,
+identifiers or customer-contact information. Every read checks active status
+and unchanged exact report fingerprint. A manager can retrieve the current
+version and revoke the grant; the next recheck fails without a fallback.
+Responses are private/no-store. The browser keeps the released report in
+memory only and clears it before rechecking.
+
+HOA draft #151 demonstrates why a tenant Viewer by itself is not a safe
+customer boundary: durable portal-only state is enforced across shared
+tenant-auth/control-plane/search/legacy surfaces rather than only in the
+resident screen. This pilot avoids granting a Viewer or membership at all.
+It does not claim subsequent central role changes are globally prevented;
+a new independent tenant membership immediately denies the dedicated pilot
+but can have its usual workspace effects. Production still needs reviewed
+customer identity lifecycle and exact-host, cross-surface egress tests, not
+just the synthetic no-membership tests. The ordinary Pet route denies these
+nonmembers and cannot read/patch the pilot record type. No production
+registrar or public/customer page is changed here.
