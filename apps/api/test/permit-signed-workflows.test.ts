@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { activityFeed, moduleWorkflowItems, tenantModules } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
 
 test('signed-in permit and warranty commands preserve scoped immutable history', async()=>{
@@ -13,6 +13,7 @@ test('signed-in permit and warranty commands preserve scoped immutable history',
   const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
   const app=fastify();
   const roster: Awaited<ReturnType<typeof createTestUser>>[]=[];
+  let assignedMember: {tenantId:string;userId:string}|undefined;
   let module: Awaited<ReturnType<typeof createTestModule>>|undefined;
   const base='/v1/modules/permit-warranty/industry-operations';
   type Actor=Awaited<ReturnType<typeof createTestUser>>;
@@ -29,10 +30,15 @@ test('signed-in permit and warranty commands preserve scoped immutable history',
   try{
     const owner=await createTestUser();roster.push(owner);
     const outsider=await createTestUser();roster.push(outsider);
+    const memberAccount=await createTestUser();roster.push(memberAccount);
+    const member={...memberAccount,currentTenantId:owner.currentTenantId};
+    assignedMember={tenantId:owner.currentTenantId,userId:memberAccount.id};
     module=await createTestModule('permit-warranty');
     await db.insert(tenantModules).values(roster.map(u=>({
       tenantId:u.currentTenantId,moduleId:module!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
+    await db.insert(tenantUsers).values({...assignedMember,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...assignedMember,moduleId:module.id,accessLevel:'user'});
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     await app.ready();
@@ -57,15 +63,40 @@ test('signed-in permit and warranty commands preserve scoped immutable history',
     accepted(await patch(arrival,{status:'completed',data:final},outsider),404);
     const completed=accepted(await patch(arrival,{status:'completed',data:final}),200);
     accepted(await patch(completed,{data:{evidence:'Altered proof'}}),409);
+    const draft={projectId:project.id,scope:'Finish egress replacement, painting excluded',laborCents:'12555',
+      materialCents:'6000',allowanceCents:'2000',validThrough:'2026-12-22',presentedOn:'',decidedOn:'',decisionBy:'',approvalRef:''};
+    accepted(await add('job_estimate','Direct member estimate',draft,member),403);
+    accepted(await add('job_estimate','Neighbor estimate',draft,outsider),404);
+    const quote=accepted(await add('job_estimate','Retained estimate',draft),201);
+    const shown=accepted(await patch(quote,{status:'presented',data:{presentedOn:'2026-12-16'}}),200);
+    const approval={decidedOn:'2026-12-18',decisionBy:'Example customer',approvalRef:'SYN-QUOTE-001'};
+    accepted(await patch(quote,{status:'presented',data:{presentedOn:'2026-12-17'}}),409);
+    accepted(await patch(shown,{status:'accepted',data:approval},member),404);
+    accepted(await patch(shown,{status:'accepted',data:approval},outsider),404);
+    accepted(await patch(shown,{status:'accepted',data:{...approval,laborCents:'12556'}}),409);
+    const approved=accepted(await patch(shown,{status:'accepted',data:approval}),200);
+    accepted(await patch(approved,{data:{approvalRef:'overwritten'} }),409);
+    const memberRecords=accepted(await call('GET',member),200).records as Array<{id:string;kind:string}>;
+    assert.ok(memberRecords.some(row=>row.id===project.id),'ordinary member is otherwise authorized in this job workspace');
+    assert.equal(memberRecords.some(row=>row.kind==='job_estimate'),false);
     const saved=accepted(await call('GET',owner),200).records as Array<{id:string;status:string;data:Record<string,string>}>;
     const byId=new Map(saved.map(entry=>[entry.id,entry]));
     assert.equal(byId.get(failed.id)?.data.findings,'Repair door closer');
     assert.equal(byId.get(passed.id)?.data.outcome,'passed');
     assert.equal(byId.get(completed.id)?.data.evidence,'SYN-003');
+    assert.equal(byId.get(approved.id)?.status,'accepted');
+    assert.equal(byId.get(approved.id)?.data.laborCents,'12555');
+    assert.equal(byId.get(approved.id)?.data.approvalRef,'SYN-QUOTE-001');
     assert.equal(byId.get(claim.id)?.status,'reported','repair completion is not a coverage/claim decision');
     assert.deepEqual(accepted(await call('GET',outsider),200).records,[]);
   }finally{
     await app.close();
+    if(assignedMember){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,assignedMember.tenantId),
+        eq(tenantUserModuleAccess.userId,assignedMember.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,assignedMember.tenantId),
+        eq(tenantUsers.userId,assignedMember.userId)));
+    }
     const ids=roster.map(u=>u.currentTenantId);
     if(ids.length){
       await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
