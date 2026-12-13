@@ -1,3 +1,4 @@
+import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
 import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
 import { registerChurchResourceAlternativeRoutes } from './church-resource-alternative-routes.js';
 import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
@@ -248,6 +249,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
+  await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);

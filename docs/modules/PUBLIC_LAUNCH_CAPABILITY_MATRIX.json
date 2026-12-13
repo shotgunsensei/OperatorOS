@@ -844,6 +844,7 @@
         "GET base",
         "GET base",
         "GET base",
+        "GET base",
         "GET base+'/:caseId'",
         "GET base+'/:caseId'",
         "GET base+'/:caseId/follow-ups'",
@@ -944,6 +945,7 @@
         "GET path + '/eligibility-desk'",
         "GET path + '/package-reconciliation'",
         "GET prepPath",
+        "GET proof.pair",
         "GET receiptListPath",
         "GET receiptListPath + '/:receiptId'",
         "GET recipePath",
@@ -988,6 +990,8 @@
         "GET userId",
         "GET userId",
         "GET v.id",
+        "GET volunteerId",
+        "GET volunteerId+'|'+code",
         "GET workspaceId",
         "OPTIONS actor(request)",
         "OPTIONS actor(request)",
@@ -7224,6 +7228,13 @@
     {
       "type": "apiRoute",
       "key": "GET base",
+      "source": "apps/api/src/routes/church-coverage-review-routes.ts",
+      "line": 22,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET base",
       "source": "apps/api/src/routes/church-free-events-routes.ts",
       "line": 93,
       "ownerCapabilityId": "platform-workspace-runtime"
@@ -8240,28 +8251,28 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 316,
+      "line": 318,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 279,
+      "line": 281,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 297,
+      "line": 299,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 259,
+      "line": 261,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8276,6 +8287,13 @@
       "key": "GET prepPath",
       "source": "apps/api/src/routes/food-catering-routes.ts",
       "line": 69,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET proof.pair",
+      "source": "apps/api/src/routes/church-coverage-review-routes.ts",
+      "line": 66,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8717,6 +8735,20 @@
       "key": "GET v.id",
       "source": "apps/api/src/routes/construction-warranty-duplicate-routes.ts",
       "line": 98,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET volunteerId",
+      "source": "apps/api/src/routes/church-coverage-review-routes.ts",
+      "line": 86,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET volunteerId+'|'+code",
+      "source": "apps/api/src/routes/church-coverage-review-routes.ts",
+      "line": 74,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9577,7 +9609,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 513,
+      "line": 515,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13455,7 +13487,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 341,
+      "line": 343,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13469,7 +13501,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 306,
+      "line": 308,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -26278,7 +26310,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 487,
+      "line": 489,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29253,6 +29285,70 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 19,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 24,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 29,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 31,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 33,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 41,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchCoverageReview.tsx",
+      "line": 41,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/industry/ChurchFreeEventAttendance.tsx",
       "line": 13,
       "term": "throw new Error",
@@ -29830,7 +29926,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 88,
+      "line": 89,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29838,7 +29934,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 100,
+      "line": 101,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29846,23 +29942,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 138,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 146,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 146,
+      "line": 139,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29886,7 +29966,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 149,
+      "line": 148,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29894,7 +29974,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 149,
+      "line": 148,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29902,7 +29982,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 151,
+      "line": 150,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29910,7 +29990,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 151,
+      "line": 150,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29918,7 +29998,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 153,
+      "line": 152,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29926,7 +30006,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 153,
+      "line": 152,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29934,7 +30014,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 155,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29942,7 +30022,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 155,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29950,7 +30030,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 157,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29958,7 +30038,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 157,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29966,7 +30046,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 162,
+      "line": 158,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29974,7 +30054,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 162,
+      "line": 158,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29982,7 +30062,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 168,
+      "line": 163,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29990,7 +30070,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 168,
+      "line": 163,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -29998,7 +30078,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 181,
+      "line": 169,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30006,7 +30086,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 181,
+      "line": 169,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30014,7 +30094,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 190,
+      "line": 182,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
+      "line": 182,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
+      "line": 191,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -30022,7 +30118,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 192,
+      "line": 193,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30030,7 +30126,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 192,
+      "line": 193,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30038,7 +30134,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 195,
+      "line": 196,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30046,7 +30142,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 195,
+      "line": 196,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30054,7 +30150,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 205,
+      "line": 206,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30062,7 +30158,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 205,
+      "line": 206,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30070,7 +30166,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 216,
+      "line": 217,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30078,7 +30174,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 216,
+      "line": 217,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30086,7 +30182,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 218,
+      "line": 219,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30094,7 +30190,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 218,
+      "line": 219,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30102,7 +30198,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 222,
+      "line": 223,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30110,7 +30206,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 222,
+      "line": 223,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30118,7 +30214,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 225,
+      "line": 226,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30126,7 +30222,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 225,
+      "line": 226,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30134,7 +30230,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 235,
+      "line": 236,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30142,7 +30238,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 235,
+      "line": 236,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30150,7 +30246,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 241,
+      "line": 242,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30158,7 +30254,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 241,
+      "line": 242,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30166,7 +30262,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 261,
+      "line": 262,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30174,7 +30270,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 261,
+      "line": 262,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30182,7 +30278,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 277,
+      "line": 278,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30190,7 +30286,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 277,
+      "line": 278,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30198,7 +30294,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 279,
+      "line": 280,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30206,7 +30302,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 279,
+      "line": 280,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30214,7 +30310,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 296,
+      "line": 297,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30222,7 +30318,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 296,
+      "line": 297,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30230,7 +30326,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 304,
+      "line": 305,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30238,7 +30334,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 304,
+      "line": 305,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30246,7 +30342,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 306,
+      "line": 307,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30254,7 +30350,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 306,
+      "line": 307,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30262,7 +30358,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 308,
+      "line": 309,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30270,7 +30366,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 308,
+      "line": 309,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30278,7 +30374,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 311,
+      "line": 312,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30286,7 +30382,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 311,
+      "line": 312,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30294,7 +30390,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 313,
+      "line": 314,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30302,7 +30398,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 313,
+      "line": 314,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30310,7 +30406,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 332,
+      "line": 333,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30318,7 +30414,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 332,
+      "line": 333,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30326,7 +30422,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 346,
+      "line": 347,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30334,7 +30430,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 346,
+      "line": 347,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30342,7 +30438,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 354,
+      "line": 355,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30350,7 +30446,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 354,
+      "line": 355,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30358,7 +30454,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 357,
+      "line": 358,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -30366,7 +30462,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 361,
+      "line": 362,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30374,7 +30470,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 361,
+      "line": 362,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30382,7 +30478,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 381,
+      "line": 366,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30390,7 +30486,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 381,
+      "line": 366,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30398,7 +30494,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 386,
+      "line": 384,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30406,7 +30502,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 386,
+      "line": 384,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30414,7 +30510,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 396,
+      "line": 389,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30422,7 +30518,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 396,
+      "line": 389,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30430,7 +30526,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 401,
+      "line": 399,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30438,7 +30534,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 401,
+      "line": 399,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30446,7 +30542,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 419,
+      "line": 404,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30454,7 +30550,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 419,
+      "line": 404,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30462,7 +30558,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 420,
+      "line": 422,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30470,7 +30566,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 420,
+      "line": 422,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30494,7 +30590,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 437,
+      "line": 426,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30502,7 +30598,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 437,
+      "line": 426,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30510,7 +30606,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 439,
+      "line": 440,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30518,7 +30614,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 439,
+      "line": 440,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30526,23 +30622,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 454,
-      "term": "placeholder",
-      "classification": "input-guidance",
+      "line": 442,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 456,
-      "term": "placeholder",
-      "classification": "input-guidance",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 457,
+      "line": 442,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30551,10 +30639,18 @@
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
       "line": 457,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
+      "term": "placeholder",
+      "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
+      "line": 459,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
@@ -30574,7 +30670,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 461,
+      "line": 463,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -30582,7 +30678,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchOperations.tsx",
-      "line": 461,
+      "line": 463,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
+      "line": 464,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchOperations.tsx",
+      "line": 464,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

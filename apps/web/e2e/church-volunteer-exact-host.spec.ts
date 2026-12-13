@@ -236,10 +236,68 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(schedule.getByText('Approved booking intersects an outage. It stays approved until a manager explicitly changes it.',{exact:true})).toBeVisible();
     expect(await requestJson(volunteer,tenant,operational+'/resource-alternatives?'+query)).toMatchObject({status:403});
 
+    const after=(days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86_400_000).toISOString().slice(0,10);
+    const nextDay=after(1);
+    const series=await record('church_service_series','Exact coverage series',{campusId:campus.id});
+    await record('church_series_version','Exact coverage edition',{seriesId:series.id,effectiveFrom:date,
+      weeklyDay:String(new Date(date+'T00:00:00Z').getUTCDay()),time:'23:30',durationMinutes:'90',
+      location:'Synthetic campus room',serviceName:'Exact overnight coverage'});
+    async function campusSchedule(path:string,fields:Record<string,unknown>){
+      const response=await requestJson(page,tenant,operational+'/campus-schedule'+path,'POST',fields);
+      expect(response.status,JSON.stringify(response.body)).toBe(200);return response.body;
+    }
+    const schedulePreview=await campusSchedule('/preview',{seriesId:series.id,date});
+    const {serviceId:exactOvernight}=await campusSchedule('/materialize',{seriesId:series.id,date,digest:schedulePreview.review.digest});
+    const uncovered=await record('coverage','Open camera role',{serviceId:exactOvernight,assignment:'',volunteerId:'',handoff:''});
+    const exactCode='OVERNIGHT-AV';
+    const qualified=await record('volunteer','Synthetic overnight technician',{team:'Production',roleNotes:'Private roster review reference'});
+    const proof=async(through:string,proofRef:string)=>record('volunteer_qualification','Synthetic exact proof',{
+      volunteerId:qualified.id,code:exactCode,from:after(-1),through,proofRef,adultAttestation:'verified',
+    });
+    const exactExpiring=await proof(date,'QF-EXPIRESDAYONE');
+    const bridgeProof=await proof(nextDay,'QF-BRIDGEDAYTWO');
+    const pendingSlot=await record('coverage','Overnight audio operator',{serviceId:exactOvernight,assignment:'',volunteerId:'',
+      handoff:'Never display this handoff in coverage results',qualificationCode:exactCode});
+    const assignedOvernight=await requestJson(page,tenant,operational+'/'+pendingSlot.id,'PATCH',{
+      status:'assigned',expectedVersion:pendingSlot.version,data:{volunteerId:qualified.id,assignment:'Synthetic overnight technician'},
+    });
+    expect(assignedOvernight.status,JSON.stringify(assignedOvernight.body)).toBe(200);
+    const revokedProof=await requestJson(page,tenant,operational+'/'+bridgeProof.id,'PATCH',{
+      status:'revoked',expectedVersion:bridgeProof.version,
+    });
+    expect(revokedProof.status,JSON.stringify(revokedProof.body)).toBe(200);
+    await page.goto(app+'/app/apps/'+slug);
+    await page.getByRole('button',{name:date+' · 23:30 · Exact overnight coverage',exact:true}).click();
+    const coverageDesk=page.getByRole('region',{name:'Coverage and handoff',exact:true});
+    await coverageDesk.getByText('Manager coverage and qualification review',{exact:true}).click();
+    const [coverageRead]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===operational+'/coverage-review'),
+      coverageDesk.getByRole('button',{name:'Check coverage now',exact:true}).click()]);
+    expect(coverageRead.status()).toBe(200);
+    expect(coverageRead.request().method()).toBe('GET');
+    expect(coverageRead.headers()['cache-control']).toContain('no-store');
+    const payload=await coverageRead.json();
+    expect(payload).toMatchObject({serviceId:exactOvernight,from:date,through:nextDay,timeZone:'America/New_York'});
+    expect(payload.attention).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:uncovered.id,flags:['open']}),
+      expect.objectContaining({id:pendingSlot.id,verifiedThrough:date,flags:['awaiting-confirmation','proof-expires-before-end']}),
+    ]));
+    expect(payload.attention).toHaveLength(2);
+    expect(JSON.stringify(payload)).not.toMatch(/QF-|Never display|Private roster/);
+    const coverageResult=coverageDesk.getByRole('region',{name:'Exact service coverage results',exact:true});
+    await expect(coverageResult.getByText('Open camera role',{exact:true})).toBeVisible();
+    await expect(coverageResult.getByText(/Proof expires before the final occupied day/)).toBeVisible();
+    await expect.poll(()=>coverageResult.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+    const deniedCoverage=await requestJson(volunteer,tenant,operational+'/coverage-review?'+new URLSearchParams({
+      serviceId:exactOvernight,serviceVersion:String(payload.serviceVersion),
+    }));
+    expect(deniedCoverage).toMatchObject({status:403});
+
     const managerView=await requestJson(page,tenant,operational);
     expect(managerView.status,JSON.stringify(managerView.body)).toBe(200);
     expect(managerView.body.records).toEqual(expect.arrayContaining([
       expect.objectContaining({id:ownSlot.id,status:'confirmed'}),
+      expect.objectContaining({id:pendingSlot.id,status:'assigned',version:assignedOvernight.body.version}),
+      expect.objectContaining({id:exactExpiring.id,status:'verified',version:exactExpiring.version}),
       expect.objectContaining({id:originalBooking.id,status:'approved',version:approved.body.version,data:expect.objectContaining({resourceId:sourceRoom.id})}),
       expect.objectContaining({kind:'coverage_receipt',data:expect.objectContaining({coverageId:ownSlot.id,source:'volunteer-self-accept'})}),
     ]));
