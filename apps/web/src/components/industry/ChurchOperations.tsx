@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
-import { useIndustryRecords } from './useIndustryRecords';
+import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -15,7 +15,7 @@ const muted = { color: semantic.textMuted };
 type Data = Record<string, string | number | boolean | null>;
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
-  const { records, loading, error, working, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
+  const { records, loading, error, working, canManage, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
   const [view, setView] = useState<'services' | 'roster'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
@@ -24,6 +24,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [showCreate, setShowCreate] = useState(false);
   const [editingService, setEditingService] = useState('');
   const [templateId,setTemplateId] = useState('');
+  const [showTemplates,setShowTemplates] = useState(false);
+  const [savedDefaults,setSavedDefaults] = useState<{ id:string; name:string; time:string; location:string } | null>(null);
+  const [templateEditor,setTemplateEditor] = useState<'new' | IndustryRecord | null>(null);
+  const [retiringTemplate,setRetiringTemplate] = useState<IndustryRecord | null>(null);
   const volunteers = records.filter(r => r.kind === 'volunteer');
   const activeVolunteers = volunteers.filter(r => r.status === 'active');
   const services = records.filter(r => r.kind === 'service').sort((a, b) => [a.data.date, a.data.time].join(' ').localeCompare([b.data.date, b.data.time].join(' ')));
@@ -43,6 +47,12 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
   const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
+  const templates = records.filter(row => row.kind === 'service_template' && row.status === 'active')
+    .sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  const planningDefaults = savedDefaults ?? (template ? {
+    id:template.id, name:template.title, time:String(template.data.time), location:String(template.data.location),
+  } : null);
+  const editingTemplate = templateEditor && templateEditor !== 'new' ? templateEditor : null;
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
   const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
   const cues = activeRun?.cues ?? [];
@@ -107,17 +117,64 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
         </select></label>
-        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
+        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setSavedDefaults(null);setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showTemplates} onClick={() => setShowTemplates(v => !v)}>
+          {showTemplates ? 'Hide saved templates' : 'Saved templates'}
+        </button>
       </div>
-      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={template?.id ?? 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
-        <h3>{template?'Plan another service':'Plan a service'}</h3>
-        {template&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
-        <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={template?.title??''} /></label>
+      {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
+        <h3>Saved service templates</h3>
+        <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
+        {templates.length === 0 ? <p>No active templates.</p> : <ul>{templates.map(entry => <li key={entry.id}>
+          <strong>{entry.title}</strong> · {String(entry.data.time)} local · {String(entry.data.location)}
+          <div style={{ ...line, marginBlock: space.sm }}>
+            {canWrite && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error} onClick={() => {
+              setTemplateId(''); setSavedDefaults({id:entry.id,name:String(entry.data.serviceName),
+                time:String(entry.data.time),location:String(entry.data.location)}); setShowCreate(true);
+              requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
+            }}>Use {entry.title}</button>}
+            {canWrite && canManage && <>
+              <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                onClick={()=>setTemplateEditor(entry)}>Edit {entry.title}</button>
+              {retiringTemplate?.id === entry.id ? <>
+                <p>Retiring this template will not change existing service plans.</p>
+                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                  onClick={()=>void handle(()=>update(retiringTemplate,{status:'retired'}),()=>setRetiringTemplate(null))}>Confirm retirement</button>
+                <button type="button" style={buttonStyles.secondary} onClick={()=>setRetiringTemplate(null)}>Keep template</button>
+              </> : <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                onClick={()=>setRetiringTemplate(entry)}>Retire {entry.title}</button>}
+            </>}
+          </div>
+        </li>)}</ul>}
+        {canWrite && canManage && <>
+          <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+            onClick={()=>setTemplateEditor('new')}>Create service template</button>
+          {templateEditor && <form aria-label="Template defaults" key={editingTemplate?.id ?? 'new'} style={{ ...form, marginBlock:space.md }} onSubmit={event=>{
+            event.preventDefault();
+            const fields=new FormData(event.currentTarget);
+            const title=String(fields.get('templateName'));
+            const data={serviceName:String(fields.get('serviceName')),time:String(fields.get('time')),location:String(fields.get('location'))};
+            void handle(()=>editingTemplate ? update(editingTemplate,{title,data}) :
+              create({kind:'service_template',status:'active',title,data}),()=>setTemplateEditor(null));
+          }}>
+            <label>Template name <input name="templateName" required minLength={2} maxLength={160} defaultValue={editingTemplate?.title??''}/></label>
+            <label>Default service name <input name="serviceName" required minLength={2} maxLength={160} defaultValue={String(editingTemplate?.data.serviceName??'')}/></label>
+            <label>Default local start <input name="time" type="time" required defaultValue={String(editingTemplate?.data.time??'')}/></label>
+            <label>Default location <input name="location" required maxLength={120} defaultValue={String(editingTemplate?.data.location??'')}/></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled || !!error}>Save template</button>
+            <button type="button" style={buttonStyles.secondary} onClick={()=>setTemplateEditor(null)}>Cancel template edit</button>
+          </form>}
+        </>}
+      </section>}
+      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults?.id ?? 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
+        <h3>{planningDefaults?'Plan another service':'Plan a service'}</h3>
+        {planningDefaults&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
+        <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={planningDefaults?.name??''} /></label>
         <div style={line}>
           <label>Local date <input name="date" type="date" required /></label>
-          <label>Local start <input name="time" type="time" required defaultValue={String(template?.data.time??'')} /></label>
+          <label>Local start <input name="time" type="time" required defaultValue={planningDefaults?.time??''} /></label>
         </div>
-        <label>Location <input name="location" required maxLength={120} defaultValue={String(template?.data.location??'')} /></label>
+        <label>Location <input name="location" required maxLength={120} defaultValue={planningDefaults?.location??''} /></label>
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
@@ -140,7 +197,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{
-            setTemplateId(selected.id);setShowCreate(true);
+            setSavedDefaults(null);setTemplateId(selected.id);setShowCreate(true);
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}

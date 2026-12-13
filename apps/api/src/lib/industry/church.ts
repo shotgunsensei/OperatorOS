@@ -3,6 +3,7 @@ type Contract = {
   parse: (data: unknown) => Data;
   initial: string;
   transitions: Record<string, readonly string[]>;
+  managerWriteOnly?: boolean;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
 };
@@ -45,6 +46,15 @@ const coverage = (input: unknown) => {
 };
 
 export const churchContract = {
+  service_template: {
+    parse: record({ serviceName: { max: 160, required: true, check: value => value.length >= 2 },
+      time: { max: 5, required: true, check: value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) }, location: required(120) }),
+    initial: 'active', managerWriteOnly: true,
+    transitions: { active: ['retired'], retired: [] },
+    validateState(_next, current) {
+      if (current?.status === 'retired') throw new Error('A retired service template cannot be changed. Create a new template instead.');
+    },
+  },
   service_cue: {
     parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
     initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
