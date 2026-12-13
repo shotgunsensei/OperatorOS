@@ -39,7 +39,7 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 }
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
-export function registerPropertyPreventiveRoutes(app:FastifyInstance,service=propertyVendorWorkService(databasePool)){
+export function registerPropertyPreventiveRoutes(app:FastifyInstance,service=propertyPreventiveService(databasePool)){
   const read={
     onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],

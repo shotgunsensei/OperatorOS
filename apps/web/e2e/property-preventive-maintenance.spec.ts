@@ -1,0 +1,85 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47811';
+const root='/api/modules/hoa-property-management/preventive-maintenance';
+const tenantId=randomUUID();
+const unit={id:randomUUID(),name:'Synthetic Pines · B-17'};
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
+      createRoot(document.getElementById('root')!).render(<PropertyPreventiveMaintenance tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Preventive fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('manager records due inspection, recovers a lost completion response, and sees next due date',async({page,context})=>{
+  const id=randomUUID();
+  const plan={id,unitId:unit.id,assetLabel:'Shared gate',checkScope:'Inspect the exterior latch and note observed condition.',
+    intervalDays:14,firstDue:'2026-12-12',nextDue:'2026-12-12',timing:'overdue'};
+  const observation='Latch moved freely during the fictional check.';
+  let pending:{path:string;body:unknown}|null=null;
+  let accepted=0;
+  await installBundle(context,({path,method,headers,body})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET')return {status:200,body:{plans:accepted?[{...plan,timing:'upcoming',nextDue:'2026-12-26'}]:[plan],units:[unit]}};
+    if(path==='/'+id+'/completions/2026-12-12'&&method==='PUT'){
+      if(!pending){pending={path,body};accepted++;return {status:200,abort:true};}
+      expect({path,body}).toEqual(pending);
+      return {status:200,body:{check:{dueOn:'2026-12-12',completedAt:'2026-12-13T00:00:00Z',observation},plan:{...plan,nextDue:'2026-12-26'}}};
+    }
+    if(path==='/'+id+'/completions'&&method==='GET'){
+      return {status:200,body:{checks:accepted?[{dueOn:'2026-12-12',completedAt:'2026-12-13T00:00:00Z',observation}]:[]}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await expect(page.getByLabel('Property unit',{exact:true})).toBeVisible();
+  await expect(page.getByText('Overdue',{exact:true})).toBeVisible();
+  await page.getByLabel('Inspection observation',{exact:true}).fill(observation);
+  await page.getByRole('button',{name:'Record inspection for 2026-12-12',exact:true}).click();
+  await expect(page.getByLabel('Inspection observation',{exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Retry the same completion',exact:true}).click();
+  await expect(page.getByText('Inspection recorded. Next due 2026-12-26.',{exact:true})).toBeVisible();
+  await expect(page.getByText('Upcoming',{exact:true})).toBeVisible();
+  await expect(page.getByLabel('Inspection observation',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'View completed inspections',exact:true}).click();
+  await expect(page.getByText(new RegExp(observation.replace(/\.$/,'')))).toBeVisible();
+  expect(accepted).toBe(1);
+});

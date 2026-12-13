@@ -74,7 +74,9 @@ test('manager preventive schedule preserves completed observations and fixed due
     const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
     assert.equal(restriction.statusCode,200,restriction.body);
-    const days=(ago:number)=>new Date(Date.now()+ago*86_400_000).toISOString().slice(0,10);
+    const {rows:[clock]}=await databasePool.query<{today:string}>("SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today");
+    const epoch=Date.parse(clock.today+'T00:00:00Z');
+    const days=(ago:number)=>new Date(epoch+ago*86_400_000).toISOString().slice(0,10);
     const id=randomUUID();
     const seed={unitId:unit.id,assetLabel:'Courtyard gate',checkScope:'Inspect the latch and record observed condition.',firstDue:days(-2),intervalDays:14};
     assert.equal((await call('PUT','/'+id,vendor,seed)).statusCode,403);
@@ -85,7 +87,9 @@ test('manager preventive schedule preserves completed observations and fixed due
     assert.equal(created.headers['cache-control'],'no-store');
     assert.equal((await call('PUT','/'+id,manager,seed)).statusCode,200);
     assert.equal((await call('PUT','/'+id,manager,{...seed,intervalDays:21})).statusCode,409);
-    assert.equal((await call('GET','',manager)).json().plans[0].timing,'overdue');
+    const queue=await call('GET','',manager);
+    assert.equal(queue.json().plans[0].timing,'overdue');
+    assert.deepEqual(queue.json().units,[{id:unit.id,name:'Synthetic property · TEST-1'}]);
     const completion={observation:'Observed clean operation and no loose latch hardware.'};
     const path='/'+id+'/completions/'+days(-2);
     assert.equal((await call('PUT',path,outsider,completion,outsider.currentTenantId)).statusCode,404);

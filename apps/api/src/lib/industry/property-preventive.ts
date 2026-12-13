@@ -130,7 +130,13 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
             AND u.deleted_at IS NULL AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'
           WHERE p.tenant_id=$1 ORDER BY (u.id IS NULL),p.next_due,p.plan_id LIMIT 150
         `,[actor.tenantId]);
-        return {plans:result.rows.map(row=>({...planView(row),timing:row.timing}))};
+        const units=await db.query<{id:string;name:string}>(`
+          SELECT id,concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management'
+            AND item_type='industry_v1:unit' AND deleted_at IS NULL AND status='active'
+          ORDER BY name,id LIMIT 200
+        `,[actor.tenantId]);
+        return {plans:result.rows.map(row=>({...planView(row),timing:row.timing})),units:units.rows};
       });
     },
     history(actor:PropertyActor,id:string){
