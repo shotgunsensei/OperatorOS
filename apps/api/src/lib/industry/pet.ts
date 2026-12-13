@@ -77,6 +77,32 @@ export const petContract = {
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
     },
   },
+  class_waitlist: {
+    initial:'queued', transitions:{queued:['offered','withdrawn'],offered:['accepted','withdrawn','expired'],accepted:[],withdrawn:[],expired:[]},
+    parent:{kind:'group_class',field:'classId'},
+    parse(raw: unknown): Data {
+      const optional=['queuePosition','offerExpiresAt','enrollmentId'].filter(field =>
+        raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,field));
+      const r=exact(raw,['classId','petId',...optional]);
+      const data:Data={classId:id(r.classId),petId:id(r.petId)};
+      if(optional.includes('queuePosition')){
+        if(typeof r.queuePosition!=='number'||!Number.isSafeInteger(r.queuePosition)||r.queuePosition<1)
+          throw new Error('PET_WAITLIST_POSITION_INVALID');
+        data.queuePosition=r.queuePosition;
+      }
+      if(optional.includes('offerExpiresAt')){
+        if(typeof r.offerExpiresAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(r.offerExpiresAt)||
+          !Number.isFinite(Date.parse(r.offerExpiresAt)))throw new Error('PET_WAITLIST_EXPIRY_INVALID');
+        data.offerExpiresAt=r.offerExpiresAt;
+      }
+      if(optional.includes('enrollmentId'))data.enrollmentId=id(r.enrollmentId);
+      return data;
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(!['queued','offered'].includes(current.status)||next.status===current.status||current.data.petId!==next.data.petId))
+        throw new Error('A waitlist record can no longer change.');
+    },
+  },
   class_enrollment: {
     initial:'reserved', transitions:{reserved:['attended','no_show','cancelled'],attended:[],no_show:[],cancelled:[]},
     parent:{kind:'group_class',field:'classId'},

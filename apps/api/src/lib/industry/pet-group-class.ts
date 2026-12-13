@@ -2,6 +2,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {assertPetEligibleOnDate} from './pet-eligibility.js';
+import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -10,8 +11,8 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const slot=(data:Record<string,unknown>)=>petRoomInterval(String(data.startTime),Number(data.duration),0);
 const occupying=(state:string)=>['reserved','attended','no_show'].includes(state);
 
-export async function enforcePetGroupClass({tx,tenantId,kind,next,current,badState,notFound}:{
-  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;badState(message:string):Error;notFound():Error;
+export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }) {
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
@@ -21,6 +22,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,badSta
     const roster=await seats(current.id);
     if(roster.some(row=>row.status==='reserved'))throw badState('Resolve all reservations before closing this class.');
     if(next.status==='cancelled'&&roster.some(row=>row.status!=='cancelled'))throw badState('Classes with recorded attendance must be completed, not cancelled.');
+    await closeClassQueue(tx,tenantId,current.id);
     return;
   }
   const classConflict=async(petId:string,data:Record<string,unknown>,omittedClass?:string)=>{
@@ -45,14 +47,13 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,badSta
     await classConflict(String(next.data.petId),next.data);
     return;
   }
-  if(kind!=='class_enrollment')return;
+  if(kind!=='class_enrollment'&&kind!=='class_waitlist')return;
   const classId=String(next.data.classId), petId=String(next.data.petId);
   const [session]=await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('group_class'),eq(items.id,classId))).limit(1);
   if(!session)throw notFound();
   if(session.status!=='open')throw badState('This class is not open for attendance or enrollment.');
-  if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
-  if(current&&next.status!=='attended')return;
+  const verifyMember=async()=>{
   const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
   if(!pet)throw notFound();
   await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState);
@@ -61,7 +62,17 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,badSta
     sql`${items.data}->>'petId'=${petId}`,sql`${items.data}->>'date'=${String(session.data.date)}`,
     sql`${items.status} in ('booked','arrived','completed')`));
   if(visits.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping individual visit.');
+  };
+  if(kind==='class_waitlist'){
+    await enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity:Number(session.data.capacity),
+      seats:await seats(classId),verifyMember,badState});
+    return;
+  }
+  if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
+  if(current&&next.status!=='attended')return;
+  await verifyMember();
   if(!current){
+    await forbidDirectReservationWhenQueued(tx,tenantId,classId,badState);
     const roster=await seats(classId);
     if(roster.some(row=>row.data.petId===petId&&row.status!=='cancelled'))
       throw badState('This pet already has a record for this class.');

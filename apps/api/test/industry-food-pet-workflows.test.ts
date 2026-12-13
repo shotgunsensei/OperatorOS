@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -286,6 +286,44 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,session,{status:'completed'},staff),403);
     check(await patch(pet,session,{status:'completed'}),200);
     check(await post(pet,candidateSeat(classPet),staff),409);
+
+    const queuedClass=check(await post(pet,group('14:00','Waitlist group')),201);
+    const reserve=(petId:string)=>candidateSeat(petId,queuedClass.id);
+    const queue=(petId:string)=>({kind:'class_waitlist',title:'Waitlist entry',data:{classId:queuedClass.id,petId}});
+    const qSeat1=check(await post(pet,reserve(roomPet1.id),staff),201);
+    const qSeat2=check(await post(pet,reserve(roomPet2.id),staff),201);
+    check(await post(pet,queue(outsiderPet.id),other),404);
+    check(await post(pet,{...queue(roomPet3.id),data:{...queue(roomPet3.id).data,queuePosition:1}},staff),409);
+    const qFirst=check(await post(pet,queue(roomPet3.id),staff),201);
+    const qSecond=check(await post(pet,queue(foreignPet.id),staff),201);
+    assert.deepEqual([qFirst.data.queuePosition,qSecond.data.queuePosition],[1,2]);
+    check(await post(pet,queue(roomPet3.id),staff),409);
+    check(await patch(pet,qFirst,{status:'offered'},staff),409);
+    check(await patch(pet,qSeat1,{status:'cancelled'},staff),200);
+    check(await patch(pet,qSecond,{status:'offered'},staff),409);
+    const offer=check(await patch(pet,qFirst,{status:'offered'},staff),200);
+    assert.ok(Date.parse(offer.data.offerExpiresAt)>Date.now());
+    check(await patch(pet,qSecond,{status:'offered'},staff),409);
+    check(await post(pet,reserve(foreignPet.id),staff),409);
+    check(await patch(pet,offer,{status:'accepted',data:{offerExpiresAt:'2099-01-01T00:00:00.000Z'}},staff),409);
+    await db.update(moduleWorkflowItems).set({data:{...offer.data,offerExpiresAt:'2000-01-01T00:00:00.000Z'}})
+      .where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.id,offer.id)));
+    check(await patch(pet,offer,{status:'accepted'},staff),409);
+    const nextOffer=check(await patch(pet,qSecond,{status:'offered'},staff),200); // An expired stored offer does not require cleanup.
+    check(await patch(pet,offer,{status:'expired'},staff),200);
+    const accepts=await Promise.all([patch(pet,nextOffer,{status:'accepted'},staff),patch(pet,nextOffer,{status:'accepted'},staff)]);
+    assert.deepEqual(accepts.map(r=>r.statusCode).sort(),[200,409]);
+    const acceptance=accepts.find(r=>r.statusCode===200)!.json();
+    const held=check(await list(pet,staff),200).records.filter((r:{kind:string;data:{classId?:string;petId?:string}})=>
+      r.kind==='class_enrollment'&&r.data.classId===queuedClass.id&&r.data.petId===foreignPet.id);
+    assert.deepEqual(held.map((r:{id:string})=>r.id),[acceptance.data.enrollmentId]);
+    check(await post(pet,reserve(roomPet3.id),staff),409);
+    const pending=check(await post(pet,queue(roomPet3.id),staff),201);
+    check(await patch(pet,held[0],{status:'attended'},staff),200);
+    check(await patch(pet,qSeat2,{status:'no_show'},staff),200);
+    check(await patch(pet,queuedClass,{status:'completed'}),200);
+    const closedQueue=check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===pending.id);
+    assert.equal(closedQueue.status,'withdrawn');
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

@@ -33,14 +33,23 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_enrollment:'reserved',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
      return r.fulfill({status:201,json:saved});
    }
    if(r.request().method()==='PATCH'){
       const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
       const old=rows[at];expect(body.expectedVersion).toBe(old.version);
       const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      if(old.kind==='class_waitlist'&&body.status==='offered')saved.data.offerExpiresAt=new Date(Date.now()+15*60*1000).toISOString();
+      if(old.kind==='class_waitlist'&&body.status==='accepted'){
+        const enrollment=row('new-'+rows.length,'class_enrollment','Class reservation','reserved',
+          {classId:old.data.classId,petId:old.data.petId});
+        saved.data.enrollmentId=enrollment.id;
+        rows.push(enrollment);
+      }
+
       return r.fulfill({json:saved});
    }
    return r.abort();
@@ -187,4 +196,29 @@ test('pet class desk schedules a group session, reserves a seat and closes recor
   await roster.getByRole('button',{name:'Complete class'}).click();
   await expect(roster.getByText('Completed',{exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('pet class waitlist releases an old seat, holds one offer, and records a real replacement reservation',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog',handling:''}),
+    row('class','group_class','Beginner puppy skills','open',{classLabel:'Beginner puppy skills',date:'2027-08-02',startTime:'10:00',duration:45,capacity:1}),
+    row('seat','class_enrollment','Class reservation','reserved',{classId:'class',petId:'moss'})];
+  await openFixture(page,'pet',records);
+  const roster=page.getByRole('article',{name:'Beginner puppy skills'});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  await roster.getByLabel('Waitlist pet').selectOption({label:'Birch'});
+  await roster.getByRole('button',{name:'Add to waitlist'}).click();
+  await expect(roster.getByText('Birch · Waiting',{exact:true})).toBeVisible();
+  page.once('dialog',dialog=>void dialog.accept());
+  await roster.getByRole('button',{name:'Release seat'}).click();
+  await roster.getByRole('button',{name:'Offer seat'}).click();
+  await expect(roster.getByText('Birch · Offered',{exact:true})).toBeVisible();
+  await expect(roster.getByText(/0 seat\(s\) available/)).toBeVisible();
+  await roster.getByRole('button',{name:'Record acceptance'}).click();
+  await expect(roster.getByText('Birch · Reserved',{exact:true})).toBeVisible();
+  await expect(roster.getByText('Birch · Accepted',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='class_enrollment'&&r.data.petId==='birch')).toHaveLength(1);
 });
