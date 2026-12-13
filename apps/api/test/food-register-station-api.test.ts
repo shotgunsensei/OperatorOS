@@ -165,7 +165,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),true);
-    const {writeCountedCartProof,ensureFoodCountedCartProof}=await import('../src/lib/industry/food-counted-cart-reservation-proof.js');
+    const {writeCountedCartProof,ensureFoodCountedCartProof,cancelCountedCartProof}=await import('../src/lib/industry/food-counted-cart-reservation-proof.js');
     const {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess}=await import('../src/lib/tenant-auth.js');
     assert.equal(app.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/__disposable-cart-proof'}),false);
     app.put<{Params:{drawerId:string}}>(base+'/drawers/:drawerId/__disposable-cart-proof',{
@@ -175,6 +175,15 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const {tenantContext,user}=request as typeof request & {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
       if(tenantContext.viaPlatformRole)return {status:'unavailable'};
       return writeCountedCartProof({tenant:tenantContext.tenantId,actor:user.id,drawer:request.params.drawerId},request.body);
+    });
+    assert.equal(app.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/__disposable-cart-cancel-proof'}),false);
+    app.put<{Params:{drawerId:string}}>(base+'/drawers/:drawerId/__disposable-cart-cancel-proof',{
+      preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
+      onRequest:async(_r,reply)=>{reply.header('Cache-Control','no-store');},bodyLimit:4096,
+    },async request=>{
+      const {tenantContext,user}=request as typeof request & {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+      if(tenantContext.viaPlatformRole)return {status:'unavailable'};
+      return cancelCountedCartProof({tenant:tenantContext.tenantId,actor:user.id,drawer:request.params.drawerId},request.body);
     });
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
@@ -1394,13 +1403,37 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(check(await call('PUT',proofPath,cashier,winning),200).status,'replay');
       assert.equal(check(await call('PUT',proofPath,cashier,{...winning,quantity:2}),200).status,'conflict');
       assert.equal(check(await call('PUT',proofPath,cashier,{...winning,commandId:randomUUID(),expectedRevision:1,quantity:2}),200).status,'capacity');
-      assert.equal(check(await call('PUT',proofPath,cashier,{...winning,commandId:randomUUID(),expectedRevision:1}),200).revision,2);
+      const edit={...winning,commandId:randomUUID(),expectedRevision:1};
+      assert.equal(check(await call('PUT',proofPath,cashier,edit),200).revision,2);
       assert.equal(check(await call('PUT',proofPath,cashier,other),200).status,'capacity');
+      const cancelPath=nextUrl+'/__disposable-cart-cancel-proof';
+      const cancel={cartId:winning.cartId,policyId:verified.id,expectedRevision:2,quantity:1,
+        reservationCommandId:edit.commandId,commandId:randomUUID()};
+      assert.equal(check(await call('PUT',cancelPath,coworker,cancel),200).status,'unavailable');
+      assert.equal(check(await call('PUT',cancelPath,cashier,{...cancel,expectedRevision:1}),200).status,'conflict');
+      assert.equal(check(await call('PUT',cancelPath,cashier,{...cancel,quantity:2}),200).status,'conflict');
+      assert.equal(check(await call('PUT',cancelPath,cashier,{...cancel,reservationCommandId:winning.commandId}),200).status,'conflict');
+      const racing=await Promise.all([call('PUT',cancelPath,cashier,cancel),call('PUT',cancelPath,cashier,cancel)]);
+      const releases=racing.map(r=>check(r,200));
+      assert.deepEqual(releases.map(r=>r.status).sort(),['cancelled','replay']);
+      assert.equal(releases[0].releasedUnits,1);assert.equal(releases[1].releasedUnits,1);
+      assert.equal(releases[0].recordedAt,releases[1].recordedAt);
+      assert.equal(check(await call('PUT',cancelPath,cashier,{...cancel,commandId:randomUUID()}),200).status,'conflict');
+      assert.equal(check(await call('PUT',proofPath,cashier,{...edit,commandId:randomUUID(),expectedRevision:2}),200).status,'cancelled');
+      assert.equal(check(await call('PUT',proofPath,cashier,other),200).status,'reserved');
+      const collision=nextUrl+'/orders/'+other.cartId;
+      check(await call('PUT',collision,cashier,clientOrder),201);
+      const collidingCancel={...cancel,cartId:other.cartId,expectedRevision:1,reservationCommandId:other.commandId,commandId:randomUUID()};
+      assert.equal(check(await call('PUT',cancelPath,cashier,collidingCancel),200).status,'payable-record');
+      check(await call('PUT',collision+'/void',cashier,reason),201);
+      assert.equal(check(await call('PUT',cancelPath,cashier,collidingCancel),200).status,'payable-record');
+      assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_counted_cart_proof_cancellations
+        WHERE tenant_id=${t} AND policy_id=${verified.id}::uuid`)).rows,[{n:1}]);
       assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_register_orders WHERE tenant_id=${t}
-        AND drawer_id=${nextDrawer} AND id IN (${first.cartId},${sibling.cartId})`)).rows,[{n:0}]);
+        AND drawer_id=${nextDrawer} AND id=${winning.cartId}`)).rows,[{n:0}]);
       check(await call('PUT',ingPath+'/movements/'+randomUUID(),manager,
         {kind:'count',revision:1,quantity:2,reason:'Disposable re-count'}),201);
-      assert.equal(check(await call('PUT',proofPath,cashier,{...other,ingredients:[{...first.ingredients[0],revision:2}]}),200).status,'basis-changed');
+      assert.equal(check(await call('PUT',proofPath,cashier,{...other,cartId:randomUUID(),commandId:randomUUID(),ingredients:[{...first.ingredients[0],revision:2}]}),200).status,'basis-changed');
       assert.equal(check(await call('PUT',nextUrl+'/offline/enrollment',cashier,nextGrant),404).code,'REGISTER_OFFLINE_UNAVAILABLE');
       assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
       assert.deepEqual((await db.execute(sql`SELECT id FROM food_register_offline_grants WHERE tenant_id=${t}
