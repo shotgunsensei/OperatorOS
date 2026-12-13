@@ -96,6 +96,13 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='cycle_discrepancy_review'){
+      expect(d.data).toEqual({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
+        outcome:'still_missing',reference:'RECOUNT-PHONE-001',reason:'Checked both floor bins and the fitting-room shelf.',reviewed:true});
+      const reviewed=row('saved-recount','cycle_discrepancy_review','Independent count discrepancy review','reviewed',
+        {...d.data,reviewerId:'other-manager-fixture'});
+      rows.push(reviewed);return r.fulfill({status:201,json:reviewed});
+    }
     if(d.kind==='cycle_count'){
       expect(d.data.reviewed).toBe(true);
       expect(d.data.reference).toBe('COUNT-ISSUE-071');
@@ -289,6 +296,45 @@ test('manager schedules a future markdown then independently applies a previousl
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
 });
 
+test('independent manager records a missing-item recount without stock changes and reopens the audit',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const missing=row('recount-fixture-item','stock_item','Missing brass dish','on_floor',{
+   sku:'RECOUNT-DISH',askingPriceCents:2500,consignorShareBps:6000,
+ });
+ const source=[{id:missing.id,sku:missing.data.sku,title:missing.title,version:missing.version,observation:'missing'}];
+ const rows=[
+  missing,
+  row('sealed-by-me','cycle_count','My sealed count','recorded',{
+   reference:'COUNT-SELF',expectedCount:1,seenCount:0,missingCount:1,lines:JSON.stringify(source),sealedByMe:true,
+  }),
+  row('sealed-by-other','cycle_count','Another manager count','recorded',{
+   reference:'COUNT-OTHER',expectedCount:1,seenCount:0,missingCount:1,lines:JSON.stringify(source),sealedByMe:false,
+  }),
+ ];
+ await start(page,'missing-recount',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const counts=page.getByRole('region',{name:'Sealed cycle counts'});
+ await counts.getByText('COUNT-SELF · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
+ await expect(counts.getByText('A different manager must independently review this missing item.')).toBeVisible();
+ await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
+ await counts.getByText('Record independent recount',{exact:true}).click();
+ const review=counts.getByRole('form',{name:'Review missing item RECOUNT-DISH'});
+ await review.getByLabel('Recount result').selectOption('still_missing');
+ await review.getByLabel('Recount evidence reference').fill('RECOUNT-PHONE-001');
+ await review.getByLabel('What did you verify?').fill('Checked both floor bins and the fitting-room shelf.');
+ await review.getByRole('checkbox',{name:/independently recounted this item/}).check();
+ await review.getByRole('button',{name:'Save independent recount'}).click();
+ await expect(counts.getByText('Independent recount: still missing, stock-control review needed',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
+ await counts.getByText('Independent recount: still missing, stock-control review needed',{exact:true}).click();
+ await expect(counts.getByText('Evidence RECOUNT-PHONE-001 · Checked both floor bins and the fitting-room shelf.',{exact:true})).toBeVisible();
+ await expect(counts.getByText('Reviewer account other-manager-fixture · Review saved-recount',{exact:true})).toBeVisible();
+ await expect(counts.getByText('No inventory or balances changed.',{exact:true})).toBeVisible();
+ expect(rows.find(record=>record.id===missing.id)).toEqual(missing);
+});
+
 test('manager seals a phone spot count with exact scan and a missing-item correction reference',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[
@@ -321,7 +367,7 @@ test('manager seals a phone spot count with exact scan and a missing-item correc
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Cycle count',exact:true}).click();
  await region.getByText('COUNT-ISSUE-071 · Expected 2 · Present 1 · Missing 1',{exact:true}).click();
- await expect(region.getByText('COUNT-VASE · Vase · Missing',{exact:true})).toBeVisible();
+ await expect(region.getByRole('listitem').filter({hasText:'COUNT-VASE · Vase · Missing'})).toBeVisible();
  await expect(region.getByText('Vase not found by fitting room; assigned for recheck.')).toBeVisible();
  expect(rows.filter(record=>record.kind==='stock_item')).toEqual(expected);
 });

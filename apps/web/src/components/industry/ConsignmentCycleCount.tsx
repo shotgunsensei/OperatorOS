@@ -2,6 +2,7 @@
 
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentDiscrepancyReview from './ConsignmentDiscrepancyReview';
 import {matchConsignmentTag} from './consignment-label';
 import {type IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -98,7 +99,10 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <summary>{String(record.data.reference)} · Expected {String(record.data.expectedCount)} · Present {String(record.data.seenCount)} · Missing {String(record.data.missingCount)}</summary>
         <p>Count {record.id}</p>
         {Boolean(record.data.discrepancy)&&<p>{String(record.data.discrepancy)}</p>}
-        <ul>{savedLines(record.data.lines).map(line=><li key={line.id}>{line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}</li>)}</ul>
+        <ul>{savedLines(record.data.lines).map(line=><li key={line.id}>
+          {line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}
+          {line.observation==='missing'&&<ConsignmentDiscrepancyReview count={record} line={line} ops={ops} canEdit={canEdit}/>}
+        </li>)}</ul>
       </details>)}
     </section>
   </section>;
