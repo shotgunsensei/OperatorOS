@@ -95,6 +95,7 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
     }
     return {selected,shape};
   });
+  const rowRefusals:Array<string|null>=[];
   const normalized=picked.map(({selected,shape})=>{
     const [tx,line,sku,soldOn,g,t,qty,event,tz,currency]=selected;
     const day=utc(soldOn,map.dateFormat),amountCents=amount(g,map.moneyFormat),taxCents=amount(t,map.moneyFormat);
@@ -103,14 +104,24 @@ export function normalizeMappedPos(source:Source,map:PosHeaderMap){
     const unproven=!!group&&(group.signatures.size>1||(map.profile==='item_detail'&&group.count>1));
     // Preserve the same transaction grouping and logical row ordinal even for
     // invalid data. Repeated derived identities remain a conflict, not a dedup.
-    const valid=shape&&!unproven&&(!currency||currency==='USD')&&
-      (map.dateFormat==='offset'||!tz||['UTC','GMT','+00:00','Z'].includes(tz))&&qty==='1'&&event===map.saleEvent&&day!==null&&gross!==null&&gross<=100_000_000&&
-      taxCents!==null&&gross>taxCents&&key.test(tx)&&key.test(line)&&key.test(sku);
+    const refusal=unproven?'Repeated source identity cannot prove one original line. Check the original references.':
+      !shape?'Column count does not match the chosen header. Check this source row in the export.':
+      currency&&currency!=='USD'?'Source currency is not USD. Use a USD item-detail export.':
+      map.dateFormat!=='offset'&&tz&&!['UTC','GMT','+00:00','Z'].includes(tz)?'Calendar date is not declared UTC. Use a timestamp with its UTC offset.':
+      qty!=='1'?'Quantity is not exactly one. Keep this row excluded.':
+      event!==map.saleEvent?'Event does not match the selected sale value. Refund and other events stay excluded.':
+      day===null?'Date does not match the selected UTC format. Check the original date column.':
+      amountCents===null?'Item amount is not in the selected unsigned USD format. Check the source amount column.':
+      taxCents===null?'Tax is not in the selected unsigned USD format. Check the source tax column.':
+      gross===null||gross>100_000_000||gross<=taxCents?'Item total is out of range or does not exceed tax. Verify the amount and tax basis.':
+      !key.test(tx)||!key.test(line)||!key.test(sku)?'Transaction, line or SKU is missing or not an exact supported reference.':null;
+    rowRefusals.push(refusal);
+    const valid=refusal===null;
     return [key.test(tx)?tx:'',key.test(line)?line:'',valid?'sale':'unsupported',day??'',key.test(sku)?sku:'',
       valid?dollars(gross!):'',valid?dollars(taxCents!):'','USD','',''].join(',');
   });
   const bytes=new TextEncoder().encode([HEADER,...normalized].join('\n'));
-  return {bytes,normalized,picked};
+  return {bytes,normalized,picked,rowRefusals};
 }
 async function sha(value:string){
   const result=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));

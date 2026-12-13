@@ -18,7 +18,7 @@ test('manager edits a source-column mapping and saves only mapped sales evidence
  await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
  await page.getByText('Map headers from another register',{exact:true}).click();
  await page.getByLabel('Mapped register CSV').setInputFiles({name:'synthetic-items.csv',mimeType:'text/csv',
-  buffer:Buffer.from('Transaction ID,SKU,UTC timestamp,Net Sales,Tax,Quantity,Event Type,Customer Name\nPIECE-17,TAG-17,2026-11-30T19:00:00-05:00,$20.03,$1.25,1,Payment,Synthetic Private Person')});
+  buffer:Buffer.from('Transaction ID,SKU,UTC timestamp,Net Sales,Tax,Quantity,Event Type,Customer Name\nPIECE-17,TAG-17,2026-11-30T19:00:00-05:00,$20.03,$1.25,1,Payment,Synthetic Private Person\nPIECE-18,TAG-17,2026-11-30T19:00:00-05:00,$20.03,$1.25,2,Payment,Synthetic Second Person')});
  const map=page.getByRole('form',{name:'Confirm register column mapping'});
  await map.getByLabel('Source date format').selectOption('offset');
  await map.getByLabel('Source amount format').selectOption('usd_symbol');
@@ -27,7 +27,8 @@ test('manager edits a source-column mapping and saves only mapped sales evidence
  await map.getByRole('button',{name:'Preview mapped register rows'}).click();
  const preview=page.getByRole('region',{name:'Register preview'});
  await expect(preview.getByText(/1 matched · 0 repeated/)).toBeVisible();
- await expect(preview.getByText(/Row fingerprint [a-f0-9]{16}/)).toBeVisible();
+ await expect(preview.getByText(/Row fingerprint [a-f0-9]{16}/)).toHaveCount(2);
+ await expect(preview.getByRole('listitem').filter({hasText:'Row 3 · invalid'})).toContainText('Quantity is not exactly one.');
  await expect(preview.getByText(/PIECE-17|Synthetic Private Person/)).toHaveCount(0);
  // Edits invalidate the reviewed preview until the manager reconfirms.
  await map.getByLabel('Selected line amount includes tax?').selectOption('gross');
@@ -38,7 +39,7 @@ test('manager edits a source-column mapping and saves only mapped sales evidence
  await preview.getByRole('button',{name:'Save manager review receipt'}).click();
  const sent=await page.evaluate(()=>(window as unknown as {captured:unknown}).captured);
  expect(sent).toMatchObject({kind:'pos_evidence_review',data:{mappingVersion:'mapped-pos-sales-v1',sourceProfile:'item_detail',
-   reviewed:1,saleBasisCents:2003,mappingSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
+   reviewed:1,invalid:1,saleBasisCents:2003,mappingSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
    normalizedRowsSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}});
- expect(JSON.stringify(sent)).not.toMatch(/PIECE-17|TAG-17|Synthetic Private Person|Customer Name/);
+ expect(JSON.stringify(sent)).not.toMatch(/PIECE-17|PIECE-18|TAG-17|Synthetic (Private|Second) Person|Customer Name|Quantity is not exactly one/);
 });

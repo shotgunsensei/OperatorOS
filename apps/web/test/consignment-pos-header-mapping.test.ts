@@ -31,6 +31,19 @@ test('never dedupes repeated inferred line identities or coerces locale, date, s
  }
 });
 
+test('mapped refusals follow exact source lines and never promote excluded values',()=>{
+ const l=sample.split('\n')[1];
+ const rawRows=[l,l.replace('TX-A','TX-B').replace(',1,Payment',',2,Payment'),
+   l.replace('TX-A','TX-C').replace('$20.03','-$20.03'),l.replace('TX-A','TX-D').replace('19:00:00-05:00','19:00:00')];
+ const mapped=normalizeMappedPos(inspectMappedPos(raw(head+'\n'+rawRows.join('\n'))),map);
+ assert.equal(mapped.rowRefusals[0],null);
+ for(const [index,re] of [/Quantity is not exactly one/,/Item amount is not in/,/Date does not match/].entries())
+   assert.match(mapped.rowRefusals[index+1]??'',re);
+ assert.equal(previewPos(mapped.bytes,['SKU-A']).saleBasisCents,2003);
+ assert.equal(previewPos(mapped.bytes,['SKU-A']).invalid,3);
+ assert.doesNotMatch(JSON.stringify(mapped.rowRefusals),/TX-[BCD]|SKU-A|Private Person/);
+});
+
 test('native immutable evidence keeps the profile and commitments, not file content or raw identifiers',async()=>{
  const parsed=inspectMappedPos(raw(sample)),mapped=normalizeMappedPos(parsed,map),review=previewPos(mapped.bytes,['SKU-A']);
  const meta=await buildMappedPosCommitment(parsed,map,mapped);

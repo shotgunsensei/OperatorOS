@@ -46967,7 +46967,7 @@
     },
     {
       "source": "apps/web/src/components/industry/pos-header-mapping.ts",
-      "line": 109,
+      "line": 120,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
