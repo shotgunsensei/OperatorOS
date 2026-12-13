@@ -76,7 +76,7 @@ export function projectSource(project: Row, records: Row[]) {
   const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort(byAttempt);
   const claims = children('warranty','projectId',projectId);
   const visits = children('warranty_visit','claimId',idsOf(claims));
-  return { permits, inspections, evidence, attempts, visits, estimates: children('job_estimate','projectId',projectId), turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
+  return { permits, inspections, evidence, attempts, visits, milestones: children('crew_milestone','projectId',projectId).sort((a,b)=>val(a,'due').localeCompare(val(b,'due')) || order(a,b)), estimates: children('job_estimate','projectId',projectId), turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
 }
 
 export function turnoverPacket(project: Row, records: Row[], instant: string): string {
@@ -98,6 +98,12 @@ export function turnoverPacket(project: Row, records: Row[], instant: string): s
           '    ' + field(e,'observed') + ' | ' + stage(val(e,'category')) + ' | ' + e.title + ': ' + field(e,'observation') + (val(e,'reference') ? ' | Reference: ' + val(e,'reference') : '')),
       ]), '',
     ]) : ['No permits recorded.']),
+    '', 'CREW MILESTONES',
+    ...(src.milestones.length ? src.milestones.map(m=>m.title+' | '+stage(m.status)+' | Crew: '+field(m,'crew')+
+       ' | Area: '+field(m,'workArea')+' | Planned: '+field(m,'start')+' through '+field(m,'due')+
+       (val(m,'blocker')?' | Last hold: '+field(m,'blocker'):'')+
+       (m.status==='complete'?' | Finished: '+field(m,'completed')+' | Work: '+field(m,'completionNote')+' | Proof: '+field(m,'proofRef'):''))
+      : ['No crew milestones entered.']),
     '', 'OWNER HANDOFF',
     ...(src.turnover.length ? src.turnover.map(r => r.title + ' | ' + stage(r.status) + ' | Due: ' + field(r,'due') + ' | Sign-off: ' + field(r,'signedBy') + ' | Note: ' + field(r,'note')) : ['No turnover items recorded.']),
     '', 'WARRANTY TERMS ON FILE',
