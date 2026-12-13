@@ -163,8 +163,8 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     await completion.getByLabel('Planned activity',{exact:true}).selectOption('completed');
     await completion.getByLabel('End-of-visit observation',{exact:true}).selectOption('settled');
     await completion.getByLabel('Include these observations and the timestamp in the owner report').check();
-    await completion.getByLabel('Visit outcome',{exact:true}).selectOption('as_planned');
-    await completion.getByLabel('Summary to share with owner',{exact:true}).fill(ownerSummary);
+    await completion.getByRole('combobox',{name:'Visit outcome',exact:true}).selectOption('as_planned');
+    await completion.getByRole('textbox',{name:'Summary to share with owner',exact:true}).fill(ownerSummary);
     const [finished]=await Promise.all([nextVisitWrite(),completion.getByRole('button',{name:'Complete visit',exact:true}).click()]);
     expect(finished.status()).toBe(200);
     const completed=await finished.json() as Row;
