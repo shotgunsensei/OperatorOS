@@ -1,3 +1,4 @@
+import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
 import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
@@ -271,6 +272,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{
         reply.header('Cache-Control','private, no-store');
         const errors={error:'Current assigned visit recovery scope was not confirmed.'};
