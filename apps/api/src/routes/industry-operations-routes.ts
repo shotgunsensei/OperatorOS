@@ -16,6 +16,7 @@ import { registerChurchRosterImportRoutes } from './church-roster-import-routes.
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
@@ -25,6 +26,7 @@ import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
+import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -67,6 +69,7 @@ const typeName = (kind: string) => typePrefix + kind;
 type Item = typeof items.$inferSelect;
 const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
   let visible=data;
+  if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('crew_ack')&&actorId===createdByUserId) visible={...data,acknowledgedByMe:true};
   if(itemType===typeName('stock_item')&&status==='held'){
     const {holdBy,...publicData}=data;
@@ -228,6 +231,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupRoutes(app);
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
+  await registerChurchSmallGroupJoinRoutes(app);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -299,6 +303,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='payout_worksheet')return createConsignmentPayoutWorksheet(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='recorded_batch_payout')return recordConsignmentBatchPayout(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -438,6 +443,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
           if(slug==='consignment'&&kind==='bin_transfer')throw badState('A stock bin movement cannot be rewritten.');
+          if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;

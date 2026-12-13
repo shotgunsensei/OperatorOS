@@ -176,6 +176,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await stockMovement.getByLabel('Stock reason').fill('Spilled during setup');
   await stockMovement.getByRole('button',{name:'Save stock movement'}).click();
   await expect(teaStock.getByText('850 mL on hand',{exact:true})).toBeVisible();
+  const wasteDesk=stockDesk.getByRole('region',{name:'Prep waste review'});
+  await wasteDesk.getByRole('button',{name:'Review recent waste'}).click();
+  await expect(wasteDesk.getByText('150 mL wasted · 1 entry',{exact:true})).toBeVisible();
+  await expect(wasteDesk.getByText('850 mL on hand as of this review',{exact:true})).toBeVisible();
+  await expect(wasteDesk.getByText('Spilled during setup')).toHaveCount(0);
+  await expect(wasteDesk.getByText('Showing 1 of 1 affected ingredients.',{exact:false})).toBeVisible();
   await teaStock.getByRole('button',{name:'View stock movement history'}).click();
   await expect(teaStock.getByText('Waste recorded · -150 mL · 850 on hand · Spilled during setup')).toBeVisible();
   const recipeDesk=stockDesk.getByRole('region',{name:'Menu recipes'});

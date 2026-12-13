@@ -28,8 +28,8 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
-export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
   const [team,setTeam]=useState<Member[]>();
@@ -52,6 +52,10 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     },e=>{if(!ctrl.signal.aborted)setError(gray(e));});
     return ()=>ctrl.abort();
   },[tenantId,projectId,canManage,canWrite]);
+
+  useEffect(()=>{
+    if(focusId&&corrections?.some(item=>item.id===focusId))document.getElementById('construction-record-'+focusId)?.focus();
+  },[focusId,corrections]);
 
   async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
     payload:(f:FormData)=>Record<string,string|number>,message:string){
@@ -102,7 +106,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       const passes=attempts.filter(a=>matches(a)&&a.data.outcome==='passed'&&a.data.reference&&
         !!proof&&String(a.data.occurred)>=String(proof.data.observed));
       const managerTeamMember=team?.find(m=>m.id===item.data.assigneeId);
-      return <article key={item.id} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
+      return <article key={item.id} id={'construction-record-'+item.id} tabIndex={-1} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <strong>{fail?.title??'Inspection correction'} · {statusLabels[item.status]}</strong>
         {canManage&&managerTeamMember&&<small>Assigned to {managerTeamMember.name}</small>}
         <small>Due {String(item.data.due)}</small>

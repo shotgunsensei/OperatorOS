@@ -33,8 +33,21 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='reminder_preference')
+       saved.data.preferenceRevision=rows.filter(item=>item.kind==='reminder_preference'&&item.data.householdId===body.data.householdId&&item.data.channel===body.data.channel).length;
+     if(body.kind==='reminder_review'){
+       const visit=rows.find(item=>item.id===body.data.visitId)!;
+       const pet=rows.find(item=>item.id===visit.data.petId)!;
+       const template=rows.find(item=>item.id===body.data.templateId)!;
+       const known=rows.filter(item=>item.kind==='reminder_preference'&&item.data.householdId===pet.data.householdId&&
+         item.data.channel===template.data.channel).at(-1);
+       const decision=known?.data.preference==='allowed'?'reviewed_no_send':known?.data.preference==='declined'?'excluded_opt_out':'excluded_no_preference';
+       Object.assign(saved.data,{channel:template.data.channel,templateRevision:template.data.revision,visitVersion:visit.version,
+         visitDate:visit.data.date,visitTime:visit.data.startTime,decision,preview:decision==='reviewed_no_send'?
+           String(template.data.body).replace('{{pet}}',pet.title).replace('{{date}}',String(visit.data.date)).replace('{{time}}',String(visit.data.startTime)):''});
+     }
      if(body.kind==='visit_invoice'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
        const pet=rows.find(item=>item.id===visit.data.petId)!;
@@ -717,4 +730,44 @@ test('pet visit utilization counts only complete nonoverlapping actual evidence'
   await desk.getByLabel('Review worker').selectOption('account');
   await expect(desk.getByText('Observed total: 1h 15m 0s')).toBeVisible();
   await expect(desk.getByText('2 verified · 7 need review')).toBeVisible();
+});
+
+test('pet reminder review books no sends and records channel opt-out evidence',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling instructions'}),
+    row('visit','service_booking','Training','booked',{petId:'pet',date:'2027-06-09',startTime:'09:00',
+      duration:45,staff:'Morgan',location:'Private location',instruction:'Lab-only instructions',followUp:''})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private reminder review');
+  await desk.getByText('Private reminder review',{exact:true}).click();
+  await desk.getByText('Manage reminder wording',{exact:true}).click();
+  await desk.getByRole('textbox',{name:'Reminder wording',exact:true}).fill('Reminder for {{pet}} on {{date}} at {{time}}.');
+  await desk.getByRole('button',{name:'Approve wording edition 1'}).click();
+  const review=desk.getByRole('form',{name:'Review an appointment reminder'});
+  async function preview(){
+    await review.getByLabel('Reminder visit').selectOption('visit');
+    await review.getByLabel('Approved wording').selectOption({label:'Email · edition 1'});
+    await review.getByRole('button',{name:'Record no-send review'}).click();
+  }
+  await preview();
+  await expect(desk.getByText('Excluded · channel permission not confirmed')).toBeVisible();
+  await desk.getByText('Record household preference',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Record contact preference'});
+  await form.getByLabel('Preference household').selectOption('house');
+  await form.getByLabel('Recorded preference').selectOption('allowed');
+  await form.getByLabel('Preference source').selectOption('written_record');
+  await form.getByRole('button',{name:'Record preference'}).click();
+  await preview();
+  await expect(desk.getByText('Reviewed only · nothing sent')).toBeVisible();
+  await expect(desk.getByText('Reminder for Moss on 2027-06-09 at 09:00.')).toBeVisible();
+  await expect(desk.getByText(/Lab-only|Private location|Private handling/)).toHaveCount(0);
+  await form.getByLabel('Preference household').selectOption('house');
+  await form.getByLabel('Recorded preference').selectOption('declined');
+  await form.getByLabel('Preference source').selectOption('written_record');
+  await form.getByRole('button',{name:'Record preference'}).click();
+  await preview();
+  await expect(desk.getByText('Excluded · household declined this channel')).toBeVisible();
+  expect(records.filter(item=>item.kind==='reminder_review').map(item=>item.data.decision))
+    .toEqual(['excluded_no_preference','reviewed_no_send','excluded_opt_out']);
 });

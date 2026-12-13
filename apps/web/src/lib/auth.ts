@@ -3358,6 +3358,10 @@ export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
 
 export type FoodStockUnit='g'|'mL'|'each';
 export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
+export type FoodWasteReview={from:string;through:string;ingredientCount:string;ingredients:{
+  ingredientId:string;name:string;unit:FoodStockUnit;wastedQuantity:string;entries:string;lastRecordedAt:string;
+  onHand:number|null;lowStockAt:number|null;lowStock:boolean;
+}[]};
 export type FoodStockIngredient=FoodStockIngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
 export type FoodStockMovementInput={kind:'count'|'receive'|'waste';quantity:number;revision:number;reason:string};
 export type FoodStockMovement=Omit<FoodStockMovementInput,'kind'> & {
@@ -3420,6 +3424,8 @@ export const foodRegisterApi = {
   assignKitchen:(tenant:string,station:string,lane:FoodRegisterPrepLane,command:FoodKitchenAssignment & {commandId:string})=>
     foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','PUT',command),
 
+  stockWasteReview:(tenant:string,station:string)=>
+    foodRegisterFetch<FoodWasteReview>(tenant,stockPath(station)+'/waste-review'),
   stockIngredients:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>

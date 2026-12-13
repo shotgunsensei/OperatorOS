@@ -240,6 +240,11 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/issue-cure')).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Issue and cure review',exact:true})).toHaveCount(0);
 
+    await page.getByRole('button',{name:'Board follow-through',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Signed board action follow-through',exact:true})).toBeVisible();
+    expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/board-followthrough')).toMatchObject({status:403});
+    await expect(vendorPage.getByRole('button',{name:'Board follow-through',exact:true})).toHaveCount(0);
+
     const vendorDeniedCloseout=await requestJson(vendorPage,tenant,closeoutRoute);
     expect(vendorDeniedCloseout).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Vendor closeout review',exact:true})).toHaveCount(0);

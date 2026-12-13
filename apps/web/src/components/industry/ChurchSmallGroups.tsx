@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import { ChurchSmallGroupJoinReview } from './ChurchSmallGroupJoin';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
 type W=ReturnType<typeof useIndustryRecords>;
@@ -48,6 +49,10 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run}
     {groups.map(group=><article key={group.id} aria-label={group.title}>
       <h4>{group.title}</h4><p>Leader account {String(group.data.leaderUserId)} · {group.status}</p>
       {group.status==='active'&&<>
+        <p>Organization member join requests: {group.data.joinRequests==='on'?'Open':'Off'}</p>
+        <button type="button" disabled={disabled} onClick={()=>void run(()=>update(group,{data:{joinRequests:group.data.joinRequests==='on'?'off':'on'}}))}>
+          {group.data.joinRequests==='on'?'Stop taking join requests':'Allow signed-in adult organization members to request joining'}
+        </button>
         <button type="button" disabled={disabled} onClick={()=>void run(()=>update(group,{status:'retired'}))}>Retire group and revoke leader access</button>
         <form aria-label="Assign adult member" onSubmit={e=>submit(e,'church_small_group_member','assigned',()=> 'Group roster assignment',
           f=>({groupId:group.id,volunteerId:String(f.get('person'))}))}>
@@ -122,12 +127,14 @@ export default function ChurchSmallGroupLeader() {
   const keys=selected&&view?{groupId:selected.id,meetingId:view.meeting.id,meetingVersion:view.meeting.version}:null;
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My assigned small groups</h1>
+    <p><Link href="/church-small-groups/join">Request to join an adult small group</Link></p>
     <button type="button" disabled={working||!!pending} onClick={()=>void run(load)}>Load my groups</button>
     {error&&<p role="alert">{error}</p>}{receipt&&<p role="status">{receipt}</p>}
     {groups?.length===0&&<p>No groups are assigned to this account.</p>}
     {groups?.map(group=><button key={group.id} type="button" disabled={working||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
     {selected&&<section aria-label="Assigned group meetings">
       <h2>{selected.title}</h2>
+      <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||!!pending}/>
       {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||!!pending}
         onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}</button>)}
     </section>}

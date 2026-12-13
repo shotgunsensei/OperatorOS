@@ -28,7 +28,7 @@ async function requestJson(page:Page,tenant:string,path:string,method='GET',body
 }
 
 test('Exact-host volunteer signs in via PKCE and only sees or accepts their linked assignment',async({page,request,browser,context})=>{
-  test.setTimeout(70_000);
+  test.setTimeout(100_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='church-manager-'+randomUUID()+'@example.test';
   const memberEmail='church-volunteer-'+randomUUID()+'@example.test';
@@ -157,6 +157,30 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await volunteer.getByRole('button',{name:'Review meeting closure',exact:true}).click();
     await volunteer.getByRole('button',{name:'Confirm close',exact:true}).click();
     await expect(volunteer.getByText('Meeting closed',{exact:true})).toBeVisible();
+    expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
+
+    await record('church_small_group','Synthetic open adult group',{leaderUserId:manager.id,joinRequests:'on'});
+    await volunteer.goto(app+'/church-small-groups/join');
+    await expect(volunteer).toHaveURL(app+'/church-small-groups/join');
+    await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
+    await expect(volunteer.getByText('Synthetic open adult group',{exact:true})).toBeVisible();
+    await expect(volunteer.getByText('Synthetic adult group',{exact:true})).toHaveCount(0);
+    await volunteer.getByRole('button',{name:'Review request to join',exact:true}).click();
+    await expect(volunteer.getByRole('button',{name:'Submit join request',exact:true})).toBeDisabled();
+    await volunteer.getByRole('checkbox',{name:'I confirm I am an adult requesting for myself.',exact:true}).check();
+    await volunteer.getByRole('button',{name:'Submit join request',exact:true}).click();
+    await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: pending');
+    await page.goto(app+'/church-small-groups');
+    await page.evaluate(selected=>localStorage.setItem('activeTenantId',selected),tenant);
+    await page.getByRole('button',{name:'Load my groups',exact:true}).click();
+    await page.getByRole('button',{name:'Synthetic open adult group',exact:true}).click();
+    await page.getByText('Review adult group join requests',{exact:true}).click();
+    await page.getByRole('button',{name:'Load pending requests',exact:true}).click();
+    await page.getByRole('button',{name:'Review approval',exact:true}).click();
+    await page.getByRole('button',{name:'Confirm approve',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('Request approved.');
+    await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
+    await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: approved');
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
     const managerView=await requestJson(page,tenant,operational);

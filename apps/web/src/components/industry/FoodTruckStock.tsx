@@ -40,6 +40,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
   const [selected,setSelected]=useState('');
   const [history,setHistory]=useState<Awaited<ReturnType<typeof api.stockMovements>>|null>(null);
+  const [waste,setWaste]=useState<Awaited<ReturnType<typeof api.stockWasteReview>>|null>(null);
   const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
@@ -65,7 +66,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   }
   function attempt(work:Attempt) {
     void run(async ()=>{
-      setPending(()=>work);setNotice('');
+      setPending(()=>work);setNotice('');setWaste(null);
       try{
         const message=await work();
         setPending(null);setNotice(message);setFormEpoch(value=>value+1);
@@ -80,6 +81,10 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     const result=await api.stockIngredients(tenant,station,after);
     setStock(prev=>({...result,ingredients:after?[...(prev?.ingredients??[]),...result.ingredients]:result.ingredients}));
     if(!after)setHistory(null);
+  });
+  const loadWaste=()=>void run(async()=>{
+    setWaste(null);
+    setWaste(await api.stockWasteReview(tenant,station));
   });
   const loadUsage=(after?:string)=>void run(async()=>{
     const result=await api.stockSaleUsage(tenant,station,after);
@@ -163,6 +168,22 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
         <button type="button" style={button} disabled={disabled} onClick={()=>loadStock()}>{stock?'Refresh ingredients':'Load ingredients'}</button>
         {stock?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>loadStock(stock.nextCursor??undefined)}>More ingredients</button>}
       </div>
+      <section style={panel} aria-label="Prep waste review">
+        <h3>Prep waste review</h3>
+        <p>Recorded waste from the last 7 days at this station. Counts, deliveries, and recipe use are excluded. This does not change stock or send alerts.</p>
+        <button type="button" style={button} disabled={disabled} onClick={loadWaste}>{waste?'Refresh waste review':'Review recent waste'}</button>
+        {waste&&<>
+          <p>As of <time dateTime={waste.through}>{new Date(waste.through).toLocaleString()}</time></p>
+          {!waste.ingredients.length&&<p>No recorded waste in this period.</p>}
+          {waste.ingredients.length>0&&<p>Showing {waste.ingredients.length} of {waste.ingredientCount} affected ingredients. Low-stock ingredients appear first.</p>}
+          <ul>{waste.ingredients.map(item=><li key={item.ingredientId} style={{overflowWrap:'anywhere'}}>
+            <strong>{item.name}</strong>
+            <p>{item.wastedQuantity} {item.unit} wasted · {item.entries} {item.entries==='1'?'entry':'entries'}</p>
+            <p>{item.onHand===null?'No current count':item.onHand+' '+item.unit+' on hand as of this review'}
+              {item.lowStock&&<strong> · At or below {item.lowStockAt} {item.unit} low-stock threshold</strong>}</p>
+          </li>)}</ul>
+        </>}
+      </section>
       <section style={panel} aria-label="Cash sale ingredient usage">
         <h3>Cash sale ingredient usage</h3>
         <button type="button" style={button} disabled={disabled} onClick={()=>loadUsage()}>

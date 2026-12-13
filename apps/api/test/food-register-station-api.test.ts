@@ -338,6 +338,32 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',countPath,manager,countStock),200),countRecorded);
     check(await call('GET',beans+'/movements?after='+randomUUID(),manager),404);
     check(await call('GET',beans+'/movements',cashier),403);
+    const wasteReview=stock+'/waste-review',oldWasteIngredient=randomUUID(),oldWastePath=stock+'/ingredients/'+oldWasteIngredient;
+    const prepWasteIngredient=randomUUID(),prepWastePath=stock+'/ingredients/'+prepWasteIngredient;
+    const emptyWaste=check(await call('GET',second+'/stock/waste-review',manager),200);
+    assert.equal(emptyWaste.ingredientCount,'0');
+    assert.deepEqual(emptyWaste.ingredients,[]);
+    assert.equal(Date.parse(emptyWaste.through)-Date.parse(emptyWaste.from),168*60*60*1000);
+    check(await call('PUT',oldWastePath,manager,{name:'Old waste fixture',unit:'each',lowStockAt:100}),201);
+    check(await call('PUT',move(oldWastePath),manager,{...countStock,quantity:8}),201);
+    const oldWasteId=randomUUID();
+    check(await call('PUT',move(oldWastePath,oldWasteId),manager,{...waste,quantity:2}),201);
+    await db.execute(sql`UPDATE food_register_stock_movements SET recorded_at=statement_timestamp()-INTERVAL '169 hours'
+      WHERE tenant_id=${t} AND station_id=${s} AND ingredient_id=${oldWasteIngredient} AND id=${oldWasteId}`);
+    check(await call('PUT',prepWastePath,manager,{name:'Prep sauce',unit:'mL',lowStockAt:90}),201);
+    check(await call('PUT',move(prepWastePath),manager,{...countStock,quantity:100}),201);
+    check(await call('PUT',move(prepWastePath),manager,{...waste,quantity:10}),201);
+    const wasteSummary=check(await call('GET',wasteReview,manager),200);
+    assert.equal(wasteSummary.ingredientCount,'2');
+    assert.deepEqual(wasteSummary.ingredients.map(({name,unit,wastedQuantity,entries,onHand,lowStockAt,lowStock}:Record<string,unknown>)=>
+      ({name,unit,wastedQuantity,entries,onHand,lowStockAt,lowStock})),[
+      {name:'Prep sauce',unit:'mL',wastedQuantity:'10',entries:'1',onHand:90,lowStockAt:90,lowStock:true},
+      {name:'Prepared beans',unit:'g',wastedQuantity:'300',entries:'1',onHand:1150,lowStockAt:500,lowStock:false},
+    ]);
+    assert.ok(wasteSummary.ingredients.every((row:Record<string,unknown>)=>!('reason' in row)&&!('recordedBy' in row)));
+    check(await call('GET',wasteReview,cashier),403);
+    check(await call('GET',wasteReview,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',wasteReview+'?tenant='+t,manager),400);
     const recipeId=randomUUID(), recipePath=stock+'/menus/'+next+'/recipes';
     const recipe={baseRecipeId:null,itemId:'taco',variantId:'regular',
       ingredients:[{ingredientId:beansId,quantity:120},{ingredientId:coldId,quantity:45}]};

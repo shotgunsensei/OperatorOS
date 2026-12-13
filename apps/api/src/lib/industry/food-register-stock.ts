@@ -134,6 +134,41 @@ export async function recordStockMovement(s:Scope,ingredient:string,id:string,in
   });
 }
 
+type WasteRow={ingredientId:string;name:string;unit:Ingredient['unit'];wastedQuantity:string;entries:string;
+  lastRecordedAt:Date|string;onHand:number|null;lowStockAt:number|null;lowStock:boolean};
+
+export async function readRegisterWasteReview(s:Scope) {
+  await authorize(db,s,false);
+  const result=await db.execute<{
+    from:Date|string;through:Date|string;ingredientCount:string;
+    ingredients:WasteRow[];
+  }>(sql`
+    WITH period AS (
+      SELECT statement_timestamp() AS until,statement_timestamp()-INTERVAL '168 hours' AS since
+    ), recorded AS (
+      SELECT m.ingredient_id,SUM(m.quantity)::text AS quantity,COUNT(*)::text AS entries,MAX(m.recorded_at) AS latest
+      FROM food_register_stock_movements m CROSS JOIN period
+      WHERE m.tenant_id=${s.tenant} AND m.station_id=${s.station} AND m.kind='waste'
+        AND m.recorded_at>=period.since AND m.recorded_at<=period.until
+      GROUP BY m.ingredient_id
+    ), ranked AS (
+      SELECT i.id AS "ingredientId",i.name,i.unit,r.quantity AS "wastedQuantity",r.entries,r.latest AS "lastRecordedAt",
+        i.on_hand AS "onHand",i.low_stock_at AS "lowStockAt",
+        COALESCE(i.on_hand<=i.low_stock_at,false) AS "lowStock"
+      FROM recorded r JOIN food_register_ingredients i ON i.tenant_id=${s.tenant} AND i.station_id=${s.station} AND i.id=r.ingredient_id
+    )
+    SELECT p.since AS "from",p.until AS "through",(SELECT COUNT(*)::text FROM ranked) AS "ingredientCount",
+      COALESCE((SELECT json_agg(v ORDER BY v."lowStock" DESC,v."lastRecordedAt" DESC,v."ingredientId") FROM (
+        SELECT * FROM ranked ORDER BY "lowStock" DESC,"lastRecordedAt" DESC,"ingredientId" LIMIT 25
+      ) v),'[]'::json) AS ingredients
+    FROM period p
+  `);
+  const row=result.rows[0];
+  if(!row)throw new Error('Register waste review did not return a window');
+  return {...row,from:new Date(row.from).toISOString(),through:new Date(row.through).toISOString(),
+    ingredients:row.ingredients.map(i=>({...i,lastRecordedAt:new Date(i.lastRecordedAt).toISOString()}))};
+}
+
 export async function listStockMovements(s:Scope,ingredient:string,after?:string) {
   await authorize(db,s,false);
   if(!(await db.execute(sql`SELECT 1 FROM food_register_ingredients WHERE ${scoped(s)} AND id=${ingredient}::uuid`)).rows.length)

@@ -2,7 +2,7 @@ import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import {
-  createIngredient,ingredientInput,listIngredients,listStockMovements,recordStockMovement,
+  createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
 } from '../lib/industry/food-register-stock.js';
 
@@ -82,6 +82,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await recordStockMovement(scope(request,stationId),ingredientId,movementId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/waste-review',guard,async(request,reply)=>{
+    const path=station.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readRegisterWasteReview(scope(request,path.data.stationId));}
+    catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/sale-usage',guard,async(request,reply)=>{
     const path=station.safeParse(request.params),query=page.safeParse(request.query);

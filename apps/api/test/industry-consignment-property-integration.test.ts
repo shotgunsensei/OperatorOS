@@ -28,7 +28,9 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     actors.push(viewer);tenantIds.push(viewer.currentTenantId);
     const coworker=await createTestUser();
     actors.push(coworker);tenantIds.push(coworker.currentTenantId);
-    await db.insert(tenantUsers).values([viewer,coworker].map(user=>({tenantId:staff.currentTenantId,userId:user.id,role:'member' as const})));
+    const independentReviewer=await createTestUser();
+    actors.push(independentReviewer);tenantIds.push(independentReviewer.currentTenantId);
+    await db.insert(tenantUsers).values([viewer,coworker,independentReviewer].map(user=>({tenantId:staff.currentTenantId,userId:user.id,role:'member' as const})));
     for (const slug of slugs) {
       // The release gate intentionally leaves the native catalog off.
       // Exercise explicitly granted access without activating the real catalog.
@@ -42,6 +44,9 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       });
       if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
         tenantId:staff.currentTenantId,userId:coworker.id,moduleId:module.id,accessLevel:'user',
+      });
+      if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
+        tenantId:staff.currentTenantId,userId:independentReviewer.id,moduleId:module.id,accessLevel:'manager',
       });
     }
     const Fastify=(await import('fastify')).default;
@@ -145,6 +150,65 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       eq(activityFeed.entityId,countSaved.id),eq(activityFeed.action,'consignment_cycle_count_recorded')));
     assert.equal(countAudit.length,1);
     assert.equal(countAudit[0].userId,staff.id);
+
+    const recountBody=(sealed:IndustryRow,line:IndustryRow,reference:string,outcome='located')=>({
+      kind:'cycle_discrepancy_review',title:'Independent recount fixture',data:{
+        countId:sealed.id,stockId:line.id,expectedVersion:line.version,outcome,reference,
+        reason:'Checked the original floor location and count paperwork.',reviewed:true,
+      },
+    });
+    const recountPacket=recountBody(countSaved,missing,'RECOUNT-EVIDENCE-01');
+    const signedReview=(payload:Payload)=>call('POST',inventory,payload,independentReviewer,staff.currentTenantId);
+    const authorDenied=await call('POST',inventory,recountPacket);
+    assert.equal(authorDenied.statusCode,409,authorDenied.body);
+    assert.match(authorDenied.body,/different manager/);
+    assert.equal((await call('POST',inventory,recountPacket,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,recountPacket,outsider)).statusCode,404);
+    const seenDenied=await signedReview(recountBody(countSaved,observed,'REVIEW-ALREADY-SEEN'));
+    assert.equal(seenDenied.statusCode,409,seenDenied.body);
+    const sourceWithAuthor=(await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===countSaved.id);
+    assert.equal(sourceWithAuthor.data.sealedByMe,true);
+    const sourceWithReviewer=await call('GET',inventory,undefined,independentReviewer,staff.currentTenantId);
+    assert.equal(sourceWithReviewer.statusCode,200,sourceWithReviewer.body);
+    assert.equal(sourceWithReviewer.json().records.find((r:IndustryRow)=>r.id===countSaved.id).data.sealedByMe,false);
+    const reviewRace=await Promise.all([signedReview(recountPacket),signedReview({
+      ...recountPacket,data:{...recountPacket.data,reference:'recount-evidence-01'},
+    })]);
+    assert.deepEqual(reviewRace.map(r=>r.statusCode).sort(),[200,201],reviewRace.map(r=>r.body).join(' '));
+    const recountSaved=reviewRace[0].json();
+    assert.equal(recountSaved.id,reviewRace[1].json().id);
+    assert.equal(recountSaved.data.reviewerId,independentReviewer.id);
+    assert.equal(recountSaved.data.reference,'RECOUNT-EVIDENCE-01');
+    assert.equal(recountSaved.data.outcome,'located');
+    assert.equal((await signedReview(recountBody(countSaved,missing,'RECOUNT-SECOND-02','still_missing'))).statusCode,409);
+    const rewriteRecount=await call('PATCH',inventory+'/'+recountSaved.id,{expectedVersion:recountSaved.version,title:'Rewrite independent evidence'},
+      independentReviewer,staff.currentTenantId);
+    assert.equal(rewriteRecount.statusCode,409,rewriteRecount.body);
+    const recountAgain=await createCycleItem('Second discrepancy fixture','COUNT-SECOND-DISCREPANCY');
+    const sealAgain=await checked('POST',inventory,cycleBody('COUNT-SECOND-001',[
+      [recountAgain.id,recountAgain.version,'missing'],
+    ],'Counter check is still outstanding.'));
+    assert.equal((await signedReview(recountBody(sealAgain,recountAgain,'RECOUNT-EVIDENCE-01'))).statusCode,409);
+    const secondRecount=await signedReview(recountBody(sealAgain,recountAgain,'RECOUNT-EVIDENCE-02','still_missing'));
+    assert.equal(secondRecount.statusCode,201,secondRecount.body);
+    assert.equal(secondRecount.json().data.outcome,'still_missing');
+    const changedRecount=await createCycleItem('Stale discrepancy fixture','COUNT-STALE-DISCREPANCY');
+    const staleSource=await checked('POST',inventory,cycleBody('COUNT-STALE-DISCREPANCY',[
+      [changedRecount.id,changedRecount.version,'missing'],
+    ],'Location checked before a cashier hold.'));
+    const changedRecountHeld=await stage(inventory,changedRecount,'held');
+    await stage(inventory,changedRecountHeld,'on_floor');
+    const staleRecount=await signedReview(recountBody(staleSource,changedRecount,'RECOUNT-EVIDENCE-03'));
+    assert.equal(staleRecount.statusCode,409,staleRecount.body);
+    assert.match(staleRecount.body,/Run a fresh count/);
+    const recountView=await checked('GET',inventory);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===missing.id),missing);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===recountAgain.id),recountAgain);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===countSaved.id),sourceWithAuthor);
+    const recountAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,recountSaved.id),eq(activityFeed.action,'consignment_cycle_discrepancy_reviewed')));
+    assert.equal(recountAudit.length,1);
+    assert.equal(recountAudit[0].userId,independentReviewer.id);
 
     const now=new Date(), today=now.toISOString().slice(0,10);
     const tomorrow=new Date(now.getTime()+86_400_000).toISOString().slice(0,10);

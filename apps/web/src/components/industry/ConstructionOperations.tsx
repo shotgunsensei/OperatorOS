@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
@@ -31,6 +32,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [tab, setTab] = useState<Tab>('field');
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
+  const [showExceptions,setShowExceptions]=useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
   const [packetPermit,setPacketPermit]=useState('');
@@ -99,6 +101,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {projects.length > 0 && <label>Current project <select value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
           {projects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
         </select></label>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
+          onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
         {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
@@ -106,6 +110,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
+    {showExceptions&&<ConstructionExceptionDesk key={tenantId} tenantId={tenantId} canManage={canManage}
+      open={row=>{setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
+        setShowExceptions(false);setJump({id:row.id});}}/>}
     {canManage&&showIntake&&<ConstructionJobIntake key={tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={id=>{setProjectId(id);setSelectedPermit('');setTab('field');setShowIntake(false);void reload();}}/>}
     {showProject && canWrite && <form style={{ ...panel, ...stack }} onSubmit={e => add(e, 'project', 'active', data => ({ site: value(data, 'site'), owner: value(data, 'owner'), targetDate: value(data, 'targetDate') }), id => { setProjectId(id); setShowProject(false); setTab('field'); })}>
@@ -304,7 +311,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </aside>
           {selected&&history&&<ConstructionInspectionCorrections key={tenantId+':'+selected.id}
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}
-            attempts={history.attempts} evidence={history.evidence}/>}
+            attempts={history.attempts} evidence={history.evidence} focusId={jump?.id}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}

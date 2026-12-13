@@ -3,6 +3,7 @@ import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-
 import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
+import { applyPropertyBoardFollowthroughSchema, verifyPropertyBoardFollowthroughSchema } from './industry/property-board-followthrough.js';
 import { applyPropertyIssueCureSchema, verifyPropertyIssueCureSchema } from './industry/property-issue-cure.js';
 import { applyPropertyArcSchema, verifyPropertyArcSchema } from './industry/property-arc.js';
 import { applyPropertyVendorCloseoutSchema, verifyPropertyVendorCloseoutSchema } from './industry/property-vendor-closeout.js';
@@ -206,6 +207,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_order_discounts: ensureFoodRegisterDiscounts,
   hoa_private_architectural_review: () => applyPropertyArcSchema(databasePool),
   hoa_private_issue_cure: () => applyPropertyIssueCureSchema(databasePool),
+  hoa_private_board_followthrough: () => applyPropertyBoardFollowthroughSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -819,6 +821,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterDiscounts();
   await verifyPropertyArcSchema(databasePool);
   await verifyPropertyIssueCureSchema(databasePool);
+  await verifyPropertyBoardFollowthroughSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

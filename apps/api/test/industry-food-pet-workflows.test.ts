@@ -824,6 +824,51 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(legacyFinish.data.actualCompletionWorkerId,backupActor.id);
     assert.ok(Date.parse(legacyFinish.data.actualCompletedAt));
     assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===actualVisit.id),false);
+    const noteTemplate=(revision:number,body='Reminder for {{pet}} on {{date}} at {{time}}.')=>({
+      kind:'reminder_template',title:'Synthetic reminder wording',data:{channel:'email',revision,body},
+    });
+    const templateRace=await Promise.all([post(pet,noteTemplate(1)),post(pet,noteTemplate(1))]);
+    assert.deepEqual(templateRace.map(r=>r.statusCode).sort(),[201,409]);
+    const wording=templateRace.find(r=>r.statusCode===201)!.json();
+    check(await post(pet,noteTemplate(2,'Do not render {{staffNote}}.'),owner),400);
+    check(await patch(pet,wording,{data:{body:'Rewrite.'}},owner),409);
+    const reminderTarget=check(await post(pet,{...careVisit('16:00',false),data:{...careVisit('16:00',false).data,
+      location:'Private synthetic location',instruction:'Private synthetic handling instruction'}},staff),201);
+    const workflowReview=(visitId:string,templateId=wording.id)=>({kind:'reminder_review',title:'Private synthetic review',data:{visitId,templateId}});
+    const reminderInput=workflowReview(reminderTarget.id);
+    check(await post(pet,reminderInput,staff),403);
+    check(await post(pet,reminderInput,other),404);
+    const withoutConsent=check(await post(pet,reminderInput),201);
+    assert.equal(withoutConsent.data.decision,'excluded_no_preference');
+    assert.equal(withoutConsent.data.preview,'');
+    const contactPreference=(preference:'allowed'|'declined'|'unknown')=>({kind:'reminder_preference',title:'Synthetic contact preference',
+      data:{householdId:house.id,channel:'email',preference,source:preference==='unknown'?'not_confirmed':'written_record'}});
+    check(await post(pet,contactPreference('allowed'),staff),403);
+    check(await post(pet,contactPreference('allowed'),other),404);
+    const contact=check(await post(pet,contactPreference('allowed')),201);
+    assert.equal(contact.data.preferenceRevision,1);
+    check(await post(pet,contactPreference('allowed')),409);
+    const reviewConsentRace=await Promise.all([post(pet,reminderInput),post(pet,reminderInput)]);
+    assert.deepEqual(reviewConsentRace.map(r=>r.statusCode).sort(),[201,409]);
+    const withConsent=reviewConsentRace.find(r=>r.statusCode===201)!.json();
+    assert.equal(withConsent.data.decision,'reviewed_no_send');
+    assert.equal(withConsent.data.preview,'Reminder for Synthetic practice pet on 2027-06-09 at 16:00.');
+    assert.equal(withConsent.data.preferenceId,contact.id);
+    assert.equal(withConsent.data.visitVersion,reminderTarget.version);
+    assert.equal(JSON.stringify(withConsent).includes('Private synthetic handling instruction'),false);
+    check(await patch(pet,withConsent,{data:{preview:'Edited'}},owner),409);
+    const optOut=check(await post(pet,contactPreference('declined')),201);
+    assert.equal(optOut.data.preferenceRevision,2);
+    const excluded=check(await post(pet,reminderInput),201);
+    assert.deepEqual([excluded.data.decision,excluded.data.preview],['excluded_opt_out','']);
+    const wording2=check(await post(pet,noteTemplate(2,'Appointment for {{pet}} is {{date}} at {{time}}.')),201);
+    check(await post(pet,reminderInput),409);
+    check(await patch(pet,reminderTarget,{status:'cancelled'},staff),200);
+    const cancelledReminder=check(await post(pet,workflowReview(reminderTarget.id,wording2.id)),201);
+    assert.deepEqual([cancelledReminder.data.decision,cancelledReminder.data.preview],['excluded_not_booked','']);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind.startsWith('reminder_')),false);
+    const history=check(await list(pet),200).records;
+    assert.equal(history.find((r:{id:string})=>r.id===withConsent.id).data.preview,withConsent.data.preview);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
