@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -24,6 +25,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [projectId, setProjectId] = useState('');
   const [tab, setTab] = useState<Tab>('field');
   const [showProject, setShowProject] = useState(false);
+  const [showIntake, setShowIntake] = useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
@@ -90,12 +92,15 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {projects.length > 0 && <label>Current project <select value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
           {projects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
         </select></label>}
+        {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
         {canWrite && <button type="button" style={buttonStyles.primary} aria-expanded={showProject} onClick={() => setShowProject(previous => !previous)}>{showProject ? 'Hide project form' : 'New project'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </div>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
+    {canManage&&showIntake&&<ConstructionJobIntake key={tenantId} tenantId={tenantId} canWrite={canWrite}
+      openJob={id=>{setProjectId(id);setSelectedPermit('');setTab('field');setShowIntake(false);void reload();}}/>}
     {showProject && canWrite && <form style={{ ...panel, ...stack }} onSubmit={e => add(e, 'project', 'active', data => ({ site: value(data, 'site'), owner: value(data, 'owner'), targetDate: value(data, 'targetDate') }), id => { setProjectId(id); setShowProject(false); setTab('field'); })}>
       <h3>Open a project record</h3>
       <label>Project name <input name="title" required minLength={2} maxLength={160} /></label>
