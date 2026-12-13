@@ -2,7 +2,7 @@
 
 import CoreSuiteSection from './CoreSuiteSection';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BarChart3,
@@ -118,7 +118,7 @@ function kitRoute(path?: string): { requested: boolean; id: string | null } {
   }
   const clean = raw.split(/[?#]/u, 1)[0].replace(/^\/modules\/ninja-launch-kit\/?/u, '/');
   const segments = clean.split('/').filter(Boolean);
-  if (segments[0] !== 'kits') return { requested: false, id: null };
+  if (segments[0] !== 'kits' || segments.length === 1) return { requested: false, id: null };
   const candidate = segments.length === 2 ? segments[1] : '';
   return { requested: true, id: UUID_PATTERN.test(candidate) ? candidate : null };
 }
@@ -166,6 +166,7 @@ export default function NinjaLaunchKitCompleteWorkspace({
   view = 'overview',
   hrefFor = path => path,
   canWrite = true,
+  openCampaignView,
 }: {
   baseUrl?: string;
   routePath?: string;
@@ -173,6 +174,7 @@ export default function NinjaLaunchKitCompleteWorkspace({
   view?: string;
   hrefFor?: (path: string) => string;
   canWrite?: boolean;
+  openCampaignView?: (next: '/brief' | '/deliverables') => void;
 }) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [executionSummary, setExecutionSummary] = useState<DeployOpsExecutionSummary | null>(null);
@@ -181,6 +183,8 @@ export default function NinjaLaunchKitCompleteWorkspace({
   const [detail, setDetail] = useState<Row | null>(null);
   const [preview, setPreview] = useState<Row | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const businessNameField = useRef<HTMLInputElement>(null);
+  const [pendingBuilderFocus, setPendingBuilderFocus] = useState(false);
   const [brand, setBrand] = useState({
     name: '',
     logoText: '',
@@ -195,6 +199,14 @@ export default function NinjaLaunchKitCompleteWorkspace({
   const [admin, setAdmin] = useState<Row | null>(null);
   const requestedKit = useMemo(() => kitRoute(routePath), [routePath]);
   const resolvedView = requestedKit.requested && requestedKit.id ? 'deliverables' : view;
+  useEffect(() => {
+    if (!pendingBuilderFocus || !['brief','projects'].includes(resolvedView)) return;
+    const target = businessNameField.current;
+    if (!target) return;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:'center'});
+    setPendingBuilderFocus(false);
+  }, [pendingBuilderFocus,resolvedView,loading]);
   const ownedByCurrentUser = detail?.capabilities?.ownedByCurrentUser === true;
   const canManageSelected = canWrite && detail?.capabilities?.canManage === true;
   const reviewingSharedKit = Boolean(selected && detail?.capabilities?.ownedByCurrentUser === false);
@@ -290,7 +302,8 @@ export default function NinjaLaunchKitCompleteWorkspace({
     }));
     setPreview(null);
     setNotice(`${template.name} loaded into the builder.`);
-    document.getElementById('launchkit-builder')?.scrollIntoView({ behavior: 'smooth' });
+    setPendingBuilderFocus(true);
+    openCampaignView?.('/brief');
   }
 
   async function previewKit() {
@@ -330,6 +343,7 @@ export default function NinjaLaunchKitCompleteWorkspace({
       setPreview(null);
       setNotice(`Created ${result.kit.title}.`);
       await load(result.kit.id);
+      openCampaignView?.('/deliverables');
     } catch (caught) {
       setError(message(caught, 'Could not create the campaign package.'));
     } finally {
@@ -740,6 +754,7 @@ export default function NinjaLaunchKitCompleteWorkspace({
             </Field>
             <Field label="Business name">
               <input
+                ref={businessNameField}
                 className="nlk-input"
                 required
                 value={form.businessName}
