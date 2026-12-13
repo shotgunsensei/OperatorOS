@@ -394,6 +394,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const [search,setSearch]=useState('');
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
+  const [cashTip,setCashTip]=useState('');
   const [saveAttempt,setSaveAttempt]=useState<{id:string;order:FoodRegisterOrderInput}|null>(null);
   const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
   const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
@@ -441,13 +442,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   }
   async function hold() {
     if(!menu||!cart.length||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
-    const attempt=saveAttempt??{id:key(),order:{expectedMenuId:menu.id,channel,note,tipCents:0,lines:cart.map(x=>x.line)}};
+    const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
+    if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
+    const attempt=saveAttempt??{id:key(),order:{expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line)}};
     await run(async()=>{
       setSaveAttempt(attempt);
       try {
         const order=await api.create(tenant,drawer.id,attempt.id,attempt.order);
         setOrders(value=>[order,...value.filter(o=>o.id!==order.id)]);
-        setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');
+        setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
       } catch(error) {
         const reason=code(error);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
@@ -640,6 +643,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
       <h3 style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
+      {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
       {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
       <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
@@ -675,9 +679,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
         {unavailableInCart&&!saveAttempt&&<p role="status">Remove sold-out items before holding this ticket.</p>}
         {cart.map((entry,i)=><div key={i} style={row}><span>{entry.label}{soldOut.has(entry.line.itemId)?' · Sold out':''}</span><button style={button} disabled={busy||!!saveAttempt}
-          aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>setCart(items=>items.filter((_,n)=>n!==i))}>Remove</button></div>)}
+          aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
+            if(cart.length===1)setCashTip('');
+            setCart(items=>items.filter((_,n)=>n!==i));
+          }}>Remove</button></div>)}
         <label>Order type<select style={input} value={channel} disabled={busy||!!saveAttempt}
           onChange={e=>setChannel(e.target.value==='pickup'?'pickup':'walk-up')}><option value="walk-up">Walk-up</option><option value="pickup">Pickup</option></select></label>
+        <label>Optional cash tip (dollars)<input style={input} inputMode="decimal" maxLength={10}
+          value={cashTip} disabled={busy||!!saveAttempt} onChange={e=>setCashTip(e.currentTarget.value)}/></label>
+        <p>Enter a cash tip only if the customer requests it. Leave blank for no tip. The tip is separate from tax; holding the ticket does not record cash.</p>
         <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
         <div><button style={primary} disabled={busy||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button></div>
       </section>}
