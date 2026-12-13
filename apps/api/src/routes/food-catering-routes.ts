@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
@@ -11,6 +12,7 @@ const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
 const readiness=inquiry.extend({quoteId:cateringId});
 const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).transform(Number),commandId:cateringId});
+const costPath=root+'/:id/quotes/:quoteId/estimated-costs';
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
 const empty=z.object({}).strict();
@@ -34,6 +36,11 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
       HANDOFF_INDEPENDENT:[403,'A different manager must record this internal handoff.'],HANDOFF_CONFLICT:[409,'An immutable handoff already exists.']} as const;
     const [status,message]=info[error.code];return reply.code(status).send({code:error.code,error:message});
   }
+  if(error instanceof CateringCostError){
+    const details={COST_NOT_FOUND:[404,'This approved quote line is unavailable.'],COST_CHANGED:[409,'The plan, quantity, or source date changed. Reload the worksheet.'],
+      COST_CONFLICT:[409,'This estimate command is already tied to different evidence.']} as const;
+    const [status,message]=details[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof CateringReadinessError){
     const [status,message]=prepFailures[error.code];return reply.code(status).send({code:error.code,error:message});
   }
@@ -53,6 +60,11 @@ function scope(request:FastifyRequest){
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'CATERING_MANAGER_REQUIRED',error:'Manager access is required for private catering.'});
 export async function registerFoodCateringRoutes(app:FastifyInstance){
+  let costPlanEnabled=false;
+  if(process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED==='1'){
+    try{await verifyFoodCateringCostPlan();costPlanEnabled=true;}
+    catch{app.log.warn('Private estimated catering costs unavailable until schema verification');}
+  }
   let handoffEnabled=false;
   if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
     try{await verifyFoodCateringPrepHandoff();handoffEnabled=true;}
@@ -69,7 +81,10 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const s=scope(request);if(!s)return forbidden(reply);
     const path=inquiry.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
-    try{return await readFoodCatering(s,path.data.id);}catch(e){return fail(request,reply,e);}
+    try{
+      const record=await readFoodCatering(s,path.data.id);
+      return costPlanEnabled&&record.quote?{...record,costPlanAvailable:true}:record;
+    }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
@@ -110,6 +125,20 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{
       const out=await recordCateringReadiness({...s,inquiry:id,quote:quoteId},lineNo,commandId,body.data);
       return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  if(costPlanEnabled)app.get(costPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCateringCostPlan({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(costPlanEnabled)app.put(costPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readinessAction.safeParse(request.params),b=cateringCostInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringCostPlan({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.lineNo,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);
     }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id/approval',guard,async(request,reply)=>{

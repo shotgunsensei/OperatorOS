@@ -71,6 +71,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCateringReadiness();
   await ensureFoodCateringReadiness();
   await verifyFoodCateringReadiness();
+  const {ensureFoodCateringCostPlan,verifyFoodCateringCostPlan}=await import('../src/lib/industry/food-catering-cost-plan.js');
+  await ensureFoodCateringCostPlan();await ensureFoodCateringCostPlan();await verifyFoodCateringCostPlan();
   const {ensureFoodCateringPrepHandoff,verifyFoodCateringPrepHandoff}=await import('../src/lib/industry/food-catering-prep-handoff.js');
   await ensureFoodCateringPrepHandoff();await ensureFoodCateringPrepHandoff();await verifyFoodCateringPrepHandoff();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
@@ -145,6 +147,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const { registerFoodRegisterRoutes }=await import('../src/routes/food-register-routes.js');
       await registerFoodRegisterRoutes(unarmed);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),false);
+      assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/estimated-costs'}),false);
       assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/drawers/:drawerId/offline/setup'}),false);
       const {registerFoodRegisterStationRoutes}=await import('../src/routes/food-register-station-routes.js');
@@ -161,11 +164,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
+    process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
     try { await registerModuleShellRoutes(app); }
     finally {
       delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
+      delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
     }
     assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
@@ -215,6 +220,29 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',catPath+'/approval',manager,{...approval,lines:[{...approval.lines[0],quantity:4}]}),409);
     const cateringRead=check(await call('GET',catPath,manager),200);
     assert.equal(cateringRead.quote.subtotalCents,4536);
+    assert.equal(cateringRead.costPlanAvailable,true);
+    await(async()=>{
+      const path=catPath+'/quotes/'+approval.requestId+'/estimated-costs', first=path+'/1/'+randomUUID();
+      const partial={plannedQty:3,laborCents:1250,materialCents:null,sourceRef:'SYN-MATERIAL-1',sourceDate:'2025-01-01',
+        expectedRevision:0,estimateOnly:true};
+      check(await call('GET',path,cashier),403);
+      check(await call('PUT',first,outsider,partial,outsider.currentTenantId),404);
+      check(await call('PUT',catPath+'/quotes/'+randomUUID()+'/estimated-costs/1/'+randomUUID(),manager,partial),404);
+      check(await call('PUT',first,manager,{...partial,plannedQty:4}),409);
+      check(await call('PUT',first,manager,{...partial,sourceDate:'2099-01-01'}),409);
+      const race=await Promise.all([call('PUT',first,manager,partial),call('PUT',first,manager,partial)]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);
+      assert.deepEqual(race[0].json(),race[1].json());
+      assert.equal(check(await call('GET',path,manager),200).totals,null);
+      check(await call('PUT',first,manager,{...partial,materialCents:200}),409);
+      check(await call('PUT',path+'/1/'+randomUUID(),manager,{...partial,expectedRevision:1,materialCents:301}),201);
+      assert.equal(check(await call('GET',path,manager),200).totals,null);
+      check(await call('PUT',path+'/2/'+randomUUID(),manager,{...partial,plannedQty:2,laborCents:0,materialCents:405}),201);
+      const plan=check(await call('GET',path,manager),200);
+      assert.deepEqual(plan.totals,{laborCents:1250,materialCents:706});
+      assert.equal(plan.lines[0].estimate.revision,2);
+      assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+    })();
     assert.deepEqual(cateringRead.prepBrief,{reference:inq.reference,headcount:48,serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,
       lines:[{item:'Bean trays',lane:'hot',quantity:3},{item:'Iced tea carafes',lane:'cold',quantity:2}]});
     const readinessPath=catPath+'/quotes/'+approval.requestId+'/prep-readiness', shortRef=readinessPath+'/2/'+randomUUID();

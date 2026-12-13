@@ -3449,11 +3449,14 @@ export type FoodCateringInquiryInput={reference:string;serviceAt:string;headcoun
 export type FoodCateringInquiry=FoodCateringInquiryInput & {id:string;createdAt:string};
 export type FoodCateringLine={item:string;lane:'hot'|'cold'|'pack';quantity:number;unitCents:number};
 export type FoodCateringApproval={requestId:string;prepDueAt:string;managerApproved:true;lines:FoodCateringLine[]};
-export type FoodCateringCase={inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+export type FoodCateringCase={costPlanAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
 export type FoodCateringHandoff=Omit<FoodCateringHandoffInput,'internalOnly'>&{lineNo:number;stationLabel:string;recordedAt:string};
+export type FoodCateringCostInput={expectedRevision:number;plannedQty:number;laborCents:number|null;materialCents:number|null;sourceRef:string;sourceDate:string;estimateOnly:true};
+export type FoodCateringCostPlan={lines:{lineNo:number;item:string;quantity:number;estimate:(Omit<FoodCateringCostInput,'estimateOnly'|'expectedRevision'> & {revision:number;lineNo:number;recordedAt:string})|null}[];
+  totals:{laborCents:number;materialCents:number}|null};
 export type FoodCateringPrepAction={state:'ready'|'needs_review';revision:number}|{state:'shortage';revision:number;shortfall:number};
 export type FoodCateringPrepReview={state:FoodCateringPrepState;revision:number;shortfall:number|null;reviewedAt:string};
 export type FoodCateringReadiness={serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;
@@ -3519,6 +3522,11 @@ export const foodRegisterApi = {
     cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')),
   recordCateringPrepHandoff:(tenant:string,id:string,quote:string,line:number,key:string,input:FoodCateringHandoffInput)=>
     foodRegisterFetch<FoodCateringHandoff>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-handoffs')+'/'+line+'/'+encodeURIComponent(key),'PUT',input),
+  cateringCostPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringCostPlan>(tenant,
+    cateringReadinessPath(id,quote).replace(/prep-readiness$/,'estimated-costs')),
+  recordCateringCostPlan:(tenant:string,id:string,quote:string,line:number,key:string,input:FoodCateringCostInput)=>
+    foodRegisterFetch<NonNullable<FoodCateringCostPlan['lines'][number]['estimate']>>(tenant,
+      cateringReadinessPath(id,quote).replace(/prep-readiness$/,'estimated-costs')+'/'+line+'/'+encodeURIComponent(key),'PUT',input),
   cateringReadiness:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringReadiness>(tenant,cateringReadinessPath(id,quote)),
   recordCateringReadiness:(tenant:string,id:string,quote:string,line:number,command:string,input:FoodCateringPrepAction)=>
     foodRegisterFetch<FoodCateringPrepReview>(tenant,cateringReadinessPath(id,quote)+'/'+line+'/'+encodeURIComponent(command),'PUT',input),
