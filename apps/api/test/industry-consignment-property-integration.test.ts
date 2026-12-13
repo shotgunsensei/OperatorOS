@@ -721,6 +721,27 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal((await call('PATCH',inventory+'/'+legacyWithoutTerms.id,{expectedVersion:legacyWithoutTerms.version,data:{sku:'batch-tag-b'}})).statusCode,409);
     assert.equal((await call('PATCH',inventory+'/'+batchStock[0].id,{expectedVersion:batchStock[0].version,data:{sku:'BATCH-RENAMED'}})).statusCode,409);
     assert.equal((await call('PATCH',inventory+'/'+batchStock[0].id,{expectedVersion:batchStock[0].version,data:{batchCondition:'new'}})).statusCode,400);
+    const checkedHandoffRows=batchStock.map((item,i)=>({id:item.id,version:item.version,result:i===0?'damaged':'present'}));
+    const inspectBatch={kind:'intake_review',title:'Reviewed handoff fixture',data:{batchId:batchReceipt.id,batchVersion:batchReceipt.version,
+      reference:'SYNTH-HANDOFF-01',observationsA:JSON.stringify(checkedHandoffRows),observationsB:'[]',verified:true}};
+    assert.equal((await call('POST',inventory,inspectBatch,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,inspectBatch,outsider)).statusCode,404);
+    for(const altered of [checkedHandoffRows.slice(0,1),[{...checkedHandoffRows[0],version:99999},checkedHandoffRows[1]]]){
+      assert.equal((await call('POST',inventory,{...inspectBatch,data:{...inspectBatch.data,observationsA:JSON.stringify(altered)}})).statusCode,409);
+    }
+    const handoffResults=await Promise.all([call('POST',inventory,inspectBatch),call('POST',inventory,inspectBatch)]);
+    assert.deepEqual(handoffResults.map(x=>x.statusCode).sort(),[200,201],handoffResults.map(x=>x.body).join(' '));
+    const handoffReceipt=handoffResults[0].json();
+    assert.equal(handoffReceipt.id,handoffResults[1].json().id);
+    assert.equal(handoffReceipt.data.discrepancies,1);
+    assert.equal((await call('POST',inventory,{...inspectBatch,data:{...inspectBatch.data,reference:'SYNTH-CANNOT-RESEAL'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+handoffReceipt.id,{expectedVersion:handoffReceipt.version,title:'Must not rewrite'})).statusCode,409);
+    const reviewedNative=(await checked('GET',inventory)).records as Array<IndustryRow & {kind:string}>;
+    assert.deepEqual(reviewedNative.find(r=>r.id===batchReceipt.id),batchReceipt);
+    for(const item of batchStock)assert.deepEqual(reviewedNative.find(r=>r.id===item.id),item);
+    const handoffAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,handoffReceipt.id),eq(activityFeed.action,'consignment_intake_handoff_reviewed')));
+    assert.equal(handoffAudit.length,1);
     const stagedBatchItem=await stage(inventory,batchStock[0],'on_floor');
     assert.equal(stagedBatchItem.data.batchIntakeId,batchReceipt.id);
     assert.equal(stagedBatchItem.data.custodyTermsSnapshot,batchReceipt.data.custodyTermsSnapshot);
