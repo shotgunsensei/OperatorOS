@@ -341,11 +341,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
   async function complete(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
+    if(!await careDraft.checkBeforeSubmit(row))return;
     try {
       await store.update(row, { status: 'completed', data: { ...row.data, ...careChecklistSubmission(f), followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary'), ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}: {}) } : {}), ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),
         observedAttempts:Number(get(f,'observedAttempts')),observedSuccesses:Number(get(f,'observedSuccesses')),
         shareProgress:f.has('includeReport')&&f.has('shareProgress')}: {}) } });
-      careDraft.discard(row);
+      careDraft.clearAfterCompletion(row);
       setShowRecorded(true); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -461,12 +462,19 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
                 <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
-                  <p style={css.quiet}>You can keep only the three checklist choices in this open tab if interrupted. It won’t survive a reload, sign-out, or workspace change. Notes and sharing choices are not kept.</p>
+                  <p style={css.quiet}>Only the three checklist choices can be kept. Keep them in this tab, or secure them on this browser for up to 20 minutes with a verified session. Notes and sharing choices are not kept.</p>
                   <div style={css.row}>
                     <button type="button" style={buttonStyles.secondary} onClick={event=>{
                       const form=event.currentTarget.form;
                       if(form)careDraft.save(row,new FormData(form));
                     }}>Keep checklist in this tab</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary} onClick={event=>{
+                      if(event.currentTarget.form)void careDraft.restart(row,new FormData(event.currentTarget.form));
+                    }}>Secure choices for restart</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                      onClick={()=>void careDraft.restart(row)}>Recover saved checklist</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                      onClick={()=>void careDraft.discardRestart()}>Discard browser copy</button>
                     {careDraft.matching(row)&&<>
                       <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
                         onClick={()=>void careDraft.restore(row)}>Recover checklist</button>

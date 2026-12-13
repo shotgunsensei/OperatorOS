@@ -21,7 +21,7 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -58,6 +58,12 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        period:{issued:0,reserved:3,consumed:1,released:1,restored:1,reversed:1},current:{reserved:1,consumed:1,released:1},
        excludes:{issue:0,visit:complete?0:1,adjustment:0},invalidTotals:false,issuedCredits:5,
        openingCredits:complete?5:null,closingCredits:complete?3:null,currentUnallocated:complete?3:null}});
+   }
+   if(u.pathname.endsWith('/care-recovery-scope')){
+     const visit=rows.find(row=>row.kind==='service_booking'&&row.id===u.searchParams.get('visitId'));
+     if(!session?.restartSeal||visit?.data.actualArrivalWorkerId!==session.userId||visit.version!==Number(u.searchParams.get('expectedVersion')))
+       return r.fulfill({status:404,json:{error:'No current scope'}});
+     return r.fulfill({json:{scopeSeal:session.restartSeal}});
    }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
@@ -261,7 +267,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
    }
    return r.abort();
  });
- await page.goto('http://daily.invalid/'+app+(session?'?signed=1':''));await page.addScriptTag({content:bundle});
+ await page.goto((session?.secure?'https':'http')+'://daily.invalid/'+app+(session?'?signed=1':''));await page.addScriptTag({content:bundle});
 }
 test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
  await page.setViewportSize({width:1024,height:768});
@@ -1555,4 +1561,101 @@ test('Pet manager explicitly applies one exact reviewed timing option on a phone
   expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:2,data:{date:'2027-06-12',startTime:'14:00'}});
   expect(records.find(row=>row.id==='intake')).toMatchObject({status:'pending',version:1});
   expect(await check.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+
+test('Pet sealed restart restores only fixed choices, rechecks the new signed scope before completion',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const session={userId:'active-worker',secure:true,restartSeal:'a'.repeat(64)};
+  const visit=row('visit','service_booking','Assigned care visit','arrived',{petId:'pet',workerQualificationId:'worker',date:'2027-06-09',
+    startTime:'09:00',duration:45,staff:'Morgan',location:'Private location',instruction:'Internal instructions',followUp:'',
+    actualArrivalWorkerId:session.userId,actualArrivedAt:'2027-06-09T13:00:00.000Z'});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),visit];
+  let writes=0,scopeReads=0;
+  page.on('request',request=>{
+    if(request.method()==='PATCH'&&request.url().includes('/industry-operations'))writes++;
+    if(request.url().includes('/care-recovery-scope'))scopeReads++;
+  });
+  await openFixture(page,'pet',records,session);
+  expect(await page.evaluate(()=>window.isSecureContext)).toBe(true);
+  async function openForm(){
+    await page.getByLabel('Agenda date').fill('2027-06-09');
+    await page.getByRole('button',{name:'Record completion'}).click();
+  }
+  const form=page.getByRole('form',{name:'Complete visit'});
+  const controls=form.getByRole('region',{name:'Interrupted checklist recovery'});
+  async function seal(){
+    await form.getByLabel('Record the care I provided on this visit').check();
+    await form.getByLabel('Water',{exact:true}).selectOption('offered');
+    await form.getByLabel('Planned activity').selectOption('adapted');
+    await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+    await form.getByLabel('Follow-up for staff').fill('Private transient note');
+    await controls.getByRole('button',{name:'Secure choices for restart'}).click();
+    await expect(controls.getByRole('status').filter({hasText:/^Three choices secured on this browser for up to 20 minutes\. Nothing was submitted\.$/})).toBeVisible();
+  }
+  await openForm();
+  await seal();
+  const storage=await page.evaluate(()=>new Promise<{keys:string[];extractable:boolean;bytes:number;plain:string;ttl:number}>((resolve,reject)=>{
+    const open=indexedDB.open('opos-pet-care-restart-v1',1);open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+      const db=open.result,get=db.transaction('sealed').objectStore('sealed').get('one');
+      get.onsuccess=()=>{const row=get.result;db.close();resolve({keys:Object.keys(row).sort(),extractable:row.key.extractable,
+        bytes:row.cipher.byteLength,plain:JSON.stringify(row),ttl:row.expires-row.created});};
+      get.onerror=()=>reject(get.error);
+    };
+  }));
+  expect(storage.keys).toEqual(['cipher','created','expires','id','iv','key']);
+  expect(storage.extractable).toBe(false);
+  expect(storage.bytes).toBeGreaterThan(16);
+  expect(storage.ttl).toBe(20*60*1000);
+  expect(storage.plain).not.toMatch(/offered|adapted|followup|Private transient|active-worker|tenant-sample|aaaaaaaa/);
+  expect(await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)])).toEqual(['tenant-sample']);
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  await openForm();
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  await controls.getByRole('button',{name:'Recover saved checklist'}).click();
+  await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
+  await expect(form.getByLabel('Planned activity')).toHaveValue('adapted');
+  await expect(form.getByLabel('End-of-visit observation')).toHaveValue('needs_followup');
+  await expect(form.getByLabel('Follow-up for staff')).toHaveValue('');
+  await expect(form.getByLabel('Add an owner-facing visit report')).not.toBeChecked();
+  expect(writes).toBe(0);
+  session.restartSeal='b'.repeat(64); // Same visible account, different signed credential instance.
+  await form.getByLabel('Follow-up for staff').fill('New note after review');
+  await form.getByRole('button',{name:'Complete visit'}).click();
+  await expect(controls.getByText(/expired or changed/)).toBeVisible();
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  expect(scopeReads).toBe(3);
+  expect(writes).toBe(0);
+  await seal();
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  session.restartSeal='c'.repeat(64);
+  await openForm();
+  await controls.getByRole('button',{name:'Recover saved checklist'}).click();
+  await expect(controls.getByText(/No matching saved choices/)).toBeVisible();
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  expect(writes).toBe(0);
+  await seal();
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  await openForm();
+  await page.clock.setFixedTime(new Date(Date.now()+21*60*1000));
+  await controls.getByRole('button',{name:'Recover saved checklist'}).click();
+  await expect(controls.getByText(/No matching saved choices/)).toBeVisible();
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  await seal();
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  await openForm();
+  await controls.getByRole('button',{name:'Recover saved checklist'}).click();
+  await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
+  await form.getByLabel('Follow-up for staff').fill('Fresh manual note');
+  await form.getByRole('button',{name:'Complete visit'}).click();
+  await expect(page.getByText('Completed',{exact:true}).last()).toBeVisible();
+  expect(writes).toBe(1);
+  expect(records.find(row=>row.id==='visit')?.data).toMatchObject({
+    careWater:'offered',careActivity:'adapted',careCondition:'needs_followup',followUp:'Fresh manual note'});
 });

@@ -11,6 +11,7 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const reference=(id:string)=>'/'+encodeURIComponent(id);
 const printableCents=(c:number)=>'$'+Math.floor(c/100)+'.'+String(c%100).padStart(2,'0');
 type Unit={id:string;name:string};
+type NamedAssessment={id:string;label:string;effectiveOn:string};
 type Pin={unitId:string;ownershipReceiptId:string};
 type Review={id:string;effectiveOn:string;label:string;centsPerUnit:number;totalCents:number;units:Pin[];state:'previewed'|'approved';
   reviewDigest:string;createdAt:string;approvedAt:string|null;receivableSourceReviewAvailable?:true};
@@ -61,6 +62,7 @@ export default function PropertyAssessmentReviewDesk({tenantId}:{tenantId:string
   return <Desk tenantId={tenantId} key={tenantId}/>;
 }
 function Desk({tenantId}:{tenantId:string}){
+  const [agingChoices,setAgingChoices]=useState<{items:NamedAssessment[];more:boolean}>({items:[],more:false});
   const [units,setUnits]=useState<Unit[]|null>(null);
   const [selected,setSelected]=useState<string[]>([]);
   const [current,setCurrent]=useState<Review|null>(null);
@@ -77,14 +79,14 @@ function Desk({tenantId}:{tenantId:string}){
     try{await fn(controller.signal);}
     catch(cause){
       if(!controller.signal.aborted){
-        if(cause instanceof ReviewError&&[401,403].includes(cause.status)){setCurrent(null);setUnits(null);setSelected([]);setRetry(null);pending.current=null;}
+        if(cause instanceof ReviewError&&[401,403].includes(cause.status)){setCurrent(null);setUnits(null);setAgingChoices({items:[],more:false});setSelected([]);setRetry(null);pending.current=null;}
         setError(cause instanceof ReviewError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
     }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
   },[]);
   const loadUnits=useCallback(()=>void run(async signal=>{
-    const result=await request<{units:Unit[]}>(tenantId,'/routing-options',signal);
-    if(!signal.aborted){setUnits(result.units);setSelected(ids=>ids.filter(id=>result.units.some(unit=>unit.id===id)));}
+    const result=await request<{units:Unit[];agingAssessments?:NamedAssessment[];moreAgingAssessments?:boolean}>(tenantId,'/routing-options',signal);
+    if(!signal.aborted){setUnits(result.units);setAgingChoices({items:result.agingAssessments??[],more:result.moreAgingAssessments===true});setSelected(ids=>ids.filter(id=>result.units.some(unit=>unit.id===id)));}
   }),[run,tenantId]);
   useEffect(()=>{loadUnits();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadUnits]);
   function reset(){
@@ -124,13 +126,16 @@ function Desk({tenantId}:{tenantId:string}){
     if(new FormData(event.currentTarget).get('internal')!=='on')return;
     save({kind:'confirm',id:review.id,body:{reviewDigest:review.reviewDigest,internalOnlyConfirmed:true}});
   }
-  function recover(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(pending.current)return;
-    const id=String(new FormData(event.currentTarget).get('reference')??'').trim();
+  function openExisting(id:string){
+    if(!id||pending.current)return;
     void run(async signal=>{
       const saved=await request<Review>(tenantId,reference(id),signal);
       if(!signal.aborted){setCurrent(saved);setStale(false);}
     });
+  }
+  function recover(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    openExisting(String(new FormData(event.currentTarget).get('reference')??'').trim());
   }
   return <section style={card} aria-label="Internal HOA assessment reviews">
     <h2 style={{margin:0}}>Internal assessment review</h2>
@@ -155,6 +160,16 @@ function Desk({tenantId}:{tenantId:string}){
       </fieldset>
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||!selected.length}>Create sealed preview</button>
     </form>}
+    {!current&&agingChoices.items.length>0&&<div style={card}>
+      <label style={field}>Approved assessments with reviewed source evidence
+       <select style={{width:'100%',minWidth:0}} disabled={busy||Boolean(retry)} value=""
+         onChange={event=>openExisting(event.target.value)}>
+        <option value="">Select an approved assessment</option>
+        {agingChoices.items.map(item=><option key={item.id} value={item.id}>{item.label} · {item.effectiveOn} · {item.id.slice(-6)}</option>)}
+       </select>
+      </label>
+      {agingChoices.more&&<small>Showing the 50 most recent eligible reviewed assessments.</small>}
+    </div>}
     {!current&&<details><summary>Open a saved review</summary>
       <form style={card} onSubmit={recover}>
         <label style={field}>Review reference<input name="reference" required disabled={busy||Boolean(retry)}/></label>

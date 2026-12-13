@@ -239,6 +239,10 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     }});
     const occupiedCrew=(await crew('Recorded occupied milestone')).data;
     const proposedCrew=(await crew('Exact proposed milestone')).data;
+    const predecessor=(await json<Versioned>(page,tenant,operations,'POST',{kind:'crew_milestone',title:'Earlier structural proof',
+      data:{projectId:job.data.id,crew:'Synthetic structural crew',workArea:'North bay',start:day(-4),due:day(-3),
+        blocker:'',completed:'',completionNote:'',proofRef:''},
+    })).data;
     const crewPath='/api/modules/'+slug+'/projects/'+job.data.id+'/crew-dispatch';
     const occupied=(await json<{appointment:Versioned}>(page,tenant,crewPath,'POST',{
       requestId:randomUUID(),milestoneId:occupiedCrew.id,assigneeId:manager.id,startsAt:day(9)+'T13:00:00.000Z',
@@ -267,6 +271,31 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     expect((await json<{appointments:Versioned[]}>(page,tenant,crewPath)).data.appointments).toEqual([
       expect.objectContaining({id:occupied.id,version:occupied.version}),
     ]);
+
+    await board.getByText('Internal milestone predecessors',{exact:true}).click();
+    await board.getByRole('combobox',{name:/^Dependent milestone/}).selectOption(proposedCrew.id);
+    await board.getByRole('combobox',{name:/^Earlier predecessor milestone/}).selectOption(predecessor.id);
+    await board.getByLabel('Manager reason',{exact:true}).fill('Verify structural proof before the next scoped crew confirmation.');
+    const dependency=crewPath+'/dependencies';
+    const [linked]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===dependency&&res.request().method()==='POST'),
+      board.getByRole('button',{name:'Save exact milestone prerequisite'}).click()]);
+    expect(linked.status(),await linked.text()).toBe(201);
+    const confirmedLink=await linked.json();
+    expect(confirmedLink.link.data).toMatchObject({milestoneId:proposedCrew.id,predecessorId:predecessor.id,predecessorVersion:predecessor.version});
+    await expect(board.getByText('Worker confirmation blocked until predecessor is completed',{exact:false})).toBeVisible();
+    const started=(await json<Versioned>(page,tenant,operations+'/'+predecessor.id,'PATCH',{
+      expectedVersion:predecessor.version,status:'in_progress',
+    })).data;
+    await json<Versioned>(page,tenant,operations+'/'+predecessor.id,'PATCH',{
+      expectedVersion:started.version,status:'complete',
+      data:{completed:day(-3),completionNote:'Verified synthetic earlier field work.',proofRef:'SYN-CREW-PREREQ'},
+    });
+    await board.getByRole('button',{name:'Reload milestone readiness'}).click();
+    await expect(board.getByText('Recorded predecessor completion verified',{exact:false})).toBeVisible();
+    expect((await json<{appointments:Versioned[]}>(page,tenant,crewPath)).data.appointments).toEqual([
+      expect.objectContaining({id:occupied.id,version:occupied.version}),
+    ]);
+
     const warrantyJob=(await json<Versioned>(page,tenant,operations,'POST',{kind:'project',title:'Synthetic warranty evidence job',
       data:{site:'Independent synthetic site',owner:'Synthetic project lead',targetDate:day(14)}})).data;
     const turnover=(await json<Versioned>(page,tenant,operations,'POST',{kind:'closeout',title:'Referenced equipment sign-off',

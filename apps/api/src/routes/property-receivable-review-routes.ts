@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyAgingReviewMounted} from '../lib/industry/property-aging-review-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -28,7 +29,7 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
     if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_RECEIVABLE_REVIEW_CONFLICT',error:'Refresh the exact historical source or resolve the amount mismatch.'});
     return reply.code(404).send({code:'HOA_RECEIVABLE_REVIEW_NOT_FOUND',error:'Exact dated review and unit not found.'});
   }
-  request.log.error('HOA preventive maintenance operation failed');
+  request.log.error('HOA receivable source review failed');
   return reply.code(503).send({code:'HOA_RECEIVABLE_REVIEW_RETRY',error:'Could not confirm the operation.'});
 }
 
@@ -46,7 +47,13 @@ export function registerPropertyReceivableReviewRoutes(app:FastifyInstance,enabl
 
  const exact=base+'/:reviewId/units/:unitId';
  app.get(exact,read,async(request,reply)=>{
-  try{empty.parse(request.query);const {reviewId,unitId}=path.parse(request.params);return await service.read(actor(request),reviewId,unitId);}
+  try{
+   empty.parse(request.query);
+   const {reviewId,unitId}=path.parse(request.params);
+   const result=await service.read(actor(request),reviewId,unitId);
+   return isPropertyAgingReviewMounted(app)&&result.sourceCurrent&&result.attestation?.reviewHash?
+     {...result,agingWorksheetAvailable:true as const}:result;
+  }
   catch(error){return sendError(reply,request,error);}
  });
  app.put(exact+'/entries/:entryId',write,async(request,reply)=>{
