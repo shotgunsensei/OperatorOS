@@ -1957,7 +1957,18 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const cleanPath='/drawers/'+cleanDrawer+'/orders/'+cleanOrder;
     check(await call('PUT',cleanPath,cashier,{...orderInput,expectedMenuId:cleanMenu,tipCents:100,
       lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
-    const tracedSale=check(await call('POST',cleanPath+'/cash',cashier,{operationId:'stop-ledger-synthetic-sale',expectedVersion:1,receivedCents:2500}),200);
+    const firstTippedTender={operationId:'stop-ledger-synthetic-tipped-partial',expectedVersion:1,receivedCents:900};
+    const part=check(await call('POST',cleanPath+'/cash',cashier,firstTippedTender),200);
+    assert.equal(part.remainingCents,1360);assert.equal(part.receiptId,null);
+    const finalTippedTender={operationId:'stop-ledger-synthetic-sale',expectedVersion:2,receivedCents:1600};
+    const tracedSale=check(await call('POST',cleanPath+'/cash',cashier,finalTippedTender),200);
+    assert.equal(tracedSale.changeCents,240);
+    assert.deepEqual(check(await call('POST',cleanPath+'/cash',cashier,finalTippedTender),200),tracedSale);
+    const frozenTipReceipt=check(await call('GET','/drawers/'+cleanDrawer+'/receipts/'+tracedSale.receiptId,cashier),200);
+    assert.equal(frozenTipReceipt.quote.tipCents,100);assert.equal(frozenTipReceipt.quote.taxCents,160);
+    assert.equal(frozenTipReceipt.totalCents,2260);
+    assert.deepEqual(frozenTipReceipt.tenders.map((leg:{receivedCents:number;appliedCents:number;changeCents:number})=>
+      [leg.receivedCents,leg.appliedCents,leg.changeCents]),[[900,900,0],[1600,1360,240]]);
     const itemTrace=stopLedger+'/item-trace';
     check(await call('GET',itemTrace,cashier),403);
     check(await call('GET',itemTrace,outsider,undefined,outsider.currentTenantId),404);

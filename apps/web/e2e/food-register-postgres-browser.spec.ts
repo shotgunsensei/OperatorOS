@@ -55,6 +55,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.setViewportSize({width:390,height:844});
   await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
   let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0,misreadNextHeld=false,showStaleHeld=false;
+  const tippedHolds:{path:string;body:unknown}[]=[];
   await page.route('**/*',async route=>{
     const request=route.request(), url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -73,6 +74,9 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
     if(showStaleHeld&&request.method()==='PUT'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(url.pathname)){
       const wire=await response.json();
       if(wire.quote?.lines?.[0]?.name==='Sweet tea'){
+        tippedHolds.push({path:url.pathname,body:request.postDataJSON()});
+        if(tippedHolds.length===1){expect(response.status()).toBe(201);return route.abort('failed');}
+        expect(response.status()).toBe(200);
         showStaleHeld=false;
         return route.fulfill({response,json:{...wire,remainingCents:wire.remainingCents+100}});
       }
@@ -219,9 +223,22 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(simpleTile.locator('[data-quick-pick-mark="7"]')).toBeVisible();
   await simpleTile.click();
   await expect(page.getByRole('region',{name:'Ticket draft'}).getByText('Sweet tea',{exact:true})).toBeVisible();
+  const tip=page.getByLabel('Optional cash tip (dollars)');
+  await expect(tip).toBeEmpty();
+  await tip.fill('0.501');
+  await page.getByRole('button',{name:'Hold ticket'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'with up to two decimal places'})).toBeVisible();
+  expect(tippedHolds).toHaveLength(0);
+  await tip.fill('0.50');
   showStaleHeld=true;
   await page.getByRole('button',{name:'Hold ticket'}).click();
-  await expect(page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea.*3.16/})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Retry holding ticket'})).toBeVisible();
+  await expect(tip).toBeDisabled();
+  await page.getByRole('button',{name:'Retry holding ticket'}).click();
+  await expect(page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea.*3.66/})).toBeVisible();
+  expect(tippedHolds).toHaveLength(2);
+  expect(tippedHolds[1]).toEqual(tippedHolds[0]);
+  expect(tippedHolds[0].body).toMatchObject({tipCents:50});
 
   const resumeTea=page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea/});
   const priorCashAttempts=cashAttempts;
@@ -234,11 +251,13 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   const reopened=await exactHeld;
   expect(reopened.status()).toBe(200);
   const wire=await reopened.json();
-  expect(wire.remainingCents).toBe(216);
+  expect(wire.remainingCents).toBe(266);
+  expect(wire.quote).toMatchObject({taxCents:16,tipCents:50,totalCents:266});
   expect(wire.id).toBe(new URL(reopened.url()).pathname.split('/').at(-1));
   await expect(page.getByLabel('Cash received')).toBeVisible();
   await expect(page.getByText('This ticket changed. Check the current balance before taking cash.')).toBeVisible();
-  await expect(page.getByText('Balance due $2.16')).toBeVisible();
+  await expect(page.getByText('Balance due $2.66')).toBeVisible();
+  await expect(page.getByText('Original cash tip $0.50 · Original tax $0.16')).toBeVisible();
   expect(cashAttempts).toBe(priorCashAttempts);
   await page.getByText('Void unpaid ticket',{exact:true}).click();
   await page.getByLabel('Void reason').fill('Synthetic void for shift audit');
