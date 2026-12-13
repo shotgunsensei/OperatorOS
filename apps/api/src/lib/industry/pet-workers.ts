@@ -1,3 +1,4 @@
+import {enforcePetInvoiceEvidence} from './pet-invoice-evidence.js';
 import {enforcePetHomeworkCorrection} from './pet-homework-correction.js';
 import {assertNoPetClassStaffingVisitConflict} from './pet-class-staffing.js';
 import {enforcePetSlotApply} from './pet-apply-request-slot.js';
@@ -29,6 +30,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;manager:boolean;
   badState(message:string):Error;notFound():Error;
 }) {
+  if(kind==='visit_invoice_evidence'){
+    await enforcePetInvoiceEvidence({tx,tenantId,data:next.data,current,badState,notFound});
+    return;
+  }
   if(kind==='homework_correction'){
     await enforcePetHomeworkCorrection({tx,tenantId,data:next.data,current,actorId,badState,notFound});
     return;

@@ -38,6 +38,82 @@ function download(row:Row){
 }
 const labels:Record<string,string>={draft:'Draft for internal review',approved:'Approved for handoff',voided:'Voided before approval'};
 
+const evidenceLabel={payment:'External payment evidence',refund:'External refund evidence',reversal:'External reversal evidence'};
+type Event=keyof typeof evidenceLabel;
+function invoiceEvidenceCsv(records:Row[],invoice:Row){
+  if(!records.length||records.length>100)return null;
+  const byId=new Map(records.map(row=>[row.id,row]));
+  const rows=[];
+  for(const [index,row] of records.entries()){
+    const data=row.data;
+    if(row.status!=='recorded'||data.invoiceVersion!==invoice.version||data.invoiceRevision!==invoice.data.invoiceRevision||
+      data.invoiceTotalCents!==invoice.data.totalCents||data.sequence!==index+1||typeof data.event!=='string'||
+      !Object.hasOwn(evidenceLabel,data.event)||typeof data.externalDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(data.externalDate)||
+      typeof data.amountCents!=='number'||!Number.isSafeInteger(data.amountCents)||data.amountCents<1||data.amountCents>20000000)return null;
+    const source=typeof data.sourcePaymentId==='string'?byId.get(data.sourcePaymentId):undefined;
+    if(data.event==='payment'?data.sourcePaymentId!==null:(!source||source.data.event!=='payment'||
+      typeof source.data.sequence!=='number'||source.data.sequence<1||source.data.sequence>=Number(data.sequence)))return null;
+    rows.push([data.sequence,data.event,data.externalDate,data.amountCents,source?.data.sequence??''].join(','));
+  }
+  return ['sequence,event,external_date,amount_cents,source_payment_sequence',...rows].join('\r\n')+'\r\n';
+}
+function EvidenceDesk({invoice,store,canWrite,ready}:{invoice:Row;store:Store;canWrite:boolean;ready:boolean}){
+  const [event,setEvent]=useState<Event>('payment'),[error,setError]=useState('');
+  const records=store.records.filter(row=>row.kind==='visit_invoice_evidence'&&row.data.invoiceId===invoice.id)
+    .sort((left,right)=>Number(left.data.sequence)-Number(right.data.sequence));
+  const payments=records.filter(row=>row.status==='recorded'&&row.data.event==='payment'&&row.data.invoiceVersion===invoice.version);
+  const csv=invoiceEvidenceCsv(records,invoice);
+  function exportCsv(){
+    if(!csv)return;
+    const href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');link.href=href;link.download='pet-invoice-external-evidence.csv';link.click();
+    window.setTimeout(()=>URL.revokeObjectURL(href),1000);
+  }
+  async function record(change:FormEvent<HTMLFormElement>){
+    change.preventDefault();
+    if(!ready||!canWrite||store.refreshRequired)return;
+    const node=change.currentTarget,fields=new FormData(node),amountCents=toCents(get(fields,'amount'));
+    const externalReference=get(fields,'reference'),externalDate=get(fields,'date');
+    if(!fields.has('verified')||!Number.isSafeInteger(amountCents)||amountCents<1||amountCents>20000000||
+      !/^[A-Za-z][A-Za-z0-9_-]{5,39}$/.test(externalReference)||!externalDate){
+      setError('Use a positive exact amount, the external date, and an opaque reference.');return;
+    }
+    setError('');
+    const reference=node.elements.namedItem('reference');
+    if(reference instanceof HTMLInputElement)reference.value='';
+    try{
+      await store.create({kind:'visit_invoice_evidence',status:'recorded',title:evidenceLabel[event],data:{invoiceId:invoice.id,
+        invoiceVersion:invoice.version,event,amountCents,externalDate,externalReference,
+        sourcePaymentId:event==='payment'?null:get(fields,'source'),externalEvidenceVerified:true}});
+      node.reset();setEvent('payment');
+    }catch{setError('No evidence was confirmed. Check the current invoice and existing references before retrying.');}
+  }
+  return <section aria-label="Historical external invoice evidence" style={css.panel}>
+    <strong>Historical external invoice evidence</strong>
+    <p>Record previously verified external activity only. This does not charge, refund or reverse funds. No current balance or settlement status is calculated.</p>
+    {!records.length&&<p>No historical evidence recorded here.</p>}
+    {records.map(row=><p key={row.id}>Record {row.data.sequence} · {evidenceLabel[row.data.event as Event]} · {row.data.externalDate} · {money(row.data.amountCents)}</p>)}
+    {csv&&<button type="button" style={buttonStyles.secondary} onClick={exportCsv}>Download redacted evidence CSV</button>}
+    {records.length>0&&!csv&&<p>Evidence export unavailable: recorded fields could not be verified.</p>}
+    {canWrite&&<form aria-label="Record exact external evidence" style={css.fields} onSubmit={change=>void record(change)}>
+      <label style={css.label}>Evidence type<select value={event} style={css.input} onChange={e=>setEvent(e.target.value as Event)}>
+        <option value="payment">Payment evidence</option><option value="refund">Refund evidence</option><option value="reversal">Full reversal evidence</option>
+      </select></label>
+      {event!=='payment'&&<label style={css.label}>Exact original payment<select name="source" style={css.input} required defaultValue="">
+        <option value="" disabled>Choose a recorded payment</option>
+        {payments.map(row=><option key={row.id} value={row.id}>Record {row.data.sequence} · {row.data.externalDate} · {money(row.data.amountCents)}</option>)}
+      </select></label>}
+      <label style={css.label}>Recorded amount in USD<input name="amount" inputMode="decimal" style={css.input} required/></label>
+      <label style={css.label}>External record date<input name="date" type="date" style={css.input} required/></label>
+      <label style={css.label}>Opaque external reference<input name="reference" autoComplete="off" maxLength={40} style={css.input} required/></label>
+      <p>Use the external transaction reference, not a customer name, phone, account or card number.</p>
+      <label><input name="verified" type="checkbox" required/> I verified the exact amount, date and reference in the external record.</label>
+      <button type="submit" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||event!=='payment'&&!payments.length}>Record historical evidence</button>
+      {error&&<p role="alert">{error}</p>}
+    </form>}
+  </section>;
+}
+
 export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [error,setError]=useState('');
   if(!store.canManage)return null;
@@ -95,7 +171,9 @@ export function PetVisitInvoiceDesk({store,canWrite,ready}:{store:Store;canWrite
             void store.update(row,{status:'voided'}).catch(()=>{});
         }}>Void invoice draft</button>
       </div>}
-      {row.status==='approved'&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>download(row)}>Download approved record</button></div>}
+      {row.status==='approved'&&<><div><button type="button" style={buttonStyles.secondary} onClick={()=>download(row)}>Download approved record</button></div>
+        <EvidenceDesk key={row.id+':'+row.version} invoice={row} store={store} canWrite={canWrite} ready={ready}/>
+      </>}
     </article>)}
   </details>;
 }
