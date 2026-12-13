@@ -8,6 +8,7 @@ const app='https://app.operatoros.net';
 const privateRoute='/api/modules/'+slug+'/private-cases';
 const vendorRoute='/api/modules/'+slug+'/vendor-work';
 const preventiveRoute='/api/modules/'+slug+'/preventive-maintenance';
+const ownershipRoute='/api/modules/'+slug+'/primary-owner-ledger';
 const operational='/api/modules/'+slug+'/industry-operations';
 
 async function login(page:Page,root:string,email:string,password:string) {
@@ -99,6 +100,19 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(page.getByText('Inspection recorded. Next due '+nextDue+'.',{exact:true})).toBeVisible();
     await asset.getByRole('button',{name:'View completed inspections',exact:true}).click();
     await expect(asset.getByText(observation,{exact:false})).toBeVisible();
+    // Manager records an internal designation, not a change to the account's access.
+    await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
+    const ownerDesk=page.getByRole('region',{name:'Private property ownership desk'});
+    await ownerDesk.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.body.id);
+    await ownerDesk.getByLabel('Ownership as of',{exact:true}).fill(today);
+    await ownerDesk.getByRole('button',{name:'Load ownership timeline',exact:true}).click();
+    await expect(ownerDesk.getByText('No primary designation recorded for this date.',{exact:true})).toBeVisible();
+    await ownerDesk.getByRole('combobox',{name:'Verified owner account',exact:true}).selectOption(manager.id);
+    await ownerDesk.locator('input[name="effective"]').fill(today);
+    await ownerDesk.getByRole('checkbox',{name:/I verified the unit, designated owner and effective date/}).check();
+    await ownerDesk.getByRole('button',{name:'Record verified designation',exact:true}).click();
+    await expect(ownerDesk.getByRole('heading',{name:'Transfer recorded',exact:true})).toBeVisible();
+    await expect(ownerDesk.getByRole('region',{name:'Ownership on selected date'}).getByText(/Synthetic Manager/)).toBeVisible();
 
     const grant=await requestJson(page,tenant,privateRoute+'/portal-only/'+vendor.id,'PUT',{});
     expect(grant.status,JSON.stringify(grant.body)).toBe(200);
@@ -142,6 +156,9 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(vendorPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
     expect(genericRequests).toEqual([]);
     await expect(vendorPage.getByRole('button',{name:'Preventive maintenance',exact:true})).toHaveCount(0);
+    await expect(vendorPage.getByRole('button',{name:'Primary ownership',exact:true})).toHaveCount(0);
+    const deniedOwnership=await requestJson(vendorPage,tenant,ownershipRoute+'/routing-options');
+    expect(deniedOwnership).toMatchObject({status:403});
     const deniedMaintenance=await requestJson(vendorPage,tenant,preventiveRoute);
     expect(deniedMaintenance).toMatchObject({status:403});
     const denied=await requestJson(vendorPage,tenant,operational);

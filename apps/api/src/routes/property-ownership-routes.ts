@@ -1,0 +1,66 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {databasePool} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {propertyOwnershipService} from '../lib/industry/property-ownership.js';
+
+const base='/v1/modules/'+slug+'/primary-owner-ledger';
+const uuid=z.string().uuid().transform(id=>id.toLowerCase());
+const unitPath=z.object({unitId:uuid}).strict();
+const transferPath=z.object({unitId:uuid,transferId:uuid}).strict();
+const asOfQuery=z.object({asOf:dateOnly()}).strict();
+const empty=z.object({}).strict();
+function dateOnly(){
+  return z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
+    const parsed=new Date(value+'T00:00:00Z');
+    return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===value
+      && value>='2000-01-01'&&value<='2099-12-31';
+  });
+}
+const assignment=z.object({ownerAccountId:uuid,effectiveOn:dateOnly(),expectedPriorId:uuid.nullable(),sourceConfirmed:z.literal(true)}).strict();
+function actor(request:FastifyRequest):PropertyActor{
+  const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
+  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
+  return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
+}
+function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
+  if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_OWNERSHIP_INVALID',error:'Check the designation fields.'});
+  if(error instanceof PropertyCaseError){
+    if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
+    if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_OWNERSHIP_CONFLICT',error:'The ownership timeline changed or the date is not later than the last entry.'});
+    return reply.code(404).send({code:'HOA_OWNERSHIP_NOT_FOUND',error:'Unit or account not found.'});
+  }
+  request.log.error('HOA ownership operation failed');
+  return reply.code(503).send({code:'HOA_OWNERSHIP_RETRY',error:'Could not confirm the operation.'});
+}
+
+/** Separate opt-in registrar. Mount only after schema verification and portal fences. */
+export function registerPropertyOwnershipRoutes(app:FastifyInstance,service=propertyOwnershipService(databasePool)){
+  const read={
+    onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
+  };
+  const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base+'/routing-options',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.options(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/:unitId',read,async(request,reply)=>{
+    try{
+      const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);
+      return await service.timeline(actor(request),unitId,asOf);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:unitId/transfers/:transferId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const {unitId,transferId}=transferPath.parse(request.params);
+      const a=assignment.parse(request.body);
+      const result=await service.record(actor(request),unitId,transferId,a.ownerAccountId,a.effectiveOn,a.expectedPriorId);
+      return reply.code(result.created?201:200).send(result.event);
+    }catch(error){return sendError(reply,request,error);}
+  });
+}
