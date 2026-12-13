@@ -1033,6 +1033,30 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
     const nextDrawer = check(await open(cashier,randomUUID(),4500),201).id;
     const history = spot+'/history', lookup = spot+'/receipt-lookup';
+    const dayClose=history+'/daily-close?day='+closed.closedAt.slice(0,10);
+    await(async()=>{
+      check(await call('GET',dayClose,cashier),403);
+      check(await call('GET',dayClose,coworker),403);
+      check(await call('GET',dayClose,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',history+'/daily-close?day=2026-02-29',manager),400);
+      const report=check(await call('GET',dayClose,manager),200);
+      assert.equal(report.stationId,s);assert.equal(report.status,'sealed_only');
+      assert.equal(report.start,closed.closedAt.slice(0,10)+'T00:00:00.000Z');
+      assert.deepEqual(report.open.map((row:{drawerId:string})=>row.drawerId),[nextDrawer]);
+      assert.deepEqual(report.sealed.map((row:{drawerId:string})=>row.drawerId),[d]);
+      assert.equal(report.totals.expected,String(closed.expectedCents));
+      assert.equal(report.totals.counted,String(closed.countedCents));
+      assert.equal(report.totals.variance,String(closed.varianceCents));
+      assert.equal(report.totals.refunds,String(closed.refundedCashCents));
+      const other=check(await call('GET',dayClose.replace(spot,second),manager),200);
+      assert.ok(![...other.sealed,...other.open].some((row:{drawerId:string})=>[d,nextDrawer].includes(row.drawerId)));
+      try{
+        await db.execute(sql`UPDATE food_register_closes SET movement_net_cents=movement_net_cents+1 WHERE tenant_id=${t} AND drawer_id=${d}`);
+        const bad=check(await call('GET',dayClose,manager),200);
+        assert.equal(bad.status,'unverified_drawers');
+        assert.deepEqual(bad.unverified.map((row:{drawerId:string})=>row.drawerId),[d]);assert.equal(bad.totals,null);
+      }finally{await db.execute(sql`UPDATE food_register_closes SET movement_net_cents=${closed.movementNetCents} WHERE tenant_id=${t} AND drawer_id=${d}`);}
+    })();
     await(async()=>{
       const path=history+'/'+d+'/void-review',target=path+'/'+voided.orderId+'/'+randomUUID();
       const report=check(await call('GET',path,cashier),200);
@@ -1231,6 +1255,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(recorded.movementNetCents,lastMovement.statusCode === 201 ? 1000 : 0);
     assert.equal(recorded.expectedCents,4500+recorded.appliedCashCents+recorded.movementNetCents);
     assert.equal(recorded.varianceCents,4500-recorded.expectedCents);
+    if(recorded.closedAt.slice(0,10)===closed.closedAt.slice(0,10)){
+      const rollup=check(await call('GET',dayClose,manager),200);
+      assert.deepEqual(rollup.sealed.map((row:{drawerId:string})=>row.drawerId),[d,nextDrawer]);
+      assert.deepEqual(rollup.open,[]);
+      assert.equal(rollup.totals.counted,String(closed.countedCents+recorded.countedCents));
+      assert.equal(rollup.totals.expected,String(closed.expectedCents+recorded.expectedCents));
+      assert.equal(rollup.totals.variance,String(closed.varianceCents+recorded.varianceCents));
+    }
     const { enrollOfflineDrawer, offlineEnrollmentMessage } =
       await import('../src/lib/industry/food-register-offline.js');
 

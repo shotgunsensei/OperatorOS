@@ -3645,6 +3645,9 @@ export const foodRegisterApi = {
   closedShiftExport:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<import('./food-shift-export').FoodShiftExport>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/close-export'),
+  stationDailyClose:(tenant:string,station:string,day:string,signal?:AbortSignal)=>
+    foodRegisterFetch<import('./food-station-close-day').StationCloseDay>(tenant,'/stations/'+encodeURIComponent(station)+
+      '/history/daily-close?day='+encodeURIComponent(day),'GET',undefined,signal),
   closedShifts:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
   refundAcknowledgment:(tenant:string,station:string,drawer:string,receipt:string,refund:string,signal?:AbortSignal)=>
