@@ -2,6 +2,7 @@
 import {useEffect,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import ConsignmentDrawerRecount from './ConsignmentDrawerRecount';
 import ConsignmentDrawerSourceReview from './ConsignmentDrawerSourceReview';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -51,6 +52,7 @@ function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boo
     {review?<section aria-label="Manager drawer evidence">
       <p>{reasons[review.outcome]} · {review.reference} · {review.reviewedOn} UTC</p>
       <p>{review.reason}</p><small>Reviewer account {review.reviewerId} · Review {review.id}</small>
+      <ConsignmentDrawerRecount key={closed.id} tenantId={tenantId} closeId={closed.id} canEdit={canEdit}/>
     </section>:!record.canReview?<p>A different manager must review this cashier count.</p>:
       <form aria-label="Review sealed drawer variance" onSubmit={confirm} style={panel}>
         <label>Review outcome <select name="outcome" defaultValue="" required><option value="">Choose reviewed outcome</option>
