@@ -1,0 +1,9 @@
+# Counted offer versus offline cash grant: transaction proof only
+
+Scope: a single explicit count revision for the synthetic tenant/station/item. This sidecar does not issue grants, create orders, perform payment, serve a route, or write business records. It uses isolated tables in a dedicated empty loopback PostgreSQL database that you provision for the test.
+
+`FOOD_CAP_PG_URL=postgresql://…@127.0.0.1:…/food_cap_disposable_proof corepack pnpm --dir apps/api exec tsx --test test/food-stock-offline-exclusion-disposable.probe.ts`
+
+The first writer owns the same station row lock as its change until commit. A separately connected observer uses `pg_blocking_pids` to verify the second writer actually waits. At READ COMMITTED, the losing writer's separate post-lock statement observes the winner's committed row. An expired but unreconciled grant still blocks the offer; unknown, zero, or stale counts cannot become offers. Prior reconciled grants, historical receipts, and other tenants remain unmodified. Do not substitute a count observation for sellable stock.
+
+Production not wired: use the existing drawer → membership → station sequence in issue and order admission, identify open/reconciled grants with `stationHasOfflineHold` under the owned station lock, and make the future offer activation and offline grant issuance take that same station lock before testing each other. Do not acquire a drawer lock after the station lock. Synthetic offer state presently has no approved production table/release hook. Durable offer closure, item/menu/date and count revision pin, replay keys, all tender paths, voids and expiry require reviewed integration. Do not introduce an offer check into post-hoc offline reconciliation: active grants prevent activation rather than rewriting an accepted batch. No production setup or migration in this patch.
