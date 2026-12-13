@@ -8,6 +8,9 @@ type Query=Pick<PoolClient,'query'>;
 type Source={job_id:string;unit_id:string;vendor_id:string;offerHash:string;holdHash:string;zone:string;zoneHash:string};
 type Plan={id:string;revision:number;offer_hash:string;hold_hash:string;zone_hash:string;zone:string;local_start:string;local_end:string;
   start_at:Date;end_at:Date;prior_hash:string|null;proposal_hash:string;recorded_at:Date;actor_key:string};
+type Ack={id:string;proposal_hash:string;ack_hash:string;recorded_at:Date;vendor_key:string};
+const ackFields='id,proposal_hash,ack_hash,recorded_at,vendor_key';
+const ackView=(row:Ack)=>({id:row.id,proposalHash:row.proposal_hash,receiptHash:row.ack_hash,recordedAt:row.recorded_at});
 type Input={offerHash:string;holdHash:string;zoneHash:string;priorHash:string|null;localStart:string;localEnd:string};
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
@@ -75,6 +78,23 @@ export async function verifyPropertyVisitProposalSchema(db:Query){
   'hoa_vendor_proposal_hold','hoa_vendor_proposal_window','hoa_vendor_proposal_shape')`);
  if(r.rows[0]?.total!==7)throw new Error('HOA visit proposal schema unavailable');
 }
+export async function applyPropertyVisitAcknowledgmentSchema(db:Query){
+ await db.query(`CREATE TABLE IF NOT EXISTS hoa_vendor_visit_acknowledgments(
+  tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,id uuid NOT NULL,proposal_hash text NOT NULL,
+  vendor_key varchar(36) NOT NULL,ack_hash text NOT NULL CHECK(ack_hash~'^[a-f0-9]{64}$'),
+  recorded_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(tenant_id,job_id,id),
+  CONSTRAINT hoa_vendor_visit_ack_once UNIQUE(tenant_id,job_id,proposal_hash),
+  CONSTRAINT hoa_vendor_visit_ack_proposal FOREIGN KEY(tenant_id,job_id,proposal_hash)
+   REFERENCES hoa_vendor_visit_proposals(tenant_id,job_id,proposal_hash) ON DELETE CASCADE
+ )`);
+}
+export async function verifyPropertyVisitAcknowledgmentSchema(db:Query){
+ const r=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint WHERE
+ conrelid=to_regclass('hoa_vendor_visit_acknowledgments') AND convalidated AND conname IN
+ ('hoa_vendor_visit_acknowledgments_pkey','hoa_vendor_visit_ack_once','hoa_vendor_visit_ack_proposal',
+ 'hoa_vendor_visit_acknowledgments_ack_hash_check')`);
+ if(r.rows[0]?.total!==4)throw new Error('HOA visit acknowledgment schema unavailable');
+}
 const sourceSQL=`
  SELECT w.job_id,w.vendor_id,w.unit_id,e.receipt_hash FROM hoa_vendor_work w
  JOIN module_workflow_items u ON u.id=w.unit_id AND u.tenant_id=w.tenant_id
@@ -130,19 +150,64 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
   `,[actor.tenantId,jobId])).rows[0];
   if(!detail||validatePropertyTimeZone(detail.zone)!==detail.zone)return null;
   const access=await resolveTenantModuleAccess(detail.vendor_id,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
-  if(!access.hasAccess)return null;
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))return null;
   return detail;
  }
  const matches=(pin:Source,p:Plan)=>pin.offerHash===p.offer_hash&&pin.holdHash===p.hold_hash&&pin.zoneHash===p.zone_hash;
+ async function acknowledgment(db:Query,tenantId:string,jobId:string,proposalHash:string){
+  return (await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
+   WHERE tenant_id=$1 AND job_id=$2 AND proposal_hash=$3`,[tenantId,jobId,proposalHash])).rows[0]??null;
+ }
+ async function ownVisit<T>(actor:PropertyActor,jobId:string,op:(db:Query,pin:Source,plan:Plan|null)=>Promise<T>){
+  const db=await pool.connect();
+  try{
+   await db.query('BEGIN');
+   await workLock(db,actor,jobId);
+   const pin=await source(db,actor,jobId);
+   if(!pin||pin.vendor_id!==actor.userId)throw missing();
+   const newest=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
+    WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+   const result=await op(db,pin,newest&&matches(pin,newest)&&newest.start_at.getTime()>Date.now()?newest:null);
+   await db.query('COMMIT');return result;
+  }catch(error){await db.query('ROLLBACK');if((error as {code?:string})?.code==='23505')throw conflict();throw error;}
+  finally{db.release();}
+ }
  return {
-  read(actor:PropertyActor,jobId:string){
+  vendorRead(actor:PropertyActor,jobId:string){
+   return ownVisit(actor,jobId,async(db,pin,plan)=>{
+    if(!plan)return {current:null,acknowledgment:null};
+    const ack=await acknowledgment(db,actor.tenantId,jobId,plan.proposal_hash);
+    if(ack&&ack.vendor_key!==pin.vendor_id)throw missing();
+    return {current:{proposalHash:plan.proposal_hash,revision:plan.revision,zone:plan.zone,localStart:plan.local_start,localEnd:plan.local_end},
+      acknowledgment:ack?ackView(ack):null};
+   });
+  },
+  vendorAcknowledge(actor:PropertyActor,jobId:string,id:string,expectedHash:string){
+   return ownVisit(actor,jobId,async(db,pin,plan)=>{
+    if(!plan||plan.proposal_hash!==expectedHash)throw conflict();
+    const old=await acknowledgment(db,actor.tenantId,jobId,expectedHash);
+    if(old){
+     if(old.vendor_key!==actor.userId||old.id!==id)throw conflict();
+     return {created:false,acknowledgment:ackView(old)};
+    }
+    const receipt=createHash('sha256').update(JSON.stringify(['hoa-visit-ack-v1',actor.tenantId,jobId,id,expectedHash,
+      pin.offerHash,pin.zoneHash,actor.userId])).digest('hex');
+    const ack=(await db.query<Ack>(`INSERT INTO hoa_vendor_visit_acknowledgments(tenant_id,job_id,id,proposal_hash,vendor_key,ack_hash)
+      VALUES($1,$2,$3,$4,$5,$6) RETURNING ${ackFields}`,[actor.tenantId,jobId,id,expectedHash,actor.userId,receipt])).rows[0];
+    return {created:true,acknowledgment:ackView(ack)};
+   });
+  },
+  read(actor:PropertyActor,jobId:string,ackEnabled=false){
    return managed(actor,async db=>{
     await workLock(db,actor,jobId);
     const pin=await source(db,actor,jobId);
     const prior=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 100`,[actor.tenantId,jobId])).rows;
     const latest=prior[0];
-    return {source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
+    const receipts=ackEnabled?(await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
+      WHERE tenant_id=$1 AND job_id=$2 ORDER BY recorded_at DESC,id LIMIT 100`,[actor.tenantId,jobId])).rows:[];
+    const ack=pin&&latest&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
+    return {acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
       current:pin&&latest&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
       priorHash:latest?.proposal_hash??null,history:prior.map(view)};
    });

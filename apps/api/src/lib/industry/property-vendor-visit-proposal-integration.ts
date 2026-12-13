@@ -5,7 +5,7 @@ import {registerPropertyVisitProposalRoutes} from '../../routes/property-vendor-
 import {verifyPropertyVendorOfferSchema} from './property-vendor-offers.js';
 import {verifyPropertyTimeZoneSchema} from './property-time-zone.js';
 import {verifyPropertyVendorVisitHandoffSchema} from './property-vendor-visit-handoff.js';
-import {verifyPropertyVisitProposalSchema} from './property-vendor-visit-proposals.js';
+import {verifyPropertyVisitAcknowledgmentSchema,verifyPropertyVisitProposalSchema} from './property-vendor-visit-proposals.js';
 
 export async function mountPropertyVendorVisitProposalsIfEnabled(app:FastifyInstance,environment:NodeJS.ProcessEnv=process.env){
  if(environment.OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED!=='1'||
@@ -21,6 +21,11 @@ export async function mountPropertyVendorVisitProposalsIfEnabled(app:FastifyInst
   return 'schema_unavailable' as const;
  }
  registerPropertyVendorVisitHandoffRoutes(app,true,undefined,{selectedOnly:true});
- registerPropertyVisitProposalRoutes(app,true);
+ let ackEnabled=false;
+ if(environment.OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED==='1'){
+  try{await verifyPropertyVisitAcknowledgmentSchema(databasePool);ackEnabled=true;}
+  catch{app.log.warn('Scoped HOA vendor visit acknowledgment unavailable: schema was not verified');}
+ }
+ registerPropertyVisitProposalRoutes(app,true,undefined,ackEnabled);
  return 'registered' as const;
 }

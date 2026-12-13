@@ -1,0 +1,7 @@
+# HOA internal vendor visit-window acknowledgment
+
+From their existing accepted offer, the assigned vendor can explicitly load and acknowledge only the current future window. The server rechecks tenant membership and canonical module write scope, current fenced account, same assigned job and active unit, offer acknowledgment, hold, managed time-zone version, and exact proposal before reading or accepting. Refresh, new proposal, zone change, or revoked work never turns an old receipt into a new acknowledgment. The manager's existing proposal view shows current and historical acknowledgment evidence. The vendor receives no addresses, contacts, other job data, manager instructions from this endpoint, or historical scheduling documents.
+
+No actual appointment is booked, no job stage changes, no dispatch or outbound notice, and no provider/payment operation. Do not enable this in production without the coordinated verified schema step. Third-party or resident accounts receive no new privileges. Existing selected pilot must already be enabled; add module-local `applyPropertyVisitAcknowledgmentSchema` only in a separately assigned rollout slot and enable `OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED=1` only after scoped verification. Existing three prerequisites and manager proposal behavior remain independent of the new gate.
+
+Evidence: `property-vendor-visit-pilot-http.test.ts` and `property-vendor-visit-ack.spec.ts`.

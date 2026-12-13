@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyVendorVisitAcknowledgment from './PropertyVendorVisitAcknowledgment';
 import PropertyVendorVisitPilot from './PropertyVendorVisitPilot';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -36,6 +37,7 @@ export default function PropertyVendorOfferDesk(props:Props){
 }
 function Desk({tenantId,mode,onAssignmentChanged}:Props){
   const [offers,setOffers]=useState<Offer[]>([]);
+  const [windowEnabled,setWindowEnabled]=useState(false);
   const [management,setManagement]=useState<Management|null>(null);
   const [detail,setDetail]=useState<Detail|null>(null);
   const [busy,setBusy]=useState(false);
@@ -66,6 +68,18 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
       if(!signal.aborted)setManagement(current);
     }
   },[mode,tenantId]);
+  const hasAcknowledged=mode==='vendor'&&offers.some(offer=>offer.receipt?.kind==='acknowledged');
+  useEffect(()=>{
+    setWindowEnabled(false);
+    if(!hasAcknowledged||getActiveTenantId()!==tenantId)return;
+    const controller=new AbortController();
+    void fetch('/api/modules/hoa-property-management/vendor-visit-proposals/vendor-window-access',{
+      signal:controller.signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Tenant-Id':tenantId},
+    }).then(response=>response.ok?response.json():null)
+      .then(flag=>{if(!controller.signal.aborted&&getActiveTenantId()===tenantId&&flag?.enabled===true)setWindowEnabled(true);})
+      .catch(()=>{});
+    return ()=>controller.abort();
+  },[hasAcknowledged,tenantId]);
   const refresh=useCallback(()=>void run(load),[load,run]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
@@ -121,7 +135,10 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
     {mode==='vendor'&&!offers.length&&!busy&&<p>No active offers assigned to you.</p>}
     {mode==='vendor'&&offers.map(offer=><article key={offer.id} style={card} aria-label="Offered maintenance assignment">
       <p style={wrap}>Assignment {offer.id}</p><p style={wrap}>{offer.instructions}</p>
-      {offer.receipt&&<p style={wrap}>Acknowledgment receipt: {offer.receipt.receiptHash}</p>}
+      {offer.receipt&&<>
+        <p style={wrap}>Acknowledgment receipt: {offer.receipt.receiptHash}</p>
+        {windowEnabled&&<PropertyVendorVisitAcknowledgment key={offer.receipt.receiptHash} tenantId={tenantId} jobId={offer.id}/>}
+      </>}
       {offer.canRespond&&<>
         <form style={field} onSubmit={event=>respond(event,offer,'acknowledged')}>
           <button style={buttonStyles.primary} disabled={locked}>Acknowledge exact assignment</button>
