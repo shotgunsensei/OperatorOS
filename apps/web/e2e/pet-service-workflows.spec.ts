@@ -35,6 +35,16 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        date:start,localTime:'10:00',code:'expiring_after_visit',validThrough:start,proof:'a'.repeat(64),
        reviewed:reviewed?{disposition:reviewed.data.disposition,recordedAt:'2027-04-09T12:00:00Z'}:null}]}});
    }
+   if(u.pathname.endsWith('/class-readiness')){
+     expect(r.request().method()).toBe('GET');
+     const slot=rows.find(item=>item.kind==='group_class'&&item.id===u.searchParams.get('classId'));
+     if(!slot)return r.fulfill({status:404,json:{error:'Not found'}});
+     expect(u.searchParams.get('expectedVersion')).toBe(String(slot.version));
+     if(slot.id==='unknown-class')return r.fulfill({json:{state:'unverified',version:slot.version,reason:'occurrence_time'}});
+     return r.fulfill({json:{state:'checked',version:slot.version,time:{date:slot.data.date,localTime:slot.data.startTime,timeZone:null},
+       entries:[{reservationId:'first-seat',reservationVersion:2,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear','prior_attendance_missing']},
+         {reservationId:'other-seat',reservationVersion:1,pet:'Pine',verdict:'checks_passed',reasons:[]}]}});
+   }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
    if(u.pathname.endsWith('/worker-lookup')){
@@ -1301,4 +1311,36 @@ test('Pet eligibility queue records review without changing sample booking on a 
   expect(rows.map(row=>[row.kind,row.data])).toEqual([['eligibility_desk_receipt',
     {visitId:'sample-booking',visitVersion:2,proof:'a'.repeat(64),disposition:'monitor_expiry'}]]);
   expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
+
+test('Pet managers check exact pre-class readiness on a phone without attendance changes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('review-class','group_class','Reserved training','open',{classLabel:'Reserved training',date:'2027-08-08',startTime:'09:00',duration:45,capacity:3}),
+    row('unknown-class','group_class','Unverified training','open',{classLabel:'Unverified training',date:'2027-08-08',startTime:'unverified',duration:45,capacity:3}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const group=page.getByRole('region',{name:'Group class desk'});
+  const selected=group.getByRole('article',{name:'Reserved training'});
+  await selected.getByRole('button',{name:'Show class roster'}).click();
+  const ready=selected.getByRole('region',{name:'Pre-class roster readiness'});
+  await ready.getByRole('button',{name:'Check reserved roster'}).click();
+  const moss=ready.getByRole('article',{name:'Moss readiness'});
+  await expect(moss.getByText(/Blocked by these checks/)).toBeVisible();
+  await expect(moss.getByText(/Dated service eligibility or required intake is not clear/)).toBeVisible();
+  await expect(moss.getByText(/No attended record/)).toBeVisible();
+  await expect(moss.getByText(/Reservation version 2/)).toBeVisible();
+  await expect(ready.getByRole('article',{name:'Pine readiness'}).getByText(/Recorded checks passed/)).toBeVisible();
+  expect(await ready.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  const unknown=group.getByRole('article',{name:'Unverified training'});
+  await unknown.getByRole('button',{name:'Show class roster'}).click();
+  await unknown.getByRole('button',{name:'Check reserved roster'}).click();
+  await expect(unknown.getByRole('status')).toHaveText(/Readiness unknown/);
+  expect(writes).toEqual([]);
+  await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
+  await selected.getByRole('button',{name:'Show class roster'}).click();
+  await expect(selected.getByRole('region',{name:'Pre-class roster readiness'})).toHaveCount(0);
 });

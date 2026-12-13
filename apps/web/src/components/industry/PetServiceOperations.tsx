@@ -359,7 +359,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
     <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
-    <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
+    <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
     <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
     <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
