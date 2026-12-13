@@ -25,10 +25,11 @@ export function packageBalance(pack:Row, bookings:Row[], adjustments:Row[]=[]){
   const net=entries.reduce((sum,row)=>sum+(row.data.action==='restore'?1:-1),0);
   return {reserved,used,available:Number(pack.data.credits)+net-reserved-used,visits,entries,net};
 }
-export function VisitPackagePicker({petId,packages,bookings,adjustments,date,service,manager}:{
-  petId:string;packages:Row[];bookings:Row[];adjustments:Row[];date:string;service:string;manager:boolean;
+export function VisitPackagePicker({petId,packages,bookings,adjustments,freezes,date,service,manager}:{
+  petId:string;packages:Row[];bookings:Row[];adjustments:Row[];freezes:Row[];date:string;service:string;manager:boolean;
 }){
   const usable=packages.filter(p=>p.data.petId===petId&&(!manager||packageBalance(p,bookings,adjustments).available>0)&&
+    !freezes.some(row=>row.data.packageId===p.id&&row.status==='active'&&date>=String(row.data.from)&&date<=String(row.data.through))&&
     (!p.data.serviceType||(p.data.serviceType===service&&date>=String(p.data.validFrom)&&date<=String(p.data.validThrough))));
   return <label style={stack}>Use a visit package<select key={petId+':'+date+':'+service} style={input} name="packageId" defaultValue=""><option value="">No package · book directly</option>
     {usable.map(p=><option key={p.id} value={p.id}>{p.title}{manager?' · '+packageBalance(p,bookings,adjustments).available+' available':''}</option>)}</select></label>;
@@ -59,7 +60,51 @@ function PackageCorrection({pack,balance,store}:{pack:Row;balance:ReturnType<typ
     <div><button disabled={store.working||store.refreshRequired||(restored&&balance.available<1)} style={buttonStyles.secondary}>{restored?'Reverse restored credit':'Restore one credit'}</button></div></>}
   </form></details>;
 }
-export function PetPackageWallet({pet,packages,bookings,adjustments,store,canWrite}:{pet:Row;packages:Row[];bookings:Row[];adjustments:Row[];store:Store;canWrite:boolean}){
+function PackageFreeze({pack,bookings,freezes,store,canWrite}:{pack:Row;bookings:Row[];freezes:Row[];store:Store;canWrite:boolean}){
+  const records=freezes.filter(row=>row.data.packageId===pack.id);
+  const approve=canWrite&&store.canManage;
+  if(!approve&&!records.some(row=>row.status==='active'))return null;
+  async function plan(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const node=event.currentTarget,form=new FormData(node);
+    try{
+      await store.create({kind:'package_freeze',title:'Visit package freeze',status:'draft',data:{packageId:pack.id,from:String(form.get('freezeFrom')),
+        through:String(form.get('freezeThrough')),reason:String(form.get('freezeReason'))}});
+      node.reset();
+    }catch{}
+  }
+  return <details><summary>Package freezes</summary>
+    <p style={muted}>A freeze blocks using this package on the selected service dates. It doesn’t change credits or extend the original expiry.</p>
+    {approve&&<form aria-label={'Review freeze for '+pack.title} style={stack} onSubmit={event=>void plan(event)}>
+      <label style={stack}>Freeze from<input type="date" name="freezeFrom" style={input} required
+        min={pack.data.validFrom?String(pack.data.validFrom):undefined} max={pack.data.validThrough?String(pack.data.validThrough):undefined}/></label>
+      <label style={stack}>Freeze through<input type="date" name="freezeThrough" style={input} required
+        min={pack.data.validFrom?String(pack.data.validFrom):undefined} max={pack.data.validThrough?String(pack.data.validThrough):undefined}/></label>
+      <label style={stack}>Freeze reason<select name="freezeReason" style={input}><option value="client_pause">Customer requested pause</option>
+        <option value="operating_pause">Business scheduling pause</option></select></label>
+      <div><button style={buttonStyles.secondary} disabled={store.working||store.refreshRequired}>Review package freeze</button></div>
+    </form>}
+    {records.filter(row=>approve||row.status==='active').map(row=>{
+      const conflicts=bookings.filter(visit=>visit.data.packageId===pack.id&&['booked','arrived'].includes(visit.status)&&
+        String(visit.data.date)>=String(row.data.from)&&String(visit.data.date)<=String(row.data.through));
+      return <article key={row.id} aria-label={'Freeze '+row.data.from+' to '+row.data.through} style={{...stack,padding:'8px 0'}}>
+        <strong>{row.data.from} to {row.data.through} · {row.status==='active'?'Active freeze':row.status==='draft'?'Review needed':row.status==='thawed'?'Thawed':'Voided'}</strong>
+        {approve&&row.status==='draft'&&<>
+          {conflicts.length>0?<ul>{conflicts.map(visit=><li key={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</li>)}</ul>
+            :<p style={muted}>No current conflicts shown. Activation checks the booking ledger again.</p>}
+          <div><button type="button" style={buttonStyles.primary} disabled={store.working||store.refreshRequired||conflicts.length>0}
+            onClick={()=>void store.update(row,{status:'active'}).catch(()=>{})}>Activate package freeze</button>{' '}
+            <button type="button" style={buttonStyles.secondary} disabled={store.working||store.refreshRequired}
+              onClick={()=>void store.update(row,{status:'voided'}).catch(()=>{})}>Void freeze draft</button></div>
+        </>}
+        {approve&&row.status==='active'&&<div><button type="button" style={buttonStyles.secondary} disabled={store.working||store.refreshRequired}
+          onClick={()=>{if(window.confirm('Thaw this freeze? Existing credit and expiry terms will not change.'))
+            void store.update(row,{status:'thawed'}).catch(()=>{});}}>Thaw package</button></div>}
+      </article>;
+    })}
+  </details>;
+}
+export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,store,canWrite}:{pet:Row;packages:Row[];bookings:Row[];adjustments:Row[];freezes:Row[];store:Store;canWrite:boolean}){
   const [dated,setDated]=useState(false);
   const [issue,setIssue]=useState(false),[notice,setNotice]=useState('');
   const owned=packages.filter(p=>p.data.petId===pet.id);
@@ -84,6 +129,7 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,store,canWri
       {store.canManage&&balance.entries.length>0&&<details><summary>Credit corrections ({balance.entries.length})</summary><ul>
         {balance.entries.map(entry=><li key={entry.id}>{entry.data.action==='restore'?'+1 restored':'−1 reversal'} · {String(entry.data.reason).replaceAll('_',' ')}
           {' · '}{balance.visits.find(visit=>visit.id===entry.data.visitId)?.data.date??'Original visit'}</li>)}</ul></details>}
+      <PackageFreeze pack={p} bookings={bookings} freezes={freezes} store={store} canWrite={canWrite}/>
       {issueAllowed&&<PackageCorrection pack={p} balance={balance} store={store}/>}</article>;})}
     {issueAllowed&&<div><button type="button" style={buttonStyles.secondary} aria-expanded={issue} onClick={()=>setIssue(!issue)}>{issue?'Close issue form':'Issue visit package'}</button></div>}
     {issue&&issueAllowed&&<form style={stack} onSubmit={save}><label style={stack}>Package name<input name="label" style={input} required minLength={2} maxLength={160} placeholder="Six-visit training pass"/></label>

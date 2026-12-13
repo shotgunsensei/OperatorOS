@@ -1,6 +1,6 @@
 # OperatorOS industry launch acceptance ledger
 
-This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v95 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
+This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v96 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
 
 - **Verified draft:** the stated operating function has concrete isolated evidence; no claim that the whole app or every integration is ready.
 - **Partial:** meaningful behavior or an authored candidate exists, but an approved workflow or acceptance step remains open.
@@ -13,7 +13,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | Consignment | 2 | 12 | 3 | 1 | 18 |
 | Church Ops | 0 | 10 | 5 | 3 | 18 |
 | Permit & Warranty | 1 | 13 | 3 | 1 | 18 |
-| HOA & Small Property | 0 | 7 | 10 | 2 | 19 |
+| HOA & Small Property | 0 | 8 | 9 | 2 | 19 |
 | Pet Service Business Manager | 1 | 10 | 3 | 4 | 18 |
 
 ## Food Truck Ops
@@ -121,7 +121,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | HOA-08 | Delinquency review, grace periods, payment plans, approved waivers and governed notices; no autonomous collections. | **Not evidenced**. No owner-aging/waiver workflow demonstrated. |
 | HOA-09 | Bank CSV reconciliation with fee/payout matching, exceptions and controlled month lock. | **Not evidenced**. No bank CSV/month-lock flow demonstrated. |
 | HOA-10 | Optional association-owned hosted cards/ACH/autopay, separating pending, received, deposited and returned funds. | **Provider/pilot gate**. No association merchant/ACH/autopay sandbox, no payment claims. |
-| HOA-11 | Vendor bills, quote/invoice/closeout matching, two-person approval where required, operating/reserve allocation and external paid receipt. | **Not evidenced**. No bill matching/two-person approvals demonstrated. |
+| HOA-11 | Vendor bills, quote/invoice/closeout matching, two-person approval where required, operating/reserve allocation and external paid receipt. | **Partial**. An internal manager matches a frozen quote to an actual invoice after accepted scoped work, explains any variance, and a different manager reviews the exact digest. No allocation to reserves, posting, payment, or external paid evidence. |
 | HOA-12 | Budget vs. actual, aging, reserves and traceable month-end board packet and exports. | **Not evidenced**. No reconciled board finance packet demonstrated. |
 | HOA-13 | Architectural request workflows with guidelines version, revisions, recusal, approved conditions and inspection. | **Not evidenced**. No scoped architectural approvals demonstrated. |
 | HOA-14 | Violations, private proof, approved notice, hearing/cure and reinspection; no automatic fines or liens. | **Not evidenced**. No approved violation/cure/reinspection case flow demonstrated. |
@@ -140,7 +140,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | PET-03 | Prospect-to-client intake with multiple pets and versioned electronic waivers. | **Partial**. Private multi-pet intake and exact-version internally recorded acknowledgements tested; actual household e-sign, communications and self-service not proven. |
 | PET-04 | Service-specific readiness, document expiry review, emergency and pickup contacts, with visible policy holds. | **Partial**. Dated eligibility and service holds block real actions; emergency/pickup/private attachment scope incomplete. |
 | PET-05 | Scoped pet-parent portal and approval queue for booking/change requests; pending is not booked or billed. | **Not evidenced**. Owner-safe exports are not an authenticated owner portal or request approval queue. |
-| PET-06 | Package expiry, renewal boundaries, service-matched entitlements and compensating corrections tied to an audit ledger. | **Partial**. Dated service category and exact credit restoration/reversal are verified for account-linked visits on top of atomic reservations; recurring renewal and membership billing remain outside this proof. |
+| PET-06 | Package expiry, renewal boundaries, service-matched entitlements and compensating corrections tied to an audit ledger. | **Partial**. Dated service eligibility and compensating credit moves are verified. A manager can explicitly freeze inclusive future use dates without changing credit, expiry, or history; outstanding reservations or concurrent booking block approval. No live renewal or membership billing. |
 | PET-07 | Mobile checklists and approvals for owner-visible visit reports/photos, with private notes separate and offline draft recovery. | **Partial**. Owner-approved text report excludes internal notes and unselected measures; no field photos/offline evidence proof. |
 | PET-08 | Late/missed-visit dispatch and incident escalation, qualified backup assignment and preserved history. | **Verified draft**. Protected late/missed dispatch, qualified backup and preserved original appointment/history; isolated real PG/mobile proof. |
 | PET-09 | Group class enrollment, capacity, prerequisites, attendance and completion. | **Partial**. Capacity and attendance are tracked for one class or a recurring series. An earlier completed class may be required; the exact same pet must have attended. Staff qualifications, graduation and owner booking proof remain open. |

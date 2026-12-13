@@ -214,7 +214,7 @@ test('hard-delete: 403 PLATFORM_ROLE_REQUIRED for non-super-admin', async () => 
   }
 });
 
-test('hard-delete: v82 removes only the authorized tenant’s Food Truck register ledger', async () => {
+test('hard-delete: removes only the authorized tenant’s register and stop review evidence', async () => {
   const [{ randomUUID }, { ensureFoodRegisterTables }, { sql }] = await Promise.all([
     import('node:crypto'), import('../src/lib/industry/food-register-db-init.js'), import('drizzle-orm'),
   ]);
@@ -243,9 +243,12 @@ test('hard-delete: v82 removes only the authorized tenant’s Food Truck registe
   await ensureFoodRegisterOffline();
   const { ensureFoodRegisterOfflineCash } = await import('../src/lib/industry/food-register-offline-cash.js');
   await ensureFoodRegisterOfflineCash();
+  const { ensureFoodRegisterStopLedger } = await import('../src/lib/industry/food-register-stop-ledger-schema.js');
+  await ensureFoodRegisterStopLedger();
   const target = await makeTenant();
   const neighbor = await makeTenant();
   const drawer = randomUUID(), order = randomUUID(), receipt = randomUUID(), station = randomUUID(), menu = randomUUID(), movement = randomUUID();
+  const stops = new Map<string,string>();
   const erase = (tenant: typeof target) => app.inject({
     method: 'DELETE', url: `/v1/platform/tenants/${tenant.id}?confirm=${tenant.slug}`,
     headers: bearer(admin),
@@ -285,13 +288,25 @@ test('hard-delete: v82 removes only the authorized tenant’s Food Truck registe
       await db.execute(sql`INSERT INTO food_register_closes(tenant_id,drawer_id,cashier_id,opening_float_cents,
         applied_cash_cents,expected_cents,counted_cents,variance_cents,movement_net_cents)
         VALUES (${tenant.id},${drawer},${admin.id},5000,500,5500,5300,-200,-200)`);
+      const stop=randomUUID();
+      stops.set(tenant.id,stop);
+      await db.execute(sql`INSERT INTO module_workflow_items (id,tenant_id,module_slug,item_type,title,status,data,created_by_user_id)
+        VALUES (${stop},${tenant.id},'food-truck-ops','industry_v1:service_event','Synthetic hard-delete stop','closed','{}',${admin.id})`);
+      await db.execute(sql`INSERT INTO food_register_stop_drawer_events (tenant_id,drawer_id,stop_id,operation_id,action,revision,reason,actor_id)
+        VALUES (${tenant.id},${drawer},${stop},${randomUUID()}::uuid,'link',1,'Fixture drawer link',${admin.id})`);
+      await db.execute(sql`INSERT INTO food_register_stop_reviews (tenant_id,stop_id,id,basis_digest,reason,snapshot,reviewed_by)
+        VALUES (${tenant.id},${stop},${randomUUID()}::uuid,repeat('a',64),'Fixture review','{}',${admin.id})`);
+
     }
     const response = await erase(target);
     assert.equal(response.statusCode, 200, response.body);
-    for (const table of ['food_register_offline_cash_batches','food_register_offline_grants','food_register_availability','food_register_kitchen_actions','food_register_kitchen_staff','food_register_kitchen_tickets','food_register_cash_postings','food_register_movements','food_register_orders','food_register_closes','food_register_drawers','food_register_menus','food_register_stations']) {
+    for (const table of ['food_register_offline_cash_batches','food_register_offline_grants','food_register_availability','food_register_kitchen_actions','food_register_kitchen_staff','food_register_kitchen_tickets','food_register_cash_postings','food_register_movements','food_register_orders','food_register_stop_drawer_events','food_register_stop_reviews','food_register_closes','food_register_drawers','food_register_menus','food_register_stations']) {
       const result = await db.execute(sql`SELECT tenant_id FROM ${sql.identifier(table)} WHERE tenant_id IN (${target.id},${neighbor.id})`);
       assert.deepEqual(result.rows, [{ tenant_id: neighbor.id }]);
     }
+    const foundStops=await db.execute(sql`SELECT id FROM module_workflow_items WHERE id IN (${stops.get(target.id)},${stops.get(neighbor.id)})`);
+    assert.deepEqual(foundStops.rows,[{id:stops.get(neighbor.id)}]);
+
   } finally {
     for (const tenant of [target,neighbor]) {
       const exists = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenant.id));

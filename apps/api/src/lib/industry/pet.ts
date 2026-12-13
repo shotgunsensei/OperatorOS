@@ -156,6 +156,22 @@ export const petContract = {
       if (current) throw new Error('Issued package terms are permanent. Issue another package for additional visits.');
     },
   },
+  package_freeze: {
+    managerWriteOnly:true,initial:'draft',transitions:{draft:['active','voided'],active:['thawed'],voided:[],thawed:[]},
+    parent:{kind:'visit_package',field:'packageId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['packageId','from','through','reason']);
+      const from=date(r.from),through=date(r.through);
+      const days=(Date.parse(through)-Date.parse(from))/86400000;
+      if(days<0||days>89)throw new Error('PET_PACKAGE_FREEZE_RANGE_INVALID');
+      if(r.reason!=='client_pause'&&r.reason!=='operating_pause')throw new Error('PET_PACKAGE_FREEZE_REASON_INVALID');
+      return {packageId:id(r.packageId),from,through,reason:r.reason};
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status===next.status||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+        throw new Error('Freeze terms are immutable. Void, thaw, or record a new review to change the dates.');
+    },
+  },
   package_adjustment: {
     managerOnly:true,initial:'recorded',transitions:{recorded:[]},
     parent:{kind:'visit_package',field:'packageId'},

@@ -722,6 +722,42 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.ok(advancedCopies.every((r:{data:{prerequisiteId?:string}})=>r.data.prerequisiteId===entryClass.id));
     check(await post(pet,candidateSeat(missedPrerequisite.id,advancedCopies[0].id),staff),409);
     check(await post(pet,candidateSeat(passedPet.id,advancedCopies[0].id),staff),201);
+    const freezeWallet=check(await post(pet,{...datedWallet,title:'Freeze testing wallet',data:{...datedWallet.data,credits:3}}),201);
+    const freezeTerms=(from:string,through:string,packageId=freezeWallet.id)=>({kind:'package_freeze',title:'Synthetic package pause',
+      data:{packageId,from,through,reason:'client_pause'}});
+    const frozenBooking=(date:string,startTime:string)=>({...useDated(date,startTime),data:{...useDated(date,startTime).data,packageId:freezeWallet.id}});
+    check(await post(pet,freezeTerms('2027-12-05','2027-12-06'),staff),403);
+    check(await post(pet,freezeTerms('2027-12-05','2027-12-06'),other),404);
+    check(await post(pet,freezeTerms('2027-11-01','2027-12-06')),409);
+    check(await post(pet,freezeTerms('2027-12-06','2027-12-05')),400);
+    const freezeDraft=check(await post(pet,freezeTerms('2027-12-05','2027-12-06')),201);
+    const competingFreezeVisit=check(await post(pet,frozenBooking('2027-12-05','18:00'),staff),201);
+    check(await patch(pet,freezeDraft,{status:'active'},staff),403);
+    check(await patch(pet,freezeDraft,{status:'active'},owner),409);
+    check(await patch(pet,competingFreezeVisit,{status:'cancelled'},staff),200);
+    const periodRace=await Promise.all([patch(pet,freezeDraft,{status:'active'}),patch(pet,freezeDraft,{status:'active'})]);
+    assert.deepEqual(periodRace.map(r=>r.statusCode).sort(),[200,409]);
+    const activeFreeze=periodRace.find(r=>r.statusCode===200)!.json();
+    const overlapFreeze=check(await post(pet,freezeTerms('2027-12-06','2027-12-07')),201);
+    check(await patch(pet,overlapFreeze,{status:'active'}),409);
+    check(await post(pet,frozenBooking('2027-12-05','18:00'),staff),409);
+    check(await post(pet,frozenBooking('2027-12-06','18:00'),staff),409);
+    const beforeFreeze=check(await post(pet,frozenBooking('2027-12-04','18:00'),staff),201);
+    check(await patch(pet,beforeFreeze,{data:{date:'2027-12-06'}},staff),409);
+    check(await patch(pet,activeFreeze,{status:'thawed',data:{from:'2027-12-06'}},owner),409);
+    check(await patch(pet,activeFreeze,{status:'thawed'}),200);
+    check(await post(pet,frozenBooking('2027-12-06','18:00'),staff),201);
+    check(await post(pet,frozenBooking('2028-01-01','18:00'),staff),409);
+    const simultaneousFreeze=check(await post(pet,freezeTerms('2027-12-10','2027-12-10')),201);
+    const activateOrReserve=await Promise.all([patch(pet,simultaneousFreeze,{status:'active'}),post(pet,frozenBooking('2027-12-10','18:15'),staff)]);
+    assert.equal(activateOrReserve.filter(r=>r.statusCode===409).length,1);
+    assert.equal(activateOrReserve.filter(r=>[200,201].includes(r.statusCode)).length,1);
+    const walletRows=check(await list(pet),200).records;
+    const canonicalWallet=walletRows.find((r:{id:string})=>r.id===freezeWallet.id);
+    assert.deepEqual([canonicalWallet.data.credits,canonicalWallet.data.validThrough,canonicalWallet.version],[3,'2027-12-31',freezeWallet.version]);
+    const priorFreeze=walletRows.find((r:{id:string})=>r.id===activeFreeze.id);
+    assert.deepEqual([priorFreeze.status,priorFreeze.data.from,priorFreeze.data.through,priorFreeze.data.reason],
+      ['thawed','2027-12-05','2027-12-06','client_pause']);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

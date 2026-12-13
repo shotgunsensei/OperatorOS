@@ -1,0 +1,111 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47851';
+const root='/api/modules/hoa-property-management/vendor-closeout-reviews';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyVendorCloseout from './PropertyVendorCloseout';
+      createRoot(document.getElementById('root')!).render(<PropertyVendorCloseout tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root+'/work-options')access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px closeout desk matches an exact quote and accepted invoice for an independent reviewer',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const jobId=randomUUID();
+  let view:Record<string,unknown>|null=null;
+  let accepted=false;
+  let independent=false;
+  let approved=0;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='/work-options')return {status:200,body:{jobs:view?[]:[{id:jobId,state:'dispatched'}]}};
+    if(path==='')return {status:200,body:{reviews:view?[view]:[]}};
+    if(method==='PUT'&&!path.endsWith('/invoice')&&!path.endsWith('/confirm')){
+      expect(body).toEqual({jobId,quoteReference:'Synthetic quote 14',quoteCents:10001});
+      view={id:path.split('/')[1],jobId,quoteReference:'Synthetic quote 14',quoteCents:10001,
+        invoiceCents:null,varianceCents:null,digest:'a'.repeat(64),state:'quoted'};
+      return {status:201,body:view};
+    }
+    if(path.endsWith('/invoice')&&method==='PUT'&&view){
+      expect(accepted).toBe(true);
+      expect(body).toEqual({invoiceReference:'Synthetic invoice 14',invoiceCents:10789,
+        varianceReason:'Fasteners recorded in the synthetic scope.'});
+      view={...view,invoiceReference:'Synthetic invoice 14',invoiceCents:10789,varianceCents:788,
+        varianceReason:'Fasteners recorded in the synthetic scope.',digest:'b'.repeat(64),state:'invoice_recorded'};
+      return {status:200,body:view};
+    }
+    if(path.endsWith('/confirm')&&method==='PUT'&&view){
+      expect(independent).toBe(true);
+      expect(body).toEqual({digest:'b'.repeat(64),internalOnlyConfirmed:true});
+      approved++;
+      view={...view,state:'reviewed',approvedAt:'2026-12-13T04:30:00.000Z'};
+      return {status:200,body:view};
+    }
+    if(method==='GET'&&view&&path==='/'+view.id)return {status:200,body:{review:view,
+      workAccepted:accepted,canReview:independent&&view.state==='invoice_recorded'}};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Existing work assignment',exact:true}).selectOption(jobId);
+  await page.getByLabel('Quote reference',{exact:true}).fill('Synthetic quote 14');
+  await page.getByLabel('Quote amount (USD)',{exact:true}).fill('100.01');
+  await page.getByRole('button',{name:'Save verified quote',exact:true}).click();
+  await expect(page.getByText('Accept the work and its completion proof before recording the invoice.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Record verified actual',exact:true})).toHaveCount(0);
+  accepted=true;
+  await page.getByRole('button',{name:'Reload this closeout',exact:true}).click();
+  await page.getByLabel('Invoice reference',{exact:true}).fill('Synthetic invoice 14');
+  await page.getByLabel('Invoice amount (USD)',{exact:true}).fill('107.89');
+  await page.getByLabel('Variance reason',{exact:true}).fill('Fasteners recorded in the synthetic scope.');
+  await page.getByRole('button',{name:'Record verified actual',exact:true}).click();
+  await expect(page.getByText('$7.88',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Confirm internal review',exact:true})).toHaveCount(0);
+  independent=true;
+  await page.reload();
+  await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:'Synthetic quote 14 · Actual recorded'});
+  await page.getByRole('checkbox',{name:/I independently verified/}).check();
+  await page.getByRole('button',{name:'Confirm internal review',exact:true}).click();
+  await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
+  expect(approved).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

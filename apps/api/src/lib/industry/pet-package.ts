@@ -12,7 +12,7 @@ export async function enforcePetPackage({tx,tenantId,kind,next,current,badState,
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;
   badState(message:string):Error;notFound():Error;
 }){
-  if((kind!=='service_booking'||!next.data.packageId)&&kind!=='package_adjustment')return;
+  if((kind!=='service_booking'||!next.data.packageId)&&!['package_adjustment','package_freeze'].includes(kind))return;
   const scope=(type:string)=>and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'pet-service-manager'),isNull(rows.deletedAt),
     eq(rows.itemType,'industry_v1:'+type));
   const byId=async(type:string,id:unknown)=>{
@@ -23,6 +23,19 @@ export async function enforcePetPackage({tx,tenantId,kind,next,current,badState,
   };
   const pack=await byId('visit_package',next.data.packageId);
   const child=sql`${rows.data}->>'packageId'=${pack.id}`;
+  if(kind==='package_freeze'){
+    const from=String(next.data.from),through=String(next.data.through);
+    if(!current&&pack.data.validFrom&&(from<String(pack.data.validFrom)||through>String(pack.data.validThrough)))
+      throw badState('The freeze must be inside the package’s original service dates.');
+    if(next.status!=='active')return;
+    const [reserved]=await tx.select({id:rows.id}).from(rows).where(and(scope('service_booking'),child,
+      sql`${rows.status} in ('booked','arrived') and ${rows.data}->>'date' between ${from} and ${through}`)).limit(1);
+    if(reserved)throw badState('Resolve all reserved or started visits in these dates before activating the freeze.');
+    const [overlap]=await tx.select({id:rows.id}).from(rows).where(and(scope('package_freeze'),child,eq(rows.status,'active'),
+      sql`${rows.data}->>'from' <= ${through} and ${rows.data}->>'through' >= ${from}`)).limit(1);
+    if(overlap)throw badState('An active package freeze already covers some of these dates.');
+    return;
+  }
   async function available(){
     const [balance]=await tx.select({n:sql<number>`count(*)::int`}).from(rows).where(and(scope('service_booking'),child,
       sql`(${rows.status} in ('booked','arrived','completed') or
@@ -37,6 +50,12 @@ export async function enforcePetPackage({tx,tenantId,kind,next,current,badState,
       if(pack.data.serviceType!==next.data.serviceType)throw badState('This package does not cover the selected service category.');
       const date=String(next.data.date);
       if(date<String(pack.data.validFrom)||date>String(pack.data.validThrough))throw badState('This appointment is outside the package’s service dates.');
+    }
+    if(['booked','arrived'].includes(next.status)){
+      const date=String(next.data.date);
+      const [freeze]=await tx.select({id:rows.id}).from(rows).where(and(scope('package_freeze'),child,eq(rows.status,'active'),
+        sql`${rows.data}->>'from'<=${date} and ${rows.data}->>'through'>=${date}`)).limit(1);
+      if(freeze)throw badState('This package is frozen on the selected service date. Choose another date or do not use the package.');
     }
     if(!current&&await available()<1)throw badState('No available visits remain on this package. Choose another package or book without one.');
     return;

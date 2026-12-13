@@ -231,6 +231,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
   const selectedWorker=workerChoices.find(row=>row.id===bookingWorker);
   const bookings = store.records.filter(row => row.kind === 'service_booking');
+  const packageFreezes=store.records.filter(row=>row.kind==='package_freeze');
   const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
   const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
@@ -340,7 +341,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
         <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>setBookingService(event.target.value)}>
           <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
-        <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments}
+        <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes}
           date={bookingDate} service={bookingService} manager={store.canManage}/>
         <Field label="Service"><input name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
         <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>setBookingDate(event.target.value)} required style={css.input} /></Field>
@@ -455,7 +456,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
-            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} store={store} canWrite={canWrite}/>
+            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>
               <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>

@@ -11,6 +11,7 @@ const vendorRoute='/api/modules/'+slug+'/vendor-work';
 const preventiveRoute='/api/modules/'+slug+'/preventive-maintenance';
 const ownershipRoute='/api/modules/'+slug+'/primary-owner-ledger';
 const assessmentRoute='/api/modules/'+slug+'/assessment-reviews';
+const closeoutRoute='/api/modules/'+slug+'/vendor-closeout-reviews';
 const operational='/api/modules/'+slug+'/industry-operations';
 
 async function login(page:Page,root:string,email:string,password:string) {
@@ -33,20 +34,22 @@ async function requestJson(page:Page,tenant:string,path:string,method='GET',body
 }
 
 test('HOA exact-host retains vendor fence after assigned work is revoked',async({page,request,browser,context})=>{
-  test.setTimeout(70_000);
+  test.setTimeout(105_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
   const vendorEmail='hoa-vendor-'+randomUUID()+'@example.test';
+  const reviewerEmail='hoa-reviewer-'+randomUUID()+'@example.test';
   const password='Hoa-Private-Disposable-842!';
-  for(const [index,email] of [managerEmail,vendorEmail].entries()){
+  for(const [index,email] of [managerEmail,vendorEmail,reviewerEmail].entries()){
     const res=await request.post(apiUrl+'/v1/auth/register',{headers:{
       host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
       'x-forwarded-for':'10.78.27.'+(33+index),
-    },data:{email,password,name:index?'Synthetic Vendor':'Synthetic Manager'}});
+    },data:{email,password,name:['Synthetic Manager','Synthetic Vendor','Synthetic Reviewer'][index]}});
     expect(res.status(),await res.text()).toBe(202);
   }
   const pg=new Client({connectionString:database.url});
   const vendorContext=await browser.newContext({viewport:{width:390,height:844}});
+  const reviewerContext=await browser.newContext({viewport:{width:390,height:844}});
   await pg.connect();
   let promoted=false;
   let moduleId:string|undefined;
@@ -54,14 +57,16 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
   try{
     // The guarded loopback TLS proxy represents separate synthetic devices.
     // Keep normal production login throttles in force for both identities.
-    for(const [index,c] of [context,vendorContext].entries())await c.route('**/*',route=>{
+    for(const [index,c] of [context,vendorContext,reviewerContext].entries())await c.route('**/*',route=>{
       if(!permitted.has(new URL(route.request().url()).origin))return route.abort();
       return route.continue({headers:{...route.request().headers(),'x-forwarded-for':'10.78.27.'+(33+index)}});
     });
     const {rows}=await pg.query<{id:string;current_tenant_id:string;email:string}>(
-      'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,vendorEmail]]);
+      'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,vendorEmail,reviewerEmail]]);
     const manager=rows.find(row=>row.email===managerEmail)!;
     const vendor=rows.find(row=>row.email===vendorEmail)!;
+    const reviewer=rows.find(row=>row.email===reviewerEmail)!;
+    expect(new Set([manager.id,vendor.id,reviewer.id]).size).toBe(3);
     expect(manager.id).not.toEqual(vendor.id);
     const tenant=manager.current_tenant_id;
     const found=await pg.query<{id:string;status:string}>(`SELECT id,status FROM modules
@@ -74,7 +79,9 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     }
     await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES ($1,$2,'enabled','admin',false)",[tenant,moduleId]);
     await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,vendor.id]);
-    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[tenant,vendor.id]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[vendor.id,reviewer.id]]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'admin')",[tenant,reviewer.id]);
+    await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'user')",[tenant,reviewer.id,moduleId]);
 
     await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'manager')",[tenant,manager.id,moduleId]);
     await page.setViewportSize({width:390,height:844});
@@ -142,6 +149,15 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     const dispatch=await requestJson(page,tenant,vendorRoute+'/'+id,'PUT',{unitId:unit.body.id,vendorId:vendor.id,instructions});
     expect(dispatch.status,JSON.stringify(dispatch.body)).toBe(201);
 
+    await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
+    await page.getByRole('combobox',{name:'Existing work assignment',exact:true}).selectOption(id);
+    const quote='Synthetic quote '+id.slice(0,8);
+    await page.getByLabel('Quote reference',{exact:true}).fill(quote);
+    await page.getByLabel('Quote amount (USD)',{exact:true}).fill('100.01');
+    await page.getByRole('button',{name:'Save verified quote',exact:true}).click();
+    await expect(page.getByText('Accept the work and its completion proof before recording the invoice.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Record verified actual',exact:true})).toHaveCount(0);
+
     const vendorPage=await vendorContext.newPage();
     await login(vendorPage,rootUrl,vendorEmail,password);
     const genericRequests:string[]=[];
@@ -162,6 +178,26 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(vendorPage.getByText('Completion proof saved.')).toBeVisible();
     const accepted=await requestJson(page,tenant,vendorRoute+'/'+id+'/accept','PUT',{});
     expect(accepted).toMatchObject({status:200,body:{state:'accepted',proof}});
+    await page.getByRole('button',{name:'Reload this closeout',exact:true}).click();
+    await page.getByLabel('Invoice reference',{exact:true}).fill('Synthetic invoice '+id.slice(0,8));
+    await page.getByLabel('Invoice amount (USD)',{exact:true}).fill('107.89');
+    await page.getByLabel('Variance reason',{exact:true}).fill('Additional fasteners recorded in the synthetic scope.');
+    await page.getByRole('button',{name:'Record verified actual',exact:true}).click();
+    await expect(page.getByText('$7.88',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Confirm internal review',exact:true})).toHaveCount(0);
+    const reviewerPage=await reviewerContext.newPage();
+    await login(reviewerPage,rootUrl,reviewerEmail,password);
+    await reviewerPage.goto(app+'/app/apps/'+slug);
+    await reviewerPage.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
+    await reviewerPage.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Actual recorded'});
+    await reviewerPage.getByRole('checkbox',{name:/I independently verified/}).check();
+    await reviewerPage.getByRole('button',{name:'Confirm internal review',exact:true}).click();
+    await expect(reviewerPage.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
+    await expect(reviewerPage.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
+    const vendorDeniedCloseout=await requestJson(vendorPage,tenant,closeoutRoute);
+    expect(vendorDeniedCloseout).toMatchObject({status:403});
+    await expect(vendorPage.getByRole('button',{name:'Vendor closeout review',exact:true})).toHaveCount(0);
+
     const revoked=await requestJson(page,tenant,vendorRoute+'/'+id+'/revoke','PUT',{});
     expect(revoked.status,JSON.stringify(revoked.body)).toBe(200);
 
@@ -195,6 +231,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(oldWork).toMatchObject({status:404});
     expect(await vendorPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   } finally {
+    await reviewerContext.close();
     await vendorContext.close();
     try {if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[moduleId]);}
     finally {await pg.end();}
