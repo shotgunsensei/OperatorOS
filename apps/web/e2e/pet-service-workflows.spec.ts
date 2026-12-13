@@ -54,8 +54,12 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',staff_request_intake:'pending',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='staff_request_intake'){
+       const visit=rows.find(row=>row.id===body.data.visitId)!;
+       Object.assign(saved.data,{originalDate:visit.data.date,originalTime:visit.data.startTime});
+     }
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
      }
@@ -1343,4 +1347,40 @@ test('Pet managers check exact pre-class readiness on a phone without attendance
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await selected.getByRole('button',{name:'Show class roster'}).click();
   await expect(selected.getByRole('region',{name:'Pre-class roster readiness'})).toHaveCount(0);
+});
+
+
+test('Pet staff records and reviews a pending household visit request at phone size',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('house','household','Synthetic Household','active',{handoff:'Private household notes'}),
+    row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+    row('booking','service_booking','Existing booked visit','booked',{petId:'pet',date:'2027-06-10',startTime:'09:00',duration:30,
+      staff:'Private worker',location:'Private address',instruction:'Private notes',followUp:''}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Staff-recorded Pet requests');
+  await desk.getByText('Staff-recorded visit requests',{exact:true}).click();
+  await desk.getByRole('button',{name:'Record staff intake'}).click();
+  const form=desk.getByRole('form',{name:'Record a verified visit request'});
+  await form.getByRole('combobox',{name:/Exact booked visit/}).selectOption('booking');
+  await form.getByLabel('How staff verified the request').selectOption('in_person_verified');
+  await form.getByLabel('Preferred date').fill('2027-06-12');
+  await form.getByLabel('Preferred time window').selectOption('afternoon');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record as pending'}).click();
+  const request=desk.getByRole('article',{name:'Alternate timing request'});
+  await expect(request.getByText(/Pending staff review/)).toBeVisible();
+  await request.getByLabel('Review outcome').selectOption('follow_up_reviewed');
+  await request.getByRole('button',{name:'Record review outcome'}).click();
+  await expect(request.getByText(/Reviewed: staff follow-up needed/)).toBeVisible();
+  await expect(request.getByText(/No appointment or billing change/)).toBeVisible();
+  await expect(desk.getByText(/Private worker|Private notes|Private address/)).toHaveCount(0);
+  expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:1});
+  expect(writes).toEqual(['POST','PATCH']);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
+  await expect(desk).toHaveCount(0);
 });
