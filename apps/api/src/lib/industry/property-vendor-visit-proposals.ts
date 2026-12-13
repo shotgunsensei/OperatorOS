@@ -1,0 +1,181 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {validatePropertyTimeZone} from './property-time-zone.js';
+type Query=Pick<PoolClient,'query'>;
+type Source={job_id:string;unit_id:string;vendor_id:string;offerHash:string;holdHash:string;zone:string;zoneHash:string};
+type Plan={id:string;revision:number;offer_hash:string;hold_hash:string;zone_hash:string;zone:string;local_start:string;local_end:string;
+  start_at:Date;end_at:Date;prior_hash:string|null;proposal_hash:string;recorded_at:Date;actor_key:string};
+type Input={offerHash:string;holdHash:string;zoneHash:string;priorHash:string|null;localStart:string;localEnd:string};
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const fields='id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,recorded_at,actor_key';
+const view=(row:Plan)=>({id:row.id,revision:row.revision,offerHash:row.offer_hash,holdHash:row.hold_hash,zoneHash:row.zone_hash,
+ zone:row.zone,localStart:row.local_start,localEnd:row.local_end,startAt:row.start_at,endAt:row.end_at,priorHash:row.prior_hash,
+ proposalHash:row.proposal_hash,recordedAt:row.recorded_at,internalProposalOnly:true as const});
+type Local={value:string;parts:number[];naive:number};
+function parseLocal(value:string):Local|null{
+ const match=/^(20\d\d)-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+ if(!match)return null;
+ const parts=match.slice(1).map(Number);
+ const [year,month,day,hour,minute]=parts;
+ const naive=Date.UTC(year,month-1,day,hour,minute);
+ const check=new Date(naive);
+ if(check.toISOString().slice(0,16)!==value)return null;
+ return {value,parts,naive};
+}
+/** Match against every minute-aligned instant that could realize a modern wall-clock minute.
+ * Zero results is a gap; two is ambiguous (including 30-minute folds).
+ */
+export function resolvePropertyVisitLocal(value:string,zone:string):string|null{
+ const local=parseLocal(value);
+ if(!local)return null;
+ let intl:Intl.DateTimeFormat;
+ try{intl=new Intl.DateTimeFormat('en-US',{timeZone:zone,calendar:'gregory',numberingSystem:'latn',hourCycle:'h23',
+  year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});}
+ catch{return null;}
+ let found:number|undefined;
+ for(let offset=-14*60;offset<=14*60;offset++){
+  const time=local.naive+offset*60000;
+  const pieces=intl.formatToParts(time);
+  const nums=['year','month','day','hour','minute','second'].map(k=>Number(pieces.find(part=>part.type===k)?.value));
+  if(nums[5]!==0||local.parts.some((n,i)=>nums[i]!==n))continue;
+  if(found!==undefined)return null;
+  found=time;
+ }
+ return found===undefined?null:new Date(found).toISOString();
+}
+
+export async function applyPropertyVisitProposalSchema(db:Query){
+ await db.query(`CREATE TABLE IF NOT EXISTS hoa_vendor_visit_proposals(
+  tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,id uuid NOT NULL,revision integer NOT NULL CHECK(revision>0),
+  offer_hash text NOT NULL,hold_hash text NOT NULL,zone_hash text NOT NULL,zone text NOT NULL,
+  local_start text NOT NULL CHECK(char_length(local_start)=16),local_end text NOT NULL CHECK(char_length(local_end)=16),
+  start_at timestamptz NOT NULL,end_at timestamptz NOT NULL,
+  prior_hash text,proposal_hash text NOT NULL CHECK(proposal_hash~'^[a-f0-9]{64}$'),
+  recorded_at timestamptz NOT NULL DEFAULT now(),actor_key varchar(36) NOT NULL,
+  PRIMARY KEY(tenant_id,job_id,id),
+  CONSTRAINT hoa_vendor_proposal_rev UNIQUE(tenant_id,job_id,revision),
+  CONSTRAINT hoa_vendor_proposal_digest UNIQUE(tenant_id,job_id,proposal_hash),
+  CONSTRAINT hoa_vendor_proposal_prior FOREIGN KEY(tenant_id,job_id,prior_hash)
+   REFERENCES hoa_vendor_visit_proposals(tenant_id,job_id,proposal_hash),
+  CONSTRAINT hoa_vendor_proposal_hold FOREIGN KEY(tenant_id,job_id,offer_hash)
+   REFERENCES hoa_vendor_visit_holds(tenant_id,job_id,offer_hash) ON DELETE CASCADE,
+  CONSTRAINT hoa_vendor_proposal_window CHECK(end_at>start_at AND end_at-start_at<=interval '12 hours'),
+  CONSTRAINT hoa_vendor_proposal_shape CHECK((revision=1)=(prior_hash IS NULL))
+ )`);
+}
+export async function verifyPropertyVisitProposalSchema(db:Query){
+ const r=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint WHERE
+ conrelid=to_regclass('hoa_vendor_visit_proposals') AND convalidated AND conname IN
+ ('hoa_vendor_visit_proposals_pkey','hoa_vendor_proposal_rev','hoa_vendor_proposal_digest','hoa_vendor_proposal_prior',
+  'hoa_vendor_proposal_hold','hoa_vendor_proposal_window','hoa_vendor_proposal_shape')`);
+ if(r.rows[0]?.total!==7)throw new Error('HOA visit proposal schema unavailable');
+}
+const sourceSQL=`
+ SELECT w.job_id,w.vendor_id,w.unit_id,e.receipt_hash FROM hoa_vendor_work w
+ JOIN module_workflow_items u ON u.id=w.unit_id AND u.tenant_id=w.tenant_id
+   AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.deleted_at IS NULL AND u.status='active'
+ JOIN LATERAL(SELECT kind,vendor_key,receipt_hash FROM hoa_vendor_offer_events
+   WHERE tenant_id=w.tenant_id AND job_id=w.job_id ORDER BY revision DESC LIMIT 1)e
+   ON e.kind='acknowledged' AND e.vendor_key=w.vendor_id
+ JOIN hoa_case_portal_principals p ON p.tenant_id=w.tenant_id AND p.user_id=w.vendor_id
+ JOIN tenant_users m ON m.tenant_id=w.tenant_id AND m.user_id=w.vendor_id AND m.role='member'
+ JOIN users usr ON usr.id=w.vendor_id AND usr.status='active' AND usr.deleted_at IS NULL
+ WHERE w.tenant_id=$1 AND w.revoked_at IS NULL AND w.state='dispatched'
+ AND NOT EXISTS(SELECT 1 FROM hoa_case_residents r WHERE r.tenant_id=w.tenant_id AND r.user_id=w.vendor_id AND r.active)
+`;
+
+export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const auth=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(auth.rows.length!==1||auth.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      if(!['owner','admin'].includes(auth.rows[0].role)){
+        const activeGrant=await db.query(`
+          SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.access_level IN ('manager','module_admin')
+            AND mod.slug='hoa-property-management' AND mod.archived_at IS NULL
+          FOR SHARE OF a
+        `,[actor.tenantId,actor.userId]);
+        if(!activeGrant.rows.length)throw noManager();
+      }
+      const result=await op(db);await db.query('COMMIT');return result;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+
+ async function workLock(db:Query,actor:PropertyActor,jobId:string){
+  const result=await db.query<{unit_id:string|null}>('SELECT unit_id FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR UPDATE',[actor.tenantId,jobId]);
+  if(result.rowCount!==1)throw missing();
+  const unitId=result.rows[0].unit_id;
+  if(unitId)await db.query('SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 FOR SHARE',[actor.tenantId,unitId]);
+ }
+ async function source(db:Query,actor:PropertyActor,jobId:string):Promise<Source|null>{
+  const detail=(await db.query<Source>(`SELECT s.job_id,s.unit_id,s.vendor_id,s.receipt_hash AS "offerHash",
+    h.hold_hash AS "holdHash",z.zone,z.event_hash AS "zoneHash"
+    FROM (${sourceSQL} AND w.job_id=$2 FOR SHARE OF u,p,m,usr) s
+    JOIN hoa_vendor_visit_holds h ON h.tenant_id=$1 AND h.job_id=s.job_id AND h.offer_hash=s.receipt_hash
+    JOIN LATERAL(SELECT zone,event_hash FROM hoa_unit_time_zone_events
+      WHERE tenant_id=$1 AND unit_key=s.unit_id ORDER BY version DESC LIMIT 1) z ON true
+  `,[actor.tenantId,jobId])).rows[0];
+  if(!detail||validatePropertyTimeZone(detail.zone)!==detail.zone)return null;
+  const access=await resolveTenantModuleAccess(detail.vendor_id,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
+  if(!access.hasAccess)return null;
+  return detail;
+ }
+ const matches=(pin:Source,p:Plan)=>pin.offerHash===p.offer_hash&&pin.holdHash===p.hold_hash&&pin.zoneHash===p.zone_hash;
+ return {
+  read(actor:PropertyActor,jobId:string){
+   return managed(actor,async db=>{
+    await workLock(db,actor,jobId);
+    const pin=await source(db,actor,jobId);
+    const prior=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
+      WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 100`,[actor.tenantId,jobId])).rows;
+    const latest=prior[0];
+    return {source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
+      current:pin&&latest&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
+      priorHash:latest?.proposal_hash??null,history:prior.map(view)};
+   });
+  },
+  propose(actor:PropertyActor,jobId:string,id:string,input:Input){
+   return managed(actor,async db=>{
+    await workLock(db,actor,jobId);
+    const pin=await source(db,actor,jobId);
+    if(!pin||pin.offerHash!==input.offerHash||pin.holdHash!==input.holdHash||pin.zoneHash!==input.zoneHash)throw conflict();
+    const retry=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals WHERE tenant_id=$1 AND job_id=$2 AND id=$3`,
+      [actor.tenantId,jobId,id])).rows[0];
+    if(retry){
+      if(retry.actor_key!==actor.userId||!matches(pin,retry)||retry.prior_hash!==input.priorHash||retry.local_start!==input.localStart||
+          retry.local_end!==input.localEnd)throw conflict();
+      return {created:false,proposal:view(retry)};
+    }
+    const previous=(await db.query<Plan>(`SELECT ${fields} FROM hoa_vendor_visit_proposals
+       WHERE tenant_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[actor.tenantId,jobId])).rows[0];
+    if((previous?.proposal_hash??null)!==input.priorHash)throw conflict();
+    const start=resolvePropertyVisitLocal(input.localStart,pin.zone),end=resolvePropertyVisitLocal(input.localEnd,pin.zone);
+    if(!start||!end)throw conflict();
+    const first=Date.parse(start),last=Date.parse(end),now=Date.now();
+    if(first<=now||first>now+180*86400000||last<=first||last-first>12*3600000)throw conflict();
+    const revision=(previous?.revision??0)+1;
+    const digest=createHash('sha256').update(JSON.stringify(['hoa-internal-visit-proposal-v1',actor.tenantId,jobId,id,revision,input,
+      pin.zone,start,end,actor.userId])).digest('hex');
+    const written=(await db.query<Plan>(`INSERT INTO hoa_vendor_visit_proposals
+     (tenant_id,job_id,id,revision,offer_hash,hold_hash,zone_hash,zone,local_start,local_end,start_at,end_at,prior_hash,proposal_hash,actor_key)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz,$12::timestamptz,$13,$14,$15) RETURNING ${fields}`,
+     [actor.tenantId,jobId,id,revision,pin.offerHash,pin.holdHash,pin.zoneHash,pin.zone,input.localStart,input.localEnd,
+      start,end,input.priorHash,digest,actor.userId])).rows[0];
+    return {created:true,proposal:view(written)};
+   });
+  },
+ };
+}

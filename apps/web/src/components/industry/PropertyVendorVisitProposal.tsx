@@ -1,0 +1,83 @@
+'use client';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+type Source={offerHash:string;holdHash:string;zoneHash:string;zone:string};
+type Receipt={id:string;zone:string;revision:number;localStart:string;localEnd:string;proposalHash:string};
+type Desk={source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
+type Props={tenantId:string;jobId:string};
+export default function PropertyVendorVisitProposal(props:Props){
+ return <DeskBody key={props.tenantId+'/'+props.jobId} {...props}/>;
+}
+function DeskBody({tenantId,jobId}:Props){
+ const base='/api/modules/hoa-property-management/vendor-visit-proposals/'+encodeURIComponent(jobId);
+ const pending=useRef<{id:string;identity:string}|null>(null);
+ const [desk,setDesk]=useState<Desk|null>(null);
+ const [error,setError]=useState('');
+ const [recorded,setRecorded]=useState<Receipt|null>(null);
+ const [busy,setBusy]=useState(false);
+ const current=useRef<AbortController|null>(null);
+ async function request<T>(signal:AbortSignal,path='',body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw 403;
+  const response=await fetch(base+path,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',
+   method:body?'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},
+   ...(body?{body:JSON.stringify(body)}:{})});
+  if(getActiveTenantId()!==tenantId)throw 403;
+  if(!response.ok)throw response.status;
+  return await response.json() as T;
+ }
+ function begin(){
+  current.current?.abort();
+  const controller=new AbortController();current.current=controller;
+  setBusy(true);setError('');return controller;
+ }
+ function fail(status:unknown){
+  if(status===401||status===403||status===404){setDesk(null);setRecorded(null);}
+  setError(status===409?'The assignment or time zone changed, or a local time was ambiguous or invalid. Refresh and verify the window.':
+   status===401||status===403?'Current HOA manager access is required.':'Could not confirm the proposal. No visit was booked.');
+ }
+ async function refresh(){
+  const c=begin();
+  try{const data=await request<Desk>(c.signal);if(!c.signal.aborted)setDesk(data);}
+  catch(status){if(!c.signal.aborted)fail(status);}
+  finally{if(!c.signal.aborted)setBusy(false);}
+ }
+
+
+ useEffect(()=>{void refresh();return()=>current.current?.abort();},[tenantId,jobId]);
+ async function submit(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(!desk?.source||busy)return;
+  const form=new FormData(event.currentTarget);
+  const {offerHash,holdHash,zoneHash}=desk.source;
+  const body={offerHash,holdHash,zoneHash,priorHash:desk.priorHash,localStart:form.get('localStart'),
+    localEnd:form.get('localEnd'),internalOnlyConfirmed:true};
+  const identity=JSON.stringify(body);
+  if(!pending.current||pending.current.identity!==identity)pending.current={id:crypto.randomUUID(),identity};
+  const submitted=pending.current;
+  const c=begin();
+  try{
+   const saved=await request<Receipt>(c.signal,'/proposals/'+submitted.id,body);
+   if(c.signal.aborted)return;
+   pending.current=null;setRecorded(saved);await refresh();
+  }catch(status){if(!c.signal.aborted)fail(status);}
+  finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ return <section aria-label="Internal vendor visit proposal" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
+  <h2>Internal vendor visit proposal</h2>
+  <p>This is an internal window only. It does not book, dispatch or notify the vendor.</p>
+  <div><button type="button" onClick={()=>void refresh()} disabled={busy}>Refresh appointment source</button></div>
+  {error&&<p role="alert">{error}</p>}
+  {recorded&&<p role="status">Internal proposal version {recorded.revision} saved. No visit was booked.</p>}
+  {desk&&!desk.source&&<p>No current accepted offer, scheduling hold and verified unit time zone are available together.</p>}
+  {desk?.source&&<form onSubmit={event=>void submit(event)} style={{display:'grid',gap:10}}>
+   <p>Use the unit's declared time zone: {desk.source.zone}.</p>
+   <label>Local start <input name="localStart" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
+   <label>Local end <input name="localEnd" type="datetime-local" required style={{display:'block',maxWidth:'100%'}}/></label>
+   <label><input type="checkbox" required/> Record this as an internal proposal only.</label>
+   <div><button type="submit" disabled={busy}>Record proposed window</button></div>
+  </form>}
+  {desk?.current&&<p>Current internal proposal: {desk.current.localStart} to {desk.current.localEnd} ({desk.current.zone}).</p>}
+  {desk&&desk.history.length>0&&<details><summary>Proposal history</summary><ul>
+   {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone})</li>)}
+  </ul></details>}
+ </section>;
+}
