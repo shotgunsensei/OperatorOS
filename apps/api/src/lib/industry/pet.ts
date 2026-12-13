@@ -437,7 +437,8 @@ export const petContract = {
       follow_up_reviewed:[],declined:[],closed_stale:[]},parent:{kind:'service_booking',field:'visitId'},
     parse(raw:unknown):Data{
       const fields=['householdId','petId','visitId','visitVersion','requestType','source','preferredDate','preferredWindow','staffVerified'];
-      const optional=['originalDate','originalTime','recordedAt','recordedBy','reviewedAt','reviewedBy','reviewReason']
+      const optional=['originalDate','originalTime','recordedAt','recordedBy','reviewedAt','reviewedBy','reviewReason',
+        'timingOutcome','timingReviewId','timingReviewVersion','timingStaffVerified','timingCheckedDate','timingAlternatives']
         .filter(key=>raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,key));
       const r=exact(raw,[...fields,...optional]);
       if(r.staffVerified!==true||typeof r.visitVersion!=='number'||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1||
@@ -458,6 +459,17 @@ export const petContract = {
         if(!['staff_follow_up_needed','not_proceeding','booking_changed'].includes(String(r.reviewReason)))throw new Error('PET_STAFF_REQUEST_INVALID');
         data.reviewReason=String(r.reviewReason);
       }
+      const command=['timingOutcome','timingReviewId','timingReviewVersion','timingStaffVerified'];
+      if(command.some(key=>optional.includes(key))){
+        if(command.some(key=>!optional.includes(key))||r.timingStaffVerified!==true||
+          (r.timingOutcome!=='alternatives_declined'&&r.timingOutcome!=='request_withdrawn')||
+          typeof r.timingReviewVersion!=='number'||!Number.isSafeInteger(r.timingReviewVersion)||r.timingReviewVersion<1||
+          r.timingReviewVersion>=2147483647)throw new Error('PET_TIMING_CLOSE_INVALID');
+        Object.assign(data,{timingOutcome:r.timingOutcome,timingReviewId:id(r.timingReviewId),
+          timingReviewVersion:r.timingReviewVersion,timingStaffVerified:true});
+      }
+      if(optional.includes('timingCheckedDate'))data.timingCheckedDate=date(r.timingCheckedDate);
+      if(optional.includes('timingAlternatives'))data.timingAlternatives=string(r.timingAlternatives,256);
       return data;
     },
   },

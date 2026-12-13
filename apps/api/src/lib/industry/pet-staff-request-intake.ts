@@ -1,3 +1,4 @@
+import {pinPetTimingDisposition} from './pet-request-timing-disposition.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
@@ -7,7 +8,7 @@ type Item=typeof items.$inferSelect;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const scope=(tenantId:string,kind:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
   eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt));
-const evidence=['originalDate','originalTime','recordedBy','recordedAt','reviewedBy','reviewedAt'];
+const evidence=['originalDate','originalTime','recordedBy','recordedAt','reviewedBy','reviewedAt','timingCheckedDate','timingAlternatives'];
 const fixed=['householdId','petId','visitId','visitVersion','requestType','source','preferredDate','preferredWindow'];
 const day=86400000;
 const civil=(date:unknown)=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date+'T00:00:00Z'))&&
@@ -32,9 +33,14 @@ export async function enforcePetStaffRequestIntake({tx,tenantId,next,current,act
   if(current){
     const expectedReason:Record<string,string>={follow_up_reviewed:'staff_follow_up_needed',declined:'not_proceeding',closed_stale:'booking_changed'};
     if(expectedReason[next.status]!==data.reviewReason)throw badState('Choose the review reason for that outcome.');
+    if(data.timingOutcome!==undefined){
+      if(next.status!=='declined')throw badState('A recorded timing disposition closes without rebooking.');
+      await pinPetTimingDisposition(tx,tenantId,current,visit,data,badState,notFound);
+    }
     Object.assign(data,{reviewedBy:actorId,reviewedAt:new Date().toISOString()});
     return;
   }
+  if(data.timingOutcome!==undefined)throw badState('First record the request and its exact saved timing alternatives.');
   if(data.reviewReason!==undefined)throw badState('Record the request before selecting a review outcome.');
   if(!Number.isFinite(civil(visit.data.date))||typeof visit.data.startTime!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(visit.data.startTime))
     throw badState('The original booking time cannot be verified.');

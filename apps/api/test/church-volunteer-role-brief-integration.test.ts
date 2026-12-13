@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { and, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations';
+test('Church role brief denies foreign readers and exact revoke or relink makes it unavailable',async()=>{
+  await ensureSchemaReady();
+  process.env.SESSION_SECRET ||= 'church-volunteer-self-disposable-only';
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=(await import('fastify')).default();
+  const actors:Actor[]=[];
+  const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
+  let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  try {
+    const owner=await actor(),staff=await actor(),second=await actor(),outsider=await actor();
+    const tenant=owner.currentTenantId;
+    const module=fixture=await createTestModule(slug);
+    await db.insert(tenantUsers).values([staff,second].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
+      tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
+    })));
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:owner.id,moduleId:module.id,accessLevel:'manager'});
+    const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
+      userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
+    }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
+    await app.register((await import('@fastify/cookie')).default);
+    await registerIndustryOperationsRoutes(app);
+    await app.ready();
+    const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
+      app.inject({method:'POST',url:base,headers:headers(user),payload:{kind,title,data,...(status?{status}:{})}});
+    const list=(user=owner)=>app.inject({method:'GET',url:base,headers:headers(user)});
+    function check(r:{statusCode:number;body:string;json:()=>any},status:number) {
+      assert.equal(r.statusCode,status,r.body);return r.json();
+    }
+    const self=base+'/volunteer-self';
+    const roster=(name:string)=>post('volunteer',name,{team:'AV',roleNotes:'Not for volunteer portal'});
+    const alice=check(await roster('Alice'),201),bob=check(await roster('Bob'),201);
+    const service=check(await post('service','Sunday',{date:'2027-12-05',time:'09:00',location:'Sanctuary',handoff:'Private leader notes'}),201);
+    const assignment=async(volunteer:{id:string;title:string},title:string)=>{
+      const open=check(await post('coverage',title,{serviceId:service.id,volunteerId:'',assignment:'',handoff:'Private crew notes'}),201);
+      return check(await app.inject({method:'PATCH',url:base+'/'+open.id,headers:headers(owner),payload:{
+        status:'assigned',expectedVersion:open.version,data:{assignment:volunteer.title,volunteerId:volunteer.id},
+      }}),200);
+    };
+    const a=await assignment(alice,'Sound'),b=await assignment(bob,'Lighting');
+    const request=(method:'GET'|'POST',user:Actor,path='',payload?:Record<string,unknown>)=>
+      app.inject({method,url:self+path,headers:headers(user),...(payload?{payload}:{})});
+    const link=(user:Actor,target:Actor,volunteerId:string,action='link')=>
+      request('POST',user,'/link',{action,userId:target.id,volunteerId});
+    check(await list(staff),403);
+    assert.deepEqual(check(await request('GET',staff),200).assignments,[]);
+    check(await link(staff,staff,alice.id),403);
+    check(await link(owner,outsider,alice.id),404);
+    check(await link(owner,staff,alice.id),200);
+    check(await link(owner,staff,bob.id),409);
+    check(await link(owner,second,bob.id),200);
+    check(await list(staff),403);
+    const own=check(await request('GET',staff),200).assignments;
+    assert.deepEqual(own,[{coverageId:a.id,coverageVersion:a.version,serviceVersion:service.version,role:'Sound',service:'Sunday',
+      date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'}]);
+    assert.equal(check(await request('GET',second),200).assignments[0].coverageId,b.id);
+    assert.deepEqual(check(await request('GET',outsider),200).assignments,[]);
+    const answer={coverageId:a.id,coverageVersion:a.version,serviceVersion:service.version,response:'accept',
+      requestId:'e003011b-6165-422a-8353-ab1e7149df40'};
+    check(await request('POST',second,'/respond',answer),404);
+    check(await request('POST',staff,'/respond',{...answer,serviceVersion:service.version+1}),409);
+    const pair=await Promise.all([request('POST',staff,'/respond',answer),request('POST',staff,'/respond',answer)]);
+    const first=check(pair[0],200),secondReceipt=check(pair[1],200);
+    assert.equal(first.receiptId,secondReceipt.receiptId);
+    check(await request('POST',staff,'/respond',{...answer,response:'decline'}),409);
+
+    const view=(actor:Actor)=>request('GET',actor,'/brief/'+a.id);
+    const briefBody={action:'publish',coverageId:a.id,coverageVersion:a.version+1,serviceVersion:service.version,
+      steps:['check-in','reset-station'],basis:null,adultRoleAttested:true};
+    check(await request('POST',staff,'/brief',briefBody),403);
+    check(await request('POST',owner,'/brief',{...briefBody,steps:['<a href=https://outside.example>book</a>']}),400);
+    check(await request('POST',owner,'/brief',{...briefBody,serviceVersion:service.version+1}),409);
+    const published=check(await request('POST',owner,'/brief',briefBody),200);
+    assert.equal(check(await request('POST',owner,'/brief',briefBody),200).briefId,published.briefId);
+    assert.deepEqual(check(await view(staff),200),{steps:['check-in','reset-station']});
+    check(await view(second),404);check(await view(outsider),404);
+    const admin=check(await request('GET',owner,'/brief-admin/'+a.id),200);
+    assert.equal(admin.briefId,published.briefId);
+    check(await request('GET',staff,'/brief-admin/'+a.id),403);
+    const withdrawal={action:'withdraw',coverageId:a.id,coverageVersion:a.version+1,
+      serviceVersion:service.version,briefId:published.briefId};
+    check(await request('POST',owner,'/brief',withdrawal),200);
+    check(await view(staff),404);
+    check(await request('POST',owner,'/brief',briefBody),409);
+    const withdrawn=check(await request('GET',owner,'/brief-admin/'+a.id),200);
+    check(await request('POST',owner,'/brief',{...briefBody,basis:withdrawn.basis}),200);
+    await link(owner,staff,alice.id,'revoke');check(await view(staff),404);
+    await link(owner,staff,alice.id);check(await view(staff),404);
+    const decline={...answer,response:'decline',coverageVersion:a.version+1,requestId:'8ac28464-9b52-435e-8781-69a33122bfb7'};
+    check(await request('POST',staff,'/respond',decline),200);
+    assert.deepEqual(check(await request('GET',staff),200).assignments,[]);
+    const visible=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;
+    assert.equal(visible.find(row=>row.id===a.id)?.status,'open');
+    assert.equal(visible.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===a.id&&typeof row.data.source==='string').length,2);
+    assert.equal(visible.some(row=>['volunteer_identity_link','volunteer_self_receipt','volunteer_role_brief','volunteer_role_brief_withdrawal'].includes(row.kind)),false);
+    check(await link(owner,second,bob.id,'revoke'),200);
+    assert.deepEqual(check(await request('GET',second),200).assignments,[]);
+    check(await request('POST',second,'/respond',{...answer,coverageId:b.id}),404);
+  } finally {
+    await app.close();
+    const ids=actors.map(user=>user.currentTenantId);
+    if(ids.length) {
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      if(fixture) {
+        await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),inArray(tenantUserModuleAccess.moduleId,[fixture.id])));
+        await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),inArray(tenantModules.moduleId,[fixture.id])));
+      }
+    }
+    for(const user of actors.reverse())await cleanupUser(user.id);
+    if(fixture)await cleanupModule(fixture.id);
+  }
+});
