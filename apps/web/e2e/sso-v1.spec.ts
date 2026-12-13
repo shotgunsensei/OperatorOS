@@ -574,16 +574,12 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
         const parsed = new URL(url);
         return parsed.hostname === module.host && parsed.pathname === '/sso';
       });
-      if (module.slug === 'fieldnode') {
-        expect(callbacks, 'Public hardware info and unconfigured management do not create a callback or session').toHaveLength(0);
-        expect((await sessionCookies(context)).some(cookie => cookie.domain === module.host)).toBe(false);
-      } else {
-        expect(callbacks, `${module.slug} must complete exactly one registered callback`).toHaveLength(1);
-        expect([...new URL(callbacks[0]).searchParams.keys()].sort()).toEqual(['code', 'state']);
-        await assertHostOnlySession(context, module.host);
-      }
+      const checkpoint=module.slug==='fieldnode'?'explicit management click':'entitled module launch';
+      expect(callbacks.length, `${module.slug} must complete one registered callback after the ${checkpoint}`).toBe(1);
+      expect([...new URL(callbacks[0]).searchParams.keys()].sort()).toEqual(['code', 'state']);
 
       for (const url of collection.urls) assertNoCredentialQuery(url);
+      await assertHostOnlySession(context, module.host);
       await assertNoBrowserCredentialStorage(modulePage);
 
       if (index < evidenceViewports.length) {
@@ -642,7 +638,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     const expectedSessionHosts = new Set([
       'auth.operatoros.net',
       'app.operatoros.net',
-      ...ENABLED_MODULES.filter(module => module.slug !== 'fieldnode').map(module => module.host),
+      ...ENABLED_MODULES.map(module => module.host),
     ]);
     const cookies = await sessionCookies(context);
     expect(new Set(cookies.map(cookie => cookie.domain))).toEqual(expectedSessionHosts);
