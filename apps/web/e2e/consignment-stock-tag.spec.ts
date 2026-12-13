@@ -1445,3 +1445,42 @@ test('editing an exact scan on a phone hides the previous item before Enter',asy
  await input.fill('   ');
  await expect(stock.getByRole('button',{name:'Find exact tag'})).toBeDisabled();
 });
+
+test('cashier estimates change locally and cannot reuse the previous tax or basket quote on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ await start(page,'cash-change-estimate',rows,false);
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ const add=async(sku:string)=>{
+  await scan.fill(sku);await scan.press('Enter');
+  await page.getByRole('button',{name:'Hold and add to checkout',exact:true}).click();
+  await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ };
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ const estimate=checkout.getByRole('region',{name:'Cash change estimate'});
+ await add('DISH-1');
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await checkout.getByLabel('Already accepted tender').selectOption('cash');
+ await checkout.getByLabel('Tax charged externally (USD)').fill('0.25');
+ await estimate.getByRole('button',{name:'$20',exact:true}).click();
+ await expect(estimate.getByRole('status')).toHaveText('Change due: $8.75');
+ await expect(checkout.getByLabel('Full tender already accepted (USD)')).toHaveValue('');
+ await estimate.getByRole('textbox',{name:'Cash handed over (estimate only, USD)'}).fill('11.24');
+ await expect(estimate.getByRole('status')).toHaveText('Cash short by $0.01');
+ await checkout.getByLabel('Tax charged externally (USD)').fill('0.26');
+ await expect(estimate.getByRole('textbox',{name:'Cash handed over (estimate only, USD)'})).toHaveValue('');
+ await estimate.getByRole('button',{name:'Exact total',exact:true}).click();
+ await expect(estimate.getByRole('status')).toHaveText('Change due: $0.00');
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await add('VASE-2');
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await expect(estimate).toHaveCount(0);
+ await checkout.getByLabel('Already accepted tender').selectOption('cash');
+ await expect(estimate.getByText('Reviewed cash total:',{exact:false})).toContainText('$31.01');
+ await expect(estimate.getByRole('textbox',{name:'Cash handed over (estimate only, USD)'})).toHaveValue('');
+ await expect(checkout.getByLabel('Full tender already accepted (USD)')).toHaveValue('');
+ expect(rows.every(record=>record.kind==='stock_item'&&record.status==='held')).toBeTruthy();
+});

@@ -54,7 +54,7 @@ test.afterAll(async()=>{
 test('signed-in phone recovers the actual persisted receipt after a dropped final cash response',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
-  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0;
+  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0,misreadNextHeld=false,showStaleHeld=false;
   await page.route('**/*',async route=>{
     const request=route.request(), url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -69,6 +69,18 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
         const wire=await response.json();
         return route.fulfill({response,json:{...wire,receipt:{...wire.receipt,drawerId:'synthetic-mismatch'}}});
       }
+    }
+    if(showStaleHeld&&request.method()==='PUT'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(url.pathname)){
+      const wire=await response.json();
+      if(wire.quote?.lines?.[0]?.name==='Sweet tea'){
+        showStaleHeld=false;
+        return route.fulfill({response,json:{...wire,remainingCents:wire.remainingCents+100}});
+      }
+    }
+    if(misreadNextHeld&&request.method()==='GET'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(url.pathname)){
+      misreadNextHeld=false;
+      const wire=await response.json();
+      return route.fulfill({response,json:{...wire,id:'synthetic-wrong-drawer-order'}});
     }
     if(url.pathname.endsWith('/cash')) {
       cashAttempts++;
@@ -207,8 +219,27 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(simpleTile.locator('[data-quick-pick-mark="7"]')).toBeVisible();
   await simpleTile.click();
   await expect(page.getByRole('region',{name:'Ticket draft'}).getByText('Sweet tea',{exact:true})).toBeVisible();
+  showStaleHeld=true;
   await page.getByRole('button',{name:'Hold ticket'}).click();
-  await page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea/}).click();
+  await expect(page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea.*3.16/})).toBeVisible();
+
+  const resumeTea=page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea/});
+  const priorCashAttempts=cashAttempts;
+  misreadNextHeld=true;
+  await resumeTea.click();
+  await expect(page.getByRole('alert').filter({hasText:'Could not verify this exact held ticket.'})).toBeVisible();
+  await expect(page.getByLabel('Cash received')).toHaveCount(0);
+  const exactHeld=page.waitForResponse(res=>res.request().method()==='GET'&&/\/drawers\/[^/]+\/orders\/[^/]+$/.test(new URL(res.url()).pathname));
+  await resumeTea.click();
+  const reopened=await exactHeld;
+  expect(reopened.status()).toBe(200);
+  const wire=await reopened.json();
+  expect(wire.remainingCents).toBe(216);
+  expect(wire.id).toBe(new URL(reopened.url()).pathname.split('/').at(-1));
+  await expect(page.getByLabel('Cash received')).toBeVisible();
+  await expect(page.getByText('This ticket changed. Check the current balance before taking cash.')).toBeVisible();
+  await expect(page.getByText('Balance due $2.16')).toBeVisible();
+  expect(cashAttempts).toBe(priorCashAttempts);
   await page.getByText('Void unpaid ticket',{exact:true}).click();
   await page.getByLabel('Void reason').fill('Synthetic void for shift audit');
   await page.getByRole('button',{name:'Confirm void'}).click();

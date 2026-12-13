@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
+import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
+import {cashReviewExpiry} from './consignment-cash-change-preview';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
@@ -102,6 +104,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
   const [basketIds,setBasketIds]=useState<string[]>([]);
+  const [checkoutDraft,setCheckoutDraft]=useState<{quote:string;method:string;tax:string}|null>(null);
   const [savedReceipt,setSavedReceipt]=useState('');
   const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
@@ -231,6 +234,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const basket=stock.filter(r=>basketIds.includes(r.id));
   const basketReady=basket.length>0&&basket.length===basketIds.length&&basket.every(r=>r.status==='held'&&r.data.heldByMe===true&&!holdExpired(r));
   const listedProceeds=basket.reduce((sum,r)=>sum+Number(r.data.askingPriceCents),0);
+  const checkoutQuote=JSON.stringify([tenantId,cashShift?.tenantId===tenantId?cashShift.id:null,
+    basket.map(r=>[r.id,r.version,r.data.askingPriceCents,r.data.holdUntil])]);
+  const draft=checkoutDraft?.quote===checkoutQuote?checkoutDraft:{quote:checkoutQuote,method:'',tax:'0.00'};
+  const cashPreviewReady=basketReady&&canEdit&&basket.every(r=>r.tenantId===tenantId&&
+    typeof r.data.askingPriceCents==='number'&&Number.isInteger(r.data.askingPriceCents)&&r.data.askingPriceCents>=1&&r.data.askingPriceCents<=99_999_999);
   async function addToCheckout(record:typeof stock[number]){
     if(!canEdit||basketIds.includes(record.id)||basketIds.length>=8)return;
     setFormError('');
@@ -426,7 +434,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
-        {canWrite&&basketReady&&<form style={field} onSubmit={e=>void run(e,async form=>{
+        {cashPreviewReady&&draft.method==='cash'&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,draft.tax])}
+          proceeds={listedProceeds} tax={draft.tax} expiresAt={cashReviewExpiry(basket.map(r=>r.data.holdUntil))}/>}
+        {canWrite&&basketReady&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
           const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');
           if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
             throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');
@@ -439,9 +449,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           }});
           setSavedReceipt(record.id);setReceiptLookup(String(record.data.tenderReference));setBasketIds([]);ops.reload();
         })}>
-          <label style={field}>Already accepted tender<select required name="tenderMethod"><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
+          <label style={field}>Already accepted tender<select required name="tenderMethod" value={draft.method} onChange={e=>setCheckoutDraft({...draft,method:e.target.value})}><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
           <label style={field}>External receipt or unique cash drawer reference<input name="tenderRef" required maxLength={90}/></label>
-          <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" defaultValue="0.00"/></label>
+          <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" value={draft.tax} onChange={e=>setCheckoutDraft({...draft,tax:e.target.value})}/></label>
           <label style={field}>Full tender already accepted (USD)<input name="tender" required inputMode="decimal"/></label>
           {cashShift?.tenantId===tenantId&&<label><input type="checkbox" name="attachDrawer"/> Link this already accepted cash to my open drawer shift.</label>}
           <label><input type="checkbox" required/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
