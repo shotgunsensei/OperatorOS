@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { registerChurchCoverageShortlistRoutes } from './church-coverage-shortlist-routes.js';
 import { and,asc,eq,inArray,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
@@ -19,6 +20,7 @@ class Refusal extends Error {constructor(readonly status:number,message:string){
 type Status='open'|'awaiting-confirmation'|'proof-missing'|'proof-expires-before-end'|'proof-ends-final-day'|'roster-inactive';
 
 export async function registerChurchCoverageReviewRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  await registerChurchCoverageShortlistRoutes(app,hasManagerAccess);
   app.get(base,{
     onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
