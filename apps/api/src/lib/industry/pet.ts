@@ -447,6 +447,26 @@ export const petContract = {
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
     },
   },
+  class_makeup: {
+    managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    parent:{kind:'class_enrollment',field:'sourceEnrollmentId'},
+    parse(raw:unknown):Data{
+      const snapshot=['petId','sourceClassId','sourceDate','targetDate','classLabel'];
+      const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
+      const hasSnapshot=present(snapshot),hasReceipt=present(['enrollmentId']);
+      const r=exact(raw,['sourceEnrollmentId','targetClassId','reason',...(hasSnapshot?snapshot:[]),...(hasReceipt?['enrollmentId']:[])]);
+      if(r.reason!=='service_recovery'&&r.reason!=='manager_exception')throw new Error('PET_CLASS_MAKEUP_REASON_INVALID');
+      const data:Data={sourceEnrollmentId:id(r.sourceEnrollmentId),targetClassId:id(r.targetClassId),reason:r.reason};
+      if(hasSnapshot)Object.assign(data,{petId:id(r.petId),sourceClassId:id(r.sourceClassId),sourceDate:date(r.sourceDate),
+        targetDate:date(r.targetDate),classLabel:string(r.classLabel,100)});
+      if(hasReceipt)data.enrollmentId=id(r.enrollmentId);
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='draft'||next.status==='draft'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+        throw new Error('Keep the reviewed terms. Void a draft to review a different makeup.');
+    },
+  },
   class_waitlist: {
     initial:'queued', transitions:{queued:['offered','withdrawn','deferred'],offered:['accepted','withdrawn','expired','deferred'],accepted:[],withdrawn:[],expired:[],deferred:[]},
     parent:{kind:'group_class',field:'classId'},

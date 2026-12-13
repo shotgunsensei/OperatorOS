@@ -42,7 +42,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='package_renewal'){
        const pack=rows.find(item=>item.id===body.data.packageId)!;
@@ -81,6 +81,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const original=rows.find(r=>r.id===visit.data.workerQualificationId)!;
        Object.assign(saved.data,{originalQualificationId:original.id,originalWorkerId:original.data.workerId,
          originalStaff:visit.data.staff,originalBookingVersion:visit.version,visitDate:visit.data.date,visitTime:visit.data.startTime});
+     }
+     if(body.kind==='class_makeup'){
+       const missed=rows.find(item=>item.id===body.data.sourceEnrollmentId)!;
+       const start=rows.find(item=>item.id===missed.data.classId)!;
+       const next=rows.find(item=>item.id===body.data.targetClassId)!;
+       Object.assign(saved.data,{petId:missed.data.petId,sourceClassId:start.id,sourceDate:start.data.date,
+         targetDate:next.data.date,classLabel:next.data.classLabel});
      }
      if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
      if(body.kind==='private_visit_series'){
@@ -149,6 +156,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
             capacity:old.data.capacity,timeZone:old.data.timeZone,seriesId:old.id,
           }));
         }
+      }
+      if(old.kind==='class_makeup'&&body.status==='approved'){
+        const seat=row('new-'+rows.length,'class_enrollment','Makeup class reservation','reserved',
+          {classId:old.data.targetClassId,petId:old.data.petId});
+        rows.push(seat);saved.data.enrollmentId=seat.id;
       }
       if(old.kind==='class_waitlist'&&body.status==='offered')saved.data.offerExpiresAt=new Date(Date.now()+15*60*1000).toISOString();
       if(old.kind==='class_waitlist'&&body.status==='accepted'){
@@ -1035,4 +1047,34 @@ test('pet private weekly series previews dates then edits only one confirmed occ
   await expect(first.getByText(/originally 2027-06-06/)).toBeVisible();
   expect(records.filter(item=>item.kind==='service_booking').map(item=>[item.data.date,item.data.packageId]))
     .toEqual([['2027-06-07','package'],['2027-06-13','package']]);
+});
+
+test('pet manager reviews a missed group class then issues exactly one uncharged makeup seat',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('source','group_class','Leash foundations','completed',{classLabel:'Leash foundations',date:'2027-11-21',startTime:'14:00',duration:45,capacity:4}),
+    row('target','group_class','Leash foundations','open',{classLabel:'Leash foundations',date:'2027-11-28',startTime:'14:00',duration:45,capacity:1}),
+    row('unrelated','group_class','Rally obstacles','open',{classLabel:'Rally obstacles',date:'2027-11-28',startTime:'16:00',duration:45,capacity:1}),
+    row('missed','class_enrollment','Class reservation','no_show',{classId:'source',petId:'pet'})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private class makeup review');
+  await desk.getByText('Group class makeups',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Review a makeup seat'});
+  await form.getByLabel('Original missed seat').selectOption('missed');
+  await expect(form.getByRole('option',{name:/Rally obstacles/})).toHaveCount(0);
+  await form.getByLabel('Later matching class').selectOption('target');
+  await form.getByRole('button',{name:'Save makeup review'}).click();
+  const proof=desk.getByRole('article',{name:'Leash foundations makeup'});
+  await expect(proof.getByText(/no seat held/)).toBeVisible();
+  expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target')).toHaveLength(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await proof.getByRole('button',{name:'Approve makeup seat'}).click();
+  await expect(proof.getByText(/Makeup was issued/)).toBeVisible();
+  const target=page.getByRole('article',{name:'Leash foundations',exact:true}).filter({hasText:'2027-11-28'});
+  await target.getByRole('button',{name:'Show class roster'}).click();
+  await expect(target.getByText('Moss · Reserved',{exact:true})).toBeVisible();
+  expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target').map(item=>item.data))
+    .toEqual([{classId:'target',petId:'pet'}]);
+  expect(records.find(item=>item.id==='missed')?.status).toBe('no_show');
 });
