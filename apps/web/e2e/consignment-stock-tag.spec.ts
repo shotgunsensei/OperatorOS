@@ -44,11 +44,46 @@ async function start(page:Page,path:string,rows:Row[]){
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
-  if(r.request().method()==='POST'){const d=r.request().postDataJSON();const saved=row('new-'+rows.length,d.kind,d.title,d.status,d.data);rows.push(saved);return r.fulfill({status:201,json:saved});}
+  if(r.request().method()==='POST'){
+    const d=r.request().postDataJSON();
+    const closed=d.kind==='period_statement';
+    const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
+      periodStart:d.data.month+'-01',periodThrough:d.data.month+'-28',openingCents:600,salePayableCents:3000,
+      recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,sourceDigest:'c'.repeat(64)}:d.data;
+    if(closed)expect(Object.keys(d.data).sort()).toEqual(['consignorId','month']);
+    const saved=row('new-'+rows.length,d.kind,d.title,d.status,data);rows.push(saved);return r.fulfill({status:201,json:saved});
+  }
   return r.abort();
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager closes a past month and downloads its fixed statement, not the current payable',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const date=new Date();date.setUTCDate(1);date.setUTCMonth(date.getUTCMonth()-1);
+ const month=date.toISOString().slice(0,7);
+ const rows=[row('statement-owner','consignor','Current shop owner','active',{reference:'CUR-009'})];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Settlements',exact:true}).click();
+ await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('statement-owner');
+ const period=page.getByRole('region',{name:'Period close'});
+ await period.getByLabel('Statement month (UTC)').fill(month);
+ await period.getByRole('checkbox',{name:/reviewed the recorded sales/}).check();
+ await period.getByRole('button',{name:'Close month and save statement'}).click();
+ await expect(period.getByText('Closed '+month,{exact:true})).toBeVisible();
+ await expect(period.getByText('Closing payable: $12.00',{exact:true})).toBeVisible();
+ const pending=page.waitForEvent('download');
+ await period.getByRole('button',{name:'Download closed statement'}).click();
+ const download=await pending;
+ expect(download.suggestedFilename()).toBe('consignor-closed-'+month+'.txt');
+ const stream=await download.createReadStream();
+ const chunks:Buffer[]=[];for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+ const statement=Buffer.concat(chunks).toString('utf-8');
+ expect(statement).toContain('Pinned shop owner');
+ expect(statement).not.toContain('Current shop owner');
+ expect(statement).toContain('Closing payable: $12.00');
+ expect(statement).toContain('Source digest: '+'c'.repeat(64));
+});
 
 test('manager records external refund, removes original payable, and quarantines the item',async({page})=>{
  await page.setViewportSize({width:390,height:844});

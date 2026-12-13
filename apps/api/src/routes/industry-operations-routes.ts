@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -6,7 +7,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -91,6 +92,16 @@ function parseRecordData(contract: KindContract, input: unknown): Data {
 
 function scope(tenantId: string, slug: string) {
   return [eq(items.tenantId, tenantId), eq(items.moduleSlug, slug), isNull(items.deletedAt)];
+}
+
+function statementScope(tenantId:string,consignorId:Data[string]) {
+  return [...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_statement')),
+    sql`${items.data} ->> 'consignorId' = ${consignorId}`];
+}
+async function latestConsignmentStatement(tx:Transaction,tenantId:string,consignorId:Data[string]) {
+  const [closed]=await tx.select({data:items.data}).from(items).where(and(...statementScope(tenantId,consignorId)))
+    .orderBy(desc(sql`${items.data} ->> 'periodThrough'`)).limit(1);
+  return closed?.data;
 }
 
 async function enforce(
@@ -237,6 +248,36 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               }
             }
           }
+          if (slug==='consignment'&&input.kind==='period_statement') {
+            const month=String(data.month);
+            const period=consignmentPeriod(month);
+            const today=new Date().toISOString().slice(0,10);
+            if(period.through>=today)throw badState('Close a completed UTC calendar month only.');
+            const [existing]=await tx.select().from(items).where(and(...statementScope(tenantId,data.consignorId),
+              sql`${items.data} ->> 'month' = ${month}`)).limit(1);
+            if(existing)return {record:existing,replay:true};
+            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+            if(latest&&consignmentPeriod(String(latest.month)).nextStart!==period.start)
+              throw badState('Close the next month in sequence. Previous statements cannot change.');
+            const ledger=await tx.select({id:items.id,status:items.status,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('stock_item')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+              inArray(items.status,['sold','settled','sale_returned']),sql`${items.data} ->> 'saleDate' <= ${period.through}`,
+            )).limit(10001);
+            if(ledger.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
+            const [party]=await tx.select({title:items.title,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('consignor')),
+              sql`${items.id} = ${data.consignorId}`,
+            )).limit(1);
+            if(!party)throw notFound();
+            try {
+              const {totals,events}=snapshotConsignmentPeriod(month,ledger);
+              if(latest&&latest.closingCents!==totals.openingCents)
+                throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
+              const sourceDigest=createHash('sha256').update(JSON.stringify({tenantId,consignorId:data.consignorId,month,events})).digest('hex');
+              Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
+            } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+          }
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -279,6 +320,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
+          if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
@@ -310,6 +352,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
+            const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
+            if(typeof eventDate==='string'){
+              const closed=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+              if(closed&&eventDate<=String(closed.periodThrough))
+                throw badState('That date is in a closed period. Keep the original date and refer the correction to finance.');
+            }
+          }
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
