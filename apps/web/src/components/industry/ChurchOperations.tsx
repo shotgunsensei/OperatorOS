@@ -15,6 +15,7 @@ import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
+import { ManagerSubstitutionOffer } from './ChurchSubstitutionOffer';
 import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
@@ -400,6 +401,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 tenantId={tenantId} roster={activeVolunteers} disabled={disabled||!!error}
                 onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
             {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
+              (slot.status==='confirmed'||slot.status==='assigned')&&!!slot.data.volunteerId&&
+              <ManagerSubstitutionOffer key={slot.id+':'+slot.version} tenantId={tenantId} slot={slot} service={selected}
+                roster={activeVolunteers} disabled={disabled||!!error} reload={reload}/>}
             {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
               create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}

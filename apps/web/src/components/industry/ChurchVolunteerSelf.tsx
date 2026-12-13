@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { MySubstitutionOffers } from './ChurchSubstitutionOffer';
 import ChurchSelfAvailability from './ChurchSelfAvailability';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
@@ -181,6 +182,7 @@ export default function ChurchVolunteerSelf() {
     <p>Sign in and choose the organization where your Church Ops manager linked your account to the volunteer roster.</p>
     <button type="button" disabled={working||!!pending} onClick={()=>void run(reload)}>Load my assignments</button>
     <ChurchSelfAvailability disabled={working||!!pending}/>
+    <MySubstitutionOffers disabled={working||!!pending}/>
     {error&&<p role="alert">{error}</p>}
     {result&&<p role="status">{result}</p>}
     {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
