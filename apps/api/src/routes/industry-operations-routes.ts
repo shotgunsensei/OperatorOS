@@ -309,9 +309,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
             } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
-          if (slug === 'consignment' && input.kind === 'pos_review') {
+          if (slug === 'consignment' && (input.kind === 'pos_review' || input.kind === 'pos_evidence_review')) {
             const [prior] = await tx.select().from(items).where(and(
-              ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
+              ...scope(tenantId, slug), eq(items.itemType, typeName(input.kind)),
               sql`${items.data} ->> 'sourceSha256' = ${data.sourceSha256}`,
             )).limit(1);
             if (prior) {

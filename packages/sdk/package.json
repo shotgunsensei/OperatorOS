@@ -13,6 +13,10 @@
       "production": "./dist/native-industry-boards.js",
       "default": "./src/native-industry-boards.ts"
     },
+    "./consignment-pos-evidence": {
+      "production": "./dist/consignment-pos-evidence.js",
+      "default": "./src/consignment-pos-evidence.ts"
+    },
     "./events": {
       "production": "./dist/events.js",
       "default": "./src/events.ts"
