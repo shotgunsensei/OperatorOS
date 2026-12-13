@@ -280,6 +280,33 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(access.body.canVendorWork).not.toBe(true);
     const oldWork=await requestJson(vendorPage,tenant,vendorRoute+'/'+id+'/proof','PUT',{proof});
     expect(oldWork).toMatchObject({status:404});
+    if(process.env.OPERATOROS_HOA_VENDOR_OFFERS_ENABLED==='1'){
+      // Earlier intentional probes are already asserted as denied; track only automatic requests here.
+      const intentionalProbeCount=genericRequests.length;
+      const secondId=randomUUID();
+      const secondScope='Check the fiction-only courtyard sign.';
+      const offered=await requestJson(page,tenant,vendorRoute+'/'+secondId,'PUT',{
+        unitId:unit.body.id,vendorId:vendor.id,instructions:secondScope,
+      });
+      expect(offered).toMatchObject({status:201});
+      await vendorPage.reload();
+      await vendorPage.getByRole('button',{name:'Assigned vendor work',exact:true}).click();
+      await vendorPage.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
+      const myOffers=vendorPage.getByRole('region',{name:'My scoped vendor offers'});
+      await expect(myOffers.getByText(secondScope,{exact:true})).toBeVisible();
+      await myOffers.getByLabel('Decline reason',{exact:true}).fill('This synthetic appointment conflicts with another job.');
+      await myOffers.getByRole('button',{name:'Decline exact assignment',exact:true}).click();
+      await expect(myOffers.getByText('No active offers assigned to you.',{exact:true})).toBeVisible();
+      await expect(vendorPage.getByText(secondScope,{exact:true})).toHaveCount(0);
+      expect(await requestJson(vendorPage,tenant,vendorRoute+'/'+secondId+'/proof','PUT',{proof})).toMatchObject({status:404});
+      expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/vendor-offers/manager/access')).toMatchObject({status:403});
+      await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
+      await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
+      const routing=page.getByRole('region',{name:'Internal vendor offer routing'});
+      await routing.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(secondId);
+      await expect(routing.getByRole('region',{name:'Vendor offer history'})).toContainText('This synthetic appointment conflicts with another job.');
+      expect(genericRequests.slice(intentionalProbeCount)).toEqual([]);
+    }
     expect(await vendorPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   } finally {
     await reviewerContext.close();

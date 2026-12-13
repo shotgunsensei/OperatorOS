@@ -6,6 +6,7 @@ import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './in
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
 import {ensureFoodShiftDiscrepancy,verifyFoodShiftDiscrepancy} from './industry/food-shift-discrepancy-schema.js';
 import {ensureFoodStockReorder,verifyFoodStockReorder} from './industry/food-stock-reorder-schema.js';
+import {applyPropertyVendorOfferSchema,verifyPropertyVendorOfferSchema} from './industry/property-vendor-offers.js';
 import {applyPropertyMaintenanceHandoffSchema,verifyPropertyMaintenanceHandoffSchema} from './industry/property-maintenance-handoff.js';
 import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from './industry/property-arc-condition.js';
 import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
@@ -240,6 +241,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_maintenance_handoffs: () => applyPropertyMaintenanceHandoffSchema(databasePool),
   food_stock_reorder_worksheets: ensureFoodStockReorder,
   food_shift_discrepancy_reviews: ensureFoodShiftDiscrepancy,
+  hoa_private_vendor_offer_events: () => applyPropertyVendorOfferSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -870,6 +872,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyMaintenanceHandoffSchema(databasePool);
   await verifyFoodStockReorder();
   await verifyFoodShiftDiscrepancy();
+  await verifyPropertyVendorOfferSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

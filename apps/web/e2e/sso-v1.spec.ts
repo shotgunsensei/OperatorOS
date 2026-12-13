@@ -75,7 +75,7 @@ const ENABLED_MODULES: BrowserModule[] = deploymentRegistry
   });
 
 if (ENABLED_MODULES.length !== 14) {
-  throw new Error(`Expected 14 enabled entitlement-protected modules, found ${ENABLED_MODULES.length}`);
+  throw new Error(`Expected 14 enabled registry entries, found ${ENABLED_MODULES.length}`);
 }
 
 const PUBLIC_AUTH_HEADERS = {
@@ -574,11 +574,16 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
         const parsed = new URL(url);
         return parsed.hostname === module.host && parsed.pathname === '/sso';
       });
-      expect(callbacks, `${module.slug} must complete exactly one registered callback`).toHaveLength(1);
-      expect([...new URL(callbacks[0]).searchParams.keys()].sort()).toEqual(['code', 'state']);
+      if (module.slug === 'fieldnode') {
+        expect(callbacks, 'Public hardware info and unconfigured management do not create a callback or session').toHaveLength(0);
+        expect((await sessionCookies(context)).some(cookie => cookie.domain === module.host)).toBe(false);
+      } else {
+        expect(callbacks, `${module.slug} must complete exactly one registered callback`).toHaveLength(1);
+        expect([...new URL(callbacks[0]).searchParams.keys()].sort()).toEqual(['code', 'state']);
+        await assertHostOnlySession(context, module.host);
+      }
 
       for (const url of collection.urls) assertNoCredentialQuery(url);
-      await assertHostOnlySession(context, module.host);
       await assertNoBrowserCredentialStorage(modulePage);
 
       if (index < evidenceViewports.length) {
@@ -637,7 +642,7 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     const expectedSessionHosts = new Set([
       'auth.operatoros.net',
       'app.operatoros.net',
-      ...ENABLED_MODULES.map(module => module.host),
+      ...ENABLED_MODULES.filter(module => module.slug !== 'fieldnode').map(module => module.host),
     ]);
     const cookies = await sessionCookies(context);
     expect(new Set(cookies.map(cookie => cookie.domain))).toEqual(expectedSessionHosts);

@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
+import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
 import PropertyOwnershipDesk from './PropertyOwnershipDesk';
 import PropertyPolicyRecords from './PropertyPolicyRecords';
@@ -351,6 +352,14 @@ export function PropertyResidentPortal({tenantId}:{tenantId:string}) {
   return <ResidentPortal key={tenantId} tenantId={tenantId}/>;
 }
 
+function VendorWorkWithOffers({tenantId,mode}:{tenantId:string;mode:'vendor'|'manager'}){
+  const [workRevision,setWorkRevision]=useState(0);
+  return <>
+    <PropertyVendorOffersEntry tenantId={tenantId} mode={mode} onAssignmentChanged={()=>setWorkRevision(value=>value+1)}/>
+    <PropertyVendorWork key={tenantId+':'+mode+':'+workRevision} tenantId={tenantId} mode={mode}/>
+  </>;
+}
+
 function ResidentPortal({tenantId}:{tenantId:string}) {
   const [ready,setReady]=useState<CaseAccess|null>(null);
   const [error,setError]=useState('');
@@ -380,7 +389,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
         {ready.canVendorWork&&<button type="button" style={mode==='vendor'?buttonStyles.primary:buttonStyles.secondary}
           aria-pressed={mode==='vendor'} onClick={()=>setMode('vendor')}>Assigned vendor work</button>}
       </nav>}
-      {mode==='vendor'&&ready.canVendorWork?<PropertyVendorWork tenantId={tenantId} mode="vendor"/>:
+      {mode==='vendor'&&ready.canVendorWork?<VendorWorkWithOffers tenantId={tenantId} mode="vendor"/>:
         <PropertyPrivateCases tenantId={tenantId} mode={mode==='reviewer'&&ready.canReview?'reviewer':'resident'} followups={ready.followups}/>}
     </>}
   </section>;
@@ -461,7 +470,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='issue-cure'&&access.canRoute&&canWrite&&<PropertyIssueCureDesk tenantId={tenantId}/>}
     {view==='board-followthrough'&&access.canRoute&&canWrite&&<PropertyBoardFollowthrough tenantId={tenantId}/>}
     {view==='policy-records'&&access.canRoute&&canWrite&&<PropertyPolicyRecords tenantId={tenantId}/>}
-    {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
+    {view==='dispatch'&&access.canDispatchVendorWork&&<VendorWorkWithOffers tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
 }
