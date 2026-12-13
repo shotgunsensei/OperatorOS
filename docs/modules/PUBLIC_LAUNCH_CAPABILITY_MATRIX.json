@@ -4304,7 +4304,7 @@
       "type": "apiRoute",
       "key": "GET '/v1/modules/'+slug+'/register/stations/:stationId/upcoming-stop-menus'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 128,
+      "line": 129,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8686,7 +8686,7 @@
       "type": "apiRoute",
       "key": "GET root",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 163,
+      "line": 164,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8756,7 +8756,7 @@
       "type": "apiRoute",
       "key": "GET root+'/allocations'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 111,
+      "line": 112,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8805,14 +8805,14 @@
       "type": "apiRoute",
       "key": "GET root+'/menu-board'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 139,
+      "line": 140,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/menu-review'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 146,
+      "line": 147,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8833,21 +8833,21 @@
       "type": "apiRoute",
       "key": "GET root+'/stock-desk'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 79,
+      "line": 80,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/stock-plans'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 86,
+      "line": 87,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/stock-plans/:capId/replan-readiness'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 72,
+      "line": 73,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14972,7 +14972,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 171,
+      "line": 172,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15021,7 +15021,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/allocations/:drawerId/:orderId/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 118,
+      "line": 119,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15056,7 +15056,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/menu-review/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 153,
+      "line": 154,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15084,14 +15084,14 @@
       "type": "apiRoute",
       "key": "PUT root+'/stock-claims/:drawerId/:orderId/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 101,
+      "line": 102,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root+'/stock-plans/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 93,
+      "line": 94,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17331,7 +17331,7 @@
       "type": "provider",
       "key": "OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 67,
+      "line": 68,
       "ownerCapabilityId": "platform-administration-runtime"
     },
     {
@@ -20735,14 +20735,6 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-intake-resolution.ts",
-      "line": 32,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/consignment-intake-resolution.ts",
       "line": 35,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
@@ -20752,6 +20744,14 @@
     {
       "source": "apps/api/src/lib/industry/consignment-intake-resolution.ts",
       "line": 38,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/consignment-intake-resolution.ts",
+      "line": 41,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -22175,7 +22175,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/food-pickup-menu-board.ts",
-      "line": 43,
+      "line": 32,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34887,7 +34887,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentIntakeFloorResolution.tsx",
-      "line": 38,
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39687,7 +39687,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 36,
+      "line": 37,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39695,7 +39695,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 49,
+      "line": 51,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39703,7 +39703,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 73,
+      "line": 75,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39711,7 +39711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 74,
+      "line": 76,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39719,7 +39719,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 84,
+      "line": 86,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39727,7 +39727,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 104,
+      "line": 106,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -39735,7 +39735,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 105,
+      "line": 107,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

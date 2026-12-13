@@ -3,22 +3,24 @@ import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 const pane={...cardStyle,display:'grid',gap:space.sm,padding:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
-const issues={damaged:'Previously damaged',tag_mismatch:'Previously mismatched tag',not_located:'Previously not located'};
+const issues={damaged:'Previously damaged',tag_mismatch:'Previously mismatched tag',not_located:'Previously not located',condition_review:'Present at handoff, but condition was not approved'};
 export default function ConsignmentIntakeFloorResolution({ops,review,canEdit,line}:{
   ops:ReturnType<typeof useIndustryRecords>;review:IndustryRecord;canEdit:boolean;line:{id:string;sku:string;result?:string};
 }){
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const existing=ops.records.find(row=>row.kind==='intake_floor_resolution'&&row.data.handoffId===review.id&&row.data.stockId===line.id);
-  const item=ops.records.find(row=>row.kind==='stock_item'&&row.id===line.id&&row.status==='received'&&row.data.sku===line.sku);
-  if(!line.result||!Object.hasOwn(issues,line.result))return null;
-  const issue=issues[line.result as keyof typeof issues];
+  const original=ops.records.find(row=>row.kind==='stock_item'&&row.id===line.id&&row.data.sku===line.sku);
+  const item=original?.status==='received'?original:null;
+  const finding=line.result==='present'&&(original?.data.batchCondition==='needs_review'||existing?.data.expectedFinding==='condition_review')?'condition_review':line.result;
+  if(!finding||!Object.hasOwn(issues,finding))return null;
+  const issue=issues[finding as keyof typeof issues];
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!item||!canEdit||busy||existing)return;
     setBusy(true);setError('');
     const form=new FormData(e.currentTarget);
     try{
       await ops.create({kind:'intake_floor_resolution',title:'Reviewed floor release after intake discrepancy',data:{
-        handoffId:review.id,handoffVersion:review.version,stockId:item.id,stockVersion:item.version,expectedFinding:String(line.result),
+        handoffId:review.id,handoffVersion:review.version,stockId:item.id,stockVersion:item.version,expectedFinding:String(finding),
         reference:String(form.get('reference')??''),reason:String(form.get('reason')??''),verified:form.get('verified')==='on',
       }});
       ops.reload();
@@ -28,8 +30,8 @@ export default function ConsignmentIntakeFloorResolution({ops,review,canEdit,lin
   if(existing)return <p>Floor release recorded for {line.sku} · {String(existing.data.reference)} · {String(existing.data.recordedOn)} UTC.</p>;
   if(!item)return <p>Original {line.sku} is no longer at the received stage. Verify its existing custody history; nothing can be moved here.</p>;
   return <details style={pane}>
-    <summary>Resolve {line.sku} for the floor</summary>
-    <p>{issue}. Confirm the actual item is shelf-ready with the same original tag. This does not replace the tag, change the price or affect balances.</p>
+    <summary>{finding==='condition_review'?'Review condition of':'Resolve'} {line.sku} for the floor</summary>
+    <p>{issue}. Inspect the item's physical condition and confirm it is shelf-ready with the same original tag. This does not replace the tag, change the price or affect balances.</p>
     <form aria-label={'Resolve intake tag '+line.sku} style={pane} onSubmit={save}>
       <label>Floor resolution reference <input name="reference" minLength={3} maxLength={80} required/></label>
       <label>What was physically verified <textarea name="reason" minLength={10} maxLength={160} required/></label>

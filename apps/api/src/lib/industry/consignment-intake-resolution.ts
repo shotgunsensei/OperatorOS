@@ -2,6 +2,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {consignmentContract} from './consignment.js';
+import {matchesIntakeConditionSnapshot} from './consignment-intake-condition.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
 type ErrorFor=(message:string)=>Error;
@@ -22,8 +23,10 @@ export function intakeObservedFinding(raw:unknown,stockId:string,sku:unknown):Fi
   }catch{return null;}
 }
 export function canResolveIntakeFinding(source:Finding|null,current:{id:string;sku:unknown;status:string;version:number},
-  expectedVersion:unknown,expectedFinding:unknown){
-  return !!source&&issue(source.result)&&source.result===expectedFinding&&source.id===current.id&&source.sku===current.sku&&
+  expectedVersion:unknown,expectedFinding:unknown,needsConditionReview=false){
+  const eligible=source&&(issue(source.result)&&source.result===expectedFinding||
+    needsConditionReview&&source.result==='present'&&expectedFinding==='condition_review');
+  return !!source&&Boolean(eligible)&&source.id===current.id&&source.sku===current.sku&&
     current.status==='received'&&current.version===expectedVersion&&current.version>=source.version;
 }
 export function parseConsignmentIntakeFloorResolution(raw:unknown){
@@ -31,7 +34,7 @@ export function parseConsignmentIntakeFloorResolution(raw:unknown){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==fields.length||fields.some(f=>!Object.hasOwn(raw,f)))
     throw new Error('Invalid exact floor-resolution evidence.');
   const {handoffId,handoffVersion,stockId,stockVersion,expectedFinding,reference,reason,verified}=raw as Record<string,unknown>;
-  if(!id(handoffId)||!version(handoffVersion)||!id(stockId)||!version(stockVersion)||!issue(expectedFinding)||
+  if(!id(handoffId)||!version(handoffVersion)||!id(stockId)||!version(stockVersion)||(!issue(expectedFinding)&&expectedFinding!=='condition_review')||
     typeof reference!=='string'||typeof reason!=='string'||verified!==true)throw new Error('Invalid exact floor-resolution evidence.');
   const ref=reference.trim().toUpperCase(),note=reason.trim();
   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(ref)||note.length<10||note.length>160||/[\x00-\x1f\x7f]/.test(note))
@@ -42,6 +45,8 @@ export function parseConsignmentIntakeFloorResolution(raw:unknown){
 export async function assertConsignmentIntakeCanMoveToFloor(tx:Tx,tenantId:string,
   current:{id:string;status:string;data:Data},bad:ErrorFor){
   if(current.status!=='received'||!current.data.batchIntakeId)return;
+  if(current.data.batchCondition==='needs_review')
+    throw bad('Presence alone does not release this item. Record its manager condition review from the original batch handoff.');
   const reviews=await tx.select({status:items.status,data:items.data}).from(items).where(and(...scope(tenantId),
     eq(items.itemType,handoffType),sql`${items.data}->>'batchId' = ${current.data.batchIntakeId}`)).limit(2);
   if(!reviews.length)return;
@@ -70,7 +75,14 @@ export async function recordConsignmentIntakeFloorResolution(tx:Tx,{tenantId,act
     sql`${items.data}->>'batchId' = ${handoff.data.batchId}`)).limit(2);
   const finding=intakeObservedFinding(handoff.data.recordedRows,stock.id,stock.data.sku);
   if(checks.length!==1||!finding||!canResolveIntakeFinding(finding,{id:stock.id,sku:stock.data.sku,status:stock.status,version:stock.version},
-    command.stockVersion,command.expectedFinding))throw bad('Evidence or stock changed. Recheck the exact original receipt and current item.');
+    command.stockVersion,command.expectedFinding,stock.data.batchCondition==='needs_review'))throw bad('Evidence or stock changed. Recheck the exact original receipt and current item.');
+  const conditionReview=stock.data.batchCondition==='needs_review';
+  if(conditionReview){
+    const [batch]=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:batch_intake'),
+      eq(items.id,String(stock.data.batchIntakeId)))).limit(1);
+    if(!batch||!matchesIntakeConditionSnapshot(batch,{batchId:handoff.data.batchId,batchVersion:handoff.data.batchVersion},stock))
+      throw bad('The exact original condition, tag, asking price or frozen agreement did not match. Nothing was placed on the floor.');
+  }
   try{consignmentContract.stock_item.validateState({status:'on_floor',data:stock.data},stock);}
   catch(err){throw bad(err instanceof Error?err.message:'Original stock validation failed.');}
   const now=new Date(),resultingVersion=stock.version+1;
@@ -79,7 +91,8 @@ export async function recordConsignmentIntakeFloorResolution(tx:Tx,{tenantId,act
   if(!moved)throw bad('The item changed. Nothing was placed on the floor.');
   const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:kind,status:'recorded',
     title:'Reviewed floor release after intake discrepancy',data:{...command,batchId:handoff.data.batchId,sku:finding.sku,
-      originalObservedVersion:finding.version,resultingVersion,recordedOn:now.toISOString().slice(0,10)}}).returning();
+      originalObservedVersion:finding.version,...(conditionReview?{conditionReview:true,originalBatchVersion:handoff.data.batchVersion}:{}),
+      resultingVersion,recordedOn:now.toISOString().slice(0,10)}}).returning();
   await tx.insert(activityFeed).values([
     {tenantId,userId:actorId,action:'consignment_industry_updated',entityType:stockType,entityId:stock.id,
       metadata:{moduleSlug:slug,from:'received',status:'on_floor',version:resultingVersion,resolutionId:record.id}},

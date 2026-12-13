@@ -50,17 +50,6 @@ export async function readUpcomingStopMenus(s:Scope,q:Query){
         entries.push({...basic,status:review.status==='reviewed'||review.status==='candidate'?'schedule_changed' as const:review.status,window,menu:null});
         continue;
       }
-      const overlap=await tx.execute(sql`SELECT 1 FROM food_pickup_menu_reviews r
-        JOIN food_pickup_capacity_plans p ON p.tenant_id=r.tenant_id AND p.stop_id=r.stop_id AND p.station_id=r.station_id AND p.revision=r.plan_revision
-        JOIN module_workflow_items e ON e.tenant_id=r.tenant_id AND e.id=r.stop_id
-        WHERE r.tenant_id=${s.tenant} AND r.station_id=${s.station} AND r.stop_id<>${e.id}
-          AND e.module_slug='food-truck-ops' AND e.item_type='industry_v1:service_event' AND e.deleted_at IS NULL
-          AND e.status IN ('planned','prepping','serving') AND p.stop_version=e.version
-          AND to_char(p.local_date,'YYYY-MM-DD')=(e.data->>'date') AND NOT p.paused
-          AND r.window_start<${window.end}::timestamptz AND r.window_end>${window.start}::timestamptz
-          AND NOT EXISTS(SELECT 1 FROM food_pickup_capacity_plans newer WHERE newer.tenant_id=p.tenant_id
-            AND newer.stop_id=p.stop_id AND newer.station_id=p.station_id AND newer.revision>p.revision) LIMIT 1`);
-      if(overlap.rows.length){entries.push({...basic,status:'overlapping_review' as const,window,menu:null});continue;}
       if(review.status==='candidate'){entries.push({...basic,status:'unreviewed' as const,window,menu:null});continue;}
       const label=(await tx.execute<{label:string|null}>(sql`SELECT definition->>'label' AS label FROM food_register_menus
         WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${review.menu.id}`)).rows[0]?.label;

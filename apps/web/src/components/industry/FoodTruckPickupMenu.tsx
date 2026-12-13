@@ -14,6 +14,7 @@ const messages:Record<FoodPickupMenuReview['status'],string>={
   ended:'The reviewed pickup window has ended.',
   review_window_closed:'The pickup window has already started with no reviewed menu.',
   schedule_changed:'The station menu schedule changed. This review is withheld; review a new pickup plan revision before linking again.',
+  overlapping_review:'Another current reviewed stop overlaps at this station. Adjust or pause the conflicting plan before confirming.',
   no_single_menu:'No single published station menu covers the complete window.',
   reviewed:'Reviewed station menu for this pickup plan.',
   candidate:'Scheduled candidate. Confirm the exact station menu before staff use it for planning.',
@@ -38,7 +39,8 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
   };
   const run=async(work:Save)=>{
     if(active.current)return;active.current=true;setBusy(true);setError('');
-    try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not verify the scheduled pickup menu.');}
+    try{await work();}catch(e){setError(e instanceof Error?e.message:e&&typeof e==='object'&&'error'in e&&typeof e.error==='string'?
+      e.error:'Could not verify the scheduled pickup menu.');}
     finally{active.current=false;setBusy(false);}
   };
   async function loadBoard(){
