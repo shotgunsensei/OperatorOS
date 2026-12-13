@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchList } from './ConstructionPunchList';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
@@ -29,6 +30,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showIntake, setShowIntake] = useState(false);
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
+  const [packetPermit,setPacketPermit]=useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -235,6 +237,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {item.status !== 'issued' && <p>Follow up {String(item.data.nextDate)}</p>}
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
             <button type="button" aria-pressed={selectedPermit === item.id} style={buttonStyles.secondary} onClick={() => setSelectedPermit(selectedPermit === item.id ? '' : item.id)}>View inspections for {item.title}</button>
+            {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={packetPermit===item.id}
+              onClick={()=>setPacketPermit(packetPermit===item.id?'':item.id)}>{packetPermit===item.id?'Hide jurisdiction packet':'Jurisdiction packet and receipts'}</button>}
+            {canManage&&packetPermit===item.id&&<ConstructionSubmissionPacket key={tenantId+':'+item.id} tenantId={tenantId}
+              projectId={selected.id} permitId={item.id} canWrite={canWrite}/>}
             {canWrite && item.status !== 'issued' && <details style={{ marginBlock: space.sm }}>
               <summary>Edit follow-up</summary>
               <form style={stack} onSubmit={e => afterSubmit(e, f => update(item, { data: { ...item.data, nextDate: value(f, 'date') } }))}>
@@ -242,7 +248,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
                 <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Update permit follow-up</button>
               </form>
             </details>}
-            {canWrite && (item.status === 'pending' || item.status === 'denied') && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(item, { status: 'submitted' }))}>Record submission</button>}
+            {canWrite && (item.status === 'pending' || item.status === 'denied') && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void run(() => update(item, { status: 'submitted' }))}>Record authority submission status</button>}
             {canWrite && item.status === 'submitted' && <form style={stack} onSubmit={e => afterSubmit(e, f => {
               const outcome = value(f, 'outcome');
               const number = value(f, 'number');
