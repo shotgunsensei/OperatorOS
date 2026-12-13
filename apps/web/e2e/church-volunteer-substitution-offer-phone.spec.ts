@@ -108,7 +108,7 @@ test('Phone manager retains the original through private responses and assigns o
 
   const candidate=await browser.newPage({viewport:phone}),other=await browser.newPage({viewport:phone});
   try {
-    await open(page,'manager');await open(candidate,'candidate');await open(other,'other');
+    await open(page,'manager');
     const area=page.getByRole('region',{name:'Coverage and handoff',exact:true});
     const article=area.getByRole('article').filter({has:page.getByRole('heading',{name:role,exact:true})});
     const oldDuty=article.getByText('Confirmed · '+oldName,{exact:true});
@@ -121,7 +121,7 @@ test('Phone manager retains the original through private responses and assigns o
     await expect(approve).toHaveCount(0);
     expect(writes).toHaveLength(0);
     async function postOffer(){
-      await create.getByLabel('Replacement volunteer',{exact:true}).selectOption('replacement');
+      await create.getByRole('combobox',{name:'Replacement volunteer',exact:true}).selectOption('replacement');
       await create.getByRole('checkbox',{name:'I verified this is an adult volunteer',exact:true}).check();
       await create.getByRole('button',{name:'Post private substitution offer',exact:true}).click();
       await expect(article.getByRole('region',{name:'Current substitution offer',exact:true})).toContainText(newName+' · Waiting for a private response');
@@ -129,6 +129,7 @@ test('Phone manager retains the original through private responses and assigns o
       await expect(oldDuty).toBeVisible();
     }
     await postOffer();
+    await open(candidate,'candidate');await open(other,'other');
     for(const p of [candidate,other])await p.getByText('My private substitution offers',{exact:true}).click();
     await other.getByRole('button',{name:'Load my substitution offers',exact:true}).click();
     await expect(other.getByText('No current substitution offers.',{exact:true})).toBeVisible();
