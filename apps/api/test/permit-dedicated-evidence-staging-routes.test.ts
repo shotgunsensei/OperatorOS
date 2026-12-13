@@ -89,13 +89,16 @@ test('dedicated disposable Permit storage never joins shared attachment metadata
     const evidence=(job:string,id:string)=>'/projects/'+job+'/corrections/'+id+'/dedicated-evidence-test';
     const pathOne=evidence(one.id,p1.correction.id),pathTwo=evidence(two.id,p2.correction.id);
     const sample=Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n','ascii');
-    const input={fileName:'fixture.pdf',mime:'application/pdf',contentBase64:sample.toString('base64')};
+    const input={fileName:'fixture.pdf',mime:'application/pdf',contentBase64:sample.toString('base64'),expectedSha256:createHash('sha256').update(sample).digest('hex')};
     expectStatus(await call(other,'POST',pathOne,input),404);
     expectStatus(await call(unassigned,'POST',pathOne,input),404);
     expectStatus(await call(owner,'POST',pathOne,input),403);
     expectStatus(await call(staff,'POST',evidence(one.id,p2.correction.id),input),404);
     expectStatus(await call(staff,'POST',pathOne,{...input,fileName:'invalid.png',mime:'image/png'}),400);
-    assert.equal(scans,0,'unauthorized and invalid requests never invoke the scanner');
+    expectStatus(await call(staff,'POST',pathOne,{...input,expectedSha256:'0'.repeat(64)}),409);
+    const {expectedSha256:_,...withoutChecksum}=input;
+    expectStatus(await call(staff,'POST',pathOne,withoutChecksum),400);
+    assert.equal(scans,0,'unauthorized, invalid and mismatched checksums never invoke the scanner');
     mode='unavailable';
     expectStatus(await call(staff,'POST',pathOne,input),503);
     mode='blocked';

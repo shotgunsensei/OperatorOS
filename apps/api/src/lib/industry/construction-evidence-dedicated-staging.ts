@@ -69,13 +69,16 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
         return rows.rows.map(asFile);
       });
     },
-    async put(s:PermitEvidenceScope,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string}){
+    async put(s:PermitEvidenceScope,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string;expectedSha256?:string}){
       assertPermitEvidenceStaging();
       // Authorize before parsing/scanning. The second validation under the
       // existing tenant lock protects a revoked/reassigned correction.
       const file=await db.transaction(async tx=>{
         await authorizeStagedPermitCorrection(tx,s,true);
-        return decodePermitEvidence(input);
+        const decoded=decodePermitEvidence(input);
+        if(!input.expectedSha256||decoded.sha256!==input.expectedSha256)
+          throw new PermitEvidenceStageError(409,'The supplied SHA-256 does not match these bytes. No bytes were stored.');
+        return decoded;
       });
       let result:'clean'|'blocked'|'unavailable';
       try{result=await scan(file);}catch{throw unavailable();}

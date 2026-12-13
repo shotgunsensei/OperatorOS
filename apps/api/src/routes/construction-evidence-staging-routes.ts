@@ -6,8 +6,9 @@ import {assertPermitEvidenceStaging,listStagedPermitEvidence,PERMIT_EVIDENCE_MAX
 
 const slug='permit-warranty';
 const basePath='/v1/modules/'+slug+'/projects/:projectId/corrections/:correctionId/';
+type UploadInput={fileName:string;mime:'application/pdf'|'image/jpeg'|'image/png';contentBase64:string;expectedSha256?:string};
 type TestBackend={
-  list:typeof listStagedPermitEvidence;put:typeof putStagedPermitEvidence;
+  list:typeof listStagedPermitEvidence;put:(scope:Parameters<typeof putStagedPermitEvidence>[0],input:UploadInput)=>ReturnType<typeof putStagedPermitEvidence>;
   read:typeof readStagedPermitEvidence;remove:typeof removeStagedPermitEvidence;
 };
 const sharedStage:TestBackend={list:listStagedPermitEvidence,put:putStagedPermitEvidence,read:readStagedPermitEvidence,remove:removeStagedPermitEvidence};
@@ -16,6 +17,7 @@ const scopePath=z.object({projectId:uuid,correctionId:uuid}).strict();
 const filePath=scopePath.extend({id:uuid});
 const query=z.object({}).strict();
 const upload=z.object({fileName:z.string().min(1).max(124),mime:z.enum(['application/pdf','image/jpeg','image/png']),contentBase64:z.string().min(4)}).strict();
+const dedicatedUpload=upload.extend({expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)});
 const remove=z.object({expectedVersion:z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)}).strict();
 const maxBody=4*Math.ceil(PERMIT_EVIDENCE_MAX_BYTES/3)+1024;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_STAGED_EVIDENCE_INVALID',error:'Check the test evidence request.'});
@@ -43,7 +45,7 @@ export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,ma
     catch(e){return failure(reply,e);}
   });
   app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:maxBody},async(r,reply)=>{
-    const p=scopePath.safeParse(r.params),f=upload.safeParse(r.body);
+    const p=scopePath.safeParse(r.params),f=(dedicated?dedicatedUpload:upload).safeParse(r.body);
     if(!p.success||!f.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await backend.put(scope(r,p.data),f.data);return reply.code(result.replayed?200:dedicated?201:202).send(result);}
     catch(e){return failure(reply,e);}
