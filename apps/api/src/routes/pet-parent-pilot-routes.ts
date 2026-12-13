@@ -6,6 +6,7 @@ import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers,tenants,users} from '../schema.js';
 import {authenticate} from '../lib/auth.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {registerPetParentBookingRequests} from './pet-parent-booking-request-routes.js';
 import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 
 const slug='pet-service-manager';
@@ -96,6 +97,19 @@ export function registerPetParentPilotRoutes(app:FastifyInstance,options:{synthe
   if(options.syntheticPilot!==true)return;
   const management={onRequest:noStore,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:1024};
   const actorOnly={onRequest:noStore,preHandler:[authenticate],bodyLimit:256};
+  registerPetParentBookingRequests(app,{management,actorOnly,assertManager:request=>{
+    const actor=asAuth(request);
+    if(!manager(actor))throw hidden();
+    return {tenantId:actor.tenantContext!.tenantId,userId:actor.user.id};
+  },assertParent:request=>{
+    const actor=asAuth(request);
+    if(actor.authSession?.sessionType!=='platform')throw hidden();
+    return actor.user.id;
+  },lock,currentGrant:async(tx,userId)=>{
+    const {grant}=await currentGrant(tx,userId);
+    if(grant.status!=='admitted'||grant.data.consentVersion!==consentVersion)throw hidden();
+    return grant;
+  },hidden,changed,respond});
   app.get(managerPath,management,async(request,reply)=>{
     try{
       const actor=asAuth(request);

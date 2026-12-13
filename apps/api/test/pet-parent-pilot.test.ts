@@ -96,6 +96,57 @@ test('default-off Pet parent pilot permits one signed nonmember report only afte
     check(await req('PATCH',stockPet+'/'+birchProfile.id,manager,{title:'Synthetic Birch',expectedVersion:renamed.version}),200);
     assert.equal(check(await req('GET',parent+'/report',otherParent),200).report.pet,'Synthetic Birch');
 
+    // Isolated booking-change proof: a second release, not implicit grant authority.
+    const managerRequests=modulePath+'/pet-parent-pilot/booking-requests';
+    const ownerRequest=parent+'/booking-request';
+    const bookedDate=new Date(Date.now()+5*86400000).toISOString().slice(0,10);
+    const preferredDate=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+    const book=async(visit:any,title:string,startTime:string)=>check(await req('POST',stockPet,manager,{
+      kind:'service_booking',title,data:{petId:visit.data.petId,date:bookedDate,startTime,duration:30,
+        staff:'Private Booking Worker',location:'Private booking place',instruction:'Private booking note',followUp:''}}),201);
+    const appointment=await book(mossVisit,'Moss future appointment','14:00');
+    const otherAppointment=await book(birchVisit,'Birch future appointment','15:00');
+    const releaseBooking=(booking:any=appointment,grantVersion=2,actor=manager,workspace=tenantId,grantId=offer.id)=>
+      req('POST',managerRequests+'/release',actor,{grantId,grantVersion,visitId:booking.id,visitVersion:booking.version,confirmExactAppointment:true},workspace);
+    check(await req('GET',ownerRequest,ownerAccount),404);
+    check(await releaseBooking(otherAppointment),404);
+    check(await releaseBooking(appointment,1),404);
+    check(await releaseBooking(appointment,2,member),403);
+    check(await releaseBooking(appointment,2,outsider,outsider.currentTenantId),404);
+    check(await releaseBooking(),201);
+    check(await releaseBooking(),200);
+    const booking=check(await req('GET',ownerRequest,ownerAccount),200);
+    assert.deepEqual(booking,{appointment:{pet:'Synthetic Moss',date:bookedDate,localTime:'14:00'},request:null});
+    check(await req('GET',ownerRequest,otherParent),404);
+    check(await req('GET',ownerRequest+'?visitId='+otherAppointment.id,ownerAccount),400);
+    const payload={consent:'request_alternate_time_v1',preferredDate,window:'afternoon'};
+    check(await req('POST',ownerRequest,ownerAccount,{...payload,visitId:appointment.id}),400);
+    check(await req('POST',ownerRequest,ownerAccount,{...payload,consent:'read_one_released_visit_v1'}),400);
+    check(await req('POST',ownerRequest,otherParent,payload),404);
+    const submissions=await Promise.all([req('POST',ownerRequest,ownerAccount,payload),req('POST',ownerRequest,ownerAccount,payload)]);
+    assert.deepEqual(submissions.map(response=>response.statusCode).sort(),[200,201]);
+    check(await req('POST',ownerRequest,ownerAccount,{...payload,window:'morning'}),409);
+    const pending=check(await req('GET',managerRequests),200).requests[0];
+    assert.equal(pending.status,'pending');
+    assert.equal(pending.visitVersion,appointment.version);
+    check(await req('GET',managerRequests,member),403);
+    check(await req('GET',managerRequests,ownerAccount),404);
+    assert.deepEqual(check(await req('GET',managerRequests,outsider,undefined,outsider.currentTenantId),200).requests,[]);
+    const decide=(disposition='follow_up_required',expectedVersion=1)=>
+      req('PATCH',managerRequests+'/'+pending.id+'/review',manager,{disposition,expectedVersion});
+    check(await decide('declined',2),409);
+    const finalized=await Promise.all([decide(),decide()]);
+    assert.ok(finalized.every(response=>response.statusCode===200));
+    check(await decide('declined'),409);
+    assert.deepEqual(check(await req('GET',ownerRequest,ownerAccount),200).request,{state:'reviewed',preferredDate,window:'afternoon'});
+    check(await req('PATCH',stockPet+'/'+pending.id,manager,{title:'Unscoped write',expectedVersion:2}),404);
+    const [unchangedBooking]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,appointment.id));
+    assert.equal(unchangedBooking.status,'booked');
+    assert.equal(unchangedBooking.version,appointment.version);
+    check(await req('PATCH',stockPet+'/'+appointment.id,manager,{title:'Updated visit title',expectedVersion:appointment.version}),200);
+    check(await req('GET',ownerRequest,ownerAccount),404);
+    check(await decide(),404);
+
     check(await req('GET',stockPet,ownerAccount),404);
     check(await req('POST',stockPet,ownerAccount,{kind:'household',title:'No unauthorized write',data:{handoff:''}}),404);
     check(await req('PATCH',stockPet+'/'+offer.id,manager,{status:'revoked',expectedVersion:1}),404);
@@ -106,6 +157,7 @@ test('default-off Pet parent pilot permits one signed nonmember report only afte
     assert.equal(check(await req('PATCH',admin+'/'+offer.id+'/revoke',manager,{expectedVersion:options.version}),200).status,'revoked');
     check(await req('GET',parent+'/report',ownerAccount),404);
     check(await req('GET',parent+'/access',ownerAccount),404);
+    check(await req('POST',ownerRequest,ownerAccount,payload),404);
     const memberships=await db.select().from(tenantUsers).where(and(eq(tenantUsers.tenantId,tenantId),
       inArray(tenantUsers.userId,[ownerAccount.id,otherParent.id])));
     assert.equal(memberships.length,0);

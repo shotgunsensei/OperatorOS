@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import {PetParentBookingRequest} from './PetParentBookingRequest';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 type Report={pet:string;date:string;outcome:string;summary:string};
@@ -33,8 +34,9 @@ function isReport(raw:unknown):raw is {report:Report}{
 
 // Staged only: no page, navigation, grant-token links, account creation, generic
 // workspace shell or service worker. The signed pilot API is the only authority.
-export function PetParentPilotEntry(){
+export function PetParentPilotEntry({syntheticBookingRequests=false}:{syntheticBookingRequests?:boolean}={}){
   const [stage,setStage]=useState<Stage>('checking');
+  const [requestGeneration,setRequestGeneration]=useState(0);
   const [agreed,setAgreed]=useState(false);
   const [report,setReport]=useState<Report|null>(null);
   const busy=useRef(false),generation=useRef(0),latest=useRef<AbortController|null>(null);
@@ -43,6 +45,7 @@ export function PetParentPilotEntry(){
     if(busy.current)return;
     busy.current=true;
     setReport(null);setReading(true);
+    if(action==='access')setRequestGeneration(previous=>previous+1);
     const controller=new AbortController();
     latest.current?.abort();
     latest.current=controller;
@@ -74,7 +77,7 @@ export function PetParentPilotEntry(){
     {stage==='checking'&&<p role="status">Checking signed access…</p>}
     {stage==='denied'&&<p role="status">This signed account has no current access to a released report.</p>}
     {stage==='consent_required'&&<>
-      <p>This private pilot gives this signed account read-only access to one released visit report. It does not give you access to the business workspace, messaging or bookings. The business can withdraw access.</p>
+      <p>This private pilot gives this signed account read-only access to one released visit report. It does not give you access to the business workspace or let you change a booking. The business can withdraw access.</p>
       <label><input type="checkbox" checked={agreed} onChange={event=>setAgreed(event.target.checked)}/>
         I agree to open the single released visit report for this account.</label>
       <div><button style={buttonStyles.primary} type="button" disabled={!agreed||reading}
@@ -84,6 +87,7 @@ export function PetParentPilotEntry(){
       {!report&&<button style={buttonStyles.primary} type="button" disabled={reading} onClick={()=>void run('report')}>Read released visit</button>}
       {report&&<button style={buttonStyles.secondary} type="button" onClick={()=>setReport(null)}>Hide visit report</button>}
     </div>}
+    {stage==='ready'&&syntheticBookingRequests&&<PetParentBookingRequest key={requestGeneration}/>}
     {stage!=='checking'&&<button style={buttonStyles.secondary} type="button" disabled={reading}
       onClick={()=>void run('access')}>Check access again</button>}
     {report&&<article aria-label="Released pet visit">
