@@ -49,7 +49,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   </div>;
 }
 export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
-  const [state,setState]=useState<{p:Review;hash:string;mapping?:MappedProof}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
+  const [state,setState]=useState<{p:Review;hash:string;mapping?:MappedProof;rowRefusals?:Array<string|null>}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
   const attempt=useRef(0),saving=useRef(false);
   const receipts=ops.records.filter(r=>r.kind==='pos_review'||r.kind==='pos_evidence_review');
   const exists=state&&receipts.some(r=>r.kind==='pos_evidence_review'&&r.data.sourceSha256===state.hash);
@@ -57,11 +57,11 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     if(saving.current)return;
     ++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(false);
   }
-  function acceptMapped(bytes:Uint8Array,proof:MappedProof){
+  function acceptMapped(bytes:Uint8Array,proof:MappedProof,rowRefusals:Array<string|null>){
     if(saving.current||!ops.canManage)return;
     ++attempt.current;setErr('');setPage(0);setFilter('all');setBusy(false);
     const p=previewPos(bytes,ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
-    setState({p,hash:proof.sourceSha256,mapping:proof});
+    setState({p,hash:proof.sourceSha256,mapping:proof,rowRefusals});
   }
   async function load(file?:File){
     if(saving.current)return;
@@ -110,7 +110,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       <p>{p.reviewed} matched · {p.duplicate} repeated · {p.conflict} conflicting · {p.invalid} invalid · {p.unresolved} unresolved. Amounts exclude all exceptions and duplicate copies.</p>
       <label>Show rows <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>{[['all','All'],['exceptions','Needs attention'],['duplicate','Duplicates'],['reviewed','Matched']].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
       <ol style={{listStyle:'none',padding:0,display:'grid',gap:space.sm}}>{rows.slice(page*20,page*20+20).map(l=><li key={l.line} style={box}><strong>Row {l.line} · {l.flag}</strong><span>{state.mapping?'Mapped source row':l.key||'No valid key'} · {l.sku||'No valid SKU'}{l.flag==='reviewed'?' · '+usd(l.basis):''}</span>
-        {state.mapping&&<small>Row fingerprint {state.mapping.rowHashes[l.line-2]?.slice(0,16)}</small>}<small>{l.detail}</small></li>)}</ol>
+        {state.mapping&&<small>Row fingerprint {state.mapping.rowHashes[l.line-2]?.slice(0,16)}</small>}<small>{state.rowRefusals?.[l.line-2]??l.detail}</small></li>)}</ol>
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}

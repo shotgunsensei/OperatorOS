@@ -15,7 +15,7 @@ async function sourceHash(bytes:ArrayBuffer){
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:boolean;onReset:()=>void;
-  onPreview:(normalized:Uint8Array,proof:Shape)=>void}){
+  onPreview:(normalized:Uint8Array,proof:Shape,rowRefusals:Array<string|null>)=>void}){
   const [profile,setProfile]=useState<PosHeaderMap['profile']>('item_detail'),[source,setSource]=useState<Source|null>(null),
     [mapping,setMapping]=useState<PosHeaderMap|null>(null),[hash,setHash]=useState(''),[verified,setVerified]=useState(false),
     [error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -40,7 +40,7 @@ export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:
     try{
       const normalized=normalizeMappedPos(source,mapping);
       const commitment=await buildMappedPosCommitment(source,mapping,normalized);
-      if(confirmed===revision.current)onPreview(normalized.bytes,{...commitment,profile:mapping.profile,sourceSha256:hash});
+      if(confirmed===revision.current)onPreview(normalized.bytes,{...commitment,profile:mapping.profile,sourceSha256:hash},normalized.rowRefusals);
     }catch(err){if(confirmed===revision.current)setError(err instanceof Error?err.message:'Review the exact source columns and format.');}
     finally{if(confirmed===revision.current)setBusy(false);}
   }
