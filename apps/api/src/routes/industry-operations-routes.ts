@@ -6,6 +6,7 @@ import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
+import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -64,6 +65,7 @@ class IndustryError extends Error {
 const invalid = (error: string) => new IndustryError(400, 'INDUSTRY_RECORD_INVALID', error);
 const notFound = () => new IndustryError(404, 'INDUSTRY_RECORD_NOT_FOUND', 'Record not found.');
 const badState = (error: string) => new IndustryError(409, 'INDUSTRY_STATE_CONFLICT', error);
+const managerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can review a substitution.');
 
 function respond(reply: FastifyReply, error: unknown) {
   if (error instanceof IndustryError) return reply.code(error.status).send({ code: error.code, error: error.message });
@@ -205,6 +207,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -253,6 +256,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          await enforceChurchSubstitution({tx,tenantId,slug,kind,actorId:userId,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired});
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),

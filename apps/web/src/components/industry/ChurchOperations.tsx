@@ -313,6 +313,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} availability review.</p>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);
+            const requests=records.filter(row=>row.kind==='coverage_substitution'&&row.data.coverageId===slot.id);
             return <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
             <h4>{slot.title}</h4>
             <p>{slot.status === 'confirmed' ? 'Confirmed' : slot.status === 'assigned' ? 'Awaiting confirmation' : 'Unfilled'}{slot.data.assignment ? ' · ' + String(slot.data.assignment) : ''}</p>
@@ -334,16 +335,45 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   e.preventDefault();
                   const id = String(new FormData(e.currentTarget).get('replacement') || '');
                   const person = chosenVolunteer(id);
-                  if (person) void handle(() => update(slot, { status:'assigned', data:{ ...slot.data, assignment:person.title, volunteerId:person.id } }), reload);
+                  if (!person || (slot.data.volunteerId ? slot.data.volunteerId===person.id : slot.data.assignment===person.title)) return;
+                  const submitter=(e.nativeEvent as SubmitEvent).submitter;
+                  if (submitter instanceof HTMLButtonElement && submitter.value==='direct') {
+                    void handle(() => update(slot, { status:'assigned', data:{ ...slot.data, assignment:person.title, volunteerId:person.id } }), reload);
+                  } else {
+                    const form=e.currentTarget;
+                    void handle(() => create({kind:'coverage_substitution',status:'pending',title:'Substitution request',
+                      data:{coverageId:slot.id,replacementVolunteerId:person.id,coverageVersion:String(slot.version)}}),()=>form.reset());
+                  }
                 }}>
                   <label>Substitute for {String(slot.data.assignment)} <select name="replacement" required defaultValue="">
                     <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(renderVolunteer)}
                   </select></label>
-                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Save substitute for confirmation</button>
+                  <button type="submit" style={buttonStyles.primary} disabled={disabled || !!error}>Request manager review</button>
+                  <button type="submit" name="substitution-mode" value="direct" style={buttonStyles.secondary} disabled={disabled || !!error}>Save substitute for confirmation</button>
+                  <p style={muted}>Request review to keep the current assignment unchanged until a manager approves. The direct save is still available to coordinators.</p>
                 </form>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'open', data: { ...slot.data, assignment: '', volunteerId: '' } }), reload)}>Remove assignment</button>
               </>}
             </div>}
+            {requests.length>0 && <details className={bench.history} open={requests.some(row=>row.status==='pending')}>
+              <summary>Substitution review ({requests.filter(row=>row.status==='pending').length} pending)</summary>
+              <p>Approval replaces the assignment but does not confirm that the substitute has accepted. No notification is sent.</p>
+              <ul>{requests.map(row=>{
+                const candidate=volunteers.find(person=>person.id===row.data.replacementVolunteerId);
+                const stale=String(slot.version)!==row.data.coverageVersion || selected.status!=='planned' ||
+                  !['assigned','confirmed'].includes(slot.status);
+                return <li key={row.id} style={{marginBlock:space.sm}}>
+                  <strong>{candidate?.title??'Former roster volunteer'}</strong> · {row.status==='approved'?'Approved':row.status==='rejected'?'Rejected':
+                    stale?'No longer current':'Awaiting manager review'}
+                  {row.status==='pending' && canWrite && canManage && <div style={line}>
+                    <button type="button" style={buttonStyles.primary} disabled={disabled||!!error||stale||candidate?.status!=='active'||!!conflictFor(candidate?.id)}
+                      onClick={()=>void handle(()=>update(row,{status:'approved'}),reload)}>Approve substitute</button>
+                    <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error}
+                      onClick={()=>void handle(()=>update(row,{status:'rejected'}))}>Reject request</button>
+                  </div>}
+                </li>;
+              })}</ul>
+            </details>}
             <details className={bench.history}><summary>Assignment history</summary>
               {records.some(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id) ? <ol>{records.filter(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id).sort((a,b) => Number(b.data.version) - Number(a.data.version)).map(r => <li key={r.id}>
                 <strong>v{String(r.data.version)} · {String(r.data.toStatus)}</strong> {receiptPerson(r,'previous')} → {receiptPerson(r,'replacement')}<small>{new Date(r.updatedAt).toLocaleString()}</small>
