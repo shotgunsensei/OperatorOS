@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {assessConstructionCloseout,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
+import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
 import {registerConstructionJurisdictionDeadlines} from './construction-jurisdiction-deadline-routes.js';
@@ -56,6 +57,7 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
   registerConstructionJurisdictionDeadlines(app,hasManagerAccess);
   registerConstructionDeadlineCollisions(app,hasManagerAccess);
   registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
+  registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
   const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
   app.post(base,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
     if(!hasManagerAccess(request))return reply.code(403).send({code:'CLOSEOUT_MANAGER_REQUIRED',error:'A manager must attest this packet.'});

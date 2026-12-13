@@ -248,6 +248,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
           const status = input.status ?? current.status;
+          if(slug==='permit-warranty'&&kind==='inspection'&&input.data?.date!==undefined&&input.data.date!==current.data.date&&
+            (current.status==='scheduled'||current.status==='passed'||status!=='scheduled'))
+            throw badState('Use the reviewed inspection schedule move to change the internal date.');
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
           }
