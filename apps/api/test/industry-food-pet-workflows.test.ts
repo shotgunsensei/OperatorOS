@@ -646,6 +646,40 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const bookingVsAbsence=await Promise.all([patch(pet,emptyReview,{status:'active'}),post(pet,designated('2027-06-15','09:00'))]);
     assert.equal(bookingVsAbsence.filter(r=>r.statusCode===409).length,1);
     assert.equal(bookingVsAbsence.filter(r=>r.statusCode===200||r.statusCode===201).length,1);
+    const draftInvoice=(visitId:string,unitCents=1005)=>({kind:'visit_invoice',title:'Private draft invoice',
+      data:{visitId,lineLabel:'Private training visit',quantity:3,unitCents,discountCents:17}});
+    const invoiceInput=draftInvoice(done.id);
+    check(await post(pet,invoiceInput,staff),403);
+    check(await post(pet,invoiceInput,other),404);
+    check(await post(pet,draftInvoice(final.id)),409);
+    check(await post(pet,draftInvoice(neighbouring.id)),409);
+    check(await post(pet,draftInvoice(done.id,10.05)),400);
+    check(await post(pet,{...invoiceInput,data:{...invoiceInput.data,discountCents:3015}}),400);
+    check(await post(pet,{...invoiceInput,data:{...invoiceInput.data,invoiceRevision:1,subtotalCents:3015,
+      totalCents:1,petName:'Forged',visitDate:'2027-04-09'}}),409);
+    const invoiceCreateRace=await Promise.all([post(pet,invoiceInput),post(pet,invoiceInput)]);
+    assert.deepEqual(invoiceCreateRace.map(r=>r.statusCode).sort(),[201,409]);
+    const invoice1=invoiceCreateRace.find(r=>r.statusCode===201)!.json();
+    assert.deepEqual([invoice1.status,invoice1.data.invoiceRevision,invoice1.data.subtotalCents,invoice1.data.totalCents,
+      invoice1.data.petName,invoice1.data.visitDate],['draft',1,3015,2998,'Moss','2027-04-09']);
+    check(await patch(pet,invoice1,{status:'approved'},staff),404);
+    check(await patch(pet,invoice1,{status:'approved',data:{discountCents:18}}),409);
+    check(await patch(pet,invoice1,{status:'voided'}),200);
+    const invoice2=check(await post(pet,draftInvoice(done.id,1006)),201);
+    assert.equal(invoice2.data.invoiceRevision,2);
+    assert.equal(invoice2.data.totalCents,3001);
+    check(await patch(pet,invoice2,{status:'approved',data:{approvedAt:'2027-04-09T12:00:00.000Z',approvedBy:staff.id}}),409);
+    const approveInvoiceRace=await Promise.all([patch(pet,invoice2,{status:'approved'}),patch(pet,invoice2,{status:'approved'})]);
+    assert.deepEqual(approveInvoiceRace.map(r=>r.statusCode).sort(),[200,409]);
+    const invoiceApproval=approveInvoiceRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(invoiceApproval.data.approvedBy,owner.id);
+    assert.ok(Date.parse(invoiceApproval.data.approvedAt));
+    check(await patch(pet,invoiceApproval,{status:'voided'}),409);
+    check(await post(pet,invoiceInput),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='visit_invoice'),false);
+    const invoiceHistory=check(await list(pet),200).records.filter((r:{kind:string})=>r.kind==='visit_invoice');
+    assert.deepEqual(invoiceHistory.map((r:{status:string})=>r.status).sort(),['approved','voided']);
+    assert.equal(JSON.stringify(invoiceHistory).includes('Review loose lead handling next time.'),false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
