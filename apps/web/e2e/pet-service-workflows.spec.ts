@@ -367,3 +367,26 @@ test('pet manager records a coverage incident and assigns a qualified backup on 
   await expect(page.getByText('Casey · Blue studio',{exact:true})).toBeVisible();
   expect(records.filter(r=>r.kind==='service_booking').map(r=>r.id)).toEqual(['affected']);
 });
+
+test('pet class desk defers a live clearance hold and offers the next pet the seat',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+    row('class','group_class','Clearance desk','open',{classLabel:'Clearance desk',date:'2027-09-05',startTime:'15:00',duration:45,capacity:1}),
+    row('offer','class_waitlist','Waitlist entry','offered',{classId:'class',petId:'moss',queuePosition:1,
+      offerExpiresAt:new Date(Date.now()+15*60*1000).toISOString()}),
+    row('queued','class_waitlist','Waitlist entry','queued',{classId:'class',petId:'birch',queuePosition:2})];
+  await openFixture(page,'pet',records);
+  const roster=page.getByRole('article',{name:'Clearance desk'});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  await expect(roster.getByRole('button',{name:'Offer seat'})).toHaveCount(0);
+  const offer=roster.getByText('Moss · Offered',{exact:true}).locator('..');
+  await offer.getByRole('button',{name:'Check clearance and defer'}).click();
+  await expect(roster.getByText('Moss · Deferred · clearance pending',{exact:true})).toBeVisible();
+  await expect(roster.getByText(/1 seat\(s\) available/)).toBeVisible();
+  await roster.getByRole('button',{name:'Offer seat'}).click();
+  await roster.getByRole('button',{name:'Record acceptance'}).click();
+  await expect(roster.getByText('Birch · Reserved',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='class_enrollment').map(r=>r.data.petId)).toEqual(['birch']);
+});

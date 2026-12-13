@@ -15,7 +15,7 @@ const css={
   help:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expired'};
+const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expired',deferred:'Deferred · clearance pending'};
 const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(row.data.offerExpiresAt))>now;
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
@@ -106,7 +106,7 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
-            <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. Contact the owner separately; no message is sent here.</p>
+            <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. No message is sent here.</p>
             {waiting.map(row=>{
               const live=liveOffer(row,now);
               return <div key={row.id} style={css.row}>
@@ -115,6 +115,8 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
                   {row.status==='queued'&&queued[0]?.id===row.id&&available>0&&holds.length===0&&
                     <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'offered')}>Offer seat</button>}
                   {live&&<button type="button" disabled={!ready} style={buttonStyles.primary} onClick={()=>change(row,'accepted')}>Record acceptance</button>}
+                  {(live||(row.status==='queued'&&queued[0]?.id===row.id))&&
+                    <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'deferred')}>Check clearance and defer</button>}
                   {(row.status==='queued'||live)&&<button type="button" disabled={!ready} style={buttonStyles.secondary}
                     onClick={()=>change(row,'withdrawn')}>Withdraw</button>}
                 </>}

@@ -442,6 +442,27 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,staleIncident,decision(backupPass.id)),409);
     check(await patch(pet,staleIncident,{status:'closed_no_change',data:{replacementQualificationId:null,
       resolutionNote:'Original visit was rescheduled by the desk.'}}),200);
+    const deferInput=group('15:00','Clearance desk');
+    const deferClass=check(await post(pet,{...deferInput,data:{...deferInput.data,date:'2027-09-05',capacity:1}}),201);
+    const deferQueue=(petId:string)=>({...queue(petId),data:{classId:deferClass.id,petId}});
+    const affected=check(await post(pet,deferQueue(roomPet3.id),staff),201);
+    const nextPet=check(await post(pet,deferQueue(roomPet2.id),staff),201);
+    check(await patch(pet,nextPet,{status:'deferred'},staff),409);
+    check(await patch(pet,affected,{status:'deferred'},staff),409);
+    const activeOffer=check(await patch(pet,affected,{status:'offered'},staff),200);
+    const holdInput=review('2027-09-05',null,'hold');
+    check(await post(pet,{...holdInput,data:{...holdInput.data,petId:roomPet3.id}}),201);
+    check(await patch(pet,activeOffer,{status:'accepted'},staff),409);
+    check(await patch(pet,activeOffer,{status:'deferred'},other),404);
+    const deferRace=await Promise.all([patch(pet,activeOffer,{status:'deferred'},staff),patch(pet,activeOffer,{status:'deferred'},staff)]);
+    assert.deepEqual(deferRace.map(r=>r.statusCode).sort(),[200,409]);
+    const deferred=deferRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(deferred.data.offerExpiresAt,activeOffer.data.offerExpiresAt);
+    assert.equal(deferred.data.enrollmentId,undefined);
+    assert.equal(JSON.stringify(deferred).includes(holdInput.data.reviewNote),false);
+    check(await post(pet,deferQueue(roomPet3.id),staff),409);
+    const releasedOffer=check(await patch(pet,nextPet,{status:'offered'},staff),200);
+    check(await patch(pet,releasedOffer,{status:'accepted'},staff),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

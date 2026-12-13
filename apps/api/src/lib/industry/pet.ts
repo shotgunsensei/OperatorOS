@@ -155,7 +155,7 @@ export const petContract = {
     },
   },
   class_waitlist: {
-    initial:'queued', transitions:{queued:['offered','withdrawn'],offered:['accepted','withdrawn','expired'],accepted:[],withdrawn:[],expired:[]},
+    initial:'queued', transitions:{queued:['offered','withdrawn','deferred'],offered:['accepted','withdrawn','expired','deferred'],accepted:[],withdrawn:[],expired:[],deferred:[]},
     parent:{kind:'group_class',field:'classId'},
     parse(raw: unknown): Data {
       const optional=['queuePosition','offerExpiresAt','enrollmentId'].filter(field =>

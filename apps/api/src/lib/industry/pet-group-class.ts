@@ -1,7 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
-import {assertPetEligibleOnDate} from './pet-eligibility.js';
+import {assertPetEligibleOnDate,petEligibleOnDate} from './pet-eligibility.js';
 import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
 import {enforcePetClassSeries} from './pet-class-series.js';
 import {petRoomInterval} from './pet-room-capacity.js';
@@ -79,7 +79,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   };
   if(kind==='class_waitlist'){
     await enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity:Number(session.data.capacity),
-      seats:await seats(classId),verifyMember,badState});
+      seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date)),badState});
     return;
   }
   if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
