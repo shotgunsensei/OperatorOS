@@ -1929,6 +1929,59 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
+test('Pet worker submits one internal correction and manager approves it on a phone without altering original care',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('done','service_booking','Synthetic completed visit','completed',{
+    petId:'pet',date:'2027-06-12',startTime:'09:00',duration:30,staff:'Synthetic worker',location:'Private room',
+    workerQualificationId:'synthetic-qualification',careRecordedAt:'2027-06-12T14:00:00.000Z',
+    careWater:'offered',careActivity:'completed',careCondition:'settled',shareCareChecklist:true,ownerSummary:'Historical owner bytes',
+  })];
+  await openFixture(page,'pet',records,{userId:'synthetic-worker',manager:false});
+  let lane:'worker'|'manager'='worker',stage='none';
+  const writes:unknown[]=[];
+  await page.route('**/completed-care-handoff/correction*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    expect(req.headers()['x-tenant-id']).toBe('tenant-sample');
+    if(req.method()==='GET')expect(Object.fromEntries(url.searchParams)).toEqual({visitId:'done',expectedVersion:'1'});
+    else{
+      expect(req.method()).toBe('POST');
+      const body=req.postDataJSON();writes.push(body);
+      if(lane==='worker'){
+        expect(body).toEqual({action:'propose',visitId:'done',expectedVersion:1,field:'activity',value:'adapted',verified:true});
+        stage='pending';
+      }else{
+        expect(body).toEqual({action:'decide',visitId:'done',expectedVersion:1,proposalId:'saved-proposal',outcome:'approved'});
+        stage='approved';
+      }
+    }
+    return route.fulfill({json:{visitVersion:1,original:{water:'offered',activity:'completed',condition:'settled'},state:stage,
+      canPropose:lane==='worker'&&stage==='none',canApprove:lane==='manager'&&stage==='pending',canDecline:lane==='manager'&&stage==='pending',
+      proposal:stage==='none'?null:{id:'saved-proposal',field:'activity',original:'completed',corrected:'adapted'}}});
+  });
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByRole('button',{name:'Show all dates',exact:true}).click();
+  await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
+  const card=agenda.getByRole('region',{name:'Internal completed checklist correction'});
+  await card.getByRole('button',{name:'Check checklist correction'}).click();
+  const form=card.getByRole('form',{name:'Propose exact checklist correction'});
+  await form.getByLabel('Checklist field').selectOption('activity');
+  await form.getByRole('combobox',{name:/^Corrected choice/}).selectOption('adapted');
+  await form.getByRole('button',{name:'Submit internal correction'}).click();
+  expect(writes).toHaveLength(0);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Submit internal correction'}).click();
+  await expect(card.getByRole('status')).toHaveText('Worker correction awaiting independent manager review');
+  await expect(card.getByRole('button',{name:'Approve internal correction'})).toHaveCount(0);
+  lane='manager';
+  await card.getByRole('button',{name:'Check checklist correction'}).click();
+  await card.getByRole('button',{name:'Approve internal correction'}).click();
+  await expect(card.getByRole('status')).toHaveText('Internal correction approved');
+  await expect(card).toContainText('Planned activity: Completed → Adapted');
+  expect(records[0]).toMatchObject({status:'completed',version:1,data:{careActivity:'completed',ownerSummary:'Historical owner bytes'}});
+  expect(writes).toHaveLength(2);
+  expect(await card.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('Pet manager scans verified shift coverage exceptions and opens one exact native dispatch incident on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-06-12',proof='a'.repeat(64);
