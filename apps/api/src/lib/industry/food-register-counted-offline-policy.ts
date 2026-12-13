@@ -6,7 +6,7 @@ import {stationHasOfflineHold} from './food-register-offline-hold.js';
 type Tx=Pick<typeof db,'execute'>;
 type Scope={tenant:string;actor:string;station:string};
 type Command={id:string;menu:string;item:string;revision:number};
-export type CountedPolicyOutcome='activated'|'replay'|'unavailable'|'offline-pending'|'unknown-count'|'conflict';
+export type CountedPolicyOutcome='activated'|'replay'|'unavailable'|'offline-pending'|'unknown-count'|'conflict'|'unsettled-orders'|'count-invalidated';
 
 export async function ensureFoodRegisterCountedOfflinePolicy(pool:Pick<Pool,'query'>=databasePool){
   await pool.query(`CREATE TABLE IF NOT EXISTS food_register_counted_offline_policy (
@@ -49,18 +49,32 @@ export async function activateCountedOfflinePolicy(s:Scope,input:Command,expecte
       FROM food_register_counted_offline_policy WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND command_id=${input.id}::uuid`)).rows[0];
     if(prior)return prior.same?'replay':'conflict';
     if(await stationHasOfflineHold(tx,s.tenant,s.station))return 'offline-pending';
-    const lines=(await tx.execute<{units:number}>(sql`
+    const lines=(await tx.execute<{units:number;countedAt:string}>(sql`
       WITH menu AS (SELECT id,definition FROM food_register_menus
         WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND effective_at<=statement_timestamp()
         ORDER BY effective_at DESC LIMIT 1), last AS (
-        SELECT menu_id,counted_units,sold_out,revision FROM food_register_availability
+        SELECT menu_id,counted_units,sold_out,revision,recorded_at FROM food_register_availability
         WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND item_id=${input.item}
         ORDER BY revision DESC LIMIT 1)
-      SELECT l.counted_units AS units FROM menu m JOIN last l ON l.menu_id=m.id
+      SELECT l.counted_units AS units,l.recorded_at::text AS "countedAt" FROM menu m JOIN last l ON l.menu_id=m.id
       WHERE m.id=${input.menu} AND l.revision=${input.revision} AND l.counted_units>0 AND NOT l.sold_out
         AND EXISTS(SELECT 1 FROM jsonb_array_elements(m.definition->'items') i WHERE i->>'id'=${input.item})`)).rows[0];
     if(!lines)return 'unknown-count';
     if(await hasStationCountedOfflinePolicy(tx,s.tenant,s.station))return 'conflict';
+    // Fail closed: current ordinary admissions and offline reconcile take this station lock.
+    // One snapshot covers both outstanding tickets and already posted cash. A concurrent
+    // ordinary tender can only transition a pre-existing held ticket to a newer posting;
+    // neither that ticket nor its cash can disappear between these checks.
+    const movements=(await tx.execute<{held:boolean;posted:boolean}>(sql`
+      SELECT EXISTS(SELECT 1 FROM food_register_orders o
+        WHERE o.tenant_id=${s.tenant} AND o.station_id=${s.station}
+          AND o.voided_at IS NULL AND o.remaining_cents>0) AS held,
+      EXISTS(SELECT 1 FROM food_register_cash_postings p JOIN food_register_orders o
+        ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id
+        WHERE o.tenant_id=${s.tenant} AND o.station_id=${s.station}
+          AND p.posted_at>=${lines.countedAt}::timestamptz) AS posted`)).rows[0];
+    if(!movements||movements.held)return 'unsettled-orders';
+    if(movements.posted)return 'count-invalidated';
     await tx.execute(sql`INSERT INTO food_register_counted_offline_policy
       (tenant_id,station_id,command_id,menu_id,item_id,count_revision,recorded_units,actor_id,created_at,ends_at)
       VALUES(${s.tenant},${s.station},${input.id}::uuid,${input.menu},${input.item},${input.revision},

@@ -1321,7 +1321,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(await activateCountedOfflinePolicyProof({...policyScope,actor:cashier.id},policy),'unavailable');
       assert.equal(await activateCountedOfflinePolicyProof({...policyScope,tenant:outsider.currentTenantId},policy),'unavailable');
       assert.equal(await activateCountedOfflinePolicyProof(policyScope,{...policy,revision:policy.revision+1}),'unknown-count');
-      const policyRace=await Promise.all([activateCountedOfflinePolicyProof(policyScope,policy),activateCountedOfflinePolicyProof(policyScope,policy)]);
+      // The real earlier offline paid receipts invalidate the count even after their grant is reconciled.
+      assert.equal(await activateCountedOfflinePolicyProof(policyScope,policy),'count-invalidated');
+      const parked=nextUrl+'/orders/'+randomUUID();
+      check(await call('PUT',parked,cashier,clientOrder),201);
+      check(await call('PUT',spot+'/availability/hot-taco',manager,{expectedMenuId:next,revision:policy.revision,
+        soldOut:false,countedUnits:1,commandId:randomUUID()}),200);
+      const verified={...policy,revision:policy.revision+1};
+      // This opaque version-1 order remains payable via existing checkout, without a reservation.
+      assert.equal(await activateCountedOfflinePolicyProof(policyScope,verified),'unsettled-orders');
+      check(await call('PUT',parked+'/void',cashier,reason),201);
+      const policyRace=await Promise.all([activateCountedOfflinePolicyProof(policyScope,verified),activateCountedOfflinePolicyProof(policyScope,verified)]);
       assert.deepEqual([...policyRace].sort(),['activated','replay']);
       assert.equal(check(await call('PUT',nextUrl+'/offline/enrollment',cashier,nextGrant),404).code,'REGISTER_OFFLINE_UNAVAILABLE');
       assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
