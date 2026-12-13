@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
@@ -40,6 +41,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [costEstimate,setCostEstimate]=useState('');
   const [revisionEstimate,setRevisionEstimate]=useState('');
   const [unitEstimate,setUnitEstimate]=useState('');
+  const [activeServiceClaim,setActiveServiceClaim]=useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -451,8 +453,12 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Contact: {String(item.data.contact)}</p>
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
             {item.data.resolution && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Last resolution:</strong> {String(item.data.resolution)}</p>}
-            <details className={bench.history}><summary>Assigned repair visits ({history?.visits.filter(v=>v.data.claimId===item.id).length ?? 0})</summary>
-              <p>Dispatch a named lead, then record arrival and repair evidence. Completing a visit does not determine coverage or close the callback.</p>
+            <button type="button" style={buttonStyles.secondary} aria-expanded={activeServiceClaim===item.id}
+              onClick={()=>setActiveServiceClaim(activeServiceClaim===item.id?'':item.id)}>{activeServiceClaim===item.id?'Hide assigned service':'Assigned service visit'}</button>
+            {activeServiceClaim===item.id&&<ConstructionWarrantyAssignedService key={tenantId+':'+item.id} tenantId={tenantId}
+              projectId={selected.id} claimId={item.id} canWrite={canWrite} canManage={canManage}/>}
+            <details className={bench.history}><summary>Earlier reference-only repair visits ({history?.visits.filter(v=>v.data.claimId===item.id).length ?? 0})</summary>
+              <p>These earlier visits record a free-text lead and reference only. Use assigned service for current named technicians and separated review. Neither workflow determines coverage.</p>
               {history?.visits.filter(v=>v.data.claimId===item.id).map(v=><article key={v.id}>
                 <h5>{v.title} · {titleOf(v.status)}</h5>
                 <p>{String(v.data.assignee)} · Appointment {String(v.data.appointment)}</p>

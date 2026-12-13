@@ -1,0 +1,143 @@
+import {createHash} from 'node:crypto';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantUsers} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+
+const slug='permit-warranty';
+const type='construction_warranty_service_v1';
+const activeStates=['assigned','arrived','proof_submitted'];
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Row=typeof items.$inferSelect;
+type Scope={tenantId:string;projectId:string;claimId:string;actorId:string;manager:boolean};
+type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string};
+type Reopen={id:string;expectedVersion:number;reason:string};
+type Update={action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
+  {action:'accept';expectedVersion:number;ackReference:string;ackDate:string};
+export class WarrantyServiceError extends Error{
+  constructor(readonly status:403|404|409,message:string){super(message);}
+}
+const missing=()=>new WarrantyServiceError(404,'Warranty claim or service visit not found.');
+const blocked=(message:string)=>new WarrantyServiceError(409,message);
+const rootScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
+const visitScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`,
+  sql`${items.data}->>'claimId'=${s.claimId}`);
+const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+function view(row:Row,s:Scope){
+  const {requestId:_,commandDigest:__,...data}=row.data;
+  return {id:row.id,title:row.title,status:row.status,version:row.version,data,
+    canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
+    canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
+    canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
+    canReopen:['proof_submitted','accepted'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId};
+}
+async function claim(tx:Tx,s:Scope){
+  const [job]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  const [source]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.claimId),eq(items.itemType,'industry_v1:warranty'),
+    sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+  if(!job||!source)throw missing();
+}
+async function visit(tx:Tx,s:Scope,id:string){
+  const [row]=await tx.select().from(items).where(and(visitScope(s),eq(items.id,id))).limit(1);
+  if(!row||(!s.manager&&row.data.assigneeId!==s.actorId))throw missing();
+  return row;
+}
+async function audit(tx:Tx,s:Scope,r:Row,stage:string){
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:r.id,
+    action:'permit_warranty_service_'+stage,metadata:{projectId:s.projectId,claimId:s.claimId,version:r.version}});
+}
+export async function listWarrantyService(s:Scope){
+  return db.transaction(async tx=>{
+    if(s.manager)await claim(tx,s);
+    const rows=await tx.select().from(items).where(and(visitScope(s),s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
+      .orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
+    if(rows.length>50)throw blocked('This warranty claim has reached the service review limit.');
+    return rows.map(r=>view(r,s));
+  });
+}
+export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
+  if(!s.manager)throw new WarrantyServiceError(403,'A manager dispatches or reopens warranty visits.');
+  const span=Date.parse(c.endsAt)-Date.parse(c.startsAt);
+  if(!Number.isFinite(span)||span<=0||span>16*3600000)throw blocked('Choose a positive service window of no more than 16 hours.');
+  await db.transaction(tx=>claim(tx,s));
+  const access=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug);
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
+  const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null})).digest('hex');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await claim(tx,s);
+    const [retry]=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.commandDigest!==commandDigest)throw blocked('That service dispatch request was already used.');
+      return {visit:view(retry,s),replayed:true};
+    }
+    const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${visitScope(s)}`);
+    if((count.rows[0]?.total??0)>=50)throw blocked('This warranty claim has reached the service review limit.');
+    if(!reopen&&(count.rows[0]?.total??0)>0)throw blocked('Use the recorded visit’s reopen action for a follow-up.');
+    const prior=reopen?await visit(tx,s,reopen.id):undefined;
+    if(reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted'].includes(prior.status)))
+      throw blocked('Only current submitted or accepted service proof can be reopened.');
+    if(prior){
+      const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
+        .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+      if(latest?.id!==prior.id)throw blocked('Reopen the latest recorded service visit.');
+    }
+    if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must reopen their recorded repair.');
+    const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
+    if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
+    const [sameClaim]=await tx.select({id:items.id}).from(items).where(and(visitScope(s),
+      sql`${items.status} in ('assigned','arrived','proof_submitted')`,prior?sql`${items.id}<>${prior.id}`:undefined)).limit(1);
+    if(sameClaim)throw blocked('This claim already has an active service visit.');
+    const [sameWorker]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.itemType,type),
+      sql`${items.status} in ('assigned','arrived','proof_submitted')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
+      sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`,
+      prior?sql`${items.id}<>${prior.id}`:undefined)).limit(1);
+    if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
+      createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null}}).returning();
+    if(prior&&reopen){
+      const [old]=await tx.update(items).set({status:'reopened',version:prior.version+1,updatedAt:new Date(),data:{...prior.data,
+        reopenReason:reopen.reason,reopenedBy:s.actorId,reopenedAt:new Date().toISOString(),successorId:saved.id}})
+        .where(and(visitScope(s),eq(items.id,prior.id),eq(items.version,prior.version))).returning();
+      if(!old)throw blocked('The prior service visit changed. Reload before reopening.');
+      await audit(tx,s,old,'reopened');
+    }
+    await audit(tx,s,saved,'dispatched');
+    return {visit:view(saved,s),replayed:false};
+  });
+}
+export async function updateWarrantyService(s:Scope,id:string,c:Update){
+  if(c.action==='accept'&&!s.manager)throw new WarrantyServiceError(403,'An independent manager records service acceptance.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await claim(tx,s);
+    const row=await visit(tx,s,id);
+    if(row.version!==c.expectedVersion)throw blocked('The service visit changed. Reload before retrying.');
+    const data={...row.data};
+    const time=new Date();
+    if(c.action==='arrive'){
+      if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can record their arrival.');
+      if(row.status!=='assigned')throw blocked('This service visit is not awaiting arrival.');
+      if(time.getTime()<Date.parse(String(data.startsAt))-2*3600000)throw blocked('An arrival can be recorded no earlier than two hours before the scheduled start.');
+      Object.assign(data,{arrivedAt:time.toISOString(),arrivedBy:s.actorId});
+    }else if(c.action==='submit_proof'){
+      if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can submit repair evidence.');
+      if(row.status!=='arrived'||data.arrivedBy!==s.actorId)throw blocked('Record this visit’s actual arrival before submitting service proof.');
+      Object.assign(data,{repairSummary:c.repairSummary,proofReference:c.proofReference,proofSubmittedBy:s.actorId,proofSubmittedAt:time.toISOString()});
+    }else{
+      if(row.status!=='proof_submitted'||!data.proofReference||!data.proofSubmittedAt)throw blocked('The technician must submit service proof before acceptance.');
+      if(data.assigneeId===s.actorId||data.proofSubmittedBy===s.actorId)throw blocked('A manager other than the technician must accept this repair.');
+      if(c.ackDate<String(data.proofSubmittedAt).slice(0,10)||c.ackDate>time.toISOString().slice(0,10))
+        throw blocked('The recorded acknowledgment date must be between the proof date and today.');
+      Object.assign(data,{ackReference:c.ackReference,ackDate:c.ackDate,acceptedBy:s.actorId,acceptedAt:time.toISOString()});
+    }
+    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':'accepted';
+    if(!activeStates.includes(row.status))throw blocked('Closed service proof cannot be rewritten.');
+    const [updated]=await tx.update(items).set({data,status,version:row.version+1,updatedAt:time})
+      .where(and(visitScope(s),eq(items.id,id),eq(items.version,row.version))).returning();
+    if(!updated)throw blocked('The service visit changed. Reload before retrying.');
+    await audit(tx,s,updated,status);
+    return view(updated,s);
+  });
+}
