@@ -120,6 +120,7 @@ export function propertyAdvisoryPollService(pool:Pick<Pool,'connect'>){
     return found.rows[0]??null;
   }
   return{
+    access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
         const polls=await db.query<Poll>(`

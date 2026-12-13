@@ -46,6 +46,10 @@ export function registerPropertyAdvisoryPollRoutes(app:FastifyInstance,service=p
     try{empty.parse(request.query);return await service.overview(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/access',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.access(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/:pollId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.read(actor(request),pollPath.parse(request.params).pollId);}
     catch(error){return sendError(reply,request,error);}

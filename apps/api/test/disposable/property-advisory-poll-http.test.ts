@@ -61,8 +61,16 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
     await app.register(cookie);
     await registerModuleShellRoutes(app);
     registerPropertyCaseRoutes(app);
-    const {registerPropertyAdvisoryPollRoutes}=await import('../../src/routes/property-advisory-poll-routes.js');
-    registerPropertyAdvisoryPollRoutes(app);
+    const {mountPropertyAdvisoryPollIfEnabled,propertyAdvisoryPollReleaseHook}=await import('../../src/lib/industry/property-advisory-poll-integration.js');
+    const isolated=Fastify();
+    try{
+      assert.equal(await mountPropertyAdvisoryPollIfEnabled(isolated,{}, {verify:async()=>{throw new Error('must not check disabled schema');}}),'disabled');
+      assert.equal(await mountPropertyAdvisoryPollIfEnabled(isolated,{OPERATOROS_HOA_ADVISORY_POLLS_ENABLED:'1'},
+        {verify:async()=>{throw new Error('fixture missing schema');}}),'schema_unavailable');
+      await isolated.ready();
+      assert.equal((await isolated.inject({method:'GET',url:base+'/access'})).statusCode,404);
+    }finally{await isolated.close();}
+    assert.equal(await mountPropertyAdvisoryPollIfEnabled(app,{OPERATOROS_HOA_ADVISORY_POLLS_ENABLED:'1'},propertyAdvisoryPollReleaseHook(databasePool)),'registered');
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -74,6 +82,12 @@ test('HOA nonbinding poll freezes officers and suppresses low-turnout and small-
     const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
       headers:signed(manager),payload:{}});
     assert.equal(restricted.statusCode,200,restricted.body);
+    assert.deepEqual((await call('GET','/access',manager)).json(),{enabled:true});
+    assert.equal((await call('GET','/access',vendor)).statusCode,403);
+    await db.update(tenantUsers).set({role:'admin'}).where(and(eq(tenantUsers.tenantId,tenant),eq(tenantUsers.userId,vendor.id)));
+    assert.equal((await call('GET','/access',vendor)).statusCode,403);
+    const directGeneric=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/industry-operations',headers:signed(vendor)});
+    assert.equal(directGeneric.json().code,'HOA_PORTAL_ONLY');
     const id=randomUUID(),choices=[{id:randomUUID(),label:'Weekday'} ,{id:randomUUID(),label:'Weekend'}];
     const picked=[manager,resident,reviewer,officerA,officerB];
     const input={question:'Which maintenance review window should staff explore?',choices,officerIds:picked.map(u=>u.id),advisoryOnlyConfirmed:true};
