@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {acknowledgeSubcontractorOrder,issueSubcontractorOrder,listSubcontractorOrders,WorkOrderError} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {acknowledgeSubcontractorOrder,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,WorkOrderError} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -18,6 +18,8 @@ const issue=z.object({requestId:uuid,dispatchId:uuid,title:z.string().trim().min
 const replace=issue.extend({expectedVersion:version,reason:z.string().trim().min(1).max(750)});
 const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(['acknowledged','clarification_requested']),
   note:z.string().trim().max(750)}).strict();
+const clarification=z.object({requestId:uuid,expectedVersion:version,expectedReceiptId:uuid,
+  expectedEditionSha256:z.string().regex(/^[a-f0-9]{64}$/),answer:z.string().trim().min(4).max(1500)}).strict();
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_WORK_ORDER_INVALID',error:'Check the work order request.'});
 function failure(reply:FastifyReply,e:unknown){
@@ -50,6 +52,18 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
       const result=await issueSubcontractorOrder(scope(r,p.data.projectId),input,{id:p.data.id,expectedVersion,reason});
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){return failure(reply,e);}
+  });
+  app.post(path+'/:id/resolve-clarification',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    const p=order.safeParse(r.params),c=clarification.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const result=await answerSubcontractorClarification(scope(r,p.data.projectId),p.data.id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof WorkOrderError)return failure(reply,e);
+      r.log.error('Unexpected error in protected Permit work-order clarification.');
+      return reply.code(500).send({code:'PERMIT_WORK_ORDER_UNAVAILABLE',error:'The exact clarification could not be confirmed.'});
+    }
   });
   app.post(path+'/:id/respond',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=order.safeParse(r.params),c=response.safeParse(r.body);

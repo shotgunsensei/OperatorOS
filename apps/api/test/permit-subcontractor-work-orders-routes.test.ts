@@ -126,17 +126,58 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     expectStatus(await call(staff,'POST',path+'/'+replacement.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:1}),404);
     const clarification={...ack,requestId:randomUUID(),expectedVersion:replacement.version,decision:'clarification_requested',note:'Which anchor revision?'};
     expectStatus(await call(unassigned,'POST',path+'/'+replacement.id+'/respond',{...clarification,note:''}),409);
-    assert.equal(expectStatus(await call(unassigned,'POST',path+'/'+replacement.id+'/respond',clarification),200).workOrder.status,'clarification_requested');
+    const asked=expectStatus(await call(unassigned,'POST',path+'/'+replacement.id+'/respond',clarification),200).workOrder;
+    assert.equal(asked.status,'clarification_requested');
+    assert.equal(expectStatus(await call(owner,'GET',path),200).orders.find((r:{id:string})=>r.id===asked.id).canResolveClarification,true);
+    const answer={requestId:randomUUID(),expectedVersion:asked.version,expectedReceiptId:asked.data.receiptId,
+      expectedEditionSha256:asked.data.editionSha256,answer:'Use the signed anchor revision already on this order.'};
+    const replyTo=path+'/'+asked.id+'/resolve-clarification';
+    expectStatus(await call(unassigned,'POST',replyTo,answer),403);
+    expectStatus(await call(other,'POST',replyTo,answer),404);
+    expectStatus(await call(owner,'POST',otherPath+'/'+asked.id+'/resolve-clarification',answer),404);
+    expectStatus(await call(owner,'POST',replyTo,{...answer,dispatchId:first.visit.id}),400);
+    expectStatus(await call(owner,'POST',replyTo,{...answer,expectedReceiptId:acknowledged.data.receiptId}),409);
+    expectStatus(await call(owner,'POST',replyTo,{...answer,expectedEditionSha256:'0'.repeat(64)}),409);
+    const alternated={...answer,requestId:randomUUID()};
+    const race=await Promise.all([call(owner,'POST',replyTo,answer),call(owner,'POST',replyTo,alternated)]);
+    assert.deepEqual(race.map(r=>r.statusCode).sort(),[201,409],race.map(r=>r.body).join(' / '));
+    const successor=race.find(r=>r.statusCode===201)!.json().workOrder;
+    const retryAnswer=expectStatus(await call(owner,'POST',replyTo,race[0].statusCode===201?answer:alternated),200);
+    assert.equal(retryAnswer.replayed,true);
+    assert.equal(retryAnswer.workOrder.id,successor.id);
+    assert.equal(successor.data.assigneeId,unassigned.id);
+    assert.equal(successor.data.dispatchId,second.visit.id);
+    assert.equal(successor.data.previousId,replacement.id);
+    assert.equal(successor.data.scope,replacement.data.scope);
+    assert.equal(successor.data.clarificationReceiptId,asked.data.receiptId);
+    assert.equal(successor.data.clarificationAnswer,answer.answer);
+    assert.notEqual(successor.data.editionSha256,replacement.data.editionSha256);
+    expectStatus(await call(unassigned,'POST',path+'/'+asked.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:asked.version}),409);
+    expectStatus(await call(staff,'POST',path+'/'+successor.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:successor.version}),404);
+    const seen=expectStatus(await call(unassigned,'POST',path+'/'+successor.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:successor.version}),200).workOrder;
+    assert.equal(seen.data.response,'acknowledged');
+    const preserved=expectStatus(await call(owner,'GET',path),200).orders.find((r:{id:string})=>r.id===asked.id);
+    assert.equal(preserved.data.receiptId,asked.data.receiptId);
+    assert.equal(preserved.data.responseNote,clarification.note);
+    assert.equal(preserved.data.successorId,successor.id);
     expectStatus(await call(owner,'PATCH',first.path+'/'+first.visit.id,{action:'cancel',expectedVersion:1,reason:'Synthetic reassignment'}),200);
     assert.deepEqual(expectStatus(await call(staff,'GET',path),200).orders,[]);
     expectStatus(await call(staff,'POST',respond,ack),404);
     const after=expectStatus(await call(owner,'GET',path),200);
-    assert.equal(after.orders.length,2);
+    assert.equal(after.orders.length,3);
     assert.ok(!after.eligible.some((x:{id:string})=>x.id===first.visit.id));
     assert.equal(after.orders.find((x:{id:string})=>x.id===issued.id).data.receiptId,acknowledged.data.receiptId);
     const [receipt]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
       eq(moduleWorkflowItems.id,acknowledged.data.receiptId))).limit(1);
     assert.equal(receipt?.data.editionSha256,issued.data.editionSha256);
+    const unresponded=expectStatus(await call(owner,'POST',path,{...initial,requestId:randomUUID(),dispatchId:second.visit.id,
+      title:'Separate native work order awaiting clarification'}),201).workOrder;
+    const openQuestion=expectStatus(await call(unassigned,'POST',path+'/'+unresponded.id+'/respond',{...clarification,
+      requestId:randomUUID(),expectedVersion:unresponded.version}),200).workOrder;
+    expectStatus(await call(owner,'PATCH',second.path+'/'+second.visit.id,{action:'cancel',expectedVersion:1,reason:'Synthetic assignment revoked'}),200);
+    expectStatus(await call(owner,'POST',path+'/'+openQuestion.id+'/resolve-clarification',{...answer,requestId:randomUUID(),
+      expectedVersion:openQuestion.version,expectedReceiptId:openQuestion.data.receiptId,expectedEditionSha256:openQuestion.data.editionSha256}),404);
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',path),200).orders,[]);
   }finally{
     await app.close();
     for(const membership of memberships){

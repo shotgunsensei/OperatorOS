@@ -12,7 +12,8 @@ type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 type Binding={id:string;name:string;title:string;assigneeId:string;crew:string;workArea:string;endsAt:string};
 export type Issue={requestId:string;dispatchId:string;title:string;trade:string;workRole:string;scope:string;due:string};
-type Replace={id:string;expectedVersion:number;reason:string};
+export type ClarificationReply={requestId:string;expectedVersion:number;expectedReceiptId:string;expectedEditionSha256:string;answer:string};
+type Replace={id:string;expectedVersion:number;reason:string;clarification?:Omit<ClarificationReply,'requestId'|'expectedVersion'>};
 export type Decision={requestId:string;expectedVersion:number;decision:'acknowledged'|'clarification_requested';note:string};
 export class WorkOrderError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
@@ -20,7 +21,10 @@ export class WorkOrderError extends Error{
 const missing=()=>new WorkOrderError(404,'Work order or current job assignment not found.');
 const blocked=(msg:string)=>new WorkOrderError(409,msg);
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value),'utf8').digest('hex');
-const editionBinding=(title:string,data:Row['data'])=>digest({title,...Object.fromEntries(['projectId','dispatchId','assigneeId','assigneeName','trade','workRole','scope','due','crew','workArea','edition','previousId','chainId'].map(key=>[key,data[key]]))});
+const editionKeys=['projectId','dispatchId','assigneeId','assigneeName','trade','workRole','scope','due','crew','workArea','edition','previousId','chainId'];
+const replyKeys=['clarificationReceiptId','clarificationPriorEditionSha256','clarificationAnswer','clarificationAnsweredBy'];
+const editionBinding=(title:string,data:Row['data'])=>digest({title,...Object.fromEntries(
+  [...editionKeys,...(data.clarificationReceiptId?replyKeys:[])].map(key=>[key,data[key]]))});
 const active=(status:string)=>['issued','acknowledged','clarification_requested'].includes(status);
 const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const orders=(s:Scope)=>and(scoped(s),eq(items.itemType,workOrder),sql`${items.data}->>'projectId'=${s.projectId}`);
@@ -57,7 +61,8 @@ function view(r:Row,s:Scope,eligibleIds:Set<string>){
   const {requestId:_,inputDigest:__,...data}=r.data;
   return {id:r.id,title:r.title,status:r.status,version:r.version,data,
     canRespond:r.status==='issued'&&r.data.assigneeId===s.actorId&&eligibleIds.has(String(r.data.dispatchId)),
-    canReplace:s.manager&&active(r.status)};
+    canReplace:s.manager&&active(r.status),
+    canResolveClarification:s.manager&&r.status==='clarification_requested'&&r.data.assigneeId!==s.actorId&&eligibleIds.has(String(r.data.dispatchId))};
 }
 async function rowFor(tx:Tx,s:Scope,id:string){
   const [row]=await tx.select().from(items).where(and(orders(s),eq(items.id,id))).limit(1);
@@ -73,13 +78,38 @@ export async function listSubcontractorOrders(s:Scope){
     await lock(tx,s);
     if(s.manager)await job(tx,s);
     const bindings=await eligible(tx,s,undefined,s.manager?undefined:s.actorId);
-    const ids=new Set(bindings.filter(row=>row.assigneeId===s.actorId).map(row=>row.id));
+    const ids=new Set(bindings.map(row=>row.id));
     const records=await tx.select().from(items).where(and(orders(s),s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(101);
     if(records.length>100)throw blocked('This job exceeds the work-order review limit.');
     return {orders:records.filter(r=>s.manager||ids.has(String(r.data.dispatchId))).map(r=>view(r,s,ids)),
       eligible:s.manager?bindings:[]};
   });
+}
+export async function answerSubcontractorClarification(s:Scope,id:string,c:ClarificationReply){
+  if(!s.manager)throw new WorkOrderError(403,'A manager answers a private work-order clarification.');
+  const prior=await db.transaction(async tx=>{await job(tx,s);return rowFor(tx,s,id);});
+  const d=prior.data;
+  return issueSubcontractorOrder(s,{requestId:c.requestId,dispatchId:String(d.dispatchId),title:prior.title,
+    trade:String(d.trade),workRole:String(d.workRole),scope:String(d.scope),due:String(d.due)},{
+    id,expectedVersion:c.expectedVersion,reason:'Manager answered the exact worker clarification; acknowledgment is required again.',
+    clarification:{expectedReceiptId:c.expectedReceiptId,expectedEditionSha256:c.expectedEditionSha256,answer:c.answer},
+  });
+}
+async function checkClarification(tx:Tx,s:Scope,prior:Row,assigned:Binding,answer:NonNullable<Replace['clarification']>){
+  if(prior.status!=='clarification_requested'||prior.data.receiptId!==answer.expectedReceiptId||
+    prior.data.editionSha256!==answer.expectedEditionSha256||prior.data.dispatchId!==assigned.id||
+    prior.data.assigneeId!==assigned.assigneeId||prior.data.assigneeId===s.actorId)
+    throw blocked('Only the exact unresolved question from the current assigned worker can be answered; another manager must respond.');
+  const [receipt]=await tx.select().from(items).where(and(receipts(s),eq(items.id,answer.expectedReceiptId),eq(items.status,'recorded'),
+    sql`${items.data}->>'workOrderId'=${prior.id}`)).limit(1);
+  if(!receipt||receipt.data.decision!=='clarification_requested'||receipt.data.dispatchId!==assigned.id||
+    receipt.createdByUserId!==assigned.assigneeId||receipt.data.respondedBy!==assigned.assigneeId||
+    receipt.data.editionSha256!==prior.data.editionSha256||receipt.data.edition!==prior.data.edition||receipt.data.orderVersion!==prior.version-1||
+    receipt.data.note!==prior.data.responseNote)
+    throw blocked('The prior worker clarification could not be verified.');
+  return {clarificationReceiptId:receipt.id,clarificationPriorEditionSha256:answer.expectedEditionSha256,
+    clarificationAnswer:answer.answer,clarificationAnsweredBy:s.actorId};
 }
 export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace){
   if(!s.manager)throw new WorkOrderError(403,'A manager issues private internal work orders.');
@@ -108,7 +138,8 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
     if(!Number.isSafeInteger(edition)||edition<1||edition>25)throw blocked('This work-order chain has reached its edition limit.');
     const {title,requestId,...directions}=c;
     if(previous&&previous.data.editionSha256!==editionBinding(previous.title,previous.data))throw blocked('The previous work-order edition could not be verified.');
-    const editionData={projectId:s.projectId,...directions,assigneeId:assigned.assigneeId,assigneeName:assigned.name,
+    const clarified=previous&&replacing?.clarification?await checkClarification(tx,s,previous,assigned,replacing.clarification):null;
+    const editionData={projectId:s.projectId,...directions,...(clarified??{}),assigneeId:assigned.assigneeId,assigneeName:assigned.name,
       crew:assigned.crew,workArea:assigned.workArea,edition,previousId:previous?.id??null,chainId:previous?.data.chainId??c.requestId,
       issuedBy:s.actorId,issuedAt:new Date().toISOString(),requestId,inputDigest};
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:workOrder,title,status:'issued',
@@ -120,7 +151,7 @@ export async function issueSubcontractorOrder(s:Scope,c:Issue,replacing?:Replace
       if(!older)throw blocked('The prior work order changed. Reopen its current edition.');
       await audit(tx,s,older,'superseded');
     }
-    await audit(tx,s,saved,'issued');
+    await audit(tx,s,saved,clarified?'clarification_answered':'issued');
     return {workOrder:view(saved,s,new Set([assigned.id])),replayed:false};
   });
 }
