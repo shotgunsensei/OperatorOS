@@ -7,7 +7,7 @@ import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUs
 import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
 import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
 
-test('signed jurisdiction deadline queue uses only explicit references, invalidates stale reviews and preserves seen history',async()=>{
+test('signed jurisdiction deadline queue uses only explicit references, invalidates stale reviews and preserves seen history',async(t)=>{
   await ensureSchemaReady();
   const fastify=(await import('fastify')).default;
   const cookie=(await import('@fastify/cookie')).default;
@@ -83,7 +83,11 @@ test('signed jurisdiction deadline queue uses only explicit references, invalida
     const escalated=expectStatus(await call(owner,'POST',review,esc),201).review;
     assert.equal(escalated.data.previousReviewId,seen.id);
     assert.equal(expectStatus(await call(owner,'GET',desk),200).rows[0].stage,'escalated');
-    const updated=expectStatus(await call(owner,'PATCH','/industry-operations/'+check.id,{expectedVersion:check.version,data:{date:'2026-12-03'}}),200);
+    const movedTo=new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
+    const move=expectStatus(await call(owner,'POST','/projects/'+project.id+'/inspections/'+check.id+'/schedule-moves',{
+      requestId:randomUUID(),expectedVersion:check.version,expectedPermitVersion:permit.version,expectedDate:'2026-12-02',
+      expectedAuthorityAttemptId:null,newDate:movedTo,reason:'Synthetic internal move invalidates the previously reviewed source.'}),201).move;
+    const updated={version:move.inspectionVersionAfter};
     assert.equal(expectStatus(await call(owner,'GET',desk),200).rows[0].stage,'source_changed');
     expectStatus(await call(owner,'POST',review,{...esc,requestId:randomUUID()}),409);
     const b=expectStatus(await call(owner,'POST',record,{...command,requestId:randomUUID(),sourceVersion:updated.version,deadline:'2026-12-18',previousId:a.id}),201).deadline;
@@ -94,6 +98,14 @@ test('signed jurisdiction deadline queue uses only explicit references, invalida
     assert.equal(row.history[1].edition.id,a.id);
     assert.deepEqual(row.history[1].reviews.map((v:{id:string})=>v.id),[escalated.id,seen.id]);
     assert.deepEqual(expectStatus(await call(other,'GET',desk),200).rows,[]);
+    const simulatedFailure=t.mock.method(db,'transaction',async()=>{throw new Error('Synthetic internal database detail: SELECT PRIVATE_SENTINEL');});
+    try{
+      const failed=await call(owner,'GET',desk);
+      assert.equal(failed.statusCode,503);
+      assert.deepEqual(failed.json(),{code:'PERMIT_JURISDICTION_DEADLINE_REJECTED',error:'The jurisdiction deadline desk is temporarily unavailable.'});
+      assert.doesNotMatch(failed.body,/PRIVATE_SENTINEL|SELECT|parameters|database detail/);
+      assert.equal(failed.headers['cache-control'],'private, no-store');
+    }finally{simulatedFailure.mock.restore();}
   }finally{
     await app.close();
     if(membership){

@@ -16,6 +16,7 @@ import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchList } from './ConstructionPunchList';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
+import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
@@ -39,6 +40,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const { records, loading, error, working, canManage, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
   const [projectId, setProjectId] = useState('');
   const [tab, setTab] = useState<Tab>('field');
+  // The workspace reload clears records and rechecks permissions. Restore only
+  // the just-confirmed, still exact inspection when those records return.
+  const [inspectionMove,setInspectionMove]=useState<{tenant:string;project:string;inspection:string;version:number;notice:string}>();
   const [showProject, setShowProject] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
   const [showExceptions,setShowExceptions]=useState(false);
@@ -369,6 +373,13 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
+            {canManage&&<ConstructionInspectionSchedule key={'schedule:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
+              inspectionId={item.id} canWrite={canWrite} sourceRevision={item.version+':'+String(permits.find(p=>p.id===item.data.permitId)?.version)+':'+
+                (history?.attempts.filter(a=>a.data.inspectionId===item.id).map(a=>a.id+':'+a.version).join(',')??'')}
+              restoreNotice={inspectionMove?.tenant===tenantId&&inspectionMove.project===selected.id&&inspectionMove.inspection===item.id&&inspectionMove.version===item.version
+                ? inspectionMove.notice:undefined}
+              onSaved={confirmed=>{setInspectionMove({...confirmed,tenant:tenantId,project:selected.id,inspection:item.id});void reload();}}
+              onClose={()=>setInspectionMove(current=>current?.tenant===tenantId&&current.project===selected.id&&current.inspection===item.id?undefined:current)}/>}
             {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}/>}
             <details className={bench.history} open={jump?.id === item.id || undefined}>
               <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>

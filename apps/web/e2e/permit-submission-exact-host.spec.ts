@@ -161,6 +161,29 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
       receipt:{packetId:packet.id,packetDigest:packet.digest,externalReference:authorityReference,recordedBy:manager.id,submittedOn:today,method:'authority_portal'}});
     const updated=await json<{records:Permit[]}>(page,tenant,operations);
     expect(updated.data.records.find(row=>row.id===permit.id)).toEqual(permit);
+    const day=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
+    const initial=day(3),replacement=day(5),priorRef='SYN-AUTHORITY-ATTEMPT';
+    const inspection=await json<{id:string;version:number}>(page,tenant,operations,'POST',{
+      kind:'inspection',title:'Synthetic structural check',data:{permitId:permit.id,date:initial,inspector:'',result:''},
+    });
+    await json<{id:string}>(page,tenant,operations,'POST',{kind:'inspection_attempt',title:'Synthetic prior visit',
+      data:{inspectionId:inspection.data.id,occurred:day(-1),inspector:'Synthetic reviewer',
+        outcome:'corrections_required',findings:'Synthetic crew recheck needed.',correctionDue:day(1),reference:priorRef}});
+    await page.reload({waitUntil:'domcontentloaded'});
+    const card=page.locator('article').filter({hasText:'Synthetic structural check'});
+    const schedule=card.locator('details').filter({has:page.getByText('Internal inspection schedule and move history',{exact:true})});
+    await schedule.getByText('Internal inspection schedule and move history',{exact:true}).click();
+    await expect(schedule.getByText('Current internal date: '+initial,{exact:true})).toBeVisible();
+    await expect(schedule.getByText(new RegExp('Most recent authority attempt already on file:.*'+priorRef))).toBeVisible();
+    await schedule.getByLabel('New internal inspection date').fill(replacement);
+    await schedule.getByLabel('Reason for moving the slot').fill('Synthetic crew became unavailable.');
+    await schedule.getByRole('checkbox',{name:/I reviewed the existing date and authority reference/}).check();
+    await schedule.getByRole('button',{name:'Move internal inspection slot',exact:true}).click();
+    await expect(schedule.getByText('Internal slot moved to '+replacement+'. No authority booking or notice was created.',{exact:true})).toBeVisible();
+    await expect(schedule.getByText('Current internal date: '+replacement,{exact:true})).toBeVisible();
+    await expect(schedule.getByText(new RegExp('Preserved authority record: '+priorRef))).toBeVisible();
+    const afterMove=await json<{records:Permit[]}>(page,tenant,operations);
+    expect(afterMove.data.records.find(row=>row.id===permit.id)).toEqual(permit);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {
