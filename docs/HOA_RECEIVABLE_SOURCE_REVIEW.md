@@ -1,0 +1,7 @@
+# HOA-07 manager-only receivable source review
+
+This narrow workflow lets staff attest a separately retained historical source against the exact confirmed assessment review, specifically one included active unit and its primary-owner designation as of the effective date. Staff enter only a narrow opaque internal reference and independently checked integer cents. Server compares the amount and original review digest, rechecks the dated ownership receipt under a unit lock, and records immutable exact source facts. A different authorized manager can witness final review, but not the represented owner or attesting manager. Stale sources block writes and preserve redacted historical receipts. The reference is an assertion by staff, not confirmation from an accounting system.
+
+No balance, amount due, opening credit, refund/collection history, ledger posting or obligation is created or inferred. Even after independent review, the projection remains unresolved. No statements, legal claims, notices or collections. No resident/vendor role, identity in responses, generic list, or exports.
+
+Registrar defaults off, no migration number or shared route. A future release owner must apply/verify the isolated schema and attach the component only to an exact unit within a confirmed review. Use synthetic data only for tests; signed selector property-receivable-review-http.test.ts and 390px routed property-receivable-review.spec.ts.
