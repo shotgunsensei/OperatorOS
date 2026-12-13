@@ -1,3 +1,4 @@
+import {enforcePetEligibilityDesk,listPetEligibilityDesk,validPetDeskDate} from '../lib/industry/pet-eligibility-desk.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -10,6 +11,8 @@ import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import {enforcePetVisitSchedule} from '../lib/industry/pet-visit-schedule.js';
+import { activePetWorker, enforcePetWorker } from '../lib/industry/pet-workers.js';
 import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
 
 type Data = Record<string, string | number | boolean | null>;
@@ -88,7 +91,7 @@ function scope(tenantId: string, slug: string) {
 
 async function enforce(
   tx: Transaction, tenantId: string, slug: string, kind: string, contract: KindContract,
-  next: RecordState, actorId: string, current?: Item,
+  next: RecordState, actorId: string, current?: Item, manager = false,
 ) {
   if (contract.parent) {
     const link = next.data[contract.parent.field];
@@ -116,25 +119,10 @@ async function enforce(
       throw badState('Add prep items and mark every item ready before moving the event forward.');
     }
   }
-  if (slug === 'pet-service-manager' && kind === 'service_booking' && next.status === 'booked') {
-    const sameDay = await tx.select({ id: items.id, data: items.data }).from(items).where(and(
-      ...scope(tenantId, slug), eq(items.itemType, typeName('service_booking')),
-      sql`${items.data} ->> 'date' = ${next.data.date}`,
-      sql`${items.status} in ('booked', 'arrived')`,
-      sql`(${items.data} ->> 'petId' = ${next.data.petId} or lower(${items.data} ->> 'staff') = lower(${next.data.staff}))`,
-    ));
-    const minutes = (time: Data[string]) => {
-      const [h, m] = String(time).split(':').map(Number);
-      return h * 60 + m;
-    };
-    const start = minutes(next.data.startTime);
-    const end = start + Number(next.data.duration);
-    if (end > 1440) throw badState('Choose a visit that ends on the same day.');
-    if (sameDay.some(row => {
-      const booked = minutes(row.data.startTime);
-      return row.id !== current?.id && start < booked + Number(row.data.duration) && booked < end;
-    })) throw badState('This pet or team member already has an overlapping visit.');
-  }
+  if(slug==='pet-service-manager'&&kind==='eligibility_desk_receipt')
+    await enforcePetEligibilityDesk(tx,tenantId,actorId,next.data,current,badState,notFound);
+  if(slug==='pet-service-manager'&&kind==='service_booking')
+    await enforcePetVisitSchedule({tx,tenantId,next,current,badState});
   if (slug === 'church-ops' && kind === 'coverage') {
     const name = String(next.data.assignment ?? '');
     const volunteerId = next.data.volunteerId || null;
@@ -149,6 +137,7 @@ async function enforce(
       if (!volunteer || volunteer.title !== name) throw notFound();
     } else if (!name && volunteerId !== null) throw invalid('Clear the volunteer when opening a coverage slot.');
   }
+  if (slug === 'pet-service-manager') await enforcePetWorker({tx,tenantId,kind,next,current,actorId,manager,badState,notFound});
   await enforceFoodPetIntegrity({ tx, tenantId, slug, kind, next, current, actorId, badState, notFound });
   try { contract.validateState?.(next, current); }
   catch (e) {
@@ -170,6 +159,26 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
+    if (slug === 'pet-service-manager') {
+      app.get(path + '/eligibility-desk', {preHandler:readGuards}, async (request,reply) => {
+        reply.header('Cache-Control','private, no-store');
+        if(!hasManagerAccess(request))return reply.code(404).send({error:'Review queue not found.'});
+        const selected=z.object({start:z.string().refine(validPetDeskDate),days:z.enum(['1','7','30']).default('7')}).strict().safeParse(request.query);
+        if(!selected.success)return reply.code(400).send({error:'Choose a valid review start date.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        return db.transaction(tx=>listPetEligibilityDesk(tx,tenantId,selected.data.start,Number(selected.data.days)),
+          {isolationLevel:'repeatable read',accessMode:'read only'});
+      });
+      app.post(path + '/worker-lookup', {preHandler: writeGuards,bodyLimit:1024}, async (request,reply) => {
+        reply.header('Cache-Control','no-store');
+        if (!hasManagerAccess(request)) return reply.code(404).send({error:'Worker not found.'});
+        const input=z.object({email:z.string().trim().email().max(254).transform(s=>s.toLowerCase())}).strict().safeParse(request.body);
+        if (!input.success) return reply.code(400).send({error:'Enter the full work email.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const worker=await activePetWorker(db,tenantId,input.data);
+        return worker ?? reply.code(404).send({error:'No active worker with write access in this workspace.'});
+      });
+    }
     app.get(path, { preHandler: readGuards }, async (request, reply) => {
       const { tenantId } = (request as any).tenantContext as { tenantId: string };
       const parsed = querySchema.safeParse(request.query);
@@ -181,6 +190,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       const actorId = (request as any).user.id as string;
       const rows = !readableTypes.length ? [] : await db.select().from(items).where(and(...scope(tenantId, slug),
         inArray(items.itemType, readableTypes),
+        slug === 'pet-service-manager' && !manager ? sql`(${items.itemType} <> ${typeName('service_booking')}
+          or ${items.data}->>'workerQualificationId' is null or exists (
+            select 1 from module_workflow_items qualified
+            where qualified.tenant_id=${tenantId} and qualified.module_slug=${slug}
+              and qualified.item_type=${typeName('worker_qualification')} and qualified.deleted_at is null
+              and qualified.id::text=${items.data}->>'workerQualificationId'
+              and qualified.status='qualified' and qualified.data->>'workerId'=${actorId}
+          ))` : undefined,
         parsed.data.after ? gt(items.id, parsed.data.after) : undefined,
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
@@ -202,7 +219,16 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
-          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          if (slug === 'pet-service-manager' && input.kind === 'class_drop_in') {
+            const [prior] = await tx.select().from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,typeName('class_drop_in')),sql`${items.data}->>'classId'=${data.classId}`,
+              sql`${items.data}->>'petId'=${data.petId}`)).limit(1);
+            if (prior) {
+              if (prior.createdByUserId===userId && Object.entries(data).every(([key,value])=>prior.data[key]===value)) return {record:prior,replay:true};
+              throw badState('A drop-in receipt already exists for this pet and class.');
+            }
+          }
+          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -250,7 +276,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw badState('This record cannot move directly to that stage.');
           }
           const data = parseRecordData(contract, { ...current.data, ...input.data });
-          await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current, hasManagerAccess(request));
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),

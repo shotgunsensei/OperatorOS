@@ -1,0 +1,47 @@
+'use client';
+
+import {useState,type CSSProperties} from 'react';
+import type {IndustryData} from './useIndustryRecords';
+
+const fields=[
+  {id:'careWater',label:'Water',options:{offered:'Offered',not_needed:'Not needed',needs_followup:'Needs follow-up'}},
+  {id:'careActivity',label:'Planned activity',options:{completed:'Completed',adapted:'Adapted',not_applicable:'Not applicable'}},
+  {id:'careCondition',label:'End-of-visit observation',options:{settled:'Settled',needs_followup:'Needs follow-up',not_observed:'Not observed'}},
+] as const;
+type Data=Record<string,unknown>;
+export type CareObservations={careWater:string;careActivity:string;careCondition:string};
+export function readCareObservations(form:FormData):CareObservations|null{
+  if(!form.has('includeCareChecklist'))return null;
+  const values={careWater:String(form.get('careWater')??''),careActivity:String(form.get('careActivity')??''),
+    careCondition:String(form.get('careCondition')??'')};
+  return fields.every(({id,options})=>Object.hasOwn(options,values[id]))?values:null;
+}
+export function careChecklistText(data:Data){
+  if(typeof data.careRecordedAt!=='string')return '';
+  return ['Care checklist',...fields.map(({id,label,options})=>label+': '+(Object.entries(options).find(([key])=>key===data[id])?.[1]??'Not recorded')),
+    'Recorded by the assigned worker at '+data.careRecordedAt+' (UTC)'].join('\n');
+}
+export function careChecklistSubmission(form:FormData):IndustryData{
+  if(!form.has('includeCareChecklist'))return {};
+  return {careWater:String(form.get('careWater')??''),careActivity:String(form.get('careActivity')??''),
+    careCondition:String(form.get('careCondition')??''),shareCareChecklist:form.has('includeReport')&&form.has('shareCareChecklist')};
+}
+
+export function PetCareChecklist({canShare,inputStyle,recovered}:{canShare:boolean;inputStyle:CSSProperties;recovered?:CareObservations}){
+  const [enabled,setEnabled]=useState(Boolean(recovered));
+  return <fieldset style={{display:'grid',gap:8}}>
+    <legend>Care checklist</legend>
+    <label><input type="checkbox" name="includeCareChecklist" checked={enabled} onChange={event=>setEnabled(event.target.checked)}/>
+      Record the care I provided on this visit</label>
+    {enabled&&<>
+      <p>The assigned account and recorded time are added when this completion is saved. This is an internal attestation, not a signature from the owner.</p>
+      {fields.map(({id,label,options})=><label key={id} style={{display:'grid',gap:4}}>{label}
+        <select name={id} aria-label={label} defaultValue={recovered?.[id]??''} required style={inputStyle}>
+          <option value="" disabled>Choose an observation</option>
+          {Object.entries(options).map(([value,description])=><option value={value} key={value}>{description}</option>)}
+        </select>
+      </label>)}
+      {canShare&&<label><input type="checkbox" name="shareCareChecklist"/> Include these observations and the timestamp in the owner report</label>}
+    </>}
+  </fieldset>;
+}

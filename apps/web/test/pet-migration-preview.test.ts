@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {PET_PREVIEW_MAX_BYTES,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
+
+const header='type,reference,household_ref,pet_ref,name,species,opening_credits';
+const csv=(...lines:string[])=>[header,...lines].join('\n');
+
+test('Pet migration dry run maps aliases in any order, handles quoted CSV/BOM, and retains only one exact reference',()=>{
+  const alias='open_credits,display_name,record_type,pet_reference,external_ref,pet_species,household_reference';
+  const parsed=previewPetMigration('\uFEFF'+[alias,',"Public, ""Synthetic"" name",household,,HH,,',
+    ',Synthetic pet,pet,,PetA,Dog,HH','7,,open_credit,PetA,C-7,,','7,,open_credit,PetA,C-7,,'].join('\r\n'));
+  assert.deepEqual(parsed.counts,{ready:3,duplicate:1,blocked:0,incomplete:0});
+  assert.deepEqual(parsed.totals,{households:1,pets:1,openingCredits:7});
+  assert.equal(parsed.headers.find(item=>item.canonical==='opening_credits')?.header,'open_credits');
+  assert.doesNotMatch(JSON.stringify(parsed),/Public|Synthetic/);
+});
+
+test('Pet migration dry run leaves conflicting identity and multiple balance evidence unresolved',()=>{
+  const parsed=previewPetMigration(csv('household,HH,,,Willow,,','household,HH,,,Other,,','pet,PetA,HH,,Moss,Dog,',
+    'open_credit,C-1,,PetA,,,20','household,hH,,,Independent,,','pet,PetB,hH,,Birch,Cat,',
+    'open_credit,C-2,,PetB,,,4','open_credit,C-3,,PetB,,,4','pet,PetC,Hh,,Cedar,Dog,',
+    'open_credit,C-4,,PetC,,,1.5'));
+  assert.deepEqual(parsed.totals,{households:1,pets:1,openingCredits:0});
+  assert.deepEqual(parsed.counts,{ready:2,duplicate:0,blocked:5,incomplete:3});
+  assert.equal(parsed.rows.find(row=>row.reference==='PetA')?.status,'incomplete');
+  assert.equal(parsed.rows.find(row=>row.reference==='C-3')?.detail,'Multiple opening balances for this pet. Provide one documented balance.');
+});
+
+test('Pet migration dry run rejects oversized, malformed CSV and unsupported or duplicate columns',()=>{
+  assert.throws(()=>previewPetMigration('a'.repeat(PET_PREVIEW_MAX_BYTES+1)),/256 KiB/);
+  assert.throws(()=>previewPetMigration(csv(...Array.from({length:501},(_,i)=>'household,H'+i+',,,Example,,'))),/500 data rows/);
+  assert.throws(()=>previewPetMigration(csv('household,HH,,,"unterminated,,')),/Unfinished quoted/);
+  assert.throws(()=>previewPetMigration(csv('household,HH,,,"Name"bad,,')),/Malformed CSV quoting/);
+  assert.throws(()=>previewPetMigration(header.replace('species','address')+'\nhousehold,H,,,Demo,,'),/species column/);
+  assert.throws(()=>previewPetMigration(header.replace('species','external_ref')+'\nhousehold,H,,,Demo,,'),/ambiguous reference/);
+  assert.throws(()=>previewPetMigration(header+',access_code\nhousehold,H,,,Demo,,,SECRET'),/Unexpected columns/);
+});
+
+test('Pet migration dry run blocks shifted rows, invalid name boundaries and large opening balances',()=>{
+  const parsed=previewPetMigration(csv('household, HH,,,Name,,','household,HH,,,=formula,,','household,HH,,,Name,,',
+    'pet,Pet-missing,HH,,Moss,Dog','pet,PetA,HH,,Moss,Dog,','open_credit,CR1,,PetA,,,1001','open_credit,CR2,,PetA,,,001'));
+  assert.deepEqual(parsed.counts,{ready:0,duplicate:0,blocked:6,incomplete:1});
+  assert.equal(parsed.totals.openingCredits,0);
+});
