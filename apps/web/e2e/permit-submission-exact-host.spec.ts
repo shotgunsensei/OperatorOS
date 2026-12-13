@@ -37,12 +37,20 @@ type Permit={id:string;title:string;status:string;version:number;data:{authority
 type Desk={packets:Array<{id:string;serial:number;recordedAt:string;digest:string;manifest:Record<string,unknown>;
   receipt:null|{packetId:string;packetDigest:string;externalReference:string;recordedBy:string;submittedOn:string;method:string}}>};
 
-test('Permit exact-host signed manager verifies readiness and logs an actual reference without changing authority status',async({page,context,request})=>{
+test('Permit exact-host signed manager verifies readiness and logs an actual reference without changing authority status',async({page,context,request},testInfo)=>{
   test.setTimeout(90_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const allowed=new Set([rootUrl,app,auth]);
-  // Only network containment: allowed requests and responses are not mocked.
-  await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+  // Guarded local TLS edge only: give this independent browser fixture its own
+  // synthetic client IP for the real sign-in. Do not relax or reset throttles.
+  const browserIp='10.83.52.'+(10+testInfo.retry);
+  await context.route('**/*',route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(!allowed.has(url.origin))return route.abort();
+    if(url.origin===auth&&url.pathname==='/api/auth/login'&&request.method()==='POST')
+      return route.continue({headers:{...request.headers(),'x-forwarded-for':browserIp}});
+    return route.continue();
+  });
   const errors:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
   const suffix=randomUUID().slice(0,12);
@@ -81,7 +89,12 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
     await page.getByTestId('input-email').fill(email);
     await page.getByTestId('input-password').fill(password);
-    await page.getByTestId('button-login').click();
+    const [login]=await Promise.all([
+      page.waitForResponse(response=>response.url()===auth+'/api/auth/login'&&response.request().method()==='POST'),
+      page.getByTestId('button-login').click(),
+    ]);
+    const loginCode=login.ok()?undefined:(await login.json().catch(()=>null))?.code;
+    expect(login.status(), 'Real exact-host login status ('+(loginCode??'no API error code')+')').toBe(200);
     await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
     await expect.poll(async()=>(await context.cookies(app)).find(cookie=>cookie.name==='operatoros_session'))
       .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});

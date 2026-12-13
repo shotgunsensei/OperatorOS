@@ -8,8 +8,12 @@ test('class waitlist has explicit lifecycle and no terminal transitions',()=>{
   const rule=petContract.class_waitlist;
   const data=rule.parse({classId:id,petId:id});
   assert.equal(rule.initial,'queued');
-  assert.deepEqual(rule.transitions.queued,['offered','withdrawn']);
-  assert.deepEqual(rule.transitions.offered,['accepted','withdrawn','expired']);
+  assert.deepEqual(rule.transitions.queued,['offered','withdrawn','deferred']);
+  assert.deepEqual(rule.transitions.offered,['accepted','withdrawn','expired','deferred']);
+  for (const terminal of ['accepted','withdrawn','expired','deferred'] as const) {
+    assert.deepEqual(rule.transitions[terminal],[]);
+    assert.throws(()=>rule.validateState({status:'queued',data},{status:terminal,data}),/can no longer change/);
+  }
   assert.throws(()=>rule.parse({classId:id,petId:'other'}),/PET_LINK_INVALID/);
   assert.throws(()=>rule.parse({classId:id,petId:id,queuePosition:0}),/PET_WAITLIST_POSITION_INVALID/);
   assert.throws(()=>rule.validateState({status:'accepted',data},{status:'accepted',data}),/can no longer change/);
@@ -20,5 +24,6 @@ test('only an offered and unexpired seat holds capacity; exact expiration releas
   assert.equal(isLivePetClassOffer('offered',expiresAt,before),true);
   assert.equal(isLivePetClassOffer('offered',expiresAt,before+1),false);
   assert.equal(isLivePetClassOffer('queued',expiresAt,before),false);
+  assert.equal(isLivePetClassOffer('deferred',expiresAt,before),false);
   assert.equal(isLivePetClassOffer('offered','invalid',before),false);
 });
