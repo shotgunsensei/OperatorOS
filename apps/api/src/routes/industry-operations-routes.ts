@@ -16,6 +16,8 @@ import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-route
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
+import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
+import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
@@ -187,6 +189,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
   await registerChurchSmallGroupJoinRoutes(app);
+  await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -230,6 +233,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchAdultAttendance({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchFollowupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -287,6 +291,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
             eq(items.version, input.expectedVersion))).returning();
           if (!updated) throw conflict();
+          await archiveChurchConcludedService({tx,tenantId,actorId:userId,slug,kind,current,updated});
           if (slug === 'church-ops' && kind === 'coverage' && (
             current.status !== updated.status || current.data.assignment !== updated.data.assignment ||
             (current.data.volunteerId || null) !== (updated.data.volunteerId || null)

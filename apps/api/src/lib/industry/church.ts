@@ -71,7 +71,22 @@ const smallGroup=(input:unknown)=>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
   return smallGroupFields({joinRequests:'off',...input});
 };
+const followupTimestamp:Field={max:24,check:value=>value===''||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)};
+const followupFields=record({serviceId:id,ownerUserId:id,team:required(90),due:day,task:required(450),
+  acknowledgedAt:followupTimestamp,completedAt:followupTimestamp});
+const followup=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return followupFields({acknowledgedAt:'',completedAt:'',...input});
+};
 export const churchContract = {
+  church_service_followup: {
+    parse:followup,
+    initial:'assigned',managerOnly:true,parent:{kind:'service',field:'serviceId'},transitions:{assigned:[]},
+    validateState(next,current) {
+      if(current)throw new Error('Assigned follow-ups are preserved. Only the exact owner can acknowledge and complete one.');
+      if(next.data.acknowledgedAt||next.data.completedAt)throw new Error('Only an exact owner action can produce acknowledgement or completion evidence.');
+    },
+  },
   church_small_group: {
     parse:smallGroup,initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
     validateState(next,current) {
