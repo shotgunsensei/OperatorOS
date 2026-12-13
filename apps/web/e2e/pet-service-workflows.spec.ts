@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_enrollment:'reserved',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      return r.fulfill({status:201,json:saved});
    }
@@ -160,5 +160,31 @@ test('pet manager opens a room and the front desk reserves its capacity by room 
   expect(records.find(r=>r.kind==='service_booking')?.data).toMatchObject({
     roomId:records.find(r=>r.kind==='pet_room')?.id,location:'Quiet Room',
   });
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('pet class desk schedules a group session, reserves a seat and closes recorded attendance',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByRole('region',{name:'Group class desk'});
+  await desk.getByRole('button',{name:'Schedule class'}).click();
+  const f=desk.getByRole('form',{name:'Schedule group class'});
+  await f.getByLabel('Class name').fill('Beginner puppy skills');
+  await f.getByLabel('Class date').fill('2027-08-02');
+  await f.getByLabel('Local class time').fill('10:00');
+  await f.getByLabel('Seat limit').fill('1');
+  await f.getByRole('button',{name:'Open class roster'}).click();
+  const roster=desk.getByRole('article',{name:'Beginner puppy skills'});
+  await roster.getByLabel('Pet for class').selectOption({label:'Moss'});
+  await roster.getByRole('button',{name:'Reserve seat'}).click();
+  await expect(roster.getByText('Moss · Reserved',{exact:true})).toBeVisible();
+  await expect(roster.getByRole('button',{name:'Complete class'})).toBeDisabled();
+  await roster.getByRole('button',{name:'Mark attended'}).click();
+  await expect(roster.getByText('Moss · Attended',{exact:true})).toBeVisible();
+  await roster.getByRole('button',{name:'Complete class'}).click();
+  await expect(roster.getByText('Completed',{exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

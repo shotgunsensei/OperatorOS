@@ -1,0 +1,71 @@
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import type {db} from '../../db.js';
+import {moduleWorkflowItems as items} from '../../schema.js';
+import {assertPetEligibleOnDate} from './pet-eligibility.js';
+import {petRoomInterval} from './pet-room-capacity.js';
+
+type Data=Record<string,string|number|boolean|null>;
+type Item=typeof items.$inferSelect;
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+const slot=(data:Record<string,unknown>)=>petRoomInterval(String(data.startTime),Number(data.duration),0);
+const occupying=(state:string)=>['reserved','attended','no_show'].includes(state);
+
+export async function enforcePetGroupClass({tx,tenantId,kind,next,current,badState,notFound}:{
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;badState(message:string):Error;notFound():Error;
+}) {
+  const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
+    isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
+  const seats=async(classId:string)=>await tx.select({data:items.data,status:items.status}).from(items)
+    .where(and(scope('class_enrollment'),sql`${items.data}->>'classId'=${classId}`));
+  if(kind==='group_class'&&current&&current.status==='open'&&next.status!==current.status){
+    const roster=await seats(current.id);
+    if(roster.some(row=>row.status==='reserved'))throw badState('Resolve all reservations before closing this class.');
+    if(next.status==='cancelled'&&roster.some(row=>row.status!=='cancelled'))throw badState('Classes with recorded attendance must be completed, not cancelled.');
+    return;
+  }
+  const classConflict=async(petId:string,data:Record<string,unknown>,omittedClass?:string)=>{
+    const candidate=slot(data);
+    if(!candidate)throw badState('Use a valid same-day service time.');
+    const signed=await tx.execute<{data:Record<string,unknown>}>(sql`
+      select session.data from module_workflow_items seat
+      join module_workflow_items session on session.tenant_id=seat.tenant_id and session.module_slug=seat.module_slug
+        and session.id::text=seat.data->>'classId'
+      where seat.tenant_id=${tenantId} and seat.module_slug='pet-service-manager' and seat.item_type='industry_v1:class_enrollment'
+        and seat.deleted_at is null and seat.status in ('reserved','attended') and seat.data->>'petId'=${petId}
+        and session.item_type='industry_v1:group_class' and session.deleted_at is null and session.status<>'cancelled'
+        and session.data->>'date'=${String(data.date)} and session.id::text<>${omittedClass??''}`);
+    const overlaps=(other:Record<string,unknown>)=>{
+      const scheduled=slot(other);
+      return scheduled===null||(candidate.start<scheduled.end&&scheduled.start<candidate.end);
+    };
+    if(signed.rows.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping group class.');
+    return overlaps;
+  };
+  if(kind==='service_booking'&&next.status==='booked'){
+    await classConflict(String(next.data.petId),next.data);
+    return;
+  }
+  if(kind!=='class_enrollment')return;
+  const classId=String(next.data.classId), petId=String(next.data.petId);
+  const [session]=await tx.select({data:items.data,status:items.status}).from(items)
+    .where(and(scope('group_class'),eq(items.id,classId))).limit(1);
+  if(!session)throw notFound();
+  if(session.status!=='open')throw badState('This class is not open for attendance or enrollment.');
+  if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
+  if(current&&next.status!=='attended')return;
+  const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
+  if(!pet)throw notFound();
+  await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState);
+  const overlaps=await classConflict(petId,session.data,classId);
+  const visits=await tx.select({data:items.data}).from(items).where(and(scope('service_booking'),
+    sql`${items.data}->>'petId'=${petId}`,sql`${items.data}->>'date'=${String(session.data.date)}`,
+    sql`${items.status} in ('booked','arrived','completed')`));
+  if(visits.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping individual visit.');
+  if(!current){
+    const roster=await seats(classId);
+    if(roster.some(row=>row.data.petId===petId&&row.status!=='cancelled'))
+      throw badState('This pet already has a record for this class.');
+    if(roster.filter(row=>occupying(row.status)).length>=Number(session.data.capacity))
+      throw badState('This class is full.');
+  }
+}

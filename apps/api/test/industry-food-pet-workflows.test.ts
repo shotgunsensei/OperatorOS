@@ -249,6 +249,43 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,movedEarlier,{status:'cancelled'},staff),200);
     check(await patch(pet,room,{status:'retired'}),200);
     check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
+
+    const group=(startTime:string, label='Beginner class')=>({kind:'group_class',title:label,data:{
+      classLabel:label,date:'2027-08-02',startTime,duration:45,capacity:2,
+    }});
+    check(await post(pet,group('10:00'),staff),403);
+    const session=check(await post(pet,group('10:00')),201);
+    const overlap=check(await post(pet,group('10:15','Adjacent class')),201);
+    const candidateSeat=(petId:string,classId=session.id)=>({kind:'class_enrollment',title:'Class reservation',data:{classId,petId}});
+    check(await post(pet,candidateSeat(outsiderPet.id),other),404);
+    check(await post(pet,candidateSeat(outsiderPet.id),staff),404);
+    check(await post(pet,candidateSeat(profile.id),staff),409); // An expired private clearance protects classes too.
+    const classRace=await Promise.all([post(pet,candidateSeat(roomPet1.id),staff),
+      post(pet,candidateSeat(roomPet2.id),staff),post(pet,candidateSeat(roomPet3.id),helper)]);
+    assert.deepEqual(classRace.map(r=>r.statusCode).sort(),[201,201,409]);
+    const classSeats=classRace.filter(r=>r.statusCode===201).map(r=>r.json());
+    const rejectedPet=[roomPet1,roomPet2,roomPet3][classRace.findIndex(r=>r.statusCode===409)];
+    const classPet=classSeats[0].data.petId;
+    check(await post(pet,candidateSeat(classPet),staff),409);
+    check(await post(pet,candidateSeat(classPet,overlap.id),staff),409);
+    const privateVisit={...visit,data:{...visit.data,petId:classPet,date:'2027-08-02',startTime:'10:15',staff:'Unrelated instructor'}};
+    check(await post(pet,privateVisit,staff),409);
+    const oppositeVisit=check(await post(pet,{...privateVisit,data:{...privateVisit.data,petId:rejectedPet.id}},staff),201);
+    check(await post(pet,candidateSeat(rejectedPet.id,overlap.id),staff),409);
+    check(await patch(pet,oppositeVisit,{status:'cancelled'},staff),200);
+    check(await patch(pet,session,{status:'completed'}),409);
+    const cancelSeat=check(await patch(pet,classSeats[0],{status:'cancelled'},staff),200);
+    check(await patch(pet,cancelSeat,{status:'attended'},staff),409);
+    const replacementSeat=check(await post(pet,candidateSeat(rejectedPet.id),staff),201);
+    const presented=await db.select().from(moduleWorkflowItems);
+    assert.equal(presented.filter(row=>row.id===replacementSeat.id).length,1);
+    check(await patch(pet,classSeats[1],{status:'attended'},staff),200);
+    check(await patch(pet,replacementSeat,{status:'no_show'},staff),200);
+    check(await post(pet,candidateSeat(classPet),staff),409); // Attendance/no-show remains in the seat ledger.
+    check(await patch(pet,session,{status:'cancelled'}),409);
+    check(await patch(pet,session,{status:'completed'},staff),403);
+    check(await patch(pet,session,{status:'completed'}),200);
+    check(await post(pet,candidateSeat(classPet),staff),409);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
