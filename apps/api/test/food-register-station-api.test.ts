@@ -484,6 +484,33 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const stale = check(await call('PUT',menus+randomUUID()+'?base='+v1,manager,definition),409);
     assert.equal(stale.code,'REGISTER_MENU_BASE_CHANGED');
     assert.equal(check(await call('GET',menus+'active',cashier),200).id,next);
+    await(async()=>{
+      const reviewedStation='/stations/'+randomUUID();
+      check(await call('PUT',reviewedStation,manager,{label:'Synthetic modifier review window',cashierId:cashier.id}),201);
+      const m=reviewedStation+'/menus/', original=randomUUID(),revision=randomUUID(),rival=randomUUID();
+      check(await call('PUT',m+original,manager,definition),201);
+      const draft={...definition,items:[{...taco,modifierGroups:taco.modifierGroups.map(group=>({...group,
+        minimum:0,options:group.options.map(o=>({...o,cents:o.cents+25}))}))},salsa]};
+      const preview=(menu:string)=>m+menu+'/modifier-review?base='+original;
+      check(await call('POST',preview(revision),cashier,draft),403);
+      check(await call('POST',preview(revision),outsider,draft,outsider.currentTenantId),404);
+      const reviewed=check(await call('POST',preview(revision),manager,draft),200);
+      assert.equal(reviewed.base,original);assert.equal(reviewed.draftId,revision);
+      assert.equal(reviewed.changeCount,1);assert.equal(reviewed.canPublishReviewed,true);
+      assert.equal(reviewed.changes[0].before.minimum,1);assert.equal(reviewed.changes[0].after.minimum,0);
+      assert.equal(reviewed.changes[0].after.options[0].cents-reviewed.changes[0].before.options[0].cents,25);
+      assert.equal(check(await call('GET',m+'active',cashier),200).id,original);
+      const other=check(await call('POST',preview(rival),manager,draft),200);
+      const publish=(menu:string,digest:string)=>m+menu+'?base='+original+'&review='+digest;
+      assert.equal(check(await call('PUT',publish(revision,reviewed.digest),manager,{...draft,label:'Tampered draft'}),409).code,'REGISTER_MENU_REVIEW_CHANGED');
+      const race=await Promise.all([call('PUT',publish(revision,reviewed.digest),manager,draft),call('PUT',publish(rival,other.digest),manager,draft)]);
+      assert.deepEqual(race.map(response=>response.statusCode).sort(),[201,409]);
+      const winner=race.find(response=>response.statusCode===201)!.json().id;
+      assert.equal(race.find(response=>response.statusCode===409)!.json().code,'REGISTER_MENU_BASE_CHANGED');
+      const digest=winner===revision?reviewed.digest:other.digest;
+      check(await call('PUT',publish(winner,digest),manager,draft),200);
+      assert.deepEqual(check(await call('GET',orderPath,cashier),200),order);
+    })();
     const earlier = await db.execute(sql`SELECT definition FROM food_register_menus WHERE tenant_id=${t} AND station_id=${s} AND id=${v1}`);
     assert.deepEqual(earlier.rows,[{ definition }]);
     assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);

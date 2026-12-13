@@ -3311,6 +3311,9 @@ export interface FoodRegisterItem {
   modifierGroups: { id: string; name: string; minimum: number; maximum: number;
     options: { id: string; name: string; cents: number }[] }[];
 }
+type FoodModifierSnapshot={name:string;minimum:number;maximum:number;options:{id:string;name:string;cents:number}[]};
+export type FoodModifierReview={base:string|null;draftId:string;digest:string;changeCount:number;canPublishReviewed:boolean;
+  changes:{itemId:string;groupId:string;itemName:string;before:FoodModifierSnapshot|null;after:FoodModifierSnapshot|null}[]};
 export interface FoodRegisterMenuDefinition {
   label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
 }
@@ -3624,9 +3627,12 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterMenu>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/active','GET',undefined,signal),
   setAvailability:(tenant:string,station:string,item:string,command:FoodRegisterAvailabilityCommand)=>
     foodRegisterFetch<FoodRegisterItemAvailability>(tenant,'/stations/'+encodeURIComponent(station)+'/availability/'+encodeURIComponent(item),'PUT',command),
-  publishMenu:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition)=>
+  reviewMenuModifiers:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition)=>
+    foodRegisterFetch<FoodModifierReview>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/'+encodeURIComponent(id)+
+      '/modifier-review?base='+encodeURIComponent(base??'none'),'POST',definition),
+  publishMenu:(tenant:string,station:string,id:string,base:string|null,definition:FoodRegisterMenuDefinition,review?:string)=>
     foodRegisterFetch<Omit<FoodRegisterMenu,'availability'>>(tenant,'/stations/'+encodeURIComponent(station)+'/menus/'+encodeURIComponent(id)+
-      '?base='+encodeURIComponent(base??'none'),'PUT',definition),
+      '?base='+encodeURIComponent(base??'none')+(review?'&review='+encodeURIComponent(review):''),'PUT',definition),
   open: (tenant: string, station: string, drawer: string, floatCents: number) =>
     foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
   discountCandidates:(tenant:string,drawer:string,after?:string)=>
