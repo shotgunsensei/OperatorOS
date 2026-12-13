@@ -117,6 +117,7 @@ import { applyPropertyVendorVisitHandoffSchema, verifyPropertyVendorVisitHandoff
 import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema } from './industry/property-vendor-visit-proposals.js';
 import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSchema } from './industry/property-receivable-review.js';
 import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
+import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './industry/food-catering-cost-plan.js';
 import { applyPropertyTimeZoneSchema, verifyPropertyTimeZoneSchema } from './industry/property-time-zone.js';
 import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
 import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
@@ -257,6 +258,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_vendor_visit_proposals: () => applyPropertyVisitProposalSchema(databasePool),
   hoa_private_receivable_source_attestations: () => applyPropertyReceivableReviewSchema(databasePool),
   food_private_catering_prep_handoffs: ensureFoodCateringPrepHandoff,
+  food_private_catering_line_cost_estimates: ensureFoodCateringCostPlan,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -896,6 +898,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyVisitProposalSchema(databasePool);
   await verifyPropertyReceivableReviewSchema(databasePool);
   await verifyFoodCateringPrepHandoff();
+  await verifyFoodCateringCostPlan();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

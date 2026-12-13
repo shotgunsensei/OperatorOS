@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
+import { ConstructionWarrantyEvidenceReview } from './ConstructionWarrantyEvidenceReview';
 import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
@@ -486,6 +487,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <p>{claims.filter(item => item.status !== 'resolved').length} open callbacks. Record a follow-up, then capture the fix without losing the job relationship.</p>
         <div style={grid}>
           {claims.map(item => <article key={item.id}>
+            {canManage&&<ConstructionWarrantyEvidenceReview key={'evidence:'+tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id}
+              claimId={item.id} claimVersion={item.version} canWrite={canWrite}/>}
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p><strong>{titleOf(item.status)}</strong> · reported {String(item.data.reported)} · follow-up {String(item.data.due)}</p>
             <p>Contact: {String(item.data.contact)}</p>

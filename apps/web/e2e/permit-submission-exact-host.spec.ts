@@ -254,6 +254,48 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     expect((await json<{appointments:Versioned[]}>(page,tenant,crewPath)).data.appointments).toEqual([
       expect.objectContaining({id:occupied.id,version:occupied.version}),
     ]);
+    const warrantyJob=(await json<Versioned>(page,tenant,operations,'POST',{kind:'project',title:'Synthetic warranty evidence job',
+      data:{site:'Independent synthetic site',owner:'Synthetic project lead',targetDate:day(14)}})).data;
+    const turnover=(await json<Versioned>(page,tenant,operations,'POST',{kind:'closeout',title:'Referenced equipment sign-off',
+      data:{projectId:warrantyJob.id,due:day(9),signedBy:'',note:'SYN-INSTALL-REF'}})).data;
+    await json<Versioned>(page,tenant,operations+'/'+turnover.id,'PATCH',{
+      status:'signed',expectedVersion:turnover.version,data:{signedBy:'Synthetic installation reviewer'},
+    });
+    const warrantyBase='/api/modules/'+slug+'/projects/'+warrantyJob.id;
+    const preview=await json<{sourceSha256:string;expectedVersion:number}>(page,tenant,warrantyBase+'/closeout-packets/review');
+    const sealed=(await json<{packet:{id:string;digest:string}}>(page,tenant,warrantyBase+'/closeout-packets','POST',{
+      requestId:randomUUID(),expectedVersion:preview.data.expectedVersion,expectedSourceSha256:preview.data.sourceSha256,
+    })).data.packet;
+    const asset=(await json<{edition:Versioned}>(page,tenant,warrantyBase+'/equipment-warranty-register','POST',{
+      requestId:randomUUID(),expectedVersion:0,assetTag:'SYNTH-AHU-17',equipment:'Synthetic air handler',warrantyReference:'SYN-WRITTEN-REF',
+      startsOn:day(1),endsOn:day(300),sourceId:sealed.id,sourceSha256:sealed.digest,reviewNote:'Reviewed synthetic installation and written terms.',
+    })).data.edition;
+    const callback=(await json<Versioned>(page,tenant,operations,'POST',{kind:'warranty',title:'Synthetic exact warranty review callback',
+      data:{projectId:warrantyJob.id,reported:day(3),due:day(10),contact:'Synthetic contact not in evidence',note:'Synthetic note not in evidence',resolution:''},
+    })).data;
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByRole('combobox',{name:/^Current project/}).selectOption(warrantyJob.id);
+    await page.getByRole('button',{name:'Warranty callbacks',exact:true}).click();
+    const callbackCard=page.locator('article').filter({has:page.getByRole('heading',{name:'Synthetic exact warranty review callback',exact:true})});
+    const evidencePath=warrantyBase+'/warranty/'+callback.id+'/evidence-review';
+    await callbackCard.getByText('Review warranty evidence for this callback',{exact:true}).click();
+    await callbackCard.getByRole('combobox',{name:/^Current equipment edition/}).selectOption(asset.id);
+    await callbackCard.getByRole('combobox',{name:/^Referenced turnover entry/}).selectOption(turnover.id);
+    const exact=callbackCard.getByRole('region',{name:'Exact claim evidence',exact:true});
+    await expect(exact).toContainText('Eligibility is not determined');
+    await expect(exact).toContainText('SYN-INSTALL-REF');
+    await expect(exact.getByText(/Synthetic contact not in evidence|Synthetic note not in evidence/)).toHaveCount(0);
+    await exact.getByRole('combobox',{name:/^Internal evidence decision/}).selectOption('ready_for_manual_review');
+    await exact.getByLabel('Internal review reason',{exact:true}).fill('Exact written dates and signed installation were checked. Legal review remains separate.');
+    await exact.getByRole('checkbox',{name:/I checked that the selected turnover entry applies/}).check();
+    const [evidenceWrite]=await Promise.all([page.waitForResponse(response=>new URL(response.url()).pathname===evidencePath&&response.request().method()==='POST'),
+      exact.getByRole('button',{name:'Save exact evidence review',exact:true}).click()]);
+    expect(evidenceWrite.status(),await evidenceWrite.text()).toBe(201);
+    expect(await evidenceWrite.json()).toMatchObject({review:{legalCoverageDetermined:false,decision:'ready_for_manual_review',
+      snapshot:{claim:{id:callback.id,version:callback.version},asset:{id:asset.id},installation:{entryId:turnover.id}}}});
+    await expect(callbackCard).toContainText('Coverage, dispatch and payments are unchanged.');
+    const stillOriginal=(await json<{records:Versioned[]}>(page,tenant,operations)).data.records.find(row=>row.id===callback.id);
+    expect(stillOriginal).toMatchObject({status:'reported',version:callback.version});
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {
