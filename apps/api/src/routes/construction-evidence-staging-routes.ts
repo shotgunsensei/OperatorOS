@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {permitReviewedPngMaxBytes,permitReviewedPngName} from '../lib/industry/construction-private-review-png.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {assertPermitEvidenceStaging,listStagedPermitEvidence,PERMIT_EVIDENCE_MAX_BYTES,PermitEvidenceStageError,
   putStagedPermitEvidence,readStagedPermitEvidence,removeStagedPermitEvidence} from '../lib/industry/construction-evidence-staging.js';
@@ -12,7 +13,7 @@ type TestBackend={
   read:typeof readStagedPermitEvidence;remove:typeof removeStagedPermitEvidence;
 };
 type DedicatedTestBackend=TestBackend&Pick<ReturnType<typeof import('../lib/industry/construction-evidence-dedicated-staging.js').dedicatedPermitEvidenceStaging>,
-  'listAnnotations'|'annotate'>;
+  'profile'|'listAnnotations'|'annotate'>;
 const sharedStage:TestBackend={list:listStagedPermitEvidence,put:putStagedPermitEvidence,read:readStagedPermitEvidence,remove:removeStagedPermitEvidence};
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const scopePath=z.object({projectId:uuid,correctionId:uuid}).strict();
@@ -20,6 +21,7 @@ const filePath=scopePath.extend({id:uuid});
 const query=z.object({}).strict();
 const upload=z.object({fileName:z.string().min(1).max(124),mime:z.enum(['application/pdf','image/jpeg','image/png']),contentBase64:z.string().min(4)}).strict();
 const dedicatedUpload=upload.extend({expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)});
+const pngUpload=dedicatedUpload.extend({fileName:z.literal(permitReviewedPngName),mime:z.literal('image/png')});
 const remove=z.object({expectedVersion:z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)}).strict();
 const annotation=z.object({requestId:uuid,expectedFileVersion:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),previousAnnotationId:uuid.nullable(),text:z.string().trim().min(4).max(1000)}).strict();
@@ -37,7 +39,8 @@ function failure(reply:FastifyReply,error:unknown){
 export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,dedicated?:DedicatedTestBackend){
   assertPermitEvidenceStaging();
   const backend=dedicated??sharedStage;
-  const base=basePath+(dedicated?'dedicated-evidence-test':'staged-evidence');
+  const pngOnly=dedicated?.profile==='strict_single_png';
+  const base=basePath+(pngOnly?'single-png-evidence-test':dedicated?'dedicated-evidence-test':'staged-evidence');
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   const scope=(r:FastifyRequest,p:z.output<typeof scopePath>)=>{
     const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
@@ -48,8 +51,8 @@ export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,ma
     try{return reply.send({files:await backend.list(scope(r,p.data))});}
     catch(e){return failure(reply,e);}
   });
-  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:maxBody},async(r,reply)=>{
-    const p=scopePath.safeParse(r.params),f=(dedicated?dedicatedUpload:upload).safeParse(r.body);
+  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:pngOnly?4*Math.ceil(permitReviewedPngMaxBytes/3)+1024:maxBody},async(r,reply)=>{
+    const p=scopePath.safeParse(r.params),f=(pngOnly?pngUpload:dedicated?dedicatedUpload:upload).safeParse(r.body);
     if(!p.success||!f.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await backend.put(scope(r,p.data),f.data);return reply.code(result.replayed?200:dedicated?201:202).send(result);}
     catch(e){return failure(reply,e);}

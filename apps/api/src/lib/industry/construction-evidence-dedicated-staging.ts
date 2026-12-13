@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
+import {permitReviewedPngMaxBytes,permitReviewedPngName,validatePermitReviewedPng} from './construction-private-review-png.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {
   assertPermitEvidenceStaging,authorizeStagedPermitCorrection,decodePermitEvidence,PermitEvidenceStageError,
@@ -51,10 +52,10 @@ export async function prepareDedicatedEvidenceStaging(){
     );
   `));
 }
-async function existing(tx:Tx,s:PermitEvidenceScope,sha:string){
+async function existing(tx:Tx,s:PermitEvidenceScope,sha:string,profileScope:ReturnType<typeof sql>){
   const records=await tx.execute<Row>(sql`
     SELECT id,name,mime,sha256,byte_len,version FROM permit_dedicated_file_meta_staging_v1
-    WHERE ${visible(s)} AND sha256=${sha} LIMIT 1`);
+    WHERE ${visible(s)} AND ${profileScope} AND sha256=${sha} LIMIT 1`);
   return records.rows[0];
 }
 const annotationKind='construction_private_evidence_annotation_staging_v1';
@@ -63,10 +64,10 @@ type AnnotationRow=typeof items.$inferSelect;
 const annotationScope=(s:PermitEvidenceScope,id:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),
   eq(items.itemType,annotationKind),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,
   sql`${items.data}->>'correctionId'=${s.correctionId}`,sql`${items.data}->>'fileId'=${id}`);
-async function readVerifiedFile(tx:Tx,s:PermitEvidenceScope,id:string){
+async function readVerifiedFile(tx:Tx,s:PermitEvidenceScope,id:string,profileScope:ReturnType<typeof sql>){
         const selected=await tx.execute<Row>(sql`
           SELECT id,name,mime,sha256,byte_len,version FROM permit_dedicated_file_meta_staging_v1
-          WHERE ${visible(s)} AND id=${id} FOR UPDATE`);
+          WHERE ${visible(s)} AND ${profileScope} AND id=${id} FOR UPDATE`);
         const row=selected.rows[0];
         if(!row)throw missing();
         const stored=await tx.execute<{content:Buffer}>(sql`
@@ -103,16 +104,40 @@ async function annotationRows(tx:Tx,s:PermitEvidenceScope,id:string){
   if(rows.length>20)throw new PermitEvidenceStageError(409,'This exact file exceeds the test annotation history limit.');
   return rows;
 }
-export function dedicatedPermitEvidenceStaging(scan:Scanner){
+const strictMime=(mode:string)=>mode==='strict_single_png';
+const pilotCheck=(file:{fileName:string;mime:PermitEvidenceMime;bytes:Buffer})=>{
+  if(file.fileName!==permitReviewedPngName||file.mime!=='image/png'||file.bytes.length>permitReviewedPngMaxBytes)
+    throw new PermitEvidenceStageError(400,'The strict pilot permits one bounded PNG with the neutral evidence name.');
+  try{validatePermitReviewedPng(file.bytes);}catch{throw new PermitEvidenceStageError(400,'The PNG did not pass the strict content bounds. No image was stored.');}
+};
+export function dedicatedPermitEvidenceStaging(scan:Scanner,options:{profile?:'strict_single_png'}={}){
   assertPermitEvidenceStaging();
+  const profile=options.profile??'standard_disposable';
+  const pngOnly=strictMime(profile);
+  const profileScope=pngOnly?sql`name=${permitReviewedPngName} AND mime='image/png'`:sql`name<>${permitReviewedPngName}`;
+  const authorizeCurrent=async(tx:Tx,s:PermitEvidenceScope,write=false)=>{
+    await authorizeStagedPermitCorrection(tx,s,write);
+    if(!pngOnly)return;
+    const access=await tx.execute(sql`SELECT 1 FROM users actor
+      JOIN tenant_users member ON member.user_id=actor.id AND member.tenant_id=${s.tenantId}
+      WHERE actor.id=${s.actorId} AND actor.status='active' AND actor.deleted_at IS NULL
+      ${write?sql`AND member.role<>'viewer'`:sql``}`);
+    if(!access.rows.length)throw missing();
+  };
+  const getScopedFile=async(tx:Tx,s:PermitEvidenceScope,id:string)=>{
+    const file=await readVerifiedFile(tx,s,id,profileScope);
+    if(pngOnly)pilotCheck(file);
+    return file;
+  };
   return {
+    profile,
     async list(s:PermitEvidenceScope){
       assertPermitEvidenceStaging();
       return db.transaction(async tx=>{
-        await authorizeStagedPermitCorrection(tx,s);
+        await authorizeCurrent(tx,s);
         const rows=await tx.execute<Row>(sql`
           SELECT id,name,mime,sha256,byte_len,version FROM permit_dedicated_file_meta_staging_v1
-          WHERE ${visible(s)} ORDER BY submitted_at DESC,id LIMIT ${maxFiles}`);
+          WHERE ${visible(s)} AND ${profileScope} ORDER BY submitted_at DESC,id LIMIT ${pngOnly?1:maxFiles}`);
         return rows.rows.map(asFile);
       });
     },
@@ -121,8 +146,10 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       // Authorize before parsing/scanning. The second validation under the
       // existing tenant lock protects a revoked/reassigned correction.
       const file=await db.transaction(async tx=>{
-        await authorizeStagedPermitCorrection(tx,s,true);
+        await authorizeCurrent(tx,s,true);
         const decoded=decodePermitEvidence(input);
+        if(pngOnly)pilotCheck(decoded);
+        else if(decoded.fileName===permitReviewedPngName)throw new PermitEvidenceStageError(400,'Use a nonreserved file name.');
         if(!input.expectedSha256||decoded.sha256!==input.expectedSha256)
           throw new PermitEvidenceStageError(409,'The supplied SHA-256 does not match these bytes. No bytes were stored.');
         return decoded;
@@ -134,9 +161,14 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       if(digest(file.bytes)!==file.sha256)throw unavailable();
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeStagedPermitCorrection(tx,s,true);
-        const prior=await existing(tx,s,file.sha256);
+        await authorizeCurrent(tx,s,true);
+        const prior=await existing(tx,s,file.sha256,profileScope);
         if(prior)return {file:asFile(prior),replayed:true};
+        if(pngOnly){
+          const [occupied]=(await tx.execute<{id:string}>(sql`SELECT id FROM permit_dedicated_file_meta_staging_v1
+            WHERE tenant_id=${s.tenantId} AND project_id=${s.projectId} AND removed_at IS NULL AND ${profileScope} LIMIT 1`)).rows;
+          if(occupied)throw new PermitEvidenceStageError(409,'An exact image already occupies this synthetic job pilot; no image was overwritten.');
+        }
         const count=await tx.execute<{files:number;bytes:string}>(sql`
           SELECT COUNT(*)::int AS files,COALESCE(SUM(byte_len),0)::text AS bytes FROM permit_dedicated_file_meta_staging_v1
           WHERE tenant_id=${s.tenantId} AND project_id=${s.projectId} AND removed_at IS NULL`);
@@ -156,8 +188,8 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       assertPermitEvidenceStaging();
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeStagedPermitCorrection(tx,s);
-        const {fileName,mime,bytes,sha256}=await readVerifiedFile(tx,s,id);
+        await authorizeCurrent(tx,s);
+        const {fileName,mime,bytes,sha256}=await getScopedFile(tx,s,id);
         return {fileName,mime,bytes,sha256};
       });
     },
@@ -165,8 +197,8 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       assertPermitEvidenceStaging();
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeStagedPermitCorrection(tx,s);
-        const file=await readVerifiedFile(tx,s,id),rows=await annotationRows(tx,s,id);
+        await authorizeCurrent(tx,s);
+        const file=await getScopedFile(tx,s,id),rows=await annotationRows(tx,s,id);
         return {annotations:verifiedAnnotations(rows,file)};
       });
     },
@@ -174,8 +206,8 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       assertPermitEvidenceStaging();
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeStagedPermitCorrection(tx,s,true);
-        const file=await readVerifiedFile(tx,s,id),rows=await annotationRows(tx,s,id);
+        await authorizeCurrent(tx,s,true);
+        const file=await getScopedFile(tx,s,id),rows=await annotationRows(tx,s,id);
         const inputSha256=digest(Buffer.from(JSON.stringify(input)));
         const [older]=verifiedAnnotations(rows,file);
         const last=rows[0],prior=rows.find(r=>r.data.requestId===input.requestId);
@@ -210,10 +242,10 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       if(!s.manager)throw new PermitEvidenceStageError(403,'Only a manager can purge test evidence.');
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeStagedPermitCorrection(tx,s);
+        await authorizeCurrent(tx,s);
         const marked=await tx.execute<{id:string}>(sql`
           UPDATE permit_dedicated_file_meta_staging_v1 SET removed_by=${s.actorId},removed_at=NOW(),version=version+1
-          WHERE ${visible(s)} AND id=${id} AND version=${expectedVersion} RETURNING id`);
+          WHERE ${visible(s)} AND ${profileScope} AND id=${id} AND version=${expectedVersion} RETURNING id`);
         if(!marked.rows.length)throw missing();
         await tx.execute(sql`DELETE FROM permit_dedicated_file_bytes_staging_v1 WHERE tenant_id=${s.tenantId} AND id=${marked.rows[0].id}`);
         return {removed:true};
