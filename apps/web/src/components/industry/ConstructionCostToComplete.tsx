@@ -12,7 +12,8 @@ type Facts={estimateVersion:number;estimateDecisionReference:string;asOf:string;
   budgetCents:number;commitments:Commitment[];approvals:Fact[]};
 type Forecast={actualCents:number;remainingTradeCents:number;uncommittedCents:number;costToCompleteCents:number;projectedFinalCents:number;budgetCents:number;varianceCents:number};
 type Receipt={id:string;reviewedAt:string;sourceSha256:string;asOf:string;estimateVersion:number;forecast:Forecast;note:string};
-type Report={source:Facts;current:Receipt|null;history:Receipt[];status:string};
+type Closed={id:string;closedAt:string;estimateVersion:number;budgetCents:number;actualCents:number;varianceCents:number;reason:string};
+type Report={source:Facts;current:Receipt|null;history:Receipt[];status:string;currentClose?:Closed|null;closeHistory?:Closed[]};
 const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(cents:number)=>currency.format(cents/100);
 const exact=(cents:number)=>String(Math.floor(cents/100))+'.'+String(cents%100).padStart(2,'0');
@@ -38,9 +39,9 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
   const [rev,setRev]=useState(0),[amend,setAmend]=useState(false),[working,setWorking]=useState(false),[problem,setProblem]=useState(''),[feedback,setFeedback]=useState('');
   const retry=useRef<{id:string;key:string}>(),busy=useRef(false);
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls/cost-to-complete';
-  async function api<T>(options:RequestInit={}):Promise<T>{
+  async function api<T>(options:RequestInit={},suffix=''):Promise<T>{
     const same=()=>{if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the accepted estimate.');};
-    same();const response=await fetch(base,{...options,cache:'no-store',credentials:'include',
+    same();const response=await fetch(base+suffix,{...options,cache:'no-store',credentials:'include',
       headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const body=await response.json();same();
     if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'The worksheet could not be confirmed.');
@@ -72,6 +73,22 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
     }catch(err){setProblem(err instanceof Error?err.message:'The review could not be confirmed. Reload or retry the same request.');}
     finally{busy.current=false;setWorking(false);}
   }
+  async function closeReview(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!report?.current||report.currentClose||busy.current||!canWrite)return;
+    const f=new FormData(e.currentTarget);
+    const input={worksheetId:report.current.id,sourceSha256:report.source.sha256,previousCloseId:report.closeHistory?.[0]?.id??null,
+      reason:text(f,'varianceReason'),confirmClosed:f.has('confirmClose')};
+    const key='close:'+JSON.stringify(input);if(retry.current?.key!==key)retry.current={id:crypto.randomUUID(),key};
+    busy.current=true;setWorking(true);setProblem('');setFeedback('');
+    try{
+      await api<{close:Closed}>({method:'POST',body:JSON.stringify({...input,requestId:retry.current.id})},'/close');
+      retry.current=undefined;setRev(n=>n+1);
+      setFeedback('Final internal cost review sealed. No payment or invoice action was taken.');
+    }catch(e){setProblem(e instanceof Error?e.message:'The final cost review could not be confirmed.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  const variance=(v:number)=>v===0?'On budget':money(Math.abs(v))+' '+(v<0?'over budget':'under budget');
   return <details style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
     <summary>Cost-to-complete worksheet</summary>
     <p>Forecast the remaining spend on this accepted scope. References are recorded internally, not independently authenticated invoices or payments.</p>
@@ -98,6 +115,23 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
         <label><input name="complete" type="checkbox" required/> I confirmed the recorded facts and included remaining uncommitted work in this accepted scope. This is an internal forecast.</label>
         <button style={buttonStyles.primary} disabled={working}>{amend?'Seal revised forecast':'Seal reviewed forecast'}</button>
       </form>}
+      <section aria-label="Final internal cost review">
+        <h4>Final internal cost review</h4>
+        <p>Seal the accepted budget and recorded actual costs only once the current reviewed worksheet has no remaining work and every commitment is reconciled. This does not verify invoices or move money.</p>
+        {report.currentClose?<p><strong>Current seal:</strong> {money(report.currentClose.actualCents)} recorded against {money(report.currentClose.budgetCents)} · {variance(report.currentClose.varianceCents)}.</p>
+          :report.closeHistory?.length?<p>Previous cost reviews are historical. Refresh and review the current commitment and receipt facts before closing again.</p>:null}
+        {canWrite&&!report.currentClose&&report.current?.forecast.costToCompleteCents===0&&
+          report.source.commitments.every(c=>c.minimumRemainingCents===0&&c.receipts.length>0)&&
+          <form style={formLayout} key={report.current.id} onSubmit={e=>void closeReview(e)}>
+            <p>Recorded final variance: {variance(report.current.forecast.varianceCents)}.</p>
+            <label>Variance explanation <textarea name="varianceReason" minLength={6} maxLength={550} required/></label>
+            <label><input type="checkbox" name="confirmClose" required/> I reviewed the exact accepted budget, all incurred receipt references, and zero remaining costs.</label>
+            <button type="submit" style={buttonStyles.primary} disabled={working}>Seal final cost review</button>
+          </form>}
+        {!!report.closeHistory?.length&&<details><summary>Sealed final cost history</summary>
+          {report.closeHistory.map(c=><p key={c.id}>{c.closedAt} · Estimate v{c.estimateVersion} · {money(c.actualCents)} recorded · {variance(c.varianceCents)} · {c.reason}</p>)}
+        </details>}
+      </section>
       {!!report.history.length&&<details><summary>Sealed worksheet history</summary>
         {report.history.map(r=><details key={r.id}><summary>{r.reviewedAt} · {r.id===report.current?.id?'Current fact set':'Historical snapshot'}</summary>
           <p>{r.note}</p><ForecastFigures f={r.forecast}/></details>)}

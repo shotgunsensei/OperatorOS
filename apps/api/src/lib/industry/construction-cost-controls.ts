@@ -241,9 +241,11 @@ function worksheetSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
       committedCents,actualCents,minimumRemainingCents:Math.max(0,committedCents-actualCents),receipts};
   });
   findings.push(...issues);
+  const inventory={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
+    estimateDecisionReference:field(estimate,'approvalRef'),baselineCents,budgetCents,approvals,commitments,findings};
   const state={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
     estimateDecisionReference:field(estimate,'approvalRef'),asOf,baselineCents,budgetCents,approvals,commitments,findings};
-  return {...state,sha256:digest(state)};
+  return {...state,inventorySha256:digest(inventory),sha256:digest(state)};
 }
 function worksheetSnapshot(row:Row){
   const {payload,sha256}=row.data;
@@ -268,7 +270,10 @@ export async function listConstructionCostToComplete(s:Scope){
     const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
     const history=(await worksheetRows(tx,s)).map(worksheetSnapshot);
     const current=!source.findings.length&&history[0]?.sourceSha256===source.sha256?history[0]:null;
-    return {source,current,history,status:source.findings.length?'source_incomplete':current?'reviewed':'review_required'};
+    const closeHistory=(await costCloseRows(tx,s)).map(costCloseReceipt);
+    const currentClose=!source.findings.length&&closeHistory[0]?.inventorySha256===source.inventorySha256&&
+      closeHistory[0]?.worksheetId===history[0]?.id?closeHistory[0]:null;
+    return {source,current,history,closeHistory,currentClose,status:source.findings.length?'source_incomplete':current?'reviewed':'review_required'};
   });
 }
 export async function reviewConstructionCostToComplete(s:Scope,input:WorksheetInput){
@@ -315,5 +320,66 @@ export async function reviewConstructionCostToComplete(s:Scope,input:WorksheetIn
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:worksheetType,entityId:saved.id,
       action:'permit_cost_to_complete_reviewed',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:source.estimateVersion}});
     return {review:worksheetSnapshot(saved),replayed:false};
+  });
+}
+
+const costCloseType='construction_cost_close_review_v1';
+type CloseInput={requestId:string;worksheetId:string;sourceSha256:string;previousCloseId:string|null;reason:string;confirmClosed:true};
+async function costCloseRows(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,costCloseType),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`))
+    .orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+  if(rows.length>50)throw blocked('This estimate exceeds the supported internal cost close history.');
+  return rows;
+}
+function costCloseReceipt(row:Row){
+  const {payload,sha256}=row.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)
+    throw blocked('The saved cost close review could not be verified.');
+  const saved=JSON.parse(payload);
+  if(!saved||saved.projectId!==row.data.projectId||saved.estimateId!==row.data.estimateId||saved.actorId!==row.createdByUserId)
+    throw blocked('The saved cost close review could not be verified.');
+  return {id:row.id,closedAt:row.createdAt.toISOString(),sha256,...saved} as {id:string;closedAt:string;sha256:string;worksheetId:string;
+    inventorySha256:string;budgetCents:number;actualCents:number;varianceCents:number;estimateVersion:number;reason:string};
+}
+export async function closeConstructionCostReview(s:Scope,c:CloseInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const history=await costCloseRows(tx,s),inputDigest=digest(c);
+    const retry=history.find(r=>r.data.requestId===c.requestId);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest)throw blocked('This cost close request already records different evidence.');
+      return {close:costCloseReceipt(retry),replayed:true};
+    }
+    if(history.length>=50)throw blocked('This estimate reached its cost close history limit.');
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    const worksheet=(await worksheetRows(tx,s))[0],prior=history[0];
+    if(!worksheet||worksheet.id!==c.worksheetId||(prior?.id??null)!==c.previousCloseId||source.sha256!==c.sourceSha256||source.findings.length)
+      throw blocked('A current exact worksheet and prior cost close must match. Review current facts again.');
+    const reviewed=worksheetSnapshot(worksheet);
+    if(reviewed.sourceSha256!==source.sha256||reviewed.forecast?.costToCompleteCents!==0||
+      reviewed.forecast?.remainingTradeCents!==0||reviewed.forecast?.uncommittedCents!==0||
+      source.commitments.some(x=>x.minimumRemainingCents!==0||!x.receipts.length))
+      throw blocked('Every trade commitment must be reconciled and remaining work must be zero before closing this cost review.');
+    const actualCents=source.commitments.reduce((a,x)=>addCents(a,x.actualCents),0),budgetCents=source.budgetCents;
+    const varianceCents=addCents(budgetCents,-actualCents);
+    if(reviewed.forecast.actualCents!==actualCents||reviewed.forecast.budgetCents!==budgetCents||reviewed.forecast.varianceCents!==varianceCents||
+      reviewed.forecast.projectedFinalCents!==actualCents)throw blocked('The reviewed worksheet totals do not match the exact source facts.');
+    if(prior&&costCloseReceipt(prior).worksheetId===worksheet.id)throw blocked('This exact worksheet already has a sealed cost close review.');
+    const evidence={
+      ...scopes(s),actorId:s.actorId,estimateVersion:estimate.version,worksheetId:worksheet.id,worksheetVersion:worksheet.version,
+      worksheetSha256:worksheet.data.sha256,sourceSha256:source.sha256,inventorySha256:source.inventorySha256,
+      previousCloseId:prior?.id??null,previousCloseSha256:prior?.data.sha256??null,
+      budgetCents,actualCents,varianceCents,reason:c.reason,
+      commitments:source.commitments.map(x=>({id:x.id,version:x.version,receipts:x.receipts.map(r=>({id:r.id,version:r.version}))})),
+      approvals:source.approvals.map(a=>({id:a.id,version:a.version})),paymentRecorded:false,invoiceVerified:false,
+    };
+    const payload=JSON.stringify(evidence);
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:costCloseType,title:'Internal final job cost review',
+      status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),requestId:c.requestId,inputDigest,payload,sha256:digest(evidence)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:costCloseType,entityId:saved.id,
+      action:'permit_internal_final_cost_review_recorded',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version}});
+    return {close:costCloseReceipt(saved),replayed:false};
   });
 }

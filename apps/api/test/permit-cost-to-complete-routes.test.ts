@@ -114,13 +114,48 @@ test('signed cost-to-complete receipt binds dated facts, current exact baseline 
       previousReviewId:result.id,lines:[{...review.lines[0],remainingCents:39450}]}),201).review;
     assert.equal(next.previousReviewId,result.id);
     assert.equal(next.forecast.actualCents,45550);
+    const close=worksheet+'/close';
+    const reason='Actual work closed with recorded costs below the approved budget.';
+    expectStatus(await call(owner,'POST',close,{requestId:randomUUID(),sourceSha256:next.sourceSha256,worksheetId:next.id,
+      previousCloseId:null,reason,confirmClosed:true}),409);
+    const topUp=expectStatus(await call(owner,'POST',cost,{...receipt,requestId:randomUUID(),sourceReference:'ACTUAL-SYN-FINAL',amountCents:34450}),201).record;
+    const unpaid=expectStatus(await call(owner,'GET',worksheet),200);
+    const zero={...review,requestId:randomUUID(),sourceSha256:unpaid.source.sha256,previousReviewId:next.id,uncommittedCents:0,
+      lines:[{...review.lines[0],remainingCents:0}]};
+    const reviewedZero=expectStatus(await call(owner,'POST',worksheet,zero),201).review;
+    const command={requestId:randomUUID(),sourceSha256:unpaid.source.sha256,worksheetId:reviewedZero.id,previousCloseId:null,reason,confirmClosed:true};
+    expectStatus(await call(staff,'POST',close,command),404);
+    expectStatus(await call(other,'POST',close,command),404);
+    expectStatus(await call(owner,'POST',foreign+'/cost-to-complete/close',command),409);
+    expectStatus(await call(owner,'POST',close,{...command,sourceSha256:'f'.repeat(64)}),409);
+    const closed=await Promise.all([call(owner,'POST',close,command),call(owner,'POST',close,command)]);
+    assert.deepEqual(closed.map(r=>r.statusCode).sort(),[200,201]);
+    const final=closed[0].json().close;
+    assert.equal(closed[1].json().close.id,final.id);
+    assert.equal(final.actualCents,80000);assert.equal(final.budgetCents,100000);assert.equal(final.varianceCents,20000);
+    assert.equal(final.paymentRecorded,false);assert.equal(final.invoiceVerified,false);
+    assert.equal(final.estimateVersion,estimate.version);assert.equal(final.worksheetId,reviewedZero.id);
+    assert.ok(final.commitments[0].receipts.some((row:{id:string;version:number})=>row.id===topUp.id&&row.version===topUp.version));
+    assert.equal(expectStatus(await call(owner,'GET',worksheet),200).currentClose.id,final.id);
+    expectStatus(await call(owner,'POST',cost,{...receipt,requestId:randomUUID(),sourceReference:'POST-CLOSE-ACTUAL',amountCents:1500}),201);
+    const revised=expectStatus(await call(owner,'GET',worksheet),200);
+    assert.equal(revised.currentClose,null);assert.equal(revised.closeHistory[0].actualCents,80000);
+    expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),previousCloseId:final.id}),409);
+    assert.equal(expectStatus(await call(owner,'POST',close,command),200).close.id,final.id);
+    const review2=expectStatus(await call(owner,'POST',worksheet,{...zero,requestId:randomUUID(),
+      sourceSha256:revised.source.sha256,previousReviewId:reviewedZero.id}),201).review;
+    const sealed2=expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),sourceSha256:revised.source.sha256,
+      worksheetId:review2.id,previousCloseId:final.id}),201).close;
+    assert.equal(sealed2.actualCents,81500);assert.equal(sealed2.varianceCents,18500);
+    assert.equal(sealed2.previousCloseId,final.id);assert.equal(sealed2.previousCloseSha256,final.sha256);
     const beforeCommitment=new Date(Date.now()-86_400_000).toISOString().slice(0,10);
     expectStatus(await call(owner,'POST',cost,{...receipt,requestId:randomUUID(),sourceReference:'ACTUAL-BAD-DATE',occurredOn:beforeCommitment}),201);
     const invalid=expectStatus(await call(owner,'GET',worksheet),200);
     assert.equal(invalid.status,'source_incomplete');
     assert.equal(invalid.current,null);
     assert.ok(invalid.source.findings.some((finding:string)=>finding.includes('out-of-order date')));
-    assert.equal(invalid.history[0].id,next.id);
+    assert.equal(invalid.history[0].id,review2.id);
+    assert.equal(invalid.currentClose,null);assert.equal(invalid.closeHistory[0].id,sealed2.id);
   }finally{
     await app.close();
     if(membership){

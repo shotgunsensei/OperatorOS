@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
+import {closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -58,6 +58,14 @@ export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:un
     const p=ids.safeParse(r.params),body=worksheet.safeParse(r.body);
     if(!p.success||!body.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await reviewConstructionCostToComplete(scope(r,p.data),body.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(r,reply,e);}
+  });
+  app.post(base+'/cost-to-complete/close',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params),body=z.object({requestId:uuid,worksheetId:uuid,sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),
+      previousCloseId:uuid.nullable(),reason:z.string().trim().min(6).max(550),confirmClosed:z.literal(true)}).strict().safeParse(r.body);
+    if(!p.success||!body.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await closeConstructionCostReview(scope(r,p.data),body.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(r,reply,e);}
   });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
