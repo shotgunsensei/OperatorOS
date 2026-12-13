@@ -7,7 +7,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -248,6 +248,32 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               }
             }
           }
+          if (slug==='consignment'&&input.kind==='period_adjustment') {
+            if(!validId(data.statementId)||!validId(data.saleId))throw invalid('Choose a closed statement and an original sale.');
+            const [statement]=await tx.select({data:items.data}).from(items).where(and(
+              ...statementScope(tenantId,data.consignorId),eq(items.id,data.statementId),
+            )).limit(1);
+            const [sale]=await tx.select({data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.id,data.saleId),eq(items.itemType,typeName('stock_item')),
+              inArray(items.status,['sold','settled','sale_returned']),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+            )).limit(1);
+            if(!statement||!sale)throw notFound();
+            let originalShare:number;
+            try {originalShare=validateClosedSaleAdjustment(data,statement.data,sale.data,new Date().toISOString().slice(0,10));}
+            catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            const [prior]=await tx.select().from(items).where(and(...scope(tenantId,'consignment'),
+              eq(items.itemType,typeName('period_adjustment')),
+              sql`(${items.data} ->> 'saleId' = ${data.saleId} OR lower(${items.data} ->> 'reference') = lower(${data.reference}))`,
+            )).limit(1);
+            if(prior){
+              if(Object.keys(data).every(key=>prior.data[key]===data[key]))return {record:prior,replay:true};
+              throw badState('This sale or evidence reference already has a correction. Keep the original and refer any change to finance.');
+            }
+            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+            if(!latest)throw badState('A closed statement is required before posting a correction.');
+            Object.assign(data,{originalShareCents:originalShare,effectiveOn:consignmentPeriod(String(latest.month)).nextStart});
+          }
           if (slug==='consignment'&&input.kind==='period_statement') {
             const month=String(data.month);
             const period=consignmentPeriod(month);
@@ -264,14 +290,19 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
               inArray(items.status,['sold','settled','sale_returned']),sql`${items.data} ->> 'saleDate' <= ${period.through}`,
             )).limit(10001);
-            if(ledger.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
+            const adjustments=await tx.select({id:items.id,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_adjustment')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+              sql`${items.data} ->> 'effectiveOn' <= ${period.through}`,
+            )).limit(10001);
+            if(ledger.length+adjustments.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
             const [party]=await tx.select({title:items.title,data:items.data}).from(items).where(and(
               ...scope(tenantId,'consignment'),eq(items.itemType,typeName('consignor')),
               sql`${items.id} = ${data.consignorId}`,
             )).limit(1);
             if(!party)throw notFound();
             try {
-              const {totals,events}=snapshotConsignmentPeriod(month,ledger);
+              const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
               if(latest&&latest.closingCents!==totals.openingCents)
                 throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
               const sourceDigest=createHash('sha256').update(JSON.stringify({tenantId,consignorId:data.consignorId,month,events})).digest('hex');
@@ -321,6 +352,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
+          if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');

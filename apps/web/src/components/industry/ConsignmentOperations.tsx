@@ -38,6 +38,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   },[ops.records]);
   const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
+  const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
@@ -58,6 +59,13 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const visibleReturns=returnedSales.filter(filterSettlement);
   const closedPeriods=ops.records.filter(r=>r.kind==='period_statement'&&r.data.consignorId===settlementConsignor)
     .sort((a,b)=>String(b.data.month).localeCompare(String(a.data.month)));
+  const adjustments=ops.records.filter(r=>r.kind==='period_adjustment'&&r.data.consignorId===settlementConsignor)
+    .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  const sourceStatement=closedPeriods.find(r=>r.id===correctionStatement);
+  const eligibleCorrections=sourceStatement?stock.filter(r=>
+    ['sold','settled','sale_returned'].includes(r.status)&&r.data.consignorId===statementOwner?.id&&
+    String(r.data.saleDate)>=String(sourceStatement.data.periodStart)&&String(r.data.saleDate)<=String(sourceStatement.data.periodThrough)&&
+    !adjustments.some(a=>a.data.saleId===r.id)): [];
   const lastMonth=new Date(shopDate.slice(0,7)+'-01T00:00:00Z');
   lastMonth.setUTCMonth(lastMonth.getUTCMonth()-1);
   const latestClosedMonth=lastMonth.toISOString().slice(0,7);
@@ -112,7 +120,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     'Sales added: '+money(Number(r.data.salePayableCents))+' ('+String(r.data.saleCount)+')',
     'Recorded payouts: '+money(Number(r.data.recordedPaidCents))+' ('+String(r.data.paidCount)+')',
     'Recorded returns: '+money(Number(r.data.recordedReturnCents))+' ('+String(r.data.refundCount)+')',
-    'Closing payable: '+money(Number(r.data.closingCents)),
+    'Next-period corrections posted in this month: '+money(Number(r.data.adjustmentCents??0))+' ('+String(r.data.adjustmentCount??0)+')',
+    Number(r.data.closingCents)<0?'Closing credit carried forward: '+money(-Number(r.data.closingCents)):'Closing payable: '+money(Number(r.data.closingCents)),
   ];
   function downloadClosedPeriod(r:typeof stock[number]){
     if(!ops.canManage||ops.refreshRequired||!statementOwner||r.tenantId!==tenantId||r.data.consignorId!==statementOwner.id)return;
@@ -248,7 +257,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
       <div style={panel}>
-        <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setFormError('');}}>
+        <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setCorrectionStatement('');setFormError('');}}>
           <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
         </select></label>
         {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download current settlement summary</button>}
@@ -264,6 +273,38 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <label><input type="checkbox" required/> I’ve reviewed the recorded sales, payouts and returns for this month.</label>
           <button style={buttonStyles.primary} disabled={!canEdit}>Close month and save statement</button>
         </form>}
+        {canWrite&&closedPeriods.length>0&&<details><summary>Record a next-period correction</summary>
+          <form style={field} onSubmit={e=>void run(e,form=>ops.create({
+            kind:'period_adjustment',status:'recorded',title:'Closed sale adjustment',
+            data:{consignorId:statementOwner.id,statementId:text(form,'source'),saleId:text(form,'sale'),
+              adjustmentCents:(text(form,'direction')==='decrease'?-1:1)*amount(text(form,'correction'),99_999_999,1),
+              externalDate:text(form,'eventDate'),reference:text(form,'evidence'),reason:text(form,'reason')},
+          }).then(saved=>{setCorrectionStatement('');return saved;}))}>
+            <small>Enter the original evidence date. The correction posts to the next open month without changing the old statement, sending funds, or changing an item’s settlement.</small>
+            <label style={field}>Original closed statement<select name="source" required value={correctionStatement} onChange={e=>setCorrectionStatement(e.target.value)}>
+              <option value="">Select closed statement</option>{closedPeriods.map(record=><option key={record.id} value={record.id}>{String(record.data.month)}</option>)}
+            </select></label>
+            <label style={field}>Original sale<select name="sale" key={correctionStatement} required disabled={!eligibleCorrections.length} defaultValue="">
+              <option value="">Select sale</option>{eligibleCorrections.map(record=><option key={record.id} value={record.id}>{record.title} · {String(record.data.sku)} · {money(split(record).seller)} original share</option>)}
+            </select></label>
+            {sourceStatement&&!eligibleCorrections.length&&<small>No eligible unadjusted sales in this statement.</small>}
+            <label style={field}>Correction direction<select name="direction" required defaultValue="">
+              <option value="">Select direction</option><option value="increase">Increase consignor payable</option><option value="decrease">Decrease consignor payable</option>
+            </select></label>
+            <label style={field}>Correction amount (USD)<input name="correction" inputMode="decimal" required/></label>
+            <label style={field}>Original evidence date (UTC)<input name="eventDate" type="date" max={shopDate} required/></label>
+            <label style={field}>External evidence reference<input name="evidence" maxLength={90} required/></label>
+            <label style={field}>Correction reason<input name="reason" maxLength={180} required/></label>
+            <label><input type="checkbox" required/> I confirmed the original sale, evidence and direction.</label>
+            <button style={buttonStyles.primary} disabled={!canEdit||!eligibleCorrections.length}>Save correction</button>
+          </form>
+        </details>}
+        {adjustments.length>0&&<section aria-label="Recorded next-period corrections">
+          <h3>Recorded corrections</h3>
+          {adjustments.map(r=><article key={r.id} style={panel}><strong>{money(Number(r.data.adjustmentCents))} · posted to {String(r.data.effectiveOn).slice(0,7)}</strong>
+            <span>{String(r.data.reason)}</span><small>Evidence {String(r.data.reference)} dated {String(r.data.externalDate)}</small>
+          </article>)}
+        </section>}
         {!closedPeriods.length&&<p>No closed statements for this consignor.</p>}
         {closedPeriods.map(r=><article style={panel} key={r.id}>
           <strong>Closed {String(r.data.month)}</strong>
@@ -273,7 +314,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>}
       <div style={grid}>
       <section style={panel} aria-label="Unsettled sales">
-        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p>
+        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p><small>Individual sale amounts exclude separate period corrections. See closed statements for net balances.</small>
         {!visibleOutstanding.length && <p>No unpaid sales are visible.</p>}
         {visibleOutstanding.map(record=>{const amounts=split(record);return <article key={record.id} style={panel}>
           <strong>{record.title}</strong><span>Consignor: {consignors.find(c=>c.id===record.data.consignorId)?.title??'Not in current view'}</span>

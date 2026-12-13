@@ -220,9 +220,30 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(replay.statusCode,200,replay.body);
     assert.deepEqual(replay.json(),statement);
     assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:relative(-1,1).slice(0,7)}})).statusCode,409);
+    const correction={kind:'period_adjustment',title:'Closed sale correction',data:{
+      consignorId:cutoff.id,statementId:statement.id,saleId:carried.id,
+      adjustmentCents:-245,externalDate:k3,reference:'SYNTH-ADJ-104',reason:'Record evidenced consignor payable correction',
+    }};
+    assert.equal((await call('POST',inventory,correction,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,correction,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,saleId:left.id}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,effectiveOn:k3}})).statusCode,400);
+    const corrections=await Promise.all([call('POST',inventory,correction),call('POST',inventory,correction)]);
+    assert.deepEqual(corrections.map(r=>r.statusCode).sort(),[200,201],corrections.map(r=>r.body).join(' '));
+    const adjustment=corrections[0].json();
+    assert.equal(adjustment.id,corrections[1].json().id);
+    assert.equal(adjustment.data.adjustmentCents,-245);
+    assert.equal(adjustment.data.effectiveOn,relative(-2,1));
+    assert.equal(adjustment.data.originalShareCents,1200);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,adjustmentCents:245}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+adjustment.id,{expectedVersion:adjustment.version,title:'Rewrite correction'})).statusCode,409);
+    const originalAfter=await call('POST',inventory,request);
+    assert.deepEqual(originalAfter.json(),statement);
     const follow=await checked('POST',inventory,{...request,data:{...request.data,month:relative(-2,1).slice(0,7)}});
     assert.equal(follow.data.openingCents,1200);
-    assert.equal(follow.data.closingCents,1200);
+    assert.equal(follow.data.adjustmentCents,-245);
+    assert.equal(follow.data.adjustmentCount,1);
+    assert.equal(follow.data.closingCents,955);
     const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
     assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
 

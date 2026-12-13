@@ -139,17 +139,31 @@ export function consignmentPeriod(month:string) {
   return {start,through,nextStart};
 }
 type LedgerRow={id:string;status:string;data:Data};
-export function snapshotConsignmentPeriod(month:string,rows:readonly LedgerRow[]) {
+type AdjustmentRow={id:string;data:Data};
+export function validateClosedSaleAdjustment(command:Data,statement:Data,sale:Data,utcToday:string) {
+  if(typeof sale.saleDate!=='string'||sale.consignorId!==statement.consignorId||
+    sale.saleDate<String(statement.periodStart)||sale.saleDate>String(statement.periodThrough))
+    throw new Error('Choose the closed statement that includes the original sale.');
+  if(String(command.externalDate)<sale.saleDate||String(command.externalDate)>utcToday)
+    throw new Error('Use an external evidence date from the sale through today (UTC).');
+  const share=consignmentAllocation(integer(sale.saleCents,1,dollarsLimit),integer(sale.consignorShareBps,0,10_000))
+    .consignorCents;
+  const amount=integer(command.adjustmentCents,-dollarsLimit,dollarsLimit);
+  if(amount===0||Math.abs(amount)>share)throw new Error('The adjustment must be nonzero and cannot exceed the original consignor share.');
+  return share;
+}
+export function snapshotConsignmentPeriod(month:string,rows:readonly LedgerRow[],adjustments:readonly AdjustmentRow[]=[]) {
   const {start,through}=consignmentPeriod(month);
-  const events:Array<{id:string;kind:'sale'|'paid'|'refund';on:string;cents:number}>=[];
-  let opening=0,sales=0,paid=0,refunds=0,saleCount=0,paidCount=0,refundCount=0;
-  const include=(id:string,kind:'sale'|'paid'|'refund',on:string,cents:number)=>{
+  const events:Array<{id:string;kind:'sale'|'paid'|'refund'|'adjustment';on:string;cents:number}>=[];
+  let opening=0,sales=0,paid=0,refunds=0,saleCount=0,paidCount=0,refundCount=0,adjustmentCents=0,adjustmentCount=0;
+  const include=(id:string,kind:'sale'|'paid'|'refund'|'adjustment',on:string,cents:number)=>{
     if(on>through)return;
     events.push({id,kind,on,cents});
-    if(on<start){opening+=kind==='sale'?cents:-cents;return;}
+    if(on<start){opening+=kind==='sale'||kind==='adjustment'?cents:-cents;return;}
     if(kind==='sale'){sales+=cents;saleCount++;}
     else if(kind==='paid'){paid+=cents;paidCount++;}
-    else {refunds+=cents;refundCount++;}
+    else if(kind==='refund'){refunds+=cents;refundCount++;}
+    else {adjustmentCents+=cents;adjustmentCount++;}
   };
   for(const row of [...rows].sort((a,b)=>a.id.localeCompare(b.id))) {
     const soldOn=date(row.data.saleDate);
@@ -167,11 +181,17 @@ export function snapshotConsignmentPeriod(month:string,rows:readonly LedgerRow[]
       include(row.id,'refund',refundedOn,split.consignorCents);
     } else if(row.status!=='sold')throw new Error('A stock record is not a completed ledger sale.');
   }
-  const closing=opening+sales-paid-refunds;
-  if([opening,sales,paid,refunds,closing].some(amount=>!Number.isSafeInteger(amount)||amount<0))
+  for(const row of [...adjustments].sort((a,b)=>a.id.localeCompare(b.id))){
+    const signed=integer(row.data.adjustmentCents,-dollarsLimit,dollarsLimit);
+    if(signed===0)throw new Error('A recorded adjustment has no amount.');
+    include(row.id,'adjustment',date(row.data.effectiveOn),signed);
+  }
+  const closing=opening+sales-paid-refunds+adjustmentCents;
+  if([opening,sales,paid,refunds,closing,adjustmentCents].some(amount=>!Number.isSafeInteger(amount))||
+    [sales,paid,refunds].some(amount=>amount<0))
     throw new Error('The ledger totals could not be reconciled.');
   return {totals:{periodStart:start,periodThrough:through,openingCents:opening,salePayableCents:sales,
-    recordedPaidCents:paid,recordedReturnCents:refunds,closingCents:closing,saleCount,paidCount,refundCount},events};
+    recordedPaidCents:paid,recordedReturnCents:refunds,closingCents:closing,saleCount,paidCount,refundCount,adjustmentCents,adjustmentCount},events};
 }
 
 export const consignmentContract = {
@@ -196,6 +216,17 @@ export const consignmentContract = {
     },
     initial: 'active',
     transitions: {active: []},
+  },
+  period_adjustment:{
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},
+    parent:{kind:'consignor',field:'consignorId'},
+    parse(raw:unknown):Data {
+      const data=strict(raw,['consignorId','statementId','saleId','adjustmentCents','externalDate','reference','reason']);
+      const adjustmentCents=integer(data.adjustmentCents,-dollarsLimit,dollarsLimit);
+      if(adjustmentCents===0)throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      return {consignorId:textField(data.consignorId,36),statementId:textField(data.statementId,36),saleId:textField(data.saleId,36),
+        adjustmentCents,externalDate:date(data.externalDate),reference:textField(data.reference,90),reason:textField(data.reason,180)};
+    },
   },
   period_statement:{
     initial:'closed',managerOnly:true,transitions:{closed:[]},
