@@ -3478,6 +3478,13 @@ export type FoodCateringPrepAction={state:'ready'|'needs_review';revision:number
 export type FoodCateringPrepReview={state:FoodCateringPrepState;revision:number;shortfall:number|null;reviewedAt:string};
 export type FoodCateringReadiness={serviceAt:string;dueAt:string;headcount:number;internalHandoffEnabled?:true;
   lines:(Omit<FoodCateringLine,'unitCents'>&{lineNo:number;review:FoodCateringPrepReview|null})[]};
+export type FoodCateringCloseLine={lineNo:number;item:string;lane:FoodCateringLine['lane'];planned:number;stationLabel:string|null;
+  ready:number|null;shortfall:number|null;state:'counted'|'missing_handoff'|'changed_readiness'|'unconfirmed_handoff'};
+export type FoodCateringCloseInput={basisDigest:string;countedInternally:true;shortageAcknowledged:boolean;reference:string};
+export type FoodCateringCloseReceipt={id:string;basisDigest:string;supervisor:string;reference:string;shortageAcknowledged:boolean;
+  snapshot:FoodCateringCloseLine[];at:string;internalOnly:true};
+export type FoodCateringCloseView={basisDigest:string;lines:FoodCateringCloseLine[];hasShortage:boolean;complete:boolean;independent:boolean;canClose:boolean;
+  receipt:FoodCateringCloseReceipt|null;status:'ready_to_reconcile'|'blocked'|'reconciled'|'reconciled_evidence_changed'};
 const cateringReadinessPath=(id:string,quote:string)=>'/catering/'+encodeURIComponent(id)+'/quotes/'+encodeURIComponent(quote)+'/prep-readiness';
 const cateringPath=(id:string)=>'/catering/'+encodeURIComponent(id);
 export type FoodPickupCapacitySlot={start:string;end:string;limit:number};
@@ -3545,6 +3552,11 @@ export const foodRegisterApi = {
     foodRegisterFetch<NonNullable<FoodCateringCostPlan['lines'][number]['estimate']>>(tenant,
       cateringReadinessPath(id,quote).replace(/prep-readiness$/,'estimated-costs')+'/'+line+'/'+encodeURIComponent(key),'PUT',input),
   cateringReadiness:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringReadiness>(tenant,cateringReadinessPath(id,quote)),
+  cateringPrepClose:(tenant:string,id:string,quote:string,signal?:AbortSignal)=>foodRegisterFetch<FoodCateringCloseView>(tenant,
+    cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-close'),'GET',undefined,signal),
+  recordCateringPrepClose:(tenant:string,id:string,quote:string,command:string,input:FoodCateringCloseInput)=>
+    foodRegisterFetch<FoodCateringCloseReceipt>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'prep-close')+'/'+
+      encodeURIComponent(command),'PUT',input),
   recordCateringReadiness:(tenant:string,id:string,quote:string,line:number,command:string,input:FoodCateringPrepAction)=>
     foodRegisterFetch<FoodCateringPrepReview>(tenant,cateringReadinessPath(id,quote)+'/'+line+'/'+encodeURIComponent(command),'PUT',input),
   cateringDepositPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringDepositPlan>(tenant,

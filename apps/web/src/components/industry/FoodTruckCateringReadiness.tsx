@@ -3,6 +3,7 @@
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import FoodTruckCateringPrepClose from './FoodTruckCateringPrepClose';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -85,6 +86,9 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     {report&&<>
       {report.internalHandoffEnabled&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(loadHandoffs)}>Load private handoff receipts</button>}
       {handoffs&&<p>Internal handoff only. A different manager must record the receiving station. It does not mark anything sent.</p>}
+      {report.internalHandoffEnabled&&<FoodTruckCateringPrepClose key={tenant+':'+inquiry+':'+quote} tenant={tenant} inquiry={inquiry} quote={quote}
+        source={report.lines.map(line=>line.review?.revision??0).join(',')+':'+(handoffs?.handoffs.map(h=>h.reference).join(',')??'')}/>}
+
       <p>Prep due {utc(report.dueAt)} · Service {utc(report.serviceAt)} · {report.headcount} guests</p>
       {report.lines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
         <strong>{line.item}</strong><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
