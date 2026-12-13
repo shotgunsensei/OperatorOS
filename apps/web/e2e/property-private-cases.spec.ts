@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -18,7 +18,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       import { PropertyResidentPortal } from './PropertyPrivateCases';
       createRoot(document.getElementById('root')!).render(<PropertyResidentPortal tenantId={${JSON.stringify(tenantId)}} />);`,
     loader:'tsx',
-  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"'},
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
     bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
   const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
   const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
@@ -39,13 +39,23 @@ async function installBundle(context:BrowserContext, fixture:(request:{
   });
 }
 
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root+'/access')access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Portal fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Portal fixture runtime errors').toEqual([]);
+}
+
 test('resident portal refuses unscoped users before requesting private workspace',async({page,context})=>{
   const paths:string[]=[];
   await installBundle(context,({path})=>{
     paths.push(path);
     return path==='/access'?{status:200,body:{portalOnly:false,canReview:false}}:{status:403};
   });
-  await page.goto(origin+'/portal');
+  await openFixture(page);
   await expect(page.getByText('This login is not scoped to the resident portal.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Send private report'})).toHaveCount(0);
   expect(paths).toEqual(['/access']);
@@ -63,7 +73,7 @@ test('a lost submit response retries the same resident report reference and reco
     expect({path,body}).toEqual(first);
     return {status:200,body:{id:path.slice(1),status:'received',version:1,update:null}};
   });
-  await page.goto(origin+'/portal');
+  await openFixture(page);
   await expect(page.getByLabel('Unit')).toBeVisible();
   await page.getByLabel('Unit').selectOption(unit.id);
   await page.getByLabel('Concern',{exact:true}).fill(description);
@@ -88,7 +98,7 @@ test('reviewer portal clears board-only evidence after the server revokes the de
     if(path==='/'+id+'/review'&&!revoked)return {status:200,body:{id,status:'under_review',version:2,update:'Review started',description,internalNote:privateNote}};
     return {status:404};
   });
-  await page.goto(origin+'/portal');
+  await openFixture(page);
   await page.getByRole('button',{name:'Assigned reviews'}).click();
   await page.getByRole('button',{name:new RegExp(id)}).click();
   await expect(page.getByLabel('Board-only note')).toHaveValue(privateNote);
