@@ -2,10 +2,14 @@ export const permitEvidenceMaxBytes=5*1024*1024;
 const supported=['application/pdf','image/jpeg','image/png'] as const;
 type Mime=typeof supported[number];
 export type EvidenceFile={id:string;fileName:string;mime:Mime;sizeBytes:number;sha256:string;scanStatus:'clean';version:number};
+export type FileAnnotation={id:string;fileId:string;fileVersion:number;fileSha256:string;annotationSha256:string;edition:number;
+  previousAnnotationId:string|null;previousAnnotationSha256:string|null;text:string;recordedAt:string};
 export type PermitEvidenceTransport={
   list:(signal?:AbortSignal)=>Promise<EvidenceFile[]>;
   upload:(file:File,signal?:AbortSignal)=>Promise<{file:EvidenceFile;replayed:boolean}>;
   download:(file:EvidenceFile,signal?:AbortSignal)=>Promise<Blob>;
+  listAnnotations:(file:EvidenceFile,signal?:AbortSignal)=>Promise<FileAnnotation[]>;
+  annotate:(file:EvidenceFile,input:{requestId:string;previousAnnotationId:string|null;text:string},signal?:AbortSignal)=>Promise<FileAnnotation>;
 };
 const legalId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validDigest=/^[0-9a-f]{64}$/;
@@ -18,6 +22,17 @@ function checkMetadata(input:unknown):EvidenceFile {
     f.sizeBytes<1||f.sizeBytes>permitEvidenceMaxBytes||!validDigest.test(f.sha256)||f.scanStatus!=='clean'||
     !Number.isSafeInteger(f.version)||f.version<1)throw new Error('The file response could not be verified.');
   return f;
+}
+function checkAnnotation(input:unknown,file:EvidenceFile):FileAnnotation{
+  if(!input||typeof input!=='object')throw new Error('The annotation did not match this exact file.');
+  const r=input as FileAnnotation;
+  if(!legalId.test(r.id)||r.fileId!==file.id||r.fileSha256!==file.sha256||r.fileVersion!==file.version||
+    !validDigest.test(r.annotationSha256)||!Number.isSafeInteger(r.edition)||r.edition<1||
+    typeof r.text!=='string'||r.text.length<4||r.text.length>1000||typeof r.recordedAt!=='string'||
+    (r.previousAnnotationId!==null&&!legalId.test(r.previousAnnotationId))||
+    (r.previousAnnotationSha256!==null&&!validDigest.test(r.previousAnnotationSha256)))
+    throw new Error('The annotation did not match this exact file.');
+  return r;
 }
 function validateMagic(mime:Mime,bytes:Uint8Array){
   const magic=mime==='application/pdf'?[0x25,0x50,0x44,0x46,0x2d]:mime==='image/jpeg'?[0xff,0xd8,0xff]:[0x89,0x50,0x4e,0x47,13,10,26,10];
@@ -79,6 +94,30 @@ export function createLoopbackPermitEvidenceTransport({tenantId,projectId,correc
       if(saved.sha256!==expectedSha256||saved.sizeBytes!==file.size||saved.mime!==file.type||typeof result.replayed!=='boolean')
         throw new Error('The server receipt does not match the selected file. Reload before retrying.');
       return {file:saved,replayed:result.replayed};
+    },
+    async listAnnotations(file,signal){
+      const meta=checkMetadata(file);
+      const result=await (await call('/'+meta.id+'/annotations',{signal})).json();
+      scope();
+      if(!Array.isArray(result.annotations)||result.annotations.length>20)throw new Error('The annotation list could not be verified.');
+      const annotations=result.annotations.map((r:unknown)=>checkAnnotation(r,meta)) as FileAnnotation[];
+      for(const [i,row] of annotations.entries()){
+        const prior=annotations[i+1];
+        if(row.edition!==(prior?.edition??0)+1||row.previousAnnotationId!==(prior?.id??null)||
+          row.previousAnnotationSha256!==(prior?.annotationSha256??null))throw new Error('The exact annotation history could not be verified.');
+      }
+      return annotations;
+    },
+    async annotate(file,input,signal){
+      const meta=checkMetadata(file);const text=input.text.trim();
+      if(!legalId.test(input.requestId)||text.length<4||text.length>1000)throw new Error('Enter an annotation of 4 to 1,000 characters.');
+      const result=await (await call('/'+meta.id+'/annotations',{method:'POST',signal,body:JSON.stringify({...input,text,
+        expectedFileVersion:meta.version,expectedSha256:meta.sha256})})).json();
+      scope();
+      const saved=checkAnnotation(result.annotation,meta);
+      if(saved.previousAnnotationId!==input.previousAnnotationId||saved.text!==text)
+        throw new Error('The saved annotation did not match the reviewed revision.');
+      return saved;
     },
     async download(file,signal){
       scope();const meta=checkMetadata(file),res=await call('/'+meta.id+'/content',{signal});

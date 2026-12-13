@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {sql} from 'drizzle-orm';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {
   assertPermitEvidenceStaging,authorizeStagedPermitCorrection,decodePermitEvidence,PermitEvidenceStageError,
   type PermitEvidenceMime,type PermitEvidenceScope,
@@ -56,6 +57,52 @@ async function existing(tx:Tx,s:PermitEvidenceScope,sha:string){
     WHERE ${visible(s)} AND sha256=${sha} LIMIT 1`);
   return records.rows[0];
 }
+const annotationKind='construction_private_evidence_annotation_staging_v1';
+type AnnotationCommand={requestId:string;expectedFileVersion:number;expectedSha256:string;previousAnnotationId:string|null;text:string};
+type AnnotationRow=typeof items.$inferSelect;
+const annotationScope=(s:PermitEvidenceScope,id:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,'permit-warranty'),
+  eq(items.itemType,annotationKind),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,
+  sql`${items.data}->>'correctionId'=${s.correctionId}`,sql`${items.data}->>'fileId'=${id}`);
+async function readVerifiedFile(tx:Tx,s:PermitEvidenceScope,id:string){
+        const selected=await tx.execute<Row>(sql`
+          SELECT id,name,mime,sha256,byte_len,version FROM permit_dedicated_file_meta_staging_v1
+          WHERE ${visible(s)} AND id=${id} FOR UPDATE`);
+        const row=selected.rows[0];
+        if(!row)throw missing();
+        const stored=await tx.execute<{content:Buffer}>(sql`
+          SELECT content FROM permit_dedicated_file_bytes_staging_v1 WHERE tenant_id=${s.tenantId} AND id=${row.id}`);
+        const bytes=stored.rows[0]?.content;
+        if(!Buffer.isBuffer(bytes)||bytes.length!==row.byte_len||digest(bytes)!==row.sha256)
+          throw new PermitEvidenceStageError(409,'The scoped evidence integrity check failed.');
+        const verified=decodePermitEvidence({fileName:row.name,mime:row.mime,contentBase64:bytes.toString('base64')});
+        return {fileName:verified.fileName,mime:verified.mime,bytes,sha256:row.sha256,version:row.version};
+
+}
+function renderAnnotation(r:AnnotationRow){
+  const {payload,annotationSha256}=r.data;
+  if(typeof payload!=='string'||typeof annotationSha256!=='string'||digest(Buffer.from(payload))!==annotationSha256)
+    throw new PermitEvidenceStageError(409,'The scoped annotation integrity check failed.');
+  const data=JSON.parse(payload);
+  if(data?.edition!==r.data.edition||data?.recordedAt!==r.createdAt.toISOString()||data?.actorId!==r.createdByUserId||data?.projectId!==r.data.projectId||data?.correctionId!==r.data.correctionId||data?.fileId!==r.data.fileId)
+    throw new PermitEvidenceStageError(409,'The scoped annotation integrity check failed.');
+  return {...data,id:r.id,recordedAt:r.createdAt.toISOString(),annotationSha256};
+}
+function verifiedAnnotations(rows:AnnotationRow[],file:{sha256:string;version:number}){
+  const annotations=rows.map(renderAnnotation);
+  for(const [index,current] of annotations.entries()){
+    const prior=annotations[index+1];
+    if(current.fileSha256!==file.sha256||current.fileVersion!==file.version||
+      current.edition!==(prior?.edition??0)+1||current.previousAnnotationId!==(prior?.id??null)||
+      current.previousAnnotationSha256!==(prior?.annotationSha256??null))
+      throw new PermitEvidenceStageError(409,'An annotation does not belong to this exact verified file or chain.');
+  }
+  return annotations;
+}
+async function annotationRows(tx:Tx,s:PermitEvidenceScope,id:string){
+  const rows=await tx.select().from(items).where(annotationScope(s,id)).orderBy(desc(sql`(${items.data}->>'edition')::integer`),desc(items.id)).limit(21);
+  if(rows.length>20)throw new PermitEvidenceStageError(409,'This exact file exceeds the test annotation history limit.');
+  return rows;
+}
 export function dedicatedPermitEvidenceStaging(scan:Scanner){
   assertPermitEvidenceStaging();
   return {
@@ -110,18 +157,52 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner){
       return db.transaction(async tx=>{
         await lock(tx,s);
         await authorizeStagedPermitCorrection(tx,s);
-        const selected=await tx.execute<Row>(sql`
-          SELECT id,name,mime,sha256,byte_len,version FROM permit_dedicated_file_meta_staging_v1
-          WHERE ${visible(s)} AND id=${id} FOR UPDATE`);
-        const row=selected.rows[0];
-        if(!row)throw missing();
-        const stored=await tx.execute<{content:Buffer}>(sql`
-          SELECT content FROM permit_dedicated_file_bytes_staging_v1 WHERE tenant_id=${s.tenantId} AND id=${row.id}`);
-        const bytes=stored.rows[0]?.content;
-        if(!Buffer.isBuffer(bytes)||bytes.length!==row.byte_len||digest(bytes)!==row.sha256)
-          throw new PermitEvidenceStageError(409,'The scoped evidence integrity check failed.');
-        const verified=decodePermitEvidence({fileName:row.name,mime:row.mime,contentBase64:bytes.toString('base64')});
-        return {fileName:verified.fileName,mime:verified.mime,bytes,sha256:row.sha256};
+        const {fileName,mime,bytes,sha256}=await readVerifiedFile(tx,s,id);
+        return {fileName,mime,bytes,sha256};
+      });
+    },
+    async listAnnotations(s:PermitEvidenceScope,id:string){
+      assertPermitEvidenceStaging();
+      return db.transaction(async tx=>{
+        await lock(tx,s);
+        await authorizeStagedPermitCorrection(tx,s);
+        const file=await readVerifiedFile(tx,s,id),rows=await annotationRows(tx,s,id);
+        return {annotations:verifiedAnnotations(rows,file)};
+      });
+    },
+    async annotate(s:PermitEvidenceScope,id:string,input:AnnotationCommand){
+      assertPermitEvidenceStaging();
+      return db.transaction(async tx=>{
+        await lock(tx,s);
+        await authorizeStagedPermitCorrection(tx,s,true);
+        const file=await readVerifiedFile(tx,s,id),rows=await annotationRows(tx,s,id);
+        const inputSha256=digest(Buffer.from(JSON.stringify(input)));
+        const [older]=verifiedAnnotations(rows,file);
+        const last=rows[0],prior=rows.find(r=>r.data.requestId===input.requestId);
+        if(file.sha256!==input.expectedSha256||file.version!==input.expectedFileVersion)
+          throw new PermitEvidenceStageError(409,'The scoped file changed. Recheck the exact version and checksum.');
+        if(prior){
+          if(prior.createdByUserId!==s.actorId||prior.data.inputSha256!==inputSha256)
+            throw new PermitEvidenceStageError(409,'This annotation request already records different details.');
+          return {annotation:renderAnnotation(prior),replayed:true};
+        }
+        if((last?.id??null)!==input.previousAnnotationId)
+          throw new PermitEvidenceStageError(409,'Reload the exact annotation revision before continuing.');
+        if(rows.length>=20)throw new PermitEvidenceStageError(409,'This test file reached the immutable annotation limit.');
+        if(older?.text===input.text)
+          throw new PermitEvidenceStageError(409,'The previous annotation is not compatible or the note is unchanged.');
+        const binding={projectId:s.projectId,correctionId:s.correctionId,fileId:id};
+        const at=new Date();
+        const edition=rows.length+1;
+        const payload=JSON.stringify({...binding,actorId:s.actorId,fileSha256:file.sha256,fileVersion:file.version,
+          text:input.text,previousAnnotationId:older?.id??null,previousAnnotationSha256:older?.annotationSha256??null,
+          edition,recordedAt:at.toISOString()});
+        const [row]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:'permit-warranty',itemType:annotationKind,
+          title:'Private staging evidence annotation',status:'recorded',createdByUserId:s.actorId,createdAt:at,updatedAt:at,
+          data:{...binding,edition,requestId:input.requestId,inputSha256,payload,annotationSha256:digest(Buffer.from(payload))}}).returning();
+        await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:annotationKind,entityId:row.id,
+          action:'permit_staging_evidence_annotated',metadata:{projectId:s.projectId,correctionId:s.correctionId}});
+        return {annotation:renderAnnotation(row),replayed:false};
       });
     },
     async remove(s:PermitEvidenceScope,id:string,expectedVersion:number){

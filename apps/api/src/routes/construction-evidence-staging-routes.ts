@@ -11,6 +11,8 @@ type TestBackend={
   list:typeof listStagedPermitEvidence;put:(scope:Parameters<typeof putStagedPermitEvidence>[0],input:UploadInput)=>ReturnType<typeof putStagedPermitEvidence>;
   read:typeof readStagedPermitEvidence;remove:typeof removeStagedPermitEvidence;
 };
+type DedicatedTestBackend=TestBackend&Pick<ReturnType<typeof import('../lib/industry/construction-evidence-dedicated-staging.js').dedicatedPermitEvidenceStaging>,
+  'listAnnotations'|'annotate'>;
 const sharedStage:TestBackend={list:listStagedPermitEvidence,put:putStagedPermitEvidence,read:readStagedPermitEvidence,remove:removeStagedPermitEvidence};
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const scopePath=z.object({projectId:uuid,correctionId:uuid}).strict();
@@ -19,6 +21,8 @@ const query=z.object({}).strict();
 const upload=z.object({fileName:z.string().min(1).max(124),mime:z.enum(['application/pdf','image/jpeg','image/png']),contentBase64:z.string().min(4)}).strict();
 const dedicatedUpload=upload.extend({expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)});
 const remove=z.object({expectedVersion:z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)}).strict();
+const annotation=z.object({requestId:uuid,expectedFileVersion:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),previousAnnotationId:uuid.nullable(),text:z.string().trim().min(4).max(1000)}).strict();
 const maxBody=4*Math.ceil(PERMIT_EVIDENCE_MAX_BYTES/3)+1024;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_STAGED_EVIDENCE_INVALID',error:'Check the test evidence request.'});
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
@@ -30,7 +34,7 @@ function failure(reply:FastifyReply,error:unknown){
 }
 
 /** Registered by a disposable signed test only, intentionally not registered by the app. */
-export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,dedicated?:TestBackend){
+export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,dedicated?:DedicatedTestBackend){
   assertPermitEvidenceStaging();
   const backend=dedicated??sharedStage;
   const base=basePath+(dedicated?'dedicated-evidence-test':'staged-evidence');
@@ -60,6 +64,20 @@ export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,ma
         .header('X-Evidence-Sha256',file.sha256).send(file.bytes);
     }catch(e){return failure(reply,e);}
   });
+  if(dedicated){
+    app.get(base+'/:id/annotations',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+      const p=filePath.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+      try{const {id,...parent}=p.data;return reply.send(await dedicated.listAnnotations(scope(r,parent),id));}
+      catch(e){return failure(reply,e);}
+    });
+    app.post(base+'/:id/annotations',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+      const p=filePath.safeParse(r.params),a=annotation.safeParse(r.body);
+      if(!p.success||!a.success||!query.safeParse(r.query).success)return invalid(reply);
+      try{const {id,...parent}=p.data,result=await dedicated.annotate(scope(r,parent),id,a.data);
+        return reply.code(result.replayed?200:201).send(result);
+      }catch(e){return failure(reply,e);}
+    });
+  }
   app.delete(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     const p=filePath.safeParse(r.params),f=remove.safeParse(r.body);
     if(!p.success||!f.success||!query.safeParse(r.query).success)return invalid(reply);

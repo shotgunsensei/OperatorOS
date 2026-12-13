@@ -123,6 +123,27 @@ test('dedicated disposable Permit storage never joins shared attachment metadata
     assert.equal(authorized.headers['content-disposition'],"attachment; filename*=UTF-8''fixture.pdf");
     assert.equal(authorized.headers['x-content-type-options'],'nosniff');
     assert.deepEqual(authorized.rawPayload,sample);
+    const annotations=pathOne+'/'+saved.id+'/annotations';
+    const note={requestId:randomUUID(),expectedFileVersion:saved.version,expectedSha256:saved.sha256,previousAnnotationId:null,text:'Synthetic bracket repair shown in the original PDF.'};
+    assert.deepEqual(expectStatus(await call(staff,'GET',annotations),200).annotations,[]);
+    expectStatus(await call(other,'GET',annotations),404);
+    expectStatus(await call(unassigned,'GET',annotations),404);
+    expectStatus(await call(staff,'GET',pathTwo+'/'+saved.id+'/annotations'),404);
+    expectStatus(await call(owner,'POST',annotations,note),403);
+    expectStatus(await call(staff,'POST',annotations,{...note,expectedSha256:'0'.repeat(64)}),409);
+    const first=expectStatus(await call(staff,'POST',annotations,note),201).annotation;
+    assert.equal(first.fileSha256,saved.sha256);
+    assert.equal(first.actorId,staff.id);
+    assert.equal(expectStatus(await call(staff,'POST',annotations,note),200).annotation.id,first.id);
+    expectStatus(await call(staff,'POST',annotations,{...note,requestId:randomUUID(),text:'Stale previous annotation.'}),409);
+    const revised=expectStatus(await call(staff,'POST',annotations,{...note,requestId:randomUUID(),previousAnnotationId:first.id,
+      text:'Clarification: repair is on the west bracket only.'}),201).annotation;
+    assert.equal(revised.previousAnnotationId,first.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',annotations),200).annotations,[revised,first]);
+    const afterAnnotation=await call(owner,'GET',filePath);
+    assert.equal(afterAnnotation.statusCode,200,afterAnnotation.body);
+    assert.deepEqual(afterAnnotation.rawPayload,sample);
+    assert.equal(afterAnnotation.headers['x-evidence-sha256'],saved.sha256);
     const visible=await db.execute(sql`SELECT
       (SELECT count(*)::int FROM shared_attachments WHERE tenant_id=${owner.currentTenantId} AND id=${saved.id}) AS metadata,
       (SELECT count(*)::int FROM shared_attachment_blobs WHERE tenant_id=${owner.currentTenantId} AND attachment_id=${saved.id}) AS bytes,
@@ -150,6 +171,8 @@ test('dedicated disposable Permit storage never joins shared attachment metadata
     expectStatus(await remove(owner,saved.version+1),404);
     expectStatus(await remove(owner,saved.version),200);
     expectStatus(await call(owner,'GET',filePath),404);
+    expectStatus(await call(owner,'GET',annotations),404);
+    expectStatus(await call(staff,'POST',annotations,{...note,requestId:randomUUID()}),404);
     const purge=await db.execute(sql`SELECT a.removed_at,a.removed_by,b.id AS byte_id FROM permit_dedicated_file_meta_staging_v1 a
       LEFT JOIN permit_dedicated_file_bytes_staging_v1 b ON b.tenant_id=a.tenant_id AND b.id=a.id
       WHERE a.tenant_id=${owner.currentTenantId} AND a.id=${saved.id}`);

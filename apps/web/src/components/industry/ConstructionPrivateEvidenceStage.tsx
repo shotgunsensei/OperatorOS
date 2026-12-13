@@ -2,8 +2,48 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import type {EvidenceFile,PermitEvidenceTransport} from './construction-permit-evidence-transport';
+import type {EvidenceFile,FileAnnotation,PermitEvidenceTransport} from './construction-permit-evidence-transport';
 
+function Annotations({file,transport,canWrite}:{file:EvidenceFile;transport:PermitEvidenceTransport;canWrite:boolean}){
+  const [opened,setOpened]=useState(false),[rows,setRows]=useState<FileAnnotation[]>();
+  const [error,setError]=useState(''),[status,setStatus]=useState(''),[working,setWorking]=useState(false),[seq,setSeq]=useState(0);
+  const controller=useRef<AbortController>(),busy=useRef(false),pending=useRef<{key:string;id:string}>();
+  useEffect(()=>{
+    if(!opened)return;
+    const abort=new AbortController();controller.current=abort;setRows(undefined);setError('');setWorking(false);busy.current=false;
+    void transport.listAnnotations(file,abort.signal).then(result=>{if(!abort.signal.aborted)setRows(result);})
+      .catch(err=>{if(!abort.signal.aborted)setError(err instanceof Error?err.message:'The annotation history could not load.');});
+    return ()=>abort.abort();
+  },[transport,file,opened,seq]);
+  async function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();const signal=controller.current?.signal;const form=e.currentTarget;
+    if(!canWrite||busy.current||!rows||!signal||signal.aborted)return;
+    const text=String(new FormData(form).get('annotation')??'').trim(),previousAnnotationId=rows[0]?.id??null;
+    const key=JSON.stringify([text,previousAnnotationId]);
+    if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+    busy.current=true;setWorking(true);setError('');setStatus('');
+    try{
+      const saved=await transport.annotate(file,{text,previousAnnotationId,requestId:pending.current.id},signal);
+      if(signal.aborted)return;
+      pending.current=undefined;form.reset();setStatus('Annotation '+saved.edition+' recorded. Original bytes are unchanged.');
+      setSeq(n=>n+1);
+    }catch(err){if(!signal.aborted)setError(err instanceof Error?err.message:'The annotation request was not confirmed.');}
+    finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
+  }
+  return <details onToggle={e=>setOpened(e.currentTarget.open)}>
+    <summary>Scoped test annotations for {file.fileName}</summary>
+    <p>Annotations describe this exact verified file. They never replace or edit its bytes.</p>
+    {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
+    {opened&&!rows&&!error&&<p>Checking exact annotation history…</p>}
+    {opened&&<button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>setSeq(n=>n+1)}>Reload file annotations</button>}
+    {rows&&(!rows.length?<p>No annotations on this exact file.</p>:
+      <ol>{rows.map((r,i)=><li key={r.id}>{i?'Previous':'Current'} annotation {r.edition} · {r.recordedAt} · {r.text}</li>)}</ol>)}
+    {canWrite&&rows&&<form style={{display:'grid',gap:space.sm}} onSubmit={e=>void save(e)}>
+      <label>{rows.length?'Annotation revision':'Technician annotation'} <textarea name="annotation" minLength={4} maxLength={1000} required/></label>
+      <button style={buttonStyles.primary} disabled={working}>{rows.length?'Record annotation revision':'Record technician annotation'}</button>
+    </form>}
+  </details>;
+}
 /** Never mounted by OperatorOS. A disposable harness must explicitly provide its scoped transport. */
 export function ConstructionPrivateEvidenceStage({transport,canUpload=false,scopeKey}:{
   transport?:PermitEvidenceTransport;canUpload?:boolean;scopeKey:string;
@@ -62,6 +102,7 @@ export function ConstructionPrivateEvidenceStage({transport,canUpload=false,scop
     {!!files?.length&&<ul>{files.map(file=><li key={file.id}>
       <p><strong>{file.fileName}</strong> · {file.sizeBytes} bytes · SHA-256 {file.sha256}</p>
       <button type="button" style={buttonStyles.secondary} disabled={running} onClick={()=>void download(file)}>Download verified {file.fileName}</button>
+      <Annotations key={scopeKey+':'+file.id+':'+file.version} file={file} transport={transport} canWrite={canUpload}/>
     </li>)}</ul>}
   </section>;
 }
