@@ -18,10 +18,10 @@ test('Church manual historical contribution is off by default and exact finance 
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),recorder=await actor(),reviewer=await actor(),outsider=await actor();
+    const owner=await actor(),recorder=await actor(),reviewer=await actor(),peerReviewer=await actor(),outsider=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values([recorder,reviewer].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantUsers).values([recorder,reviewer,peerReviewer].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
     })));
@@ -31,7 +31,7 @@ test('Church manual historical contribution is off by default and exact finance 
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
     await app.register((await import('@fastify/cookie')).default);
     await registerIndustryOperationsRoutes(app);
-    const allowlist=JSON.stringify({tenantId:tenant,recorders:[recorder.id],reviewers:[reviewer.id]});
+    const allowlist=JSON.stringify({tenantId:tenant,recorders:[recorder.id],reviewers:[reviewer.id,peerReviewer.id]});
     assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
     await registerChurchManualContributionPilot(app,allowlist);
     await registerChurchManualContributionPilot(off,allowlist,{});
@@ -69,7 +69,37 @@ test('Church manual historical contribution is off by default and exact finance 
     const staged=check(await api(recorder,'/correction',correction),201).record;
     assert.deepEqual(staged.evidence.totals,{grossCents:-1043,feeCents:-43,netCents:-1000,allocatedCents:-1043});
     check(await api(recorder,'/correction',{...correction,correctionRef:'CORR-ABC456'}),409);
-    const approved=check(await api(reviewer,'/'+staged.id+'/review',{expectedVersion:staged.version,decision:'accept'}),200).record;
+    const reviewPath='/'+staged.id+'/reversal-review', decisionPath='/'+staged.id+'/review';
+    check(await api(recorder,reviewPath),404);
+    check(await api(owner,reviewPath),404);
+    check(await api(outsider,reviewPath),404);
+    check(await api(reviewer,'/'+open.id+'/reversal-review'),404);
+    const comparison=check(await api(reviewer,reviewPath),200);
+    const peer=check(await api(peerReviewer,reviewPath),200);
+    assert.equal(comparison.status,'pending');
+    assert.equal(comparison.witnessed,false);
+    assert.notEqual(peer.review.digest,comparison.review.digest);
+    assert.deepEqual(comparison.review.funds,[
+      {code:'GENERAL',originalCents:1000,reversalCents:-1000,netCents:0},
+      {code:'PROGRAM',originalCents:43,reversalCents:-43,netCents:0},
+    ]);
+    assert.equal(comparison.review.source.reference,'BATCH-ABC123');
+    assert.equal(comparison.review.source.version,accepted.version);
+    assert.equal(comparison.review.correction.reason,'source-reconciliation');
+    assert.equal(comparison.review.correction.version,staged.version);
+    const exactDecision={expectedVersion:staged.version,decision:'accept',witness:{
+      confirmed:true,originalVersion:comparison.review.source.version,digest:comparison.review.digest}};
+    check(await api(reviewer,decisionPath,{expectedVersion:staged.version,decision:'accept'}),409);
+    check(await api(peerReviewer,decisionPath,exactDecision),409);
+    check(await api(reviewer,decisionPath,{...exactDecision,witness:{...exactDecision.witness,originalVersion:accepted.version+1}}),409);
+    const approved=check(await api(reviewer,decisionPath,exactDecision),200).record;
+    assert.equal(approved.witnessed,true);
+    assert.deepEqual(check(await api(reviewer,decisionPath,exactDecision),200).record,approved);
+    check(await api(reviewer,decisionPath,{...exactDecision,witness:{...exactDecision.witness,digest:'0'.repeat(64)}}),409);
+    const trace=check(await api(peerReviewer,reviewPath),200);
+    assert.equal(trace.status,'accepted');
+    assert.equal(trace.witnessed,true);
+    assert.deepEqual(trace.review,comparison.review);
     assert.equal(approved.originalId,open.id);
     const visible=check(await api(reviewer),200).records as Array<{id:string;status:string;evidence:unknown}>;
     assert.deepEqual(visible.find(row=>row.id===open.id)?.evidence,accepted.evidence);

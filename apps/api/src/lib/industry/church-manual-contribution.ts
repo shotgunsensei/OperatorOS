@@ -105,3 +105,22 @@ export function parseChurchContributionPilot(value:string|undefined):ChurchContr
     return {tenantId,recorders,reviewers};
   } catch{return null;}
 }
+
+export type ChurchContributionFundWitness={code:string;originalCents:number;reversalCents:number;netCents:number};
+/** Fund review is about stored allocation cents. It is not a bank or payout reconciliation. */
+export function churchContributionReversalFunds(original:ChurchContributionBatch,reversal:ChurchContributionBatch):ChurchContributionFundWitness[]{
+  if(JSON.stringify(buildChurchContributionReversal(original))!==JSON.stringify(reversal))throw invalid();
+  const funds=new Map<string,ChurchContributionFundWitness>();
+  for(const [batch,field] of [[original,'originalCents'],[reversal,'reversalCents']] as const){
+    for(const entry of batch.entries)for(const allocation of entry.allocations){
+      const value=funds.get(allocation.code)??{code:allocation.code,originalCents:0,reversalCents:0,netCents:0};
+      value[field]+=allocation.cents;
+      funds.set(allocation.code,value);
+    }
+  }
+  return [...funds.values()].sort((a,b)=>compare(a.code,b.code)).map(row=>{
+    const netCents=row.originalCents+row.reversalCents;
+    if(row.originalCents<1||row.reversalCents!==-row.originalCents||netCents!==0)throw invalid();
+    return {...row,netCents};
+  });
+}
