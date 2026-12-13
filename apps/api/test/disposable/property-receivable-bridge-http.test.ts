@@ -10,7 +10,7 @@ import {applyPropertyOwnershipSchema,verifyPropertyOwnershipSchema} from '../../
 import {applyPropertyAssessmentReviewSchema,verifyPropertyAssessmentReviewSchema} from '../../src/lib/industry/property-assessment-review.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
-import {applyPropertyReceivableReviewSchema} from '../../src/lib/industry/property-receivable-review.js';
+import {applyPropertyReceivableReviewSchema,verifyPropertyReceivableReviewSchema} from '../../src/lib/industry/property-receivable-review.js';
 import {mountPropertyReceivableReviewIfEnabled} from '../../src/lib/industry/property-receivable-review-integration.js';
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/assessment-reviews';
@@ -34,8 +34,14 @@ test('signed assessment capability is attached only for verified staff scope whi
   await applyPropertyAssessmentReviewSchema(databasePool);
   await applyPropertyAssessmentReviewSchema(databasePool);
   await verifyPropertyAssessmentReviewSchema(databasePool);
+  const missingSchema=(await import('fastify')).default();
+  try{
+    assert.equal(await mountPropertyReceivableReviewIfEnabled(missingSchema,{OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED:'1'}),'schema_unavailable');
+    assert.equal(missingSchema.hasRoute({method:'GET',url:'/v1/modules/'+slug+'/receivable-source-review/:reviewId/units/:unitId'}),false);
+  }finally{await missingSchema.close();}
   await applyPropertyReceivableReviewSchema(databasePool);
   await applyPropertyReceivableReviewSchema(databasePool);
+  await verifyPropertyReceivableReviewSchema(databasePool);
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
   const users:FixtureUser[]=[];
   const tenants:string[]=[];

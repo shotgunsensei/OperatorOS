@@ -42,10 +42,14 @@ export async function applyPropertyReceivableReviewSchema(db:Query){
 }
 export async function verifyPropertyReceivableReviewSchema(db:Query){
  const r=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint
- WHERE conrelid=to_regclass('hoa_receivable_source_attestations') AND convalidated AND conname IN
- ('hoa_receivable_source_attestations_pkey','hoa_receivable_source_attestations_tenant_id_reference_token_key',
- 'hoa_receivable_review_source','hoa_receivable_review_owner','hoa_receivable_review_shape')`);
- if(r.rows[0]?.total!==5)throw new Error('HOA receivable-source review schema unavailable');
+ WHERE conrelid=to_regclass('hoa_receivable_source_attestations') AND convalidated AND
+ (conname IN ('hoa_receivable_source_attestations_pkey','hoa_receivable_review_source','hoa_receivable_review_owner',
+ 'hoa_receivable_review_shape','hoa_receivable_source_attestations_cents_check','hoa_receivable_source_attestations_reference_token_check',
+ 'hoa_receivable_source_attestations_receipt_hash_check','hoa_receivable_source_attestations_source_digest_check')
+  OR (contype='u' AND pg_get_constraintdef(oid,true)='UNIQUE (tenant_id, reference_token)'))`);
+ // PostgreSQL truncates the generated multi-column key name at 63 bytes.
+ // Require its exact columns plus all eight remaining validated fences.
+ if(r.rows[0]?.total!==9)throw new Error('HOA receivable-source review schema unavailable');
 }
 export function propertyReceivableReviewService(pool:Pick<Pool,'connect'>){
   async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
