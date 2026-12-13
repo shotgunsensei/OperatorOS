@@ -52,7 +52,8 @@ export function projectSource(project: Row, records: Row[]) {
   const permits = children('permit','projectId',projectId);
   const inspections = children('inspection','permitId',idsOf(permits));
   const evidence = children('inspection_evidence','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'observed').localeCompare(val(b,'observed')) || order(a,b));
-  return { permits, inspections, evidence, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
+  const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'occurred').localeCompare(val(b,'occurred')) || order(a,b));
+  return { permits, inspections, evidence, attempts, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
 }
 
 export function turnoverPacket(project: Row, records: Row[], instant: string): string {
@@ -67,6 +68,9 @@ export function turnoverPacket(project: Row, records: Row[], instant: string): s
       ...src.inspections.filter(i => i.data.permitId === p.id).flatMap(i => [
         '  ' + field(i,'date') + ' | ' + i.title + ' | ' + stage(i.status) + ' | Inspector: ' + field(i,'inspector'),
         '    Latest inspection result: ' + field(i,'result'),
+        ...src.attempts.filter(a => a.data.inspectionId === i.id).map(a =>
+          '    Attempt: ' + field(a,'occurred') + ' | ' + a.title + ' | ' + stage(val(a,'outcome')) + ' | Inspector: ' + field(a,'inspector') + ' | Findings: ' + field(a,'findings') +
+          (val(a,'correctionDue') ? ' | Corrections due: ' + val(a,'correctionDue') : '') + (val(a,'reference') ? ' | Authority reference: ' + val(a,'reference') : '')),
         ...src.evidence.filter(e => e.data.inspectionId === i.id).map(e =>
           '    ' + field(e,'observed') + ' | ' + stage(val(e,'category')) + ' | ' + e.title + ': ' + field(e,'observation') + (val(e,'reference') ? ' | Reference: ' + val(e,'reference') : '')),
       ]), '',

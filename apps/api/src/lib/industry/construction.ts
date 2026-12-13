@@ -39,6 +39,13 @@ const inspection = record({ permitId: id, date: day, inspector: text(120), resul
 const closeout = record({ projectId: id, due: day, signedBy: text(120), note: text(550) });
 const warranty = record({ projectId: id, reported: day, due: day, contact: required(120), note: text(550), resolution: text(550) });
 
+const attempt = record({
+  inspectionId: id, occurred: day, inspector: required(120),
+  outcome: { max: 20, required: true, check: value => ['passed','corrections_required'].includes(value) },
+  findings: required(750), correctionDue: { ...day, required: false, check: value => !value || !!day.check?.(value) },
+  reference: text(240),
+});
+
 const evidence = record({
   inspectionId: id, observed: day, category: { max: 20, required: true, check: value => ['field_note','photo_reference','report_reference','correction'].includes(value) },
   observation: required(750), reference: text(240),
@@ -49,6 +56,17 @@ export const constructionContract = {
     parse: record({projectId:id, starts:day, expires:day, provider:required(140), reference:required(240), terms:required(550)}),
     initial:'recorded', parent:{kind:'project',field:'projectId'}, transitions:{recorded:[]},
     validateState({data}) { if (String(data.expires) < String(data.starts)) throw new Error('Coverage cannot expire before its start date.'); },
+  },
+  inspection_attempt: {
+    parse: attempt, initial: 'recorded', parent: { kind: 'inspection', field: 'inspectionId' },
+    transitions: { recorded: [] },
+    validateState({ data }, current) {
+      if (current) throw new Error('Recorded attempts cannot be edited. Record a separate attempt for a subsequent visit.');
+      if (data.outcome === 'corrections_required' && (!data.correctionDue || String(data.correctionDue) < String(data.occurred))) {
+        throw new Error('Choose a correction deadline on or after the inspection date.');
+      }
+      if (data.outcome === 'passed' && data.correctionDue) throw new Error('Clear the correction deadline for a passing attempt.');
+    },
   },
   inspection_evidence: {
     parse: evidence, initial: 'recorded', parent: { kind: 'inspection', field: 'inspectionId' },

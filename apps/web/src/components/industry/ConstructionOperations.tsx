@@ -178,6 +178,30 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
             <details className={bench.history}>
+              <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
+              <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>
+              <ol>{history?.attempts.filter(a => a.data.inspectionId === item.id).map(a => <li key={a.id}>
+                <strong>{String(a.data.occurred)} · {a.title} · {a.data.outcome === 'passed' ? 'Passed' : 'Corrections needed'}</strong>
+                <p>{String(a.data.inspector)} · {String(a.data.findings)}</p>
+                {a.data.correctionDue && <p>Corrections due {String(a.data.correctionDue)}</p>}
+                {a.data.reference && <p>Authority reference: {String(a.data.reference)}</p>}
+              </li>)}</ol>
+              {canWrite && <form style={stack} onSubmit={e => add(e, 'inspection_attempt', 'recorded', f => ({
+                inspectionId: item.id, occurred: value(f, 'occurred'), inspector: value(f, 'inspector'),
+                outcome: value(f, 'outcome'), findings: value(f, 'findings'), correctionDue: value(f, 'correctionDue'),
+                reference: value(f, 'reference'),
+              }))}>
+                <label>Attempt title <input name="title" required minLength={2} maxLength={160} placeholder="First visit or reinspection" /></label>
+                <label>Visit date <input type="date" name="occurred" required /></label>
+                <label>Inspector or authority <input name="inspector" required maxLength={120} /></label>
+                <label>Recorded outcome <select name="outcome"><option value="passed">Passed</option><option value="corrections_required">Corrections needed</option></select></label>
+                <label>Findings or required corrections <textarea name="findings" required maxLength={750} /></label>
+                <label>Correction deadline (for corrections only) <input type="date" name="correctionDue" /></label>
+                <label>Authority reference <input name="reference" maxLength={240} /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record completed attempt</button>
+              </form>}
+            </details>
+            <details className={bench.history}>
               <summary>Field evidence ({history?.evidence.filter(e => e.data.inspectionId === item.id).length ?? 0})</summary>
               <ul>{history?.evidence.filter(e => e.data.inspectionId === item.id).map(e => <li key={e.id}><strong>{String(e.data.observed)} · {e.title}</strong> {String(e.data.observation)}{e.data.reference && <small>Reference: {String(e.data.reference)}</small>}</li>)}</ul>
               {canWrite && <form style={stack} onSubmit={e => add(e, 'inspection_evidence', 'recorded', f => ({ inspectionId:item.id, observed:value(f,'observed'), category:value(f,'category'), observation:value(f,'observation'), reference:value(f,'reference') }))}>
