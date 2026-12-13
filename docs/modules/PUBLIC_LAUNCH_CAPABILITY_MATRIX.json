@@ -890,6 +890,7 @@
         "GET base+'/calendar/:coverageId'",
         "GET base+'/changes/:planId/comparison'",
         "GET base+'/cost-to-complete'",
+        "GET base+'/dependencies'",
         "GET base+'/designation/:unitId'",
         "GET base+'/documents/:documentId'",
         "GET base+'/jurisdiction-deadlines'",
@@ -1076,6 +1077,7 @@
         "POST base+'/commit'",
         "POST base+'/confirm'",
         "POST base+'/cost-to-complete'",
+        "POST base+'/dependencies'",
         "POST base+'/link'",
         "POST base+'/manager/:serviceId'",
         "POST base+'/materialize'",
@@ -7331,7 +7333,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
-      "line": 37,
+      "line": 47,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -7773,6 +7775,13 @@
       "key": "GET base+'/cost-to-complete'",
       "source": "apps/api/src/routes/construction-cost-control-routes.ts",
       "line": 51,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET base+'/dependencies'",
+      "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
+      "line": 58,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9669,7 +9678,7 @@
       "type": "apiRoute",
       "key": "PATCH base+'/:id'",
       "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
-      "line": 66,
+      "line": 87,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13323,7 +13332,7 @@
       "type": "apiRoute",
       "key": "POST base",
       "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
-      "line": 42,
+      "line": 52,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13414,7 +13423,7 @@
       "type": "apiRoute",
       "key": "POST base+'/:id/replace'",
       "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
-      "line": 58,
+      "line": 79,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13461,6 +13470,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "POST base+'/dependencies'",
+      "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
+      "line": 63,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "POST base+'/link'",
       "source": "apps/api/src/routes/church-volunteer-self-routes.ts",
       "line": 66,
@@ -13491,7 +13507,7 @@
       "type": "apiRoute",
       "key": "POST base+'/preflight'",
       "source": "apps/api/src/routes/construction-crew-dispatch-routes.ts",
-      "line": 48,
+      "line": 69,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -33804,7 +33820,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 33,
+      "line": 34,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33812,7 +33828,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 53,
+      "line": 54,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33820,7 +33836,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 60,
+      "line": 61,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33828,15 +33844,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 69,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 72,
+      "line": 70,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33852,7 +33860,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 118,
+      "line": 74,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33860,7 +33868,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 147,
+      "line": 119,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
+      "line": 148,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -33868,7 +33884,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 150,
+      "line": 151,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -33876,7 +33892,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 155,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33884,7 +33900,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 168,
+      "line": 170,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33892,7 +33908,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 189,
+      "line": 193,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33900,7 +33916,47 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCrewDispatch.tsx",
-      "line": 195,
+      "line": 199,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewPredecessors.tsx",
+      "line": 17,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewPredecessors.tsx",
+      "line": 20,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewPredecessors.tsx",
+      "line": 21,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewPredecessors.tsx",
+      "line": 54,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCrewPredecessors.tsx",
+      "line": 71,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

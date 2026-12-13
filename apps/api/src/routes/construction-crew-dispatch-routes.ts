@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changeCrew,DispatchError,listCrewDispatch,previewCrewWindow,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
+import {changeCrew,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,recordCrewDependency,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -22,11 +22,21 @@ const stage=z.discriminatedUnion('action',[
   z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
   z.object({action:z.literal('cancel'),expectedVersion:version,reason}).strict(),
 ]);
+const dependencyBase=z.object({requestId:uuid,milestoneId:uuid,expectedMilestoneVersion:version,previousLinkId:uuid.nullable(),reason}).strict();
+const dependencies=z.discriminatedUnion('action',[
+  dependencyBase.extend({action:z.literal('link'),predecessorId:uuid,expectedPredecessorVersion:version}),
+  dependencyBase.extend({action:z.literal('clear')}),
+]);
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_CREW_DISPATCH_INVALID',error:'Check the crew appointment request.'});
 function failure(reply:FastifyReply,e:unknown){
   if(!(e instanceof DispatchError))throw e;
   return reply.code(e.status).send({code:'PERMIT_CREW_DISPATCH_REJECTED',error:e.message});
+}
+function dependencyFailure(r:FastifyRequest,reply:FastifyReply,e:unknown){
+  if(e instanceof DispatchError)return failure(reply,e);
+  r.log.error('Unexpected error in protected Permit predecessor review.');
+  return reply.code(500).send({code:'PERMIT_CREW_PREDECESSOR_UNAVAILABLE',error:'The exact milestone predecessor could not be checked.'});
 }
 export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
@@ -44,6 +54,17 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await scheduleCrew(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
+  });
+  app.get(base+'/dependencies',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listCrewDependencies(scope(r,p.data.projectId)));}
+    catch(e){return dependencyFailure(r,reply,e);}
+  });
+  app.post(base+'/dependencies',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=dependencies.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordCrewDependency(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return dependencyFailure(r,reply,e);}
   });
   app.post(base+'/preflight',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
     const p=project.safeParse(r.params),c=preflight.safeParse(r.body);

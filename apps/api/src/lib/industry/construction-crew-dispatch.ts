@@ -21,10 +21,10 @@ const active=(status:string)=>status==='scheduled'||status==='acknowledged';
 const matchTenant=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const matchDispatch=(s:Scope)=>and(matchTenant(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`);
 const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
-function view(r:Row,s:Scope){
+function view(r:Row,s:Scope,dependencyBlocked=false){
   const {requestId:_,inputDigest:__,...data}=r.data;
   return {id:r.id,title:r.title,status:r.status,version:r.version,data,
-    canAcknowledge:r.status==='scheduled'&&r.data.assigneeId===s.actorId,canChange:s.manager&&active(r.status)};
+    canAcknowledge:r.status==='scheduled'&&r.data.assigneeId===s.actorId&&!dependencyBlocked,dependencyBlocked,canChange:s.manager&&active(r.status)};
 }
 async function checkProject(tx:Tx,s:Scope){
   const [p]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
@@ -53,12 +53,17 @@ async function audit(tx:Tx,s:Scope,r:Row,stage:string){
 }
 export async function listCrewDispatch(s:Scope){
   return db.transaction(async tx=>{
+    await lock(tx,s);
     if(s.manager)await checkProject(tx,s);
     const rows=await tx.select().from(items).where(and(matchDispatch(s),
       s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
       .orderBy(sql`case when ${items.status} in ('scheduled','acknowledged') then 0 else 1 end`,sql`${items.data}->>'startsAt'`,items.id).limit(201);
     if(rows.length>200)throw blocked('This job exceeds the crew dispatch review limit.');
-    return rows.map(row=>view(row,s));
+    const graph=await dependencyGraph(tx,s);
+    const relevant=rows.filter(row=>row.status==='scheduled'&&graph.current.has(String(row.data.milestoneId)));
+    const blockedIds=new Set<string>();
+    for(const row of relevant)if(!(await configuredReadiness(tx,s,String(row.data.milestoneId),graph)).ready)blockedIds.add(row.id);
+    return rows.map(row=>view(row,s,blockedIds.has(row.id)));
   });
 }
 export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement){
@@ -112,8 +117,14 @@ export async function changeCrew(s:Scope,id:string,c:Action){
     if(row.version!==c.expectedVersion)throw blocked('This appointment changed. Reload before retrying.');
     if(c.action==='acknowledge'&&row.data.assigneeId!==s.actorId)throw new DispatchError(403,'Only the assigned worker can acknowledge this appointment.');
     if(!active(row.status)||(c.action==='acknowledge'&&row.status!=='scheduled'))throw blocked('This appointment is no longer at that stage.');
+    const dependency=c.action==='acknowledge'?await configuredReadiness(tx,s,String(row.data.milestoneId),await dependencyGraph(tx,s)):null;
+    if(dependency&&!dependency.ready)throw blocked('The recorded milestone predecessor is not complete. This dispatch is still unconfirmed.');
+    const proof=dependency?.completion[0];
+    const completionBinding:Row['data']=proof?{dependencyLinkId:proof.linkId,predecessorId:proof.predecessorId,
+      predecessorVersion:proof.predecessorVersion,predecessorCompletionSha256:proof.completionSha256,
+      predecessorChainSha256:proofDigest(dependency!.completion)}:{};
     const status=c.action==='acknowledge'?'acknowledged':'cancelled';
-    const data=c.action==='acknowledge'?{...row.data,acknowledgedBy:s.actorId,acknowledgedAt:new Date().toISOString()}:
+    const data=c.action==='acknowledge'?{...row.data,acknowledgedBy:s.actorId,acknowledgedAt:new Date().toISOString(),...completionBinding}:
       {...row.data,cancelledBy:s.actorId,cancelledAt:new Date().toISOString(),cancellationReason:c.reason};
     const [saved]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:new Date()})
       .where(and(matchDispatch(s),eq(items.id,id),eq(items.version,row.version))).returning();
@@ -185,13 +196,118 @@ export async function previewCrewWindow(s:Scope,c:Preflight){
       }
       if(row.startsAt<c.endsAt&&row.endsAt>c.startsAt)overlaps.push({...row,sameJob:row.projectId===s.projectId});
     }
+    const predecessor=await configuredReadiness(tx,s,source.id,await dependencyGraph(tx,s));
     const {start,due}=source.data;
     const planning=calendar(start)&&calendar(due)&&start<=due?{start,due}:null;
     return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,
       windowStatus:overlaps.length?'recorded_overlap':uncertain?'unknown':'no_recorded_overlap',
-      overlaps,unverifiedSources:uncertain,limited,
+      overlaps,unverifiedSources:uncertain,limited,predecessorReady:predecessor.ready,
       milestone:{id:source.id,title:source.title,version:source.version,planning,
         stage:!['scheduled','in_progress'].includes(source.status)?'not_dispatchable':occupied?'occupied':planning?'available_for_internal_review':'unknown_planning_dates'},
       authority:{status:'unverified',appointmentVerified:false,dependencyVerified:false}};
+  });
+}
+
+const dependencyType='construction_crew_predecessor_link_v1';
+type DependencyCommand={requestId:string;milestoneId:string;expectedMilestoneVersion:number;previousLinkId:string|null;reason:string}&
+  ({action:'link';predecessorId:string;expectedPredecessorVersion:number}|{action:'clear'});
+function proofDigest(value:unknown){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
+const dependencyFields=['projectId','milestoneId','predecessorId','action','reason','actorId','milestoneVersion','predecessorVersion','edition','previousLinkId'] as const;
+const linkDigest=(data:Row['data'])=>proofDigest(Object.fromEntries(dependencyFields.map(k=>[k,data[k]])));
+function depView(row:Row){
+  const {requestId:_,inputSha256:__,...data}=row.data;
+  return {id:row.id,data,recordedAt:row.createdAt.toISOString()};
+}
+async function dependencyGraph(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(and(matchTenant(s),eq(items.itemType,dependencyType),
+    sql`${items.data}->>'projectId'=${s.projectId}`)).orderBy(sql`(${items.data}->>'edition')::integer DESC`,items.id).limit(301);
+  if(rows.length>300)throw blocked('This job exceeds the supported exact predecessor history.');
+  const latest=new Map<string,Row>();
+  for(const row of rows){
+    if(linkDigest(row.data)!==row.data.sha256||row.data.actorId!==row.createdByUserId)
+      throw blocked('A recorded milestone predecessor could not be verified.');
+    const k=String(row.data.milestoneId);if(!latest.has(k))latest.set(k,row);
+  }
+  const current=new Map([...latest].filter(([,v])=>v.data.action==='link'));
+  return {rows,latest,current,milestones:new Map<string,Row|undefined>()};
+}
+async function nativeMilestone(tx:Tx,s:Scope,id:string){
+  return (await tx.select().from(items).where(and(matchTenant(s),eq(items.id,id),eq(items.itemType,'industry_v1:crew_milestone'),
+    sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1))[0];
+}
+function inspectChain(graph:Map<string,Row>,id:string,proposed?:string){
+  const visited=new Set<string>([id]),chain:Row[]=[];
+  let next=proposed??(graph.get(id)?String(graph.get(id)!.data.predecessorId):'');
+  if(!proposed&&graph.has(id))chain.push(graph.get(id)!);
+  while(next){
+    if(visited.has(next)||visited.size>60)throw blocked('The milestone dependency would create a cycle or exceed the supported chain length.');
+    visited.add(next);
+    const link=graph.get(next);if(!link)break;
+    chain.push(link);next=String(link.data.predecessorId);
+  }
+  return chain;
+}
+async function configuredReadiness(tx:Tx,s:Scope,id:string,graph:Awaited<ReturnType<typeof dependencyGraph>>){
+  const chain=inspectChain(graph.current,id),completion:{linkId:string;predecessorId:string;predecessorVersion:number;completionSha256:string}[]=[];
+  const today=new Date().toISOString().slice(0,10);
+  async function cached(id:string){
+    if(!graph.milestones.has(id))graph.milestones.set(id,await nativeMilestone(tx,s,id));
+    return graph.milestones.get(id);
+  }
+  for(const link of chain){
+    const parent=await cached(String(link.data.predecessorId)),child=await cached(String(link.data.milestoneId));
+    if(!parent||!child)return {ready:false,completion};
+    const {start,due,completed,completionNote,proofRef}=parent.data;
+    if(parent.status!=='complete'||!calendar(start)||!calendar(due)||!calendar(child.data.start)||due>child.data.start||
+      !calendar(completed)||completed<start||completed>today||typeof completionNote!=='string'||!completionNote.trim()||
+      typeof proofRef!=='string'||!proofRef.trim())return {ready:false,completion};
+    completion.push({linkId:link.id,predecessorId:parent.id,predecessorVersion:parent.version,
+      completionSha256:proofDigest({projectId:s.projectId,id:parent.id,version:parent.version,completed,completionNote,proofRef})});
+  }
+  return {ready:true,completion};
+}
+export async function listCrewDependencies(s:Scope){
+  if(!s.manager)throw missing();
+  return db.transaction(async tx=>{
+    await lock(tx,s);await checkProject(tx,s);
+    const graph=await dependencyGraph(tx,s),links=[];
+    for(const current of graph.latest.values())links.push({...depView(current),ready:(await configuredReadiness(tx,s,String(current.data.milestoneId),graph)).ready});
+    return {links,history:graph.rows.map(depView)};
+  });
+}
+export async function recordCrewDependency(s:Scope,input:DependencyCommand){
+  if(!s.manager)throw new DispatchError(403,'Only a Permit manager reviews milestone predecessors.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);await checkProject(tx,s);
+    const graph=await dependencyGraph(tx,s),inputSha256=proofDigest(input);
+    const replay=graph.rows.find(r=>r.data.requestId===input.requestId);
+    if(replay){
+      if(replay.createdByUserId!==s.actorId||replay.data.inputSha256!==inputSha256)throw blocked('This dependency request already recorded different details.');
+      return {link:depView(replay),replayed:true};
+    }
+    const target=await nativeMilestone(tx,s,input.milestoneId);if(!target)throw missing();
+    if(target.version!==input.expectedMilestoneVersion||target.status==='complete')throw blocked('The current target milestone changed or is already complete.');
+    const previous=graph.latest.get(target.id);
+    if((previous?.id??null)!==input.previousLinkId)throw blocked('The exact predecessor link changed. Reload before recording another.');
+    if(graph.rows.length>=300)throw blocked('This job reached its immutable predecessor history limit.');
+    let parent:Row|undefined;
+    if(input.action==='link'){
+      parent=await nativeMilestone(tx,s,input.predecessorId);if(!parent)throw missing();
+      if(parent.id===target.id||parent.version!==input.expectedPredecessorVersion)
+        throw blocked('Choose a different exact predecessor milestone and its current version.');
+      if(!calendar(parent.data.due)||!calendar(target.data.start)||parent.data.due>target.data.start)
+        throw blocked('The recorded predecessor due day must be on or before the target milestone start day.');
+      inspectChain(graph.current,target.id,parent.id);
+      if(previous?.data.action==='link'&&previous.data.predecessorId===parent.id)
+        throw blocked('This active predecessor is already recorded.');
+    }else if(!previous||previous.data.action!=='link')throw blocked('There is no active predecessor to clear.');
+    const data={projectId:s.projectId,milestoneId:target.id,predecessorId:parent?.id??null,action:input.action,reason:input.reason,actorId:s.actorId,
+      milestoneVersion:target.version,predecessorVersion:parent?.version??null,edition:Number(previous?.data.edition??0)+1,previousLinkId:input.previousLinkId};
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:dependencyType,
+      title:'Internal crew milestone prerequisite',status:'recorded',createdByUserId:s.actorId,
+      data:{...data,requestId:input.requestId,inputSha256,sha256:linkDigest(data)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:dependencyType,entityId:saved.id,
+      action:'permit_crew_predecessor_'+input.action,metadata:{projectId:s.projectId,milestoneId:target.id}});
+    return {link:depView(saved),replayed:false};
   });
 }
