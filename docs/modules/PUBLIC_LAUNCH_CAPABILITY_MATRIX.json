@@ -1116,6 +1116,7 @@
         "POST base+'/commit'",
         "POST base+'/confirm'",
         "POST base+'/cost-to-complete'",
+        "POST base+'/cost-to-complete/close'",
         "POST base+'/dependencies'",
         "POST base+'/link'",
         "POST base+'/manager/:serviceId'",
@@ -1147,6 +1148,7 @@
         "POST path+'/:id/replace'",
         "POST path+'/:id/resolve-clarification'",
         "POST path+'/:id/respond'",
+        "POST root+'/:stationId/menus/:menuId/modifier-review'",
         "POST templates",
         "POST templates+'/:id/versions'",
         "POST url+'/compare'",
@@ -7397,7 +7399,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/construction-cost-control-routes.ts",
-      "line": 63,
+      "line": 71,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8664,7 +8666,7 @@
       "type": "apiRoute",
       "key": "GET root",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 173,
+      "line": 175,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8685,14 +8687,14 @@
       "type": "apiRoute",
       "key": "GET root + '/:stationId/menus/active'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 234,
+      "line": 245,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root + '/cashiers'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 185,
+      "line": 187,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8706,21 +8708,21 @@
       "type": "apiRoute",
       "key": "GET root+'/:stationId/kitchen/:lane'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 126,
+      "line": 128,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/:stationId/kitchen/:lane/assignment'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 159,
+      "line": 161,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 141,
+      "line": 143,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8769,7 +8771,7 @@
       "type": "apiRoute",
       "key": "GET root+'/kitchen'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 120,
+      "line": 122,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13571,7 +13573,7 @@
       "type": "apiRoute",
       "key": "POST base",
       "source": "apps/api/src/routes/construction-cost-control-routes.ts",
-      "line": 69,
+      "line": 77,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13796,6 +13798,13 @@
       "key": "POST base+'/cost-to-complete'",
       "source": "apps/api/src/routes/construction-cost-control-routes.ts",
       "line": 56,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "POST base+'/cost-to-complete/close'",
+      "source": "apps/api/src/routes/construction-cost-control-routes.ts",
+      "line": 63,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14027,6 +14036,13 @@
       "key": "POST path+'/:id/respond'",
       "source": "apps/api/src/routes/construction-subcontractor-work-order-routes.ts",
       "line": 68,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "POST root+'/:stationId/menus/:menuId/modifier-review'",
+      "source": "apps/api/src/routes/food-register-station-routes.ts",
+      "line": 213,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14887,21 +14903,21 @@
       "type": "apiRoute",
       "key": "PUT root + '/:stationId'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 192,
+      "line": 194,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root + '/:stationId/drawers/:drawerId'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 202,
+      "line": 204,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root + '/:stationId/menus/:menuId'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 211,
+      "line": 222,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14929,28 +14945,28 @@
       "type": "apiRoute",
       "key": "PUT root+'/:stationId/availability/:itemId'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 224,
+      "line": 235,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root+'/:stationId/kitchen/:lane/assignment'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 166,
+      "line": 168,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/action'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 133,
+      "line": 135,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite'",
       "source": "apps/api/src/routes/food-register-station-routes.ts",
-      "line": 149,
+      "line": 151,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -35687,7 +35703,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 42,
+      "line": 43,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35695,7 +35711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 46,
+      "line": 47,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35703,7 +35719,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 78,
+      "line": 95,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35711,7 +35727,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 93,
+      "line": 110,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -35719,7 +35735,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 96,
+      "line": 113,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -35727,7 +35743,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
-      "line": 99,
+      "line": 116,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionCostToComplete.tsx",
+      "line": 129,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38591,7 +38615,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 79,
+      "line": 81,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38599,7 +38623,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 82,
+      "line": 84,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38607,7 +38631,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 85,
+      "line": 87,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38615,7 +38639,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 90,
+      "line": 92,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38623,7 +38647,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 96,
+      "line": 98,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38631,7 +38655,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 99,
+      "line": 101,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38639,23 +38663,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 132,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 135,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 144,
+      "line": 142,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38671,7 +38679,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 159,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38679,7 +38687,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 171,
+      "line": 155,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38687,7 +38695,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 176,
+      "line": 169,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38695,7 +38703,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 183,
+      "line": 181,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38703,7 +38711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 185,
+      "line": 186,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38711,7 +38719,39 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
-      "line": 203,
+      "line": 193,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
+      "line": 195,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
+      "line": 209,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
+      "line": 210,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckMenuEditor.tsx",
+      "line": 231,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -54959,7 +54999,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3397,
+      "line": 3400,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -54967,7 +55007,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3453,
+      "line": 3456,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",

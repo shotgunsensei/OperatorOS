@@ -448,7 +448,17 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByRole('button', { name: 'Edit station menu' }).click();
   const editor = page.getByRole('form', { name: 'Station menu editor' });
   await editor.getByLabel('Kitchen routing').selectOption('cold');
-  await editor.getByRole('button', { name: 'Publish menu', exact: true }).click();
+  await editor.getByRole('button',{name:'Add modifier group',exact:true}).click();
+  await editor.getByLabel('Group name').fill('Optional garnish');
+  await editor.getByLabel('Option name').fill('Lemon');
+  await editor.getByLabel('Add-on price').fill('0.25');
+  await editor.getByRole('button',{name:'Publish menu',exact:true}).click();
+  const modifierReview=editor.getByRole('region',{name:'Review exact modifier changes'});
+  await expect(modifierReview.getByText('Iced tea: Optional garnish')).toBeVisible();
+  await expect(modifierReview.getByText('Lemon · $0.25')).toBeVisible();
+  await expect(modifierReview.getByText(/Existing held and paid tickets keep their original choices/)).toBeVisible();
+  await expect(editor.getByText(/Active menu published/)).toHaveCount(0);
+  await modifierReview.getByRole('button',{name:'Publish reviewed menu'}).click();
   await expect(editor.getByText(/Active menu published/)).toBeVisible();
   await editor.getByRole('button', { name: 'Reload active menu and discard draft' }).click();
   await expect(editor.getByLabel('Kitchen routing')).toHaveValue('cold');

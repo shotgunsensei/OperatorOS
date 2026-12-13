@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
-import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane } from '@/lib/auth';
+import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane,type FoodModifierReview } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
@@ -54,7 +54,9 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
   const [status,setStatus]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
-  const [pending,setPending]=useState<{id:string;base:string|null;definition:FoodRegisterMenuDefinition}|null>(null);
+  type DraftCommand={id:string;base:string|null;definition:FoodRegisterMenuDefinition;review:FoodModifierReview};
+  const [pending,setPending]=useState<DraftCommand|null>(null);
+  const [inspected,setInspected]=useState<DraftCommand|null>(null);
   const locked=useRef(false);
   useEffect(()=>{
     if(!shown)return;
@@ -103,36 +105,44 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       })};
   }
 
-  async function publish(e:FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if(locked.current||basis===undefined)return;
-    let command=pending;
-    if(!command) {
-      try{command={id:id(),base:basis,definition:prepare()};}
-      catch(error){setError(error instanceof Error?error.message:'Check the menu fields.');return;}
-    }
-    locked.current=true;setPending(command);setBusy(true);setError('');setStatus('');
+  async function publish(inspectedCommand?:DraftCommand) {
+    if(locked.current||basis===undefined||(!inspectedCommand&&inspected))return;
+    locked.current=true;setBusy(true);setError('');setStatus('');
     try{
-      const result=await api.publishMenu(tenant,station,command.id,command.base,command.definition);
+      let command=pending??inspectedCommand;
+      if(!command){
+        let definition:FoodRegisterMenuDefinition;
+        try{definition=prepare();}
+        catch(error){setError(error instanceof Error?error.message:'Check the menu fields.');return;}
+        const draftId=id(),review=await api.reviewMenuModifiers(tenant,station,draftId,basis,definition);
+        if(review.draftId!==draftId||review.base!==basis||! /^[a-f0-9]{64}$/.test(review.digest)){
+          setError('The exact modifier comparison could not be verified.');return;
+        }
+        command={id:draftId,base:basis,definition,review};
+        if(review.changeCount>0||!review.canPublishReviewed){setInspected(command);return;}
+      }
+      if(!command.review.canPublishReviewed)return;
+      setInspected(null);setPending(command);
+      const result=await api.publishMenu(tenant,station,command.id,command.base,command.definition,command.review.digest);
       setPending(null);
       if(command.definition.effectiveAt) setStatus('Scheduled for '+new Date(result.effectiveAt).toLocaleString()+'. The active menu is unchanged.');
       else {setBasis(result.id);setStatus('Active menu published. Existing tickets keep their original price.');updated();}
     }catch(error){
-      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST'].includes(String(code(error))))
+      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST','REGISTER_MENU_REVIEW_CHANGED'].includes(String(code(error))))
         setPending(null);
       setError(message(error));
     }finally{locked.current=false;setBusy(false);}
   }
 
   if(!shown)return <div><button type="button" style={btn} onClick={()=>{setLoading(true);setShown(true);}}>Edit station menu</button></div>;
-  return <form aria-label="Station menu editor" style={panel} onSubmit={e=>void publish(e)}>
+  return <form aria-label="Station menu editor" style={panel} onSubmit={(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();void publish();}}>
     <h3 style={{margin:0}}>Station menu</h3>
     {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading the active menu…</p>}
-    <div><button type="button" style={btn} disabled={loading||busy||!!pending} onClick={()=>{
+    <div><button type="button" style={btn} disabled={loading||busy||!!pending||!!inspected} onClick={()=>{
       setError('');setStatus('');setLoading(true);setBasis(undefined);setNonce(value=>value+1);
     }}>Reload active menu and discard draft</button></div>
-    {basis!==undefined&&<fieldset style={{...panel,margin:0}} disabled={busy||!!pending}>
+    {basis!==undefined&&<fieldset style={{...panel,margin:0}} disabled={busy||!!pending||!!inspected}>
       <legend>New menu revision</legend>
       <label>Menu name<input style={input} maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>
       <label>Sales tax percent<input style={input} inputMode="decimal" value={rate} onChange={e=>setRate(e.target.value)}/></label>
@@ -182,7 +192,25 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       </details>)}
       <div><button type="button" style={btn} disabled={items.length>=60} onClick={()=>setItems(list=>[...list,newItem()])}>Add menu item</button></div>
     </fieldset>}
-    {basis!==undefined&&<div><button style={btn} disabled={busy||loading}>{pending?'Retry publishing menu':when?'Schedule menu':'Publish menu'}</button></div>}
+    {basis!==undefined&&!inspected&&<div><button style={btn} disabled={busy||loading}>
+      {pending?'Retry publishing menu':when?'Schedule menu':'Publish menu'}</button></div>}
+    {inspected&&<section aria-label="Review exact modifier changes" style={panel}>
+      <h4>Review exact modifier changes</h4>
+      <p>New orders use these changes only when this edition is active. Existing held and paid tickets keep their original choices and prices.</p>
+      {!inspected.review.canPublishReviewed&&<p role="alert">More than 60 groups changed. Return to the draft and publish smaller revisions.</p>}
+      {inspected.review.changes.map(row=><article key={row.itemId+':'+row.groupId} style={panel}>
+        <h5>{row.itemName}: {(row.after??row.before)?.name}</h5>
+        {([['Current choices',row.before],['Proposed choices',row.after]] as const).map(([label,snapshot])=><div key={label}>
+          <strong>{label}</strong>
+          {snapshot?<><p>{snapshot.name} · Select {snapshot.minimum}–{snapshot.maximum}</p>
+            <ul>{snapshot.options.map(o=><li key={o.id}>{o.name} · ${asCurrency(o.cents)}</li>)}</ul></>:<p>Group unavailable in this edition.</p>}
+        </div>)}
+      </article>)}
+      <button type="button" style={btn} disabled={busy} onClick={()=>setInspected(null)}>Back to edit menu</button>
+      <button type="button" style={btn} disabled={busy||!inspected.review.canPublishReviewed} onClick={()=>void publish(inspected)}>
+        {inspected.definition.effectiveAt?'Schedule reviewed menu':'Publish reviewed menu'}
+      </button>
+    </section>}
   </form>;
 }
 

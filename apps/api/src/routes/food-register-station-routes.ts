@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   createRegisterStation, openRegisterDrawer, readRegisterCashiers, readRegisterStations, RegisterStationError,
 } from '../lib/industry/food-register-stations.js';
-import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError } from '../lib/industry/food-register-menu.js';
+import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError,reviewRegisterMenuModifiers } from '../lib/industry/food-register-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
@@ -30,7 +30,8 @@ const availabilityFailures={
   REGISTER_AVAILABILITY_COMMAND_CONFLICT:[409,'This change reference already belongs to another action.'],
 } as const satisfies Record<RegisterAvailabilityError['code'],readonly [number,string]>;
 const emptyQuery = z.object({}).strict();
-const publishQuery=z.object({base:z.union([z.literal('none'),identifier]).optional()}).strict();
+const publishQuery=z.object({base:z.union([z.literal('none'),identifier]).optional(),review:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+const modifierReviewQuery=z.object({base:z.union([z.literal('none'),identifier])}).strict();
 const stationBody = z.object({ label: z.string().trim().min(1).max(100), cashierId: identifier }).strict();
 const drawerBody = z.object({ floatCents: z.number().int().min(0).max(999_999_999) }).strict();
 const pageQuery = z.object({ after: identifier.optional() }).strict();
@@ -52,6 +53,7 @@ const failure = {
 const menuFailures = {
   REGISTER_MENU_NOT_FOUND: [404,'No active menu is available at this station.'],
   REGISTER_STATION_NOT_FOUND: [404,'This register station is not available.'],
+  REGISTER_MENU_REVIEW_CHANGED: [409,'The reviewed modifier draft changed. Inspect the exact edition again.'],
   REGISTER_MENU_BASE_CHANGED: [409,'The active menu changed. Reload it before publishing this draft.'],
   REGISTER_MENU_CONFLICT: [409,'This menu revision was already published with different details.'],
   REGISTER_MENU_TIME_TAKEN: [409,'Another menu already starts at that time at this station.'],
@@ -208,6 +210,15 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
   });
+  app.post(root+'/:stationId/menus/:menuId/modifier-review',{...write,bodyLimit:65536},async(request,reply)=>{
+    if(!manager(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to review menu drafts.'});
+    const path=menuPath.safeParse(request.params),body=registerMenuDefinition.safeParse(request.body),query=modifierReviewQuery.safeParse(request.query);
+    if(!path.success||!body.success||!query.success)return reply.code(400).send({code:'REGISTER_INVALID_MENU',error:'Check item IDs, prices, favorites, and modifier limits.'});
+    const {tenantContext,user}=context(request);
+    try{return await reviewRegisterMenuModifiers({tenant:tenantContext.tenantId,actor:user.id,station:path.data.stationId,
+      command:path.data.menuId,base:query.data.base==='none'?null:query.data.base},body.data);}
+    catch(error){return errorResponse(request,reply,error);}
+  });
   app.put(root + '/:stationId/menus/:menuId', { ...write, bodyLimit: 65536 }, async (request, reply) => {
     if (!manager(request)) return reply.code(403).send({ code: 'REGISTER_MANAGER_REQUIRED', error: 'Manager access is required to publish menus.' });
     const path = menuPath.safeParse(request.params), data = registerMenuDefinition.safeParse(request.body);
@@ -217,7 +228,7 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     }
     const { tenantContext, user } = context(request);
     try {
-      const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base);
+      const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review);
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
   });
