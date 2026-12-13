@@ -10,6 +10,7 @@ import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import { activePetWorker, enforcePetWorker } from '../lib/industry/pet-workers.js';
 import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
 
 type Data = Record<string, string | number | boolean | null>;
@@ -88,7 +89,7 @@ function scope(tenantId: string, slug: string) {
 
 async function enforce(
   tx: Transaction, tenantId: string, slug: string, kind: string, contract: KindContract,
-  next: RecordState, actorId: string, current?: Item,
+  next: RecordState, actorId: string, current?: Item, manager = false,
 ) {
   if (contract.parent) {
     const link = next.data[contract.parent.field];
@@ -121,7 +122,12 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.itemType, typeName('service_booking')),
       sql`${items.data} ->> 'date' = ${next.data.date}`,
       sql`${items.status} in ('booked', 'arrived')`,
-      sql`(${items.data} ->> 'petId' = ${next.data.petId} or lower(${items.data} ->> 'staff') = lower(${next.data.staff}))`,
+      sql`(${items.data} ->> 'petId' = ${next.data.petId} or lower(${items.data} ->> 'staff') = lower(${next.data.staff}) or exists(select 1 from module_workflow_items mine
+        join module_workflow_items theirs on theirs.tenant_id=mine.tenant_id and theirs.module_slug=mine.module_slug
+          and theirs.item_type=mine.item_type and theirs.data->>'workerId'=mine.data->>'workerId'
+        where mine.tenant_id=${tenantId} and mine.module_slug=${slug} and mine.item_type=${typeName('worker_qualification')}
+          and mine.deleted_at is null and theirs.deleted_at is null
+          and mine.id::text=${next.data.workerQualificationId ?? null} and theirs.id::text=${items.data}->>'workerQualificationId'))`,
     ));
     const minutes = (time: Data[string]) => {
       const [h, m] = String(time).split(':').map(Number);
@@ -149,6 +155,7 @@ async function enforce(
       if (!volunteer || volunteer.title !== name) throw notFound();
     } else if (!name && volunteerId !== null) throw invalid('Clear the volunteer when opening a coverage slot.');
   }
+  if (slug === 'pet-service-manager') await enforcePetWorker({tx,tenantId,kind,next,current,actorId,manager,badState,notFound});
   await enforceFoodPetIntegrity({ tx, tenantId, slug, kind, next, current, actorId, badState, notFound });
   try { contract.validateState?.(next, current); }
   catch (e) {
@@ -170,6 +177,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
+    if (slug === 'pet-service-manager') {
+      app.post(path + '/worker-lookup', {preHandler: writeGuards,bodyLimit:1024}, async (request,reply) => {
+        reply.header('Cache-Control','no-store');
+        if (!hasManagerAccess(request)) return reply.code(404).send({error:'Worker not found.'});
+        const input=z.object({email:z.string().trim().email().max(254).transform(s=>s.toLowerCase())}).strict().safeParse(request.body);
+        if (!input.success) return reply.code(400).send({error:'Enter the full work email.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const worker=await activePetWorker(db,tenantId,input.data);
+        return worker ?? reply.code(404).send({error:'No active worker with write access in this workspace.'});
+      });
+    }
     app.get(path, { preHandler: readGuards }, async (request, reply) => {
       const { tenantId } = (request as any).tenantContext as { tenantId: string };
       const parsed = querySchema.safeParse(request.query);
@@ -181,6 +199,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
       const actorId = (request as any).user.id as string;
       const rows = !readableTypes.length ? [] : await db.select().from(items).where(and(...scope(tenantId, slug),
         inArray(items.itemType, readableTypes),
+        slug === 'pet-service-manager' && !manager ? sql`(${items.itemType} <> ${typeName('service_booking')}
+          or ${items.data}->>'workerQualificationId' is null or exists (
+            select 1 from module_workflow_items qualified
+            where qualified.tenant_id=${tenantId} and qualified.module_slug=${slug}
+              and qualified.item_type=${typeName('worker_qualification')} and qualified.deleted_at is null
+              and qualified.id::text=${items.data}->>'workerQualificationId'
+              and qualified.status='qualified' and qualified.data->>'workerId'=${actorId}
+          ))` : undefined,
         parsed.data.after ? gt(items.id, parsed.data.after) : undefined,
       )).orderBy(asc(items.id)).limit(pageSize + 1);
       const page = rows.slice(0, pageSize);
@@ -202,7 +228,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
-          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -250,7 +276,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw badState('This record cannot move directly to that stage.');
           }
           const data = parseRecordData(contract, { ...current.data, ...input.data });
-          await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current, hasManagerAccess(request));
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),

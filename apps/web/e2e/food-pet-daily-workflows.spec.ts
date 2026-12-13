@@ -27,7 +27,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
    const body=r.request().postDataJSON();
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      return r.fulfill({status:201,json:saved});
    }
@@ -72,9 +72,6 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
  await page.getByLabel('Follow-up for staff').fill('Repeat calm entry next session.');
  await page.getByLabel('At-home practice for the pet owner (optional)').fill('Practice a calm sit twice before opening the door.');
- await page.getByLabel('Add an owner-facing visit report').check();
- await page.getByLabel('Visit outcome').selectOption('adapted');
- await page.getByLabel('Summary to share with owner').fill('We practiced shorter leash sessions today.');
  await page.getByRole('button',{name:'Complete visit'}).click();
  await expect(page.getByText('Studio pass · Credit used')).toBeVisible();
  await page.getByRole('button',{name:'Refresh'}).click();await page.getByText('Booking ledger (1)').click();
@@ -89,14 +86,6 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  const pieces:Buffer[] = [];
  for await (const piece of stream) pieces.push(Buffer.from(piece));
  expect(Buffer.concat(pieces).toString('utf8')).toBe('At-home practice for Moss\nVisit date: 2026-12-06\n\nPractice a calm sit twice before opening the door.\n');
- await page.getByText('Owner visit reports',{exact:true}).click();
- const report = page.getByRole('article',{name:'Visit report from 2026-12-06'});
- await expect(report.getByText('We practiced shorter leash sessions today.')).toBeVisible();
- const [ownerReport] = await Promise.all([page.waitForEvent('download'),report.getByRole('button',{name:'Download owner report'}).click()]);
- expect(ownerReport.suggestedFilename()).toBe('pet-visit-2026-12-06.txt');
- const shared:Buffer[] = [];
- for await (const part of await ownerReport.createReadStream()) shared.push(Buffer.from(part));
- expect(Buffer.concat(shared).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2026-12-06\nOutcome: Completed with adjustments\n\nWe practiced shorter leash sessions today.\n');
  await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
 });
 test('pet front desk can isolate a staff agenda and jump past days with no active visits', async ({page}) => {
@@ -122,26 +111,5 @@ test('pet front desk can isolate a staff agenda and jump past days with no activ
   await expect(agenda.getByRole('article',{name:'Quiet entry session'})).toBeVisible();
   await agenda.getByRole('button',{name:'Show all dates'}).click();
   await expect(agenda.getByRole('article')).toHaveCount(2);
-  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
-});
-
-
-test('pet manager records and reloads a dated eligibility review', async ({page}) => {
-  await page.setViewportSize({width:390,height:844});
-  await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),
-    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})]);
-  await page.getByText('Private eligibility reviews',{exact:true}).click();
-  await page.getByRole('button',{name:'Add eligibility review'}).click();
-  const form=page.getByRole('form',{name:'Record eligibility review'});
-  await form.getByLabel('Effective date').fill('2027-01-01');
-  await form.getByLabel('Clear through (inclusive)').fill('2027-04-01');
-  await form.getByLabel('Private review note').fill('Intake approval 42');
-  await form.getByRole('button',{name:'Save eligibility review'}).click();
-  await expect(page.getByText('Cleared from 2027-01-01 through 2027-04-01')).toBeVisible();
-  await page.getByRole('button',{name:'Refresh'}).click();
-  const marker=page.getByText('Private eligibility reviews',{exact:true});
-  await expect(marker).toBeVisible();
-  if (!await marker.evaluate(element=>element.parentElement?.hasAttribute('open'))) await marker.click();
-  await expect(page.getByText('Intake approval 42',{exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

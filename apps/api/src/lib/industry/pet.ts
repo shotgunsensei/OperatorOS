@@ -60,6 +60,21 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  worker_qualification: {
+    managerOnly: true, initial: 'qualified', transitions: { qualified: ['revoked'], revoked: [] },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['workerId','effectiveFrom','validThrough']);
+      const effectiveFrom = date(r.effectiveFrom), validThrough = date(r.validThrough);
+      if (validThrough < effectiveFrom) throw new Error('PET_QUALIFICATION_DATES_INVALID');
+      return { workerId:id(r.workerId), effectiveFrom, validThrough };
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current && (current.status !== 'qualified' || next.status !== 'revoked' ||
+          ['workerId','effectiveFrom','validThrough'].some(field => next.data[field] !== current.data[field]))) {
+        throw new Error('Qualifications are immutable; revoke one before replacing it.');
+      }
+    },
+  },
   eligibility_review: {
     managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
@@ -93,12 +108,13 @@ export const petContract = {
       }
     },
     parse(raw: unknown): Data {
+      const hasWorker = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'workerQualificationId');
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
       const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : [])]);
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : [])]);
       if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
-      return { ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
+      return { ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;

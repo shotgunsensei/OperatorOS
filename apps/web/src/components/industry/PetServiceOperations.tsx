@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { industryOperationsApi } from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -104,9 +105,52 @@ function PetEligibilityReview({ pet, store, ready, canWrite }: {
   </details>;
 }
 
+function PetWorkerRoster({tenantId, store, ready, canWrite}: {
+  tenantId:string; store:ReturnType<typeof useIndustryRecords>; ready:boolean; canWrite:boolean;
+}) {
+  const [saving,setSaving]=useState(false);
+  const [notice,setNotice]=useState('');
+  if(!store.canManage)return null;
+  const qualifications=store.records.filter(row=>row.kind==='worker_qualification');
+  async function add(event:FormEvent<HTMLFormElement>){
+    const form=event.currentTarget, f=fields(event);
+    setNotice('');setSaving(true);
+    try {
+      const worker=await industryOperationsApi.lookupPetWorker(tenantId,get(f,'email'));
+      if(!worker.name?.trim())throw new Error('Set the worker’s account name before qualifying them.');
+      await store.create({kind:'worker_qualification',title:worker.name.trim(),status:'qualified',data:{
+        workerId:worker.id,effectiveFrom:get(f,'effectiveFrom'),validThrough:get(f,'validThrough'),
+      }});
+      form.reset();
+    } catch(error){setNotice(error instanceof Error?error.message:'Could not confirm worker qualification.');}
+    finally{setSaving(false);}
+  }
+  return <details style={css.panel}>
+    <summary>Qualified worker roster</summary>
+    <p style={css.quiet}>Choose active workspace accounts by work email. Qualifications are dated, with no expansion of account access.</p>
+    {canWrite && <form aria-label="Qualify worker" style={css.day} onSubmit={event=>void add(event)}>
+      <div style={css.fields}>
+        <Field label="Worker work email"><input type="email" name="email" required style={css.input}/></Field>
+        <Field label="Qualifies from"><input type="date" name="effectiveFrom" required style={css.input}/></Field>
+        <Field label="Qualifies through"><input type="date" name="validThrough" required style={css.input}/></Field>
+      </div>
+      <div><button disabled={!ready||saving} style={buttonStyles.primary}>Qualify worker</button></div>
+    </form>}
+    {notice&&<p role="alert">{notice}</p>}
+    {!qualifications.length&&<p style={css.quiet}>No worker qualifications recorded.</p>}
+    {qualifications.map(row=><article key={row.id} style={css.appointment}>
+      <strong>{row.title} · {row.status==='qualified'?'Qualified':'Revoked'}</strong>
+      <span>{s(row,'effectiveFrom')} through {s(row,'validThrough')}</span>
+      {canWrite&&row.status==='qualified'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
+        onClick={()=>{if(window.confirm('Revoke this worker’s qualification? Their assigned visits will need review.'))void store.update(row,{status:'revoked'}).catch(()=>{});}}>Revoke qualification</button></div>}
+    </article>)}
+  </details>;
+}
+
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
+  const [bookingWorker,setBookingWorker]=useState('');
   const [day, setDay] = useState(localDate);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
@@ -122,6 +166,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const household = households.find(row => row.id === householdId) ?? households[0];
   const householdPets = profiles.filter(row => row.data.householdId === household?.id);
   const pet = householdPets.find(row => row.id === petId) ?? householdPets[0];
+  const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
+  const selectedWorker=workerChoices.find(row=>row.id===bookingWorker);
   const bookings = store.records.filter(row => row.kind === 'service_booking');
   const packages = store.records.filter(row => row.kind === 'visit_package');
   const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
@@ -176,9 +222,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     try {
       await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
         petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
-        staff: get(f, 'staff'), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
+        staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setAdding(null);
+      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -191,7 +237,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   async function moveVisit(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
-      await store.update(row, { data: { ...row.data, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
+      const replacement=workerChoices.find(worker=>worker.id===get(f,'workerReplacement'));
+      await store.update(row, { data: { ...row.data, ...(replacement?{staff:replacement.title,workerQualificationId:replacement.id}:{}), date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
       setDay(get(f, 'date')); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -204,6 +251,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
+    <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     <div style={css.row}>
       {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??''); setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
       <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
@@ -221,7 +269,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         <Field label="Visit date"><input name="date" type="date" defaultValue={day} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
         <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
-        <Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>
+        {store.canManage&&workerChoices.length>0&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
+          <option value="">Use a legacy named worker</option>
+          {workerChoices.map(worker=><option key={worker.id} value={worker.id}>{worker.title} · through {s(worker,'validThrough')}</option>)}
+        </select></Field>}
+        {!selectedWorker&&<Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>}
         <Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
@@ -253,18 +305,25 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
               <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
+              {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
+                {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
+                </>}
               </div>}
               {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>
+                {store.canManage&&workerChoices.length>0&&<Field label="Replace with qualified worker"><select name="workerReplacement" style={css.input}>
+                  <option value="">Keep current assignment</option>
+                  {workerChoices.filter(worker=>worker.id!==row.data.workerQualificationId).map(worker=><option value={worker.id} key={worker.id}>{worker.title}</option>)}
+                </select></Field>}
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Save new time</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>

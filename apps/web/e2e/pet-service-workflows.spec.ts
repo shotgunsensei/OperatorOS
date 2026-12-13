@@ -1,0 +1,136 @@
+import {test,expect, type Page} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+const {build}=req('esbuild') as typeof import('esbuild');
+let bundle:string;
+test.beforeAll(async()=>{
+ const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+ import React from 'react';import {createRoot} from 'react-dom/client';
+ import Pet from './src/components/industry/PetServiceOperations';
+ const App=Pet;localStorage.setItem('activeTenantId','tenant-sample');
+ createRoot(document.getElementById('root')).render(<App tenantId="tenant-sample" canWrite={true}/>);
+ `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'pet-service-browser-fixture.js',
+ format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+ alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ bundle=result.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
+});
+type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
+const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
+ await page.route('**/*',async r=>{
+   const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
+   if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
+   if(!u.pathname.includes('/industry-operations'))return r.abort();
+   expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
+   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
+   const body=r.request().postDataJSON();
+   if(u.pathname.endsWith('/worker-lookup')){
+     expect(r.request().method()).toBe('POST');
+     expect(u.search).toBe('');
+     expect(body).toEqual({email:'morgan@example.invalid'});
+     return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
+   }
+   if(r.request().method()==='POST'){
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',eligibility_review:'recorded',event_actuals:'recorded'};
+     const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     return r.fulfill({status:201,json:saved});
+   }
+   if(r.request().method()==='PATCH'){
+      const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
+      const old=rows[at];expect(body.expectedVersion).toBe(old.version);
+      const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      return r.fulfill({json:saved});
+   }
+   return r.abort();
+ });
+ await page.goto('http://daily.invalid/'+app);await page.addScriptTag({content:bundle});
+}
+test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
+ await page.setViewportSize({width:1024,height:768});
+ await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'})]);
+ await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
+ await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
+ await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByText('Studio pass',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Book service'}).click();
+ const f=page.getByRole('form',{name:'Book service'});
+ await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
+ await f.getByLabel('Service',{exact:true}).fill('Leash skills');await f.getByLabel('Visit date').fill('2026-12-06');
+ await f.getByLabel('Local start time').fill('14:00');await f.getByLabel('Assigned staff member').fill('Jules');await f.getByLabel('Service location').fill('Blue studio');
+ await f.getByRole('button',{name:'Save appointment'}).click();await expect(page.getByText('Studio pass · Credit reserved')).toBeVisible();
+ await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
+ await page.getByLabel('Follow-up for staff').fill('Repeat calm entry next session.');
+ await page.getByLabel('At-home practice for the pet owner (optional)').fill('Practice a calm sit twice before opening the door.');
+ await page.getByLabel('Add an owner-facing visit report').check();
+ await page.getByLabel('Visit outcome').selectOption('adapted');
+ await page.getByLabel('Summary to share with owner').fill('We practiced shorter leash sessions today.');
+ await page.getByRole('button',{name:'Complete visit'}).click();
+ await expect(page.getByText('Studio pass · Credit used')).toBeVisible();
+ await page.getByRole('button',{name:'Refresh'}).click();await page.getByText('Booking ledger (1)').click();
+ await expect(page.getByText(/Leash skills: Used \(completed\)/)).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
+ await page.getByText('At-home practice handouts',{exact:true}).click();
+ const practice = page.getByRole('article',{name:'Practice note from 2026-12-06'});
+ await expect(practice.getByText('Practice a calm sit twice before opening the door.')).toBeVisible();
+ const [download] = await Promise.all([page.waitForEvent('download'),practice.getByRole('button',{name:'Download practice note'}).click()]);
+ expect(download.suggestedFilename()).toBe('pet-practice-2026-12-06.txt');
+ const stream = await download.createReadStream();
+ const pieces:Buffer[] = [];
+ for await (const piece of stream) pieces.push(Buffer.from(piece));
+ expect(Buffer.concat(pieces).toString('utf8')).toBe('At-home practice for Moss\nVisit date: 2026-12-06\n\nPractice a calm sit twice before opening the door.\n');
+ await page.getByText('Owner visit reports',{exact:true}).click();
+ const report = page.getByRole('article',{name:'Visit report from 2026-12-06'});
+ await expect(report.getByText('We practiced shorter leash sessions today.')).toBeVisible();
+ const [ownerReport] = await Promise.all([page.waitForEvent('download'),report.getByRole('button',{name:'Download owner report'}).click()]);
+ expect(ownerReport.suggestedFilename()).toBe('pet-visit-2026-12-06.txt');
+ const shared:Buffer[] = [];
+ for await (const part of await ownerReport.createReadStream()) shared.push(Buffer.from(part));
+ expect(Buffer.concat(shared).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2026-12-06\nOutcome: Completed with adjustments\n\nWe practiced shorter leash sessions today.\n');
+ await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
+});
+test('pet manager records and reloads a dated eligibility review', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})]);
+  await page.getByText('Private eligibility reviews',{exact:true}).click();
+  await page.getByRole('button',{name:'Add eligibility review'}).click();
+  const form=page.getByRole('form',{name:'Record eligibility review'});
+  await form.getByLabel('Effective date').fill('2027-01-01');
+  await form.getByLabel('Clear through (inclusive)').fill('2027-04-01');
+  await form.getByLabel('Private review note').fill('Intake approval 42');
+  await form.getByRole('button',{name:'Save eligibility review'}).click();
+  await expect(page.getByText('Cleared from 2027-01-01 through 2027-04-01')).toBeVisible();
+  await page.getByRole('button',{name:'Refresh'}).click();
+  const marker=page.getByText('Private eligibility reviews',{exact:true});
+  await expect(marker).toBeVisible();
+  if (!await marker.evaluate(element=>element.parentElement?.hasAttribute('open'))) await marker.click();
+  await expect(page.getByText('Intake approval 42',{exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('pet manager qualifies a workspace account and uses it on a visit',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})];
+  await openFixture(page,'pet',records);
+  await page.getByText('Qualified worker roster',{exact:true}).click();
+  const roster=page.getByRole('form',{name:'Qualify worker'});
+  await roster.getByLabel('Worker work email').fill('morgan@example.invalid');
+  await roster.getByLabel('Qualifies from').fill('2027-01-01');
+  await roster.getByLabel('Qualifies through').fill('2027-02-01');
+  await roster.getByRole('button',{name:'Qualify worker'}).click();
+  await expect(page.getByText('Morgan · Qualified',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Book service'}).click();
+  const f=page.getByRole('form',{name:'Book service'});
+  await f.getByLabel('Service',{exact:true}).fill('Private training');
+  await f.getByLabel('Visit date').fill('2027-01-22');
+  await f.getByLabel('Local start time').fill('14:00');
+  await f.getByLabel('Qualified account').selectOption({label:'Morgan · through 2027-02-01'});
+  await f.getByLabel('Service location').fill('Blue studio');
+  await f.getByRole('button',{name:'Save appointment'}).click();
+  await expect(page.getByText('Morgan · Blue studio',{exact:true})).toBeVisible();
+  const saved=records.find(r=>r.kind==='service_booking');
+  expect(saved?.data).toMatchObject({staff:'Morgan',workerQualificationId:records.find(r=>r.kind==='worker_qualification')?.id});
+});

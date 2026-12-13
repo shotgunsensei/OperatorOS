@@ -171,6 +171,46 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,allowed,{status:'arrived'},staff),200);
     check(await post(pet,future('2027-05-04'),staff),409);
 
+
+    const helperAccount=await createTestUser(); users.push(helperAccount);
+    await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:helperAccount.id,role:'member'});
+    const helper={...helperAccount,currentTenantId:owner.currentTenantId};
+    const candidate=(u:typeof owner,email:string)=>app.inject({method:'POST',url:endpoint(pet)+'/worker-lookup',headers:headers(u),payload:{email}});
+    check(await candidate(staff,staff.email),404);
+    check(await candidate(owner,other.email),404);
+    const worker=check(await candidate(owner,staff.email),200);
+    assert.equal(worker.id,staff.id);
+    assert.equal(worker.email,undefined);
+    const qualification=(workerId:string,title:string)=>({kind:'worker_qualification',title,
+      data:{workerId,effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}});
+    check(await post(pet,qualification(staff.id,worker.name),staff),403);
+    check(await post(pet,qualification(other.id,'Outside worker')),404);
+    const workerPass=check(await post(pet,qualification(staff.id,worker.name)),201);
+    check(await post(pet,qualification(staff.id,worker.name)),409);
+    const linked=(date:string,startTime:string,workerQualificationId=workerPass.id)=>({...visit,data:{...visit.data,
+      petId:foreignPet.id,date,startTime,staff:worker.name,workerQualificationId}});
+    check(await post(pet,linked('2027-06-04','10:00'),staff),409);
+    check(await post(pet,linked('2027-06-16','10:00')),409);
+    const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);
+    check(await post(pet,linked('2027-06-04','10:15')),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===assigned.id),true);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===workerPass.id),false);
+    assert.equal(check(await list(pet,helper),200).records.some((r:{id:string})=>r.id===assigned.id),false);
+    check(await patch(pet,assigned,{status:'arrived'},helper),404);
+    check(await patch(pet,assigned,{data:{startTime:'11:00'}},staff),409);
+    check(await patch(pet,assigned,{status:'arrived'},owner),404);
+    check(await patch(pet,assigned,{data:{workerQualificationId:null}},owner),409);
+    const attended=check(await patch(pet,assigned,{status:'arrived'},staff),200);
+    const recorded=check(await patch(pet,attended,{status:'completed',data:{followUp:'No follow-up needed.'}},staff),200);
+    assert.equal(recorded.status,'completed');
+    const awaiting=check(await post(pet,linked('2027-06-04','12:00')),201);
+    check(await patch(pet,workerPass,{status:'revoked'},owner),200);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===awaiting.id),false);
+    check(await patch(pet,awaiting,{status:'arrived'},staff),409);
+    const replacement=check(await post(pet,qualification(staff.id,worker.name)),201);
+    check(await post(pet,linked('2027-06-04','12:30',replacement.id)),409);
+    const reassigned=check(await patch(pet,awaiting,{data:{workerQualificationId:replacement.id}},owner),200);
+    check(await patch(pet,reassigned,{status:'arrived'},staff),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
