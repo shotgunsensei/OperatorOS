@@ -56,6 +56,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const visibleOutstanding=unsettled.filter(filterSettlement);
   const visibleHistory=settled.filter(filterSettlement);
   const visibleReturns=returnedSales.filter(filterSettlement);
+  const closedPeriods=ops.records.filter(r=>r.kind==='period_statement'&&r.data.consignorId===settlementConsignor)
+    .sort((a,b)=>String(b.data.month).localeCompare(String(a.data.month)));
+  const lastMonth=new Date(shopDate.slice(0,7)+'-01T00:00:00Z');
+  lastMonth.setUTCMonth(lastMonth.getUTCMonth()-1);
+  const latestClosedMonth=lastMonth.toISOString().slice(0,7);
   const exactScan=matchConsignmentTag(stock,scannedSku);
   const visibleStock=scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
     [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
@@ -100,6 +105,25 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     const link=document.createElement('a'); link.href=url; link.download='consignor-settlement-summary.txt';
     document.body.append(link);
     try { link.click(); } finally { link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
+  }
+  const periodLines=(r:typeof stock[number])=>[
+    'UTC period '+String(r.data.periodStart)+' to '+String(r.data.periodThrough),
+    'Opening payable: '+money(Number(r.data.openingCents)),
+    'Sales added: '+money(Number(r.data.salePayableCents))+' ('+String(r.data.saleCount)+')',
+    'Recorded payouts: '+money(Number(r.data.recordedPaidCents))+' ('+String(r.data.paidCount)+')',
+    'Recorded returns: '+money(Number(r.data.recordedReturnCents))+' ('+String(r.data.refundCount)+')',
+    'Closing payable: '+money(Number(r.data.closingCents)),
+  ];
+  function downloadClosedPeriod(r:typeof stock[number]){
+    if(!ops.canManage||ops.refreshRequired||!statementOwner||r.tenantId!==tenantId||r.data.consignorId!==statementOwner.id)return;
+    const clean=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim();
+    const body=['CLOSED CONSIGNOR STATEMENT',clean(r.data.consignorTitle),'Reference: '+clean(r.data.consignorReference),...periodLines(r),
+      'Statement ID: '+r.id,'Source digest: '+String(r.data.sourceDigest),
+      'Based on the external sales, settlements and returns recorded when this period closed. No payment was sent by OperatorOS.',''].join('\n');
+    const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download='consignor-closed-'+String(r.data.month)+'.txt';
+    document.body.append(link);
+    try {link.click();} finally {link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   }
   const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
   const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
@@ -227,8 +251,26 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setFormError('');}}>
           <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
         </select></label>
-        {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download settlement summary</button>}
+        {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download current settlement summary</button>}
       </div>
+      {ops.canManage&&statementOwner&&<section style={panel} aria-label="Period close">
+        <h2 style={{margin:0}}>Close a consignor month</h2>
+        <p style={{margin:0}}>Review the current records before closing. Closing creates an immutable statement, not a payout. Keep any later correction’s original date and refer it to finance.</p>
+        {canWrite&&<form style={field} onSubmit={e=>void run(e,form=>ops.create({
+          kind:'period_statement',status:'closed',title:'Consignment statement '+text(form,'month'),
+          data:{consignorId:statementOwner.id,month:text(form,'month')},
+        }))}>
+          <label style={field}>Statement month (UTC)<input name="month" type="month" max={latestClosedMonth} placeholder="YYYY-MM" pattern="[0-9]{4}-[0-9]{2}" required/></label>
+          <label><input type="checkbox" required/> I’ve reviewed the recorded sales, payouts and returns for this month.</label>
+          <button style={buttonStyles.primary} disabled={!canEdit}>Close month and save statement</button>
+        </form>}
+        {!closedPeriods.length&&<p>No closed statements for this consignor.</p>}
+        {closedPeriods.map(r=><article style={panel} key={r.id}>
+          <strong>Closed {String(r.data.month)}</strong>
+          <div>{periodLines(r).map(line=><div key={line}>{line}</div>)}</div>
+          <button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={()=>downloadClosedPeriod(r)}>Download closed statement</button>
+        </article>)}
+      </section>}
       <div style={grid}>
       <section style={panel} aria-label="Unsettled sales">
         <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p>

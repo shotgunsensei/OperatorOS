@@ -33,14 +33,38 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_enrollment:'reserved',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
+     if(body.kind==='class_series'){
+       expect(body.data.timeZone).toBe('America/New_York');
+       saved.data.preview=JSON.stringify([
+         {date:'2027-03-07',startsAtUtc:'2027-03-07T15:00:00.000Z'},
+         {date:'2027-03-14',startsAtUtc:'2027-03-14T14:00:00.000Z'},
+       ]);
+     }
      return r.fulfill({status:201,json:saved});
    }
    if(r.request().method()==='PATCH'){
       const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
       const old=rows[at];expect(body.expectedVersion).toBe(old.version);
       const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      if(old.kind==='class_series'&&body.status==='published'){
+        for(const entry of JSON.parse(String(old.data.preview))){
+          rows.push(row('new-'+rows.length,'group_class',old.title,'open',{...entry,
+            classLabel:old.data.classLabel,startTime:old.data.startTime,duration:old.data.duration,
+            capacity:old.data.capacity,timeZone:old.data.timeZone,seriesId:old.id,
+          }));
+        }
+      }
+      if(old.kind==='class_waitlist'&&body.status==='offered')saved.data.offerExpiresAt=new Date(Date.now()+15*60*1000).toISOString();
+      if(old.kind==='class_waitlist'&&body.status==='accepted'){
+        const enrollment=row('new-'+rows.length,'class_enrollment','Class reservation','reserved',
+          {classId:old.data.classId,petId:old.data.petId});
+        saved.data.enrollmentId=enrollment.id;
+        rows.push(enrollment);
+      }
+
       return r.fulfill({json:saved});
    }
    return r.abort();
@@ -186,5 +210,62 @@ test('pet class desk schedules a group session, reserves a seat and closes recor
   await expect(roster.getByText('Moss · Attended',{exact:true})).toBeVisible();
   await roster.getByRole('button',{name:'Complete class'}).click();
   await expect(roster.getByText('Completed',{exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('pet class waitlist releases an old seat, holds one offer, and records a real replacement reservation',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog',handling:''}),
+    row('class','group_class','Beginner puppy skills','open',{classLabel:'Beginner puppy skills',date:'2027-08-02',startTime:'10:00',duration:45,capacity:1}),
+    row('seat','class_enrollment','Class reservation','reserved',{classId:'class',petId:'moss'})];
+  await openFixture(page,'pet',records);
+  const roster=page.getByRole('article',{name:'Beginner puppy skills'});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  await roster.getByLabel('Waitlist pet').selectOption({label:'Birch'});
+  await roster.getByRole('button',{name:'Add to waitlist'}).click();
+  await expect(roster.getByText('Birch · Waiting',{exact:true})).toBeVisible();
+  page.once('dialog',dialog=>void dialog.accept());
+  await roster.getByRole('button',{name:'Release seat'}).click();
+  await roster.getByRole('button',{name:'Offer seat'}).click();
+  await expect(roster.getByText('Birch · Offered',{exact:true})).toBeVisible();
+  await expect(roster.getByText(/0 seat\(s\) available/)).toBeVisible();
+  await roster.getByRole('button',{name:'Record acceptance'}).click();
+  await expect(roster.getByText('Birch · Reserved',{exact:true})).toBeVisible();
+  await expect(roster.getByText('Birch · Accepted',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='class_enrollment'&&r.data.petId==='birch')).toHaveLength(1);
+});
+
+
+test('pet manager reviews a weekly series before publishing dated attendance rosters',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})];
+  await openFixture(page,'pet',records);
+  const series=page.getByRole('region',{name:'Weekly class series'});
+  await series.getByRole('button',{name:'Preview a series'}).click();
+  const f=series.getByRole('form',{name:'Preview weekly class series'});
+  await f.getByLabel('Series name').fill('Spring skills');
+  await f.getByLabel('First class date').fill('2027-03-07');
+  await f.getByLabel('Weekly local start').fill('10:00');
+  await f.getByLabel('Number of sessions').fill('2');
+  await f.getByLabel('Business time zone').fill('America/New_York');
+  await f.getByRole('button',{name:'Save schedule preview'}).click();
+  const draft=series.getByRole('article',{name:'Spring skills series'});
+  await expect(draft.getByText('Draft',{exact:true})).toBeVisible();
+  await expect(draft.getByText('2027-03-14 at 10:00',{exact:true})).toBeVisible();
+  expect(records.filter(row=>row.kind==='group_class')).toHaveLength(0);
+  await draft.getByRole('button',{name:'Publish all sessions'}).click();
+  const desk=page.getByRole('region',{name:'Group class desk'});
+  await expect(desk.getByRole('article',{name:'Spring skills'})).toHaveCount(2);
+  const later=desk.getByRole('article',{name:'Spring skills'}).filter({hasText:'2027-03-14'});
+  await expect(later.getByText(/2027-03-14 at 10:00 America\/New_York/)).toBeVisible();
+  await later.getByRole('button',{name:'Show class roster'}).click();
+  await later.getByLabel('Pet for class').selectOption({label:'Moss'});
+  await later.getByRole('button',{name:'Reserve seat'}).click();
+  await later.getByRole('button',{name:'Mark attended'}).click();
+  await expect(later.getByText('Moss · Attended',{exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

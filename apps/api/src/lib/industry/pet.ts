@@ -1,3 +1,5 @@
+import {normalizePetClassZone} from './pet-class-calendar.js';
+
 type Scalar = string | number | boolean | null;
 type Data = Record<string, Scalar>;
 
@@ -60,21 +62,73 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  class_series: {
+    managerOnly:true,initial:'draft',transitions:{draft:['published','cancelled'],published:[],cancelled:[]},
+    parse(raw: unknown): Data {
+      const hasPreview=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'preview');
+      const r=exact(raw,['classLabel','startsOn','startTime','duration','capacity','sessions','timeZone',...(hasPreview?['preview']:[])]);
+      if(typeof r.sessions!=='number'||!Number.isInteger(r.sessions)||r.sessions<2||r.sessions>12)
+        throw new Error('PET_SERIES_COUNT_INVALID');
+      if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
+        throw new Error('PET_CLASS_CAPACITY_INVALID');
+      const startTime=time(r.startTime), length=duration(r.duration);
+      const [hour,minute]=startTime.split(':').map(Number);
+      if(hour*60+minute+length>1440)throw new Error('PET_CLASS_INTERVAL_INVALID');
+      let timeZone:string;
+      try { timeZone=normalizePetClassZone(string(r.timeZone,100)); }
+      catch { throw new Error('PET_CLASS_TIME_ZONE_INVALID'); }
+      return {classLabel:string(r.classLabel,100),startsOn:date(r.startsOn),startTime,duration:length,capacity:r.capacity,
+        sessions:r.sessions,timeZone,...(hasPreview?{preview:string(r.preview,1000)}:{})};
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='draft'||next.status==='draft'||
+        Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
+        throw new Error('Series settings cannot be edited. Cancel the draft and make a new preview.');
+    },
+  },
   group_class: {
     managerWriteOnly: true, initial: 'open', transitions: { open: ['completed','cancelled'], completed: [], cancelled: [] },
     parse(raw: unknown): Data {
-      const r=exact(raw,['classLabel','date','startTime','duration','capacity']);
+      const linked=raw!==null&&typeof raw==='object'&&['seriesId','timeZone','startsAtUtc'].some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['classLabel','date','startTime','duration','capacity',...(linked?['seriesId','timeZone','startsAtUtc']:[])]);
       if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
         throw new Error('PET_CLASS_CAPACITY_INVALID');
       const startTime=time(r.startTime), durationMinutes=duration(r.duration);
       const [hour,minute]=startTime.split(':').map(Number);
       if(hour*60+minute+durationMinutes>1440)throw new Error('PET_CLASS_INTERVAL_INVALID');
-      return {classLabel:string(r.classLabel,100),date:date(r.date),startTime,duration:durationMinutes,capacity:r.capacity};
+      return {classLabel:string(r.classLabel,100),date:date(r.date),startTime,duration:durationMinutes,capacity:r.capacity,
+        ...(linked?{seriesId:id(r.seriesId),timeZone:string(r.timeZone,100),startsAtUtc:string(r.startsAtUtc,24)}:{})};
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='open'||next.status==='open'||
         Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
+    },
+  },
+  class_waitlist: {
+    initial:'queued', transitions:{queued:['offered','withdrawn'],offered:['accepted','withdrawn','expired'],accepted:[],withdrawn:[],expired:[]},
+    parent:{kind:'group_class',field:'classId'},
+    parse(raw: unknown): Data {
+      const optional=['queuePosition','offerExpiresAt','enrollmentId'].filter(field =>
+        raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,field));
+      const r=exact(raw,['classId','petId',...optional]);
+      const data:Data={classId:id(r.classId),petId:id(r.petId)};
+      if(optional.includes('queuePosition')){
+        if(typeof r.queuePosition!=='number'||!Number.isSafeInteger(r.queuePosition)||r.queuePosition<1)
+          throw new Error('PET_WAITLIST_POSITION_INVALID');
+        data.queuePosition=r.queuePosition;
+      }
+      if(optional.includes('offerExpiresAt')){
+        if(typeof r.offerExpiresAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(r.offerExpiresAt)||
+          !Number.isFinite(Date.parse(r.offerExpiresAt)))throw new Error('PET_WAITLIST_EXPIRY_INVALID');
+        data.offerExpiresAt=r.offerExpiresAt;
+      }
+      if(optional.includes('enrollmentId'))data.enrollmentId=id(r.enrollmentId);
+      return data;
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(!['queued','offered'].includes(current.status)||next.status===current.status||current.data.petId!==next.data.petId))
+        throw new Error('A waitlist record can no longer change.');
     },
   },
   class_enrollment: {

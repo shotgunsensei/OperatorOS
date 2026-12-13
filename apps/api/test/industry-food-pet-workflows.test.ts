@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -286,6 +286,77 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,session,{status:'completed'},staff),403);
     check(await patch(pet,session,{status:'completed'}),200);
     check(await post(pet,candidateSeat(classPet),staff),409);
+
+    const queuedClass=check(await post(pet,group('14:00','Waitlist group')),201);
+    const reserve=(petId:string)=>candidateSeat(petId,queuedClass.id);
+    const queue=(petId:string)=>({kind:'class_waitlist',title:'Waitlist entry',data:{classId:queuedClass.id,petId}});
+    const qSeat1=check(await post(pet,reserve(roomPet1.id),staff),201);
+    const qSeat2=check(await post(pet,reserve(roomPet2.id),staff),201);
+    check(await post(pet,queue(outsiderPet.id),other),404);
+    check(await post(pet,{...queue(roomPet3.id),data:{...queue(roomPet3.id).data,queuePosition:1}},staff),409);
+    const qFirst=check(await post(pet,queue(roomPet3.id),staff),201);
+    const qSecond=check(await post(pet,queue(foreignPet.id),staff),201);
+    assert.deepEqual([qFirst.data.queuePosition,qSecond.data.queuePosition],[1,2]);
+    check(await post(pet,queue(roomPet3.id),staff),409);
+    check(await patch(pet,qFirst,{status:'offered'},staff),409);
+    check(await patch(pet,qSeat1,{status:'cancelled'},staff),200);
+    check(await patch(pet,qSecond,{status:'offered'},staff),409);
+    const offer=check(await patch(pet,qFirst,{status:'offered'},staff),200);
+    assert.ok(Date.parse(offer.data.offerExpiresAt)>Date.now());
+    check(await patch(pet,qSecond,{status:'offered'},staff),409);
+    check(await post(pet,reserve(foreignPet.id),staff),409);
+    check(await patch(pet,offer,{status:'accepted',data:{offerExpiresAt:'2099-01-01T00:00:00.000Z'}},staff),409);
+    await db.update(moduleWorkflowItems).set({data:{...offer.data,offerExpiresAt:'2000-01-01T00:00:00.000Z'}})
+      .where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.id,offer.id)));
+    check(await patch(pet,offer,{status:'accepted'},staff),409);
+    const nextOffer=check(await patch(pet,qSecond,{status:'offered'},staff),200); // An expired stored offer does not require cleanup.
+    check(await patch(pet,offer,{status:'expired'},staff),200);
+    const accepts=await Promise.all([patch(pet,nextOffer,{status:'accepted'},staff),patch(pet,nextOffer,{status:'accepted'},staff)]);
+    assert.deepEqual(accepts.map(r=>r.statusCode).sort(),[200,409]);
+    const acceptance=accepts.find(r=>r.statusCode===200)!.json();
+    const held=check(await list(pet,staff),200).records.filter((r:{kind:string;data:{classId?:string;petId?:string}})=>
+      r.kind==='class_enrollment'&&r.data.classId===queuedClass.id&&r.data.petId===foreignPet.id);
+    assert.deepEqual(held.map((r:{id:string})=>r.id),[acceptance.data.enrollmentId]);
+    check(await post(pet,reserve(roomPet3.id),staff),409);
+    const pending=check(await post(pet,queue(roomPet3.id),staff),201);
+    check(await patch(pet,held[0],{status:'attended'},staff),200);
+    check(await patch(pet,qSeat2,{status:'no_show'},staff),200);
+    check(await patch(pet,queuedClass,{status:'completed'}),200);
+    const closedQueue=check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===pending.id);
+    assert.equal(closedQueue.status,'withdrawn');
+
+    const seriesTerms={classLabel:'Spring skills',startsOn:'2027-03-07',startTime:'10:00',duration:45,
+      capacity:2,sessions:2,timeZone:'America/New_York'};
+    const seriesInput={kind:'class_series',title:'Spring skills series',data:seriesTerms};
+    check(await post(pet,seriesInput,staff),403);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,startTime:'02:30'}}),409);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,preview:'[]'}}),409);
+    const series=check(await post(pet,seriesInput),201);
+    const parsed=JSON.parse(series.data.preview);
+    assert.deepEqual(parsed.map((n:{startsAtUtc:string})=>n.startsAtUtc),['2027-03-07T15:00:00.000Z','2027-03-14T14:00:00.000Z']);
+    const copies=async()=>check(await list(pet,staff),200).records.filter((r:{kind:string;data:{seriesId?:string}})=>
+      r.kind==='group_class'&&r.data.seriesId===series.id);
+    assert.equal((await copies()).length,0);
+    check(await patch(pet,series,{status:'published'},staff),404);
+    check(await patch(pet,series,{status:'published',data:{capacity:3}}),409);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,timeZone:'America/Chicago'}}),409);
+    const conflicting={kind:'group_class',title:'Existing class',data:{classLabel:seriesTerms.classLabel,date:'2027-03-14',
+      startTime:'10:00',duration:45,capacity:2}};
+    check(await post(pet,{...conflicting,data:{...conflicting.data,seriesId:series.id,timeZone:seriesTerms.timeZone,startsAtUtc:'2027-03-14T14:00:00.000Z'}}),409);
+    const existingClass=check(await post(pet,conflicting),201);
+    check(await patch(pet,series,{status:'published'}),409);
+    assert.equal((await copies()).length,0);
+    check(await patch(pet,existingClass,{status:'cancelled'}),200);
+    const seriesRace=await Promise.all([patch(pet,series,{status:'published'}),patch(pet,series,{status:'published'})]);
+    assert.deepEqual(seriesRace.map(r=>r.statusCode).sort(),[200,409]);
+    const generated=await copies();
+    assert.equal(generated.length,2);
+    assert.deepEqual(generated.map((row:{data:{date:string}})=>row.data.date).sort(),['2027-03-07','2027-03-14']);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===series.id),false);
+    assert.equal(check(await list(pet,other),200).records.some((r:{data:{seriesId?:string}})=>r.data.seriesId===series.id),false);
+    check(await post(pet,conflicting),409);
+    const generatedSeat=check(await post(pet,candidateSeat(roomPet3.id,generated[0].id),staff),201);
+    check(await patch(pet,generatedSeat,{status:'attended'},staff),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

@@ -130,6 +130,50 @@ function validateStock(next: Stage, current?:Stage) {
   if (immutable.some(key => current.data[key] !== data[key])) throw new Error('Recorded sale facts and the original consignor cannot be changed.');
 }
 
+export function consignmentPeriod(month:string) {
+  if(!/^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$/.test(month))throw new Error('CONSIGNMENT_DATE_INVALID');
+  const start=month+'-01';
+  const [year,number]=month.split('-').map(Number);
+  const nextStart=new Date(Date.UTC(year,number,1)).toISOString().slice(0,10);
+  const through=new Date(Date.UTC(year,number,0)).toISOString().slice(0,10);
+  return {start,through,nextStart};
+}
+type LedgerRow={id:string;status:string;data:Data};
+export function snapshotConsignmentPeriod(month:string,rows:readonly LedgerRow[]) {
+  const {start,through}=consignmentPeriod(month);
+  const events:Array<{id:string;kind:'sale'|'paid'|'refund';on:string;cents:number}>=[];
+  let opening=0,sales=0,paid=0,refunds=0,saleCount=0,paidCount=0,refundCount=0;
+  const include=(id:string,kind:'sale'|'paid'|'refund',on:string,cents:number)=>{
+    if(on>through)return;
+    events.push({id,kind,on,cents});
+    if(on<start){opening+=kind==='sale'?cents:-cents;return;}
+    if(kind==='sale'){sales+=cents;saleCount++;}
+    else if(kind==='paid'){paid+=cents;paidCount++;}
+    else {refunds+=cents;refundCount++;}
+  };
+  for(const row of [...rows].sort((a,b)=>a.id.localeCompare(b.id))) {
+    const soldOn=date(row.data.saleDate);
+    const split=consignmentAllocation(integer(row.data.saleCents,1,dollarsLimit),integer(row.data.consignorShareBps,0,10_000));
+    if(soldOn>through)continue;
+    include(row.id,'sale',soldOn,split.consignorCents);
+    if(row.status==='settled'){
+      const settledOn=date(row.data.settledDate);
+      if(settledOn<soldOn)throw new Error('A settlement predates its sale.');
+      include(row.id,'paid',settledOn,split.consignorCents);
+    } else if(row.status==='sale_returned'){
+      const refundedOn=date(row.data.returnDate);
+      if(refundedOn<soldOn||row.data.returnConsignorCents!==split.consignorCents)
+        throw new Error('A return does not match its original sale.');
+      include(row.id,'refund',refundedOn,split.consignorCents);
+    } else if(row.status!=='sold')throw new Error('A stock record is not a completed ledger sale.');
+  }
+  const closing=opening+sales-paid-refunds;
+  if([opening,sales,paid,refunds,closing].some(amount=>!Number.isSafeInteger(amount)||amount<0))
+    throw new Error('The ledger totals could not be reconciled.');
+  return {totals:{periodStart:start,periodThrough:through,openingCents:opening,salePayableCents:sales,
+    recordedPaidCents:paid,recordedReturnCents:refunds,closingCents:closing,saleCount,paidCount,refundCount},events};
+}
+
 export const consignmentContract = {
   pos_review: {
     initial:'recorded', managerOnly:true, transitions:{recorded:[]},
@@ -152,6 +196,19 @@ export const consignmentContract = {
     },
     initial: 'active',
     transitions: {active: []},
+  },
+  period_statement:{
+    initial:'closed',managerOnly:true,transitions:{closed:[]},
+    parent:{kind:'consignor',field:'consignorId'},
+    parse(raw:unknown):Data{
+      const data=strict(raw,['consignorId','month']);
+      const month=textField(data.month,7);
+      consignmentPeriod(month);
+      return {consignorId:textField(data.consignorId,36),month};
+    },
+    validateState(_next:Stage,current?:Stage){
+      if(current)throw new Error('Closed periods cannot be rewritten.');
+    },
   },
   consignor_agreement: {
     parse(raw:unknown):Data {

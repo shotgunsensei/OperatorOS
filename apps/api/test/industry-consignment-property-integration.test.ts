@@ -184,6 +184,48 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const returnsView=await checked('GET',inventory);
     assert.deepEqual(returnsView.records.find((r:IndustryRow)=>r.id===returned.id),returned);
 
+    const cutoff=await checked('POST',inventory,{kind:'consignor',title:'Statement holder',data:{reference:'S-A'}});
+    const relative=(offset:number,day:number)=>new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+offset,day)).toISOString().slice(0,10);
+    const endMonth=relative(-3,1).slice(0,7);
+    const k1=relative(-4,15),k2=relative(-3,4),k3=relative(-3,5);
+    async function closedFixture(title:string,cents:number,on:string){
+      const record=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000}});
+      return stage(inventory,await stage(inventory,record,'on_floor'),'sold',{saleDate:on,saleCents:cents});
+    }
+    const left=await closedFixture('Prior open item',1000,k1);
+    await stage(inventory,left,'settled',{settledDate:k2,settlementReference:'EXTERNAL-PAYOUT-1'});
+    const inside=await closedFixture('Returned within period',3000,k2);
+    await stage(inventory,inside,'sale_returned',{returnDate:k3,saleReceiptReference:'EXTERNAL-SALE-X',
+      refundReceiptReference:'EXTERNAL-REFUND-X',refundedItemCents:3000,returnDisposition:'quarantine'});
+    const carried=await closedFixture('Carry into next month',2000,k3);
+    const request={kind:'period_statement',title:'Closed statement',data:{consignorId:cutoff.id,month:endMonth}};
+    assert.equal((await call('POST',inventory,request,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,request,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:today.slice(0,7)}})).statusCode,409);
+    const closures=await Promise.all([call('POST',inventory,request),call('POST',inventory,request)]);
+    assert.deepEqual(closures.map(r=>r.statusCode).sort(),[200,201],closures.map(r=>r.body).join(' '));
+    const statement=closures[0].json();
+    assert.equal(statement.id,closures[1].json().id);
+    assert.equal(statement.data.openingCents,600);
+    assert.equal(statement.data.salePayableCents,3000);
+    assert.equal(statement.data.recordedPaidCents,600);
+    assert.equal(statement.data.recordedReturnCents,1800);
+    assert.equal(statement.data.closingCents,1200);
+    assert.match(statement.data.sourceDigest,/^[0-9a-f]{64}$/);
+    assert.equal((await call('PATCH',inventory+'/'+statement.id,{expectedVersion:statement.version,title:'Rewrite closed'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+carried.id,{expectedVersion:carried.version,status:'settled',
+      data:{settledDate:k3,settlementReference:'BACKDATED'}})).statusCode,409);
+    await stage(inventory,carried,'settled',{settledDate:today,settlementReference:'AFTER-CLOSE'});
+    const replay=await call('POST',inventory,request);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),statement);
+    assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:relative(-1,1).slice(0,7)}})).statusCode,409);
+    const follow=await checked('POST',inventory,{...request,data:{...request.data,month:relative(-2,1).slice(0,7)}});
+    assert.equal(follow.data.openingCents,1200);
+    assert.equal(follow.data.closingCents,1200);
+    const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
+
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
     assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));

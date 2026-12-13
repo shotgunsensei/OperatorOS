@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract } from '../src/lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -73,6 +73,22 @@ test('full external refund preserves the original sale and reverses its exact ou
   assert.equal(next.data.returnConsignorCents,5724);
   assert.equal(next.data.returnShopCents,3777);
   assert.throws(()=>stock.validateState(next,next),/cannot be rewritten/);
+});
+
+test('closed period separates opening, period sale/pay/refund, and preserves historical balance after later payout',()=>{
+  const facts=[
+    {id:'a',status:'settled',data:{...sale,saleDate:'2026-10-18',saleCents:1000,consignorShareBps:6000,settledDate:'2026-11-02'}},
+    {id:'b',status:'sale_returned',data:{...sale,saleDate:'2026-11-07',saleCents:3000,consignorShareBps:6000,returnDate:'2026-11-08',returnConsignorCents:1800}},
+    {id:'c',status:'sold',data:{...sale,saleDate:'2026-11-28',saleCents:2000,consignorShareBps:6000}},
+  ];
+  const closed=snapshotConsignmentPeriod('2026-11',facts);
+  assert.deepEqual(closed.totals,{periodStart:'2026-11-01',periodThrough:'2026-11-30',openingCents:600,salePayableCents:3000,
+    recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1});
+  const later=[...facts.slice(0,2),{...facts[2],status:'settled',data:{...facts[2].data,settledDate:'2026-12-03'}}];
+  assert.deepEqual(snapshotConsignmentPeriod('2026-11',later),closed);
+  assert.equal(snapshotConsignmentPeriod('2026-12',later).totals.closingCents,0);
+  assert.equal(consignmentPeriod('2024-02').through,'2024-02-29');
+  assert.throws(()=>consignmentPeriod('2026-13'),/DATE_INVALID/);
 });
 
 const jobs=propertyContract.maintenance;

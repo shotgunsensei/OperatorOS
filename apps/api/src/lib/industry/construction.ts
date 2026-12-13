@@ -3,6 +3,7 @@ type Contract = {
   parse: (data: unknown) => Data;
   initial: string;
   managerOnly?: boolean;
+  managerWriteOnly?: boolean;
   transitions: Record<string, readonly string[]>;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
@@ -47,6 +48,11 @@ const estimate=record({
   validThrough:day, presentedOn:optionalDay, decidedOn:optionalDay, decisionBy:text(120), approvalRef:text(240),
 });
 const estimateTerms=['scope','laborCents','materialCents','allowanceCents','validThrough','presentedOn'] as const;
+const crewMilestone=record({
+  projectId:id, crew:required(120), workArea:required(180), start:day, due:day,
+  blocker:text(550), completed:optionalDay, completionNote:text(550), proofRef:text(240),
+});
+const milestonePlanFields=['crew','workArea','start','due'] as const;
 const warrantyVisit=record({
   claimId:id, appointment:day, assignee:required(120), arrival:optionalDay, completed:optionalDay,
   summary:text(750), evidence:text(240),
@@ -115,6 +121,24 @@ export const constructionContract = {
     validateState({ status, data }, current) {
       if (status === 'signed' && !data.signedBy) throw new Error('Enter who signed off on this turnover item.');
       if (current?.status === 'signed' && data.signedBy !== current.data.signedBy) throw new Error('A recorded sign-off cannot be overwritten.');
+    },
+  },
+  crew_milestone: {
+    parse:crewMilestone,initial:'scheduled',managerWriteOnly:true,parent:{kind:'project',field:'projectId'},
+    transitions:{scheduled:['in_progress','blocked'],in_progress:['blocked','complete'],blocked:['in_progress'],complete:[]},
+    validateState({status,data},current) {
+      if(String(data.start)>String(data.due))throw new Error('Finish cannot be before the planned start.');
+      if(current?.status==='complete')throw new Error('Completed milestones are locked.');
+      if(current && current.status!=='scheduled' && milestonePlanFields.some(field=>data[field]!==current.data[field])) {
+        throw new Error('The dispatched crew, work area and dates cannot be overwritten.');
+      }
+      if(status==='blocked' && !data.blocker)throw new Error('Record the hold reason.');
+      if(!current && data.blocker)throw new Error('Record holds after adding the milestone.');
+      if(current && status!=='blocked' && data.blocker!==current.data.blocker)throw new Error('Keep the last hold reason when resuming the milestone.');
+      if(status!=='complete' && (data.completed||data.completionNote||data.proofRef))throw new Error('Record proof only when completing the milestone.');
+      if(status==='complete' && (!data.completed||String(data.completed)<String(data.start)||!data.completionNote||!data.proofRef)){
+        throw new Error('Provide a completion date on or after the planned start, the work performed, and a proof reference.');
+      }
     },
   },
   job_estimate: {

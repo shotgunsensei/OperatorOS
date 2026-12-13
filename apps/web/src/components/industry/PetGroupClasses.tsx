@@ -1,6 +1,6 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useEffect,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -15,14 +15,22 @@ const css={
   help:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expired'};
+const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(row.data.offerExpiresAt))>now;
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
 export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
+  const [now,setNow]=useState(Date.now);
+  useEffect(()=>{
+    const timer=window.setInterval(()=>setNow(Date.now()),15_000);
+    return ()=>window.clearInterval(timer);
+  },[]);
   const sessions=store.records.filter(row=>row.kind==='group_class')
     .sort((a,b)=>(String(a.data.date)+String(a.data.startTime)).localeCompare(String(b.data.date)+String(b.data.startTime)));
   const seats=store.records.filter(row=>row.kind==='class_enrollment');
+  const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
   async function publish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const f=new FormData(event.currentTarget),classLabel=text(f,'label');
@@ -39,7 +47,15 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
     if(!pets.some(pet=>pet.id===petId))return;
     await store.create({kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:session.id,petId}}).catch(()=>{});
   }
-  const change=(row:Row,status:string)=>void store.update(row,{status}).catch(()=>{});
+  async function joinWaitlist(event:FormEvent<HTMLFormElement>,session:Row){
+    event.preventDefault();
+    const petId=text(new FormData(event.currentTarget),'pet');
+    if(!pets.some(pet=>pet.id===petId))return;
+    await store.create({kind:'class_waitlist',title:'Waitlist entry',status:'queued',data:{classId:session.id,petId}}).catch(()=>{});
+  }
+  const change=(row:Row,status:string)=>void store.update(row,{status}).then(saved=>{
+    if(saved.kind==='group_class'||saved.status==='accepted')store.reload();
+  }).catch(()=>{});
   return <section aria-label="Group class desk" style={css.panel}>
     <div style={css.row}><h2 style={{margin:0,flex:1}}>Group classes</h2>
       {store.canManage&&canWrite&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
@@ -60,21 +76,51 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
     {sessions.map(session=>{
       const roster=seats.filter(row=>row.data.classId===session.id);
       const used=roster.filter(row=>row.status!=='cancelled').length;
+      const waiting=waitlist.filter(row=>row.data.classId===session.id)
+        .sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition));
+      const queued=waiting.filter(row=>row.status==='queued');
+      const holds=waiting.filter(row=>liveOffer(row,now));
+      const waitMode=queued.length>0||holds.length>0;
       const options=pets.filter(pet=>!roster.some(row=>row.data.petId===pet.id&&row.status!=='cancelled'));
-      const available=Math.max(0,Number(session.data.capacity)-used);
+      const waitCandidates=options.filter(pet=>!waiting.some(row=>row.data.petId===pet.id&&(row.status==='queued'||liveOffer(row,now))));
+      const available=Math.max(0,Number(session.data.capacity)-used-holds.length);
       const name=String(session.data.classLabel);
       return <article key={session.id} style={css.panel} aria-label={name}>
         <div style={css.row}><strong>{name}</strong><span>{session.status==='open'?'Open':session.status==='completed'?'Completed':'Cancelled'}</span></div>
-        <p style={css.help}>{session.data.date} at {session.data.startTime} · {session.data.duration} min · {available} seat(s) available</p>
+        <p style={css.help}>{session.data.date} at {session.data.startTime}{session.data.timeZone?' '+session.data.timeZone:''} · {session.data.duration} min · {available} seat(s) available</p>
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
-          {session.status==='open'&&canWrite&&options.length>0&&available>0&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
+          {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
             <label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
               <option value="" disabled>Choose a pet</option>{options.map(pet=><option value={pet.id} key={pet.id}>{pet.title}</option>)}
             </select></label>
             <div><button style={buttonStyles.primary} disabled={!ready}>Reserve seat</button></div>
           </form>}
+          {session.status==='open'&&canWrite&&waitCandidates.length>0&&(available===0||waitMode)&&
+            <form key={'waitlist-'+waiting.length} aria-label="Join class waitlist" style={css.fields} onSubmit={event=>void joinWaitlist(event,session)}>
+              <label style={css.field}>Waitlist pet<select name="pet" required defaultValue="" style={css.input}>
+                <option value="" disabled>Choose a pet</option>{waitCandidates.map(pet=><option value={pet.id} key={pet.id}>{pet.title}</option>)}
+              </select></label>
+              <div><button style={buttonStyles.secondary} disabled={!ready}>Add to waitlist</button></div>
+            </form>}
+          {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
+            <strong>Waitlist</strong>
+            <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. Contact the owner separately; no message is sent here.</p>
+            {waiting.map(row=>{
+              const live=liveOffer(row,now);
+              return <div key={row.id} style={css.row}>
+                <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {row.status==='offered'&&!live?'Expired':waitlistLabel[row.status]}</span>
+                {canWrite&&session.status==='open'&&<>
+                  {row.status==='queued'&&queued[0]?.id===row.id&&available>0&&holds.length===0&&
+                    <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'offered')}>Offer seat</button>}
+                  {live&&<button type="button" disabled={!ready} style={buttonStyles.primary} onClick={()=>change(row,'accepted')}>Record acceptance</button>}
+                  {(row.status==='queued'||live)&&<button type="button" disabled={!ready} style={buttonStyles.secondary}
+                    onClick={()=>change(row,'withdrawn')}>Withdraw</button>}
+                </>}
+              </div>;
+            })}
+          </section>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
           {roster.map(row=><div style={css.row} key={row.id}>
             <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {attendance[row.status]}</span>

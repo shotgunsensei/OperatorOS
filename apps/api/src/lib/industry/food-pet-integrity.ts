@@ -46,7 +46,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
   }
   if (slug === 'pet-service-manager') {
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
-    await enforcePetGroupClass({tx, tenantId, kind, next, current, badState, notFound});
+    await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});
     await enforcePetRoomCapacity({tx, tenantId, kind, next, current, badState, notFound});
   }
   if (slug === 'pet-service-manager' && kind === 'service_booking' && next.data.packageId) {

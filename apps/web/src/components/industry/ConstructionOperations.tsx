@@ -15,7 +15,7 @@ const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c 
 const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
-type Tab = 'field' | 'closeout' | 'warranty' | 'estimates';
+type Tab = 'field' | 'closeout' | 'warranty' | 'estimates' | 'crew';
 
 export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const { records, loading, error, working, canManage, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
@@ -47,6 +47,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     if (!jobId || !projectNames.has(jobId) || (commitmentScope==='project' && jobId!==selected?.id)) return [];
     if (item.kind==='permit' && item.status!=='issued') { area='field'; date=item.data.nextDate; label='Permit'; }
     else if (item.kind==='inspection' && item.status!=='passed') { area='field'; date=item.data.date; label='Inspection'; }
+    else if (item.kind==='crew_milestone' && item.status!=='complete') { area='crew'; date=item.data.due; label='Crew milestone'; }
     else if (item.kind==='closeout' && item.status==='open') { area='closeout'; date=item.data.due; label='Sign-off'; }
     else if (item.kind==='warranty' && item.status!=='resolved') { area='warranty'; date=item.data.due; label='Warranty'; }
     else return [];
@@ -128,8 +129,50 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>
       <nav aria-label="Construction workspaces" style={row}>
-        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates'], ['crew','Crew milestones']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
       </nav>
+      {tab === 'crew' && <section style={panel} key={selected.id+'-crew'}>
+        <h3>Crew milestones</h3>
+        <p>Keep an internal work plan with crew, dates, holds and proof. This does not reserve external crew calendars or dispatch notifications.</p>
+        {history?.milestones.length===0 && <p>No crew work is scheduled for this project.</p>}
+        <div style={grid}>
+          {history?.milestones.map(m=><article key={m.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
+            <h4 id={'construction-record-'+m.id} tabIndex={-1}>{m.title} · {titleOf(m.status)}</h4>
+            <p>{String(m.data.crew)} · {String(m.data.workArea)}</p>
+            <p>Planned {String(m.data.start)} through {String(m.data.due)}</p>
+            {m.data.blocker && <p><strong>{m.status==='blocked'?'On hold:':'Last hold:'}</strong> {String(m.data.blocker)}</p>}
+            {m.data.completed && <p>Completed {String(m.data.completed)} · {String(m.data.completionNote)} · Proof: {String(m.data.proofRef)}</p>}
+            {canWrite && canManage && (m.status==='blocked'||m.status==='scheduled') && <button type="button" disabled={disabled} style={buttonStyles.secondary}
+              onClick={()=>void run(()=>update(m,{status:'in_progress'}))}>{m.status==='blocked'?'Resume crew work':'Start crew work'}</button>}
+            {canWrite && canManage && ['scheduled','in_progress'].includes(m.status) && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(m,{
+              status:'blocked',data:{...m.data,blocker:value(f,'blocker')},
+            }))}>
+              <label>Hold reason <input name="blocker" required maxLength={550} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record hold</button>
+            </form>}
+            {canWrite && canManage && m.status==='in_progress' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(m,{
+              status:'complete',data:{...m.data,completed:value(f,'completed'),completionNote:value(f,'completionNote'),proofRef:value(f,'proofRef')},
+            }))}>
+              <label>Completion date <input name="completed" type="date" min={String(m.data.start)} required /></label>
+              <label>Completed work <textarea name="completionNote" required maxLength={550} /></label>
+              <label>Proof reference <input name="proofRef" required maxLength={240} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record completed crew work</button>
+            </form>}
+          </article>)}
+          {canWrite && canManage && <form style={stack} onSubmit={e=>add(e,'crew_milestone','scheduled',f=>({
+            projectId:selected.id,crew:value(f,'crew'),workArea:value(f,'workArea'),start:value(f,'start'),due:value(f,'due'),
+            blocker:'',completed:'',completionNote:'',proofRef:'',
+          }))}>
+            <h4>Plan crew work</h4>
+            <label>Milestone title <input name="title" required minLength={2} maxLength={160} /></label>
+            <label>Crew or trade lead <input name="crew" required maxLength={120} /></label>
+            <label>Work area <input name="workArea" required maxLength={180} /></label>
+            <label>Start date <input name="start" type="date" required /></label>
+            <label>Due date <input name="due" type="date" required /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add crew milestone</button>
+          </form>}
+        </div>
+      </section>}
       {tab === 'estimates' && canManage && <section style={panel} key={selected.id+'-estimates'}>
         <h3>Job estimates</h3>
         <p>Manager-only. Record draft scope, the presentation date, and the customer's written decision. No estimate is emailed or signed here.</p>
