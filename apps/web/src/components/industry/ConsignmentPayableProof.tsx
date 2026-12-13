@@ -5,6 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
+import ConsignmentSettlementWitnesses,{type GoToWorksheet} from './ConsignmentSettlementWitnesses';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}), style={...cardStyle,padding:space.md,minWidth:0,display:'grid',gap:space.sm};
 type Archive={id:string;month:string;consignorTitle:string;openingCents:number|null;salePayableCents:number|null;recordedPaidCents:number|null;
@@ -13,7 +14,7 @@ type Line={id:string;sourceType:string;kind:'sale'|'paid'|'refund'|'adjustment';
 type Proof={archive:Archive;proof:{verified:boolean;reason:string|null;basis:{kind:string;id?:string}|null;totalSources:number;nextOffset:number|null;lines:Line[]}};
 const money=(n:number|null)=>n===null?'Not recorded':usd.format(n/100);
 const kinds={sale:'Sale payable',paid:'Recorded external payout',refund:'Recorded reversal',adjustment:'Signed correction'};
-export default function ConsignmentPayableProof({tenantId,statements}:{tenantId:string;statements:IndustryRecord[]}){
+export default function ConsignmentPayableProof({tenantId,statements,onOpenWorksheet}:{tenantId:string;statements:IndustryRecord[];onOpenWorksheet:GoToWorksheet}){
   const [selected,setSelected]=useState('');
   const [result,setResult]=useState<Proof>();
   const [error,setError]=useState('');
@@ -53,6 +54,7 @@ export default function ConsignmentPayableProof({tenantId,statements}:{tenantId:
     {!statements.length&&<p>No archived statements yet.</p>}
     {!!statements.length&&<ConsignmentPayoutSubset key={tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentDocumentPreview key={tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentSettlementWitnesses key={tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet}/>}
     {working&&<p role="status">Rechecking archived source evidence.</p>}
     {error&&<p role="alert">{error}</p>}
     {result&&<>

@@ -182,6 +182,41 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
         return view(m,result.rows[0]);
       });
     },
+    closeBundle(actor:PropertyActor,id:string,revision:number,expectedDigest:string){
+      return managed(actor,async db=>{
+        const m=await meeting(db,actor.tenantId,id);
+        const row=(await db.query<Revision>(`SELECT ${fields} FROM hoa_board_minute_revisions
+          WHERE tenant_id=$1 AND meeting_id=$2 AND revision=$3`,[actor.tenantId,id,revision])).rows[0];
+        if(!row||!row.signed_at)throw missing();
+        const seal=digest(m,row);
+        if(seal!==expectedDigest)throw conflict();
+        const latestSigned=(await db.query<{revision:number}>(`
+          SELECT revision FROM hoa_board_minute_revisions WHERE tenant_id=$1 AND meeting_id=$2 AND signed_at IS NOT NULL
+          ORDER BY revision DESC LIMIT 1`,[actor.tenantId,id])).rows[0];
+        // A single SELECT provides one consistent point-in-time reading of the follow-through projection.
+        const follow=(await db.query<{follow_id:string;item_id:string;source_digest:string;due_on:string;ack_at:Date|null}>(`
+          SELECT follow_id,item_id,source_digest,due_on::text,ack_at
+          FROM hoa_board_followthrough WHERE tenant_id=$1 AND meeting_id=$2 AND source_revision=$3
+          ORDER BY item_id LIMIT 21
+        `,[actor.tenantId,id,revision])).rows;
+        if(follow.length>20||follow.some(f=>!row.items.some(i=>i.id===f.item_id&&i.action)))throw conflict();
+        const items=row.items.map((item,index)=>{
+          const basic={ordinal:index+1,decision:item.decision};
+          if(!item.action)return {...basic,followthrough:'no-signed-action' as const};
+          const actual=follow.find(n=>n.item_id===item.id);
+          if(!actual)return {...basic,followthrough:'not-routed' as const,dueOn:item.action.dueOn};
+          const pinned=createHash('sha256').update(JSON.stringify([m.meeting_id,revision,row.signed_at!.toISOString(),
+            item.id,item.topic,item.decision,item.action.ownerId,item.action.description,item.action.dueOn])).digest('hex');
+          if(pinned!==actual.source_digest)return {...basic,followthrough:'source-unverified' as const,dueOn:item.action.dueOn};
+          return {...basic,followthrough:actual.ack_at?'acknowledged-not-verified-complete' as const:'routed-unacknowledged' as const,
+            dueOn:actual.due_on,receiptId:actual.follow_id,acknowledgedAt:actual.ack_at};
+        });
+        const signedStatus=latestSigned?.revision===revision?'current-signed-version':'historical-signed-version';
+        const fingerprint=createHash('sha256').update(JSON.stringify(['hoa-board-close-bundle-v1',seal,signedStatus,items])).digest('hex');
+        return {revision,meetingOn:m.meeting_on,signedAt:row.signed_at,sourceDigest:seal,bundleFingerprint:fingerprint,signedStatus,items,
+          internalAuditOnly:true as const,noCompletionOrLegalCertification:true as const};
+      });
+    },
     save(actor:PropertyActor,id:string,draftId:string,input:Draft){
       return managed(actor,async db=>{
         if(input.expectedRevision===null){

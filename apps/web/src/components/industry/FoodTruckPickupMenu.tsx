@@ -21,7 +21,7 @@ const messages:Record<FoodPickupMenuReview['status'],string>={
 type Save=()=>Promise<void>;
 const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
 
-export default function FoodTruckPickupMenu({tenant,stop,station,revision,canManage}:{tenant:string;stop:string;station:string;revision:number;canManage:boolean}){
+export default function FoodTruckPickupMenu({tenant,stop,station,revision,canManage,onConfirmed}:{tenant:string;stop:string;station:string;revision:number;canManage:boolean;onConfirmed?:()=>void}){
   const [board,setBoard]=useState<PickupMenuBoard|null>(null);
   const boardLoad=useRef<AbortController|null>(null);
   useEffect(()=>{setBoard(null);return()=>boardLoad.current?.abort();},[tenant,stop,station,revision]);
@@ -61,7 +61,7 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
         if(code&&!code.endsWith('_RETRY')){setPending(null);setReport(null);}
         throw e;
       }
-      setPending(null);await load();
+      setPending(null);await load();onConfirmed?.();
     };
     void run(async()=>{setPending(()=>work);await work();});
   }

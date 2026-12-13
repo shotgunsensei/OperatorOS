@@ -1,3 +1,4 @@
+import { registerChurchFreeEventReadinessRoutes } from './church-free-event-readiness-routes.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -74,6 +75,7 @@ async function cancelRegistration(tx:Tx,actor:Actor,selected:Row,row:Row) {
 }
 
 export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  await registerChurchFreeEventReadinessRoutes(app,hasManagerAccess);
   const noStore=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const platformSession=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};

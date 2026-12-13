@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
+import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
 import {readPickupMenuBoard} from '../lib/industry/food-pickup-menu-board.js';
 import {confirmPickupMenu,PickupMenuError,pickupMenuReview,readPickupMenu} from '../lib/industry/food-pickup-menu.js';
 import {PickupCapacityError,readPickupCapacity,reviewPickupCapacity} from '../lib/industry/food-pickup-capacity.js';
@@ -122,6 +123,17 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     try{
       const out=await recordPickupAllocation(s,p.data.drawerId,p.data.orderId,p.data.commandId,body.data);
       return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  app.get('/v1/modules/'+slug+'/register/stations/:stationId/upcoming-stop-menus',read,async(request,reply)=>{
+    const p=path.pick({stationId:true}).safeParse(request.params),q=upcomingStopMenuWindow.safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    const s=scope(request,'',p.data.stationId);
+    if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required to compare station menus.'});
+    try{
+      const result=await readUpcomingStopMenus(s,q.data);
+      if(!result)return fail(request,reply,new PickupMenuError('PICKUP_MENU_NOT_FOUND'));
+      return result;
     }catch(e){return fail(request,reply,e);}
   });
   app.get(root+'/menu-board',read,async(request,reply)=>{

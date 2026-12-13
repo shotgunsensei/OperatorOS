@@ -83,6 +83,17 @@ async function start(page:Page,path:string,rows:Row[]){
       inventory:{asOf:'2026-12-13',knownActive:1,omitted:0,nextOffset:null,snapshot:'1'.repeat(64),
         lines:[{label:'Display-safe lamp',sku:'PREVIEW-01',stage:'On floor',askingCents:2521}]}}});
   }
+  if(u.pathname.endsWith('/industry-operations/settlement-witnesses/witness-archive')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(u.searchParams.get('version')).toBe('1');
+    return r.fulfill({json:{periodThrough:'2026-11-30',consignorId:'witness-party',nextOffset:null,lines:[
+      {itemId:'delayed-1',title:'Manual stool',sku:'STOOL-1',saleOn:'2026-11-02',status:'manual_only',
+        expectedShareCents:1205,on:'2026-12-01',reference:'SYNTH-MANUAL-REF',source:null},
+      {itemId:'reported-1',title:'Original lamp',sku:'LAMP-1',saleOn:'2026-11-03',status:'batch_matched',
+        expectedShareCents:603,on:'2026-12-02',reference:'SYNTH-BATCH-REF',
+        source:{receiptId:'witness-receipt',worksheetId:'witness-worksheet',shareCents:603}},
+    ]}});
+  }
   if(u.pathname.endsWith('/industry-operations/payout-subset-preview')){
     expect(r.request().method()).toBe('POST');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -412,6 +423,29 @@ test('manager previews one internal consignor statement with active stock and no
  await expect(doc.getByText(/PRIVATE-REFERENCE|PRIVATE-PARTY|doc-preview-source/)).toHaveCount(0);
  await expect(doc.getByRole('button',{name:/send|share|publish|release|print/i})).toHaveCount(0);
  expect(sources).toHaveLength(1);
+});
+test('manager traces a settled line to its original worksheet and separates manual evidence on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const party='witness-party',archive='witness-archive',worksheet='witness-worksheet';
+ const rows=[row(party,'consignor','Witness consignor','active',{reference:'SYNTH-PARTY'}),
+  row(archive,'period_statement','Closed native archive','closed',{month:'2026-11',consignorId:party,consignorTitle:'Witness consignor',closingCents:603}),
+  row(worksheet,'payout_worksheet','Original worksheet','draft',{consignorId:party,consignorTitle:'Witness consignor',
+    month:'2026-11',statementId:archive,totalCents:603,worksheetLines:JSON.stringify([{id:'reported-1',sku:'LAMP-1',title:'Original lamp',consignorCents:603}])}),
+  row('witness-receipt','recorded_batch_payout','Recorded outside payout','recorded',{consignorId:party,worksheetId:worksheet,
+    externalPayoutRef:'SYNTH-BATCH-REF',externalPaidOn:'2026-12-02'})];
+ await start(page,'witness-review-phone',rows);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Trace settlement witnesses by item',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Choose settlement witness period'});
+ await form.getByLabel('Closed statement for witness review').selectOption(archive);
+ await form.getByRole('button',{name:'Find original settlement witnesses'}).click();
+ const proof=page.getByRole('region',{name:'Original settlement witnesses'});
+ await expect(proof.getByText('Manual settlement, amount not independently retained')).toBeVisible();
+ await expect(proof.getByText('Exact original witness line: $6.03',{exact:true})).toBeVisible();
+ await proof.getByRole('button',{name:'Open original payout worksheet'}).click();
+ const existing=page.getByRole('region',{name:'External payout worksheets'});
+ await expect(existing.getByText(/external reference SYNTH-BATCH-REF/)).toBeVisible();
+ expect(rows).toHaveLength(4);
 });
 test('manager compares selected and remaining unpaid shares without recording a payout on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});

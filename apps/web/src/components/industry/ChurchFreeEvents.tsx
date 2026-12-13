@@ -1,4 +1,5 @@
 'use client';
+import ChurchFreeEventReadiness from './ChurchFreeEventReadiness';
 
 import Link from 'next/link';
 import ChurchFreeEventAttendance from './ChurchFreeEventAttendance';
@@ -65,6 +66,8 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
       {row.status!=='closed'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'closed'}))}>Close registration</button>}
       {row.status!=='draft'&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(()=>refresh(row.id))}>Load coordinator queue</button>}
+      {row.status!=='draft'&&<ChurchFreeEventReadiness key={'readiness:'+tenantId+':'+row.id+':'+row.version}
+        tenantId={tenantId} event={row} records={records} disabled={disabled}/>}
       {row.status!=='draft'&&<ChurchFreeEventAttendance key={tenantId+'-'+row.id} tenantId={tenantId} eventId={row.id} disabled={disabled}/>}
       {queue?.eventId===row.id&&<section aria-label="Coordinator queue">
         <p>{queue.rows.filter(r=>r.status==='confirmed').length} confirmed · {queue.rows.filter(r=>r.status==='waitlisted').length} waitlisted</p>

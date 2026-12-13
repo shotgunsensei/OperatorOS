@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,listWarrantyService,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,handbackReasons,listWarrantyService,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -21,6 +21,7 @@ const reference=z.string().trim().min(2).max(240);
 const dispatch=z.object({requestId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,workNote:z.string().trim().max(750)}).strict();
 const reopen=dispatch.extend({expectedVersion:version,reason:note});
 const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('hand_back'),expectedVersion:version,reasonCode:z.enum(handbackReasons),detail:z.string().trim().min(6).max(300)}).strict(),
   z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
   z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),
   z.object({action:z.literal('accept'),expectedVersion:version,ackReference:reference,ackDate:day}).strict(),

@@ -1539,7 +1539,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(capacityStaff.plan.slots,capacityInput.slots);
     assert.equal('reviewedBy' in capacityStaff.plan,false);
     const menuReviewPath=planPath+'/menu-review', boardPath=planPath+'/menu-board';
-    const capacityFitMenu=randomUUID();
+    const capacityFitMenu=randomUUID(),upcomingPath=spot+'/upcoming-stop-menus?from=2090-10-19&to=2090-10-19';
     check(await call('PUT',menus+capacityFitMenu,manager,{...definition,effectiveAt:'2090-10-19T20:00:00.000Z'}),201);
     const menuCandidate=check(await call('GET',menuReviewPath,manager),200);
     assert.equal(menuCandidate.status,'candidate');
@@ -1549,6 +1549,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'awaiting_review',menu:null,planRevision:1});
     check(await call('GET',menuReviewPath,coworker),404);
     check(await call('GET',menuReviewPath,outsider,undefined,outsider.currentTenantId),404);
+    const preview=check(await call('GET',upcomingPath,manager),200);
+    assert.equal(preview.stationId,s);
+    assert.deepEqual(preview.entries.map((x:{stopId:string;status:string;menu:unknown})=>[x.stopId,x.status,x.menu]),
+      [[capacityStop,'unreviewed',null]]);
+    check(await call('GET',upcomingPath,cashier),403);
+    check(await call('GET',upcomingPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',spot+'/upcoming-stop-menus?from=2090-10-01&to=2090-11-10',manager),400);
+    assert.deepEqual(check(await call('GET',upcomingPath.replace(spot,second),manager),200).entries,[]);
     const bindRef=menuReviewPath+'/'+randomUUID(), bindInput={planRevision:1,menuId:capacityFitMenu,reviewed:true};
     check(await call('PUT',bindRef,cashier,bindInput),403);
     check(await call('PUT',bindRef,manager,{...bindInput,menuId:secondMenuId}),409);
@@ -1575,7 +1583,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         ${JSON.stringify({date:capacityDate,startTime:'17:00',location:'Synthetic stop',lead:'Fixture staff',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
       const overlapping='/stops/'+overlapId+'/stations/'+capacityStation+'/pickup-plan';
       check(await call('PUT',overlapping+'/'+randomUUID(),manager,capacityInput),201);
+      const comparison=async()=>check(await call('GET',upcomingPath,manager),200);
+      await (async()=>{
+        const before=await comparison();
+        assert.equal(before.entries.find((x:{stopId:string})=>x.stopId===overlapId).status,'overlapping_review');
+        assert.equal(before.entries.find((x:{stopId:string})=>x.stopId===capacityStop).menu.id,capacityFitMenu);
+      })();
       check(await call('PUT',overlapping+'/menu-review/'+randomUUID(),manager,bindInput),201);
+      assert.ok((await comparison()).entries.every((x:{status:string;menu:unknown})=>x.status==='overlapping_review'&&x.menu===null));
       assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'overlapping_review',planRevision:1,now:null,service:null});
       check(await call('PUT',overlapping+'/'+randomUUID(),manager,{...capacityInput,baseRevision:1,paused:true}),201);
       assert.equal(check(await call('GET',boardPath,cashier),200).status,'upcoming_reviewed_window');
@@ -1587,6 +1602,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:'2090-10-19T21:45:00.000Z'}),201);
     assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'schedule_changed',menu:null,planRevision:1});
     assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'schedule_changed',planRevision:1,now:null,service:null});
+    const mismatch=check(await call('GET',upcomingPath,manager),200).entries.find((x:{stopId:string})=>x.stopId===capacityStop);
+    assert.equal(mismatch.status,'schedule_changed');assert.equal(mismatch.menu,null);
+    assert.equal(mismatch.priorReviewMenuId,capacityFitMenu);
     assert.deepEqual(check(await call('PUT',bindRef,manager,bindInput),200),{planRevision:1,menuId:capacityFitMenu});
 
     const dstDay=new Date(Date.UTC(2090,10,1));

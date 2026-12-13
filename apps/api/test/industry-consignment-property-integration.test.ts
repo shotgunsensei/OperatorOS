@@ -1377,6 +1377,21 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const batchRace=await Promise.all([call('POST',inventory,batch),call('POST',inventory,batch)]);
     assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201],batchRace.map(r=>r.body).join(' '));
     const posted=batchRace[0].json();
+    const witnessPath=inventory+'/settlement-witnesses/'+payout.close.id+'?version='+payout.close.version;
+    assert.equal((await call('GET',witnessPath,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',witnessPath,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',witnessPath,undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',witnessPath+'&consignorId='+consignor.id)).statusCode,400);
+    const retainedWitnesses=await call('GET',witnessPath);
+    assert.equal(retainedWitnesses.statusCode,200,retainedWitnesses.body);
+    assert.equal(retainedWitnesses.headers['cache-control'],'private, no-store');
+    const witnessLines=retainedWitnesses.json().lines;
+    assert.deepEqual(witnessLines.map((line:{status:string})=>line.status),['batch_matched','batch_matched']);
+    const lampWitness=witnessLines.find((line:{itemId:string})=>line.itemId===payout.p1.id);
+    assert.equal(lampWitness.expectedShareCents,603);
+    assert.deepEqual(lampWitness.source,{receiptId:posted.id,worksheetId:sheet.id,shareCents:603});
+    assert.equal(lampWitness.reference,'SYNTH-EXTERNAL-CHECK-87');
+
     assert.equal(posted.id,batchRace[1].json().id);
     const afterBatch=await checked('GET',inventory);
     for(const original of [payout.p1,payout.p2]){
@@ -1401,6 +1416,11 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     await stage(inventory,stalePayout.p1,'settled',{settledDate:today,settlementReference:'STALE-MANUAL-1'});
     const short=await call('POST',inventory,{...batch,data:{...batch.data,worksheetId:staleSheet.id,externalPayoutRef:'SYNTH-NO-PARTIAL'}});
     assert.equal(short.statusCode,409,short.body);
+    const manualWitness=await call('GET',inventory+'/settlement-witnesses/'+stalePayout.close.id+'?version='+stalePayout.close.version);
+    assert.equal(manualWitness.statusCode,200,manualWitness.body);
+    assert.deepEqual(manualWitness.json().lines.map((line:{status:string})=>line.status),['manual_only']);
+    assert.equal(manualWitness.json().lines[0].expectedShareCents,603);
+    assert.equal(manualWitness.json().lines[0].source,null);
     const retryView=await checked('GET',inventory);
     assert.equal(retryView.records.find((r:IndustryRow)=>r.id===stalePayout.p2.id).status,'sold');
     assert(!retryView.records.some((r:IndustryRow)=>r.data.externalPayoutRef==='SYNTH-NO-PARTIAL'));

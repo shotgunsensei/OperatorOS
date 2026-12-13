@@ -5,13 +5,15 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canSubmit:boolean;canAccept:boolean;canReopen:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canReopen:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
-const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',reopened:'Reopened for follow-up'};
+const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
+  outside_assigned_scope:'Outside assigned scope'};
+const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
 function timestamp(value:string){
   const d=new Date(value), pad=(x:number)=>String(x).padStart(2,'0');
   if(!Number.isFinite(d.getTime())||[d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')+'T'+pad(d.getHours())+':'+pad(d.getMinutes())!==value)
@@ -116,6 +118,12 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     void save('/'+visit.id,'PATCH',()=>({action:'submit_proof',expectedVersion:visit.version,
       repairSummary:text(f,'repair'),proofReference:text(f,'reference')}),'Repair proof reference submitted for independent review.',target);
   }
+  function handBack(e:FormEvent<HTMLFormElement>,visit:Visit){
+    e.preventDefault();
+    const target=e.currentTarget,f=new FormData(target);
+    void save('/'+visit.id,'PATCH',()=>({action:'hand_back',expectedVersion:visit.version,
+      reasonCode:text(f,'reasonCode'),detail:text(f,'detail')}),'Visit handed back for manager review. No repair was accepted.',target);
+  }
   function accept(e:FormEvent<HTMLFormElement>,visit:Visit){
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
@@ -128,6 +136,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
     {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
+    {canManage&&visits?.[0]?.status==='handed_back'&&<p><strong>Manager review needed:</strong> The most recent visit was handed back. Review the reason before assigning a follow-up.</p>}
     {visits?.map(visit=>{
       const assignee=team.find(t=>t.id===visit.data.assigneeId);
       const canReopen=visit.id===visits[0]?.id&&visit.canReopen;
@@ -138,9 +147,17 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
         {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
+        {visit.data.handbackAt&&<p>Handback: {reasons[String(visit.data.handbackReasonCode) as keyof typeof reasons]} · {String(visit.data.handbackDetail)} · {stamp(visit.data.handbackAt)}</p>}
         {visit.data.reopenReason&&<p>Follow-up reason: {String(visit.data.reopenReason)}</p>}
         {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
           onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.')}>Record my arrival now</button>}
+        {canWrite&&visit.canHandBack&&<details><summary>Hand back this visit</summary>
+          <form style={formStyle} onSubmit={e=>handBack(e,visit)}>
+            <label>Handback reason <select name="reasonCode" defaultValue="" required><option value="" disabled>Choose a reason</option>
+              {Object.entries(reasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+            <label>Internal detail <textarea name="detail" minLength={6} maxLength={300} required/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Send to internal review</button>
+          </form></details>}
         {canWrite&&visit.canSubmit&&<form style={formStyle} onSubmit={e=>proof(e,visit)}>
           <label>Repair work completed <textarea name="repair" maxLength={750} required/></label>
           <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required/></label>

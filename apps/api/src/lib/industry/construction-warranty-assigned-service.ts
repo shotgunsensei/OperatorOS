@@ -12,7 +12,9 @@ type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;claimId:string;actorId:string;manager:boolean};
 type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string};
 type Reopen={id:string;expectedVersion:number;reason:string};
-type Update={action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
+export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope'] as const;
+type HandbackReason=typeof handbackReasons[number];
+type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
   {action:'accept';expectedVersion:number;ackReference:string;ackDate:string};
 export class WarrantyServiceError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
@@ -27,9 +29,10 @@ function view(row:Row,s:Scope){
   const {requestId:_,commandDigest:__,...data}=row.data;
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
+    canHandBack:['assigned','arrived'].includes(row.status)&&row.data.assigneeId===s.actorId,
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
-    canReopen:['proof_submitted','accepted'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId};
+    canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId};
 }
 async function claim(tx:Tx,s:Scope){
   const [job]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
@@ -75,14 +78,14 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if((count.rows[0]?.total??0)>=50)throw blocked('This warranty claim has reached the service review limit.');
     if(!reopen&&(count.rows[0]?.total??0)>0)throw blocked('Use the recorded visit’s reopen action for a follow-up.');
     const prior=reopen?await visit(tx,s,reopen.id):undefined;
-    if(reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted'].includes(prior.status)))
-      throw blocked('Only current submitted or accepted service proof can be reopened.');
+    if(reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted','handed_back'].includes(prior.status)))
+      throw blocked('Only the current handed-back visit or submitted or accepted service proof can receive a follow-up.');
     if(prior){
       const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
         .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
       if(latest?.id!==prior.id)throw blocked('Reopen the latest recorded service visit.');
     }
-    if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must reopen their recorded repair.');
+    if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
     const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
     if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
     const [sameClaim]=await tx.select({id:items.id}).from(items).where(and(visitScope(s),
@@ -113,14 +116,27 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     await lock(tx,s);
     await claim(tx,s);
     const row=await visit(tx,s,id);
+    if(c.action==='hand_back'&&row.status==='handed_back'&&row.data.assigneeId===s.actorId&&row.data.handbackBy===s.actorId&&
+      row.data.handbackFromVersion===c.expectedVersion&&row.data.handbackReasonCode===c.reasonCode&&row.data.handbackDetail===c.detail)
+      return view(row,s);
     if(row.version!==c.expectedVersion)throw blocked('The service visit changed. Reload before retrying.');
     const data={...row.data};
+    if(c.action==='hand_back'){
+      if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can hand back this visit.');
+      const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers)
+        .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,s.actorId))).limit(1);
+      if(!member||member.role==='viewer')throw missing();
+    }
     const time=new Date();
     if(c.action==='arrive'){
       if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can record their arrival.');
       if(row.status!=='assigned')throw blocked('This service visit is not awaiting arrival.');
       if(time.getTime()<Date.parse(String(data.startsAt))-2*3600000)throw blocked('An arrival can be recorded no earlier than two hours before the scheduled start.');
       Object.assign(data,{arrivedAt:time.toISOString(),arrivedBy:s.actorId});
+    }else if(c.action==='hand_back'){
+      if(!['assigned','arrived'].includes(row.status))throw blocked('Only an assigned or arrived visit can be handed back.');
+      Object.assign(data,{handbackReasonCode:c.reasonCode,handbackDetail:c.detail,handbackAt:time.toISOString(),handbackBy:s.actorId,
+        handbackFromState:row.status,handbackFromVersion:row.version});
     }else if(c.action==='submit_proof'){
       if(data.assigneeId!==s.actorId)throw new WarrantyServiceError(403,'Only the assigned technician can submit repair evidence.');
       if(row.status!=='arrived'||data.arrivedBy!==s.actorId)throw blocked('Record this visit’s actual arrival before submitting service proof.');
@@ -132,7 +148,7 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
         throw blocked('The recorded acknowledgment date must be between the proof date and today.');
       Object.assign(data,{ackReference:c.ackReference,ackDate:c.ackDate,acceptedBy:s.actorId,acceptedAt:time.toISOString()});
     }
-    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':'accepted';
+    const status=c.action==='arrive'?'arrived':c.action==='submit_proof'?'proof_submitted':c.action==='hand_back'?'handed_back':'accepted';
     if(!activeStates.includes(row.status))throw blocked('Closed service proof cannot be rewritten.');
     const [updated]=await tx.update(items).set({data,status,version:row.version+1,updatedAt:time})
       .where(and(visitScope(s),eq(items.id,id),eq(items.version,row.version))).returning();

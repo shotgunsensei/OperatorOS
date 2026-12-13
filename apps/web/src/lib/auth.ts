@@ -3553,6 +3553,9 @@ export const foodRegisterApi = {
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
   pickupMenuBoard:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('@/lib/food-pickup-menu-board').PickupMenuBoard>(tenant,pickupCapacityPath(stop,station)+'/menu-board','GET',undefined,signal),
+  upcomingStopMenus:(tenant:string,station:string,from:string,to:string,signal?:AbortSignal)=>
+    foodRegisterFetch<import('./food-upcoming-stop-menus').UpcomingStopMenus>(tenant,'/stations/'+encodeURIComponent(station)+
+      '/upcoming-stop-menus?'+new URLSearchParams({from,to}),'GET',undefined,signal),
   reviewStopPickupMenu:(tenant:string,stop:string,station:string)=>
     foodRegisterFetch<FoodPickupMenuReview>(tenant,pickupCapacityPath(stop,station)+'/menu-review'),
   confirmStopPickupMenu:(tenant:string,stop:string,station:string,command:string,input:{planRevision:number;menuId:string;reviewed:true})=>

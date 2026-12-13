@@ -1,3 +1,4 @@
+import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
 import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
@@ -48,6 +49,7 @@ import { registerConstructionCloseoutRoutes } from './construction-closeout-rout
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
+import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignment-settlement-witnesses.js';
 import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
 import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-payout-subset.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
@@ -263,6 +265,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
+  registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
@@ -290,6 +293,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         catch{request.log.error('Pet worker coverage review unavailable');
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
+      registerPetClassStaffing(app,path+'/class-staffing',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{

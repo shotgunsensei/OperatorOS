@@ -17,6 +17,7 @@ import { mountPropertyVendorOffersIfEnabled } from '../lib/industry/property-ven
 import { mountPropertyMaintenanceHandoffIfEnabled } from '../lib/industry/property-maintenance-handoff-integration.js';
 import { mountPropertyArcConditionIfEnabled } from '../lib/industry/property-arc-condition-integration.js';
 import { registerPropertyBoardFollowthroughRoutes } from './property-board-followthrough-routes.js';
+import { mountPropertyBoardCloseBundleIfEnabled } from './property-board-close-bundle-routes.js';
 import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js';
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
 import { registerPropertyVendorCloseoutRoutes } from './property-vendor-closeout-routes.js';
@@ -670,6 +671,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   registerPropertyArcRoutes(app);
   registerPropertyIssueCureRoutes(app);
   registerPropertyBoardFollowthroughRoutes(app);
+  await mountPropertyBoardCloseBundleIfEnabled(app,environment);
   registerPropertyPolicyRecordsRoutes(app);
   await mountPropertyAgingReviewIfEnabled(app,environment);
   await mountPropertyBankReferencePreviewIfEnabled(app,environment);

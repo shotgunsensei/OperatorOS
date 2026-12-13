@@ -84,6 +84,18 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   },[ops.records]);
   const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
+  const [focusedWorksheet,setFocusedWorksheet]=useState('');
+  useEffect(()=>{
+    if(tab!=='Settlements'||!focusedWorksheet)return;
+    const target=document.getElementById('consignment-worksheet-'+focusedWorksheet);
+    if(target instanceof HTMLDetailsElement){
+      target.open=true;
+      target.querySelector('summary')?.focus();
+      target.scrollIntoView({block:'nearest'});
+      setFocusedWorksheet('');
+    }
+  },[tab,focusedWorksheet]);
+
   const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
@@ -260,7 +272,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
       onOpen={id=>{setTab('Inventory');setSelected(id);setFormError('');setScannedSku('');setScan('');}}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Payable proof'&&<ConsignmentPayableProof key={tenantId} tenantId={tenantId}
-      statements={ops.records.filter(record=>record.kind==='period_statement')}/>}
+      statements={ops.records.filter(r=>r.kind==='period_statement')} onOpenWorksheet={(partyId,worksheetId)=>{
+        const own=ops.records.some(r=>r.kind==='payout_worksheet'&&r.id===worksheetId&&r.data.consignorId===partyId);
+        if(!own){setFormError('The original worksheet is not in this workspace. Refresh records before opening it.');return;}
+        setFormError('');setSettlementConsignor(partyId);setTab('Settlements');setFocusedWorksheet(worksheetId);
+      }}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock report'&&<ConsignmentStockReport key={tenantId} tenantId={tenantId} consignors={consignors}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}/>}
@@ -536,7 +552,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           {worksheets.map(draft=>{
             const recorded=payoutReceipts.find(r=>r.data.worksheetId===draft.id);
             const lines=worksheetLines(draft.data.worksheetLines);
-            return <details key={draft.id}><summary>{recorded?'External payout recorded':'Draft · no payout recorded'} · {String(draft.data.month)} · {money(Number(draft.data.totalCents))}</summary>
+            return <details key={draft.id} id={'consignment-worksheet-'+draft.id}><summary>{recorded?'External payout recorded':'Draft · no payout recorded'} · {String(draft.data.month)} · {money(Number(draft.data.totalCents))}</summary>
               <div style={panel}>
                 <p>{String(draft.data.consignorTitle)} · {String(draft.data.consignorReference)} · Statement {String(draft.data.statementId)}</p>
                 <ul>{lines.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
