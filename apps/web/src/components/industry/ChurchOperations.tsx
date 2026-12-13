@@ -16,7 +16,7 @@ import { ChurchProducerCoordinator } from './ChurchProducer';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
-import { ChurchServiceFollowupCoordinator } from './ChurchServiceFollowup';
+import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { ChurchFreeEventCoordinator } from './ChurchFreeEvents';
@@ -276,6 +276,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
+      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
