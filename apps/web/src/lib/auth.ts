@@ -3303,6 +3303,7 @@ export interface FoodRegisterStation {
   id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null;
   /** Present only for eligible staff at a selected pickup pilot station. */
   pickupDisplayAvailable?:true;
+  quickPickWritesAvailable?:true;
 }
 export type FoodRegisterPrepLane = 'hot' | 'cold';
 export type FoodQuickPickBadge=import('@operatoros/sdk/food-register-pricing').RegisterQuickPickBadge;

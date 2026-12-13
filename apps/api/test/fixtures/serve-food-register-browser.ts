@@ -50,7 +50,9 @@ try {
     tenantId:tenant,moduleId,status:'enabled',source:'admin',allowAllMembers:true,
   });
   await app.register(cookie);
-  await registerModuleShellRoutes(app);
+  process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID=tenant;
+  try{await registerModuleShellRoutes(app);}
+  finally{delete process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;}
   const url=await app.listen({host:'127.0.0.1',port:0});
   const session=signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,
     sessionType:'module',tenantId:tenant,moduleId:slug});

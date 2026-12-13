@@ -108,7 +108,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
       {canWrite&&canManage&&<FoodTruckMenuEditor key={station.id} tenant={tenantId} station={station.id}
-        updated={()=>setMenuEpoch(n=>n+1)}/>}
+        quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckStock key={tenantId+station.id} tenant={tenantId} station={station.id}/>}

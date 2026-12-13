@@ -9,7 +9,7 @@ import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitc
 import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
-import { foodPickupPilotTenant,pickupPilotAuthority } from '../lib/industry/food-register-pickup-pilot.js';
+import { foodPickupPilotTenant,pickupPilotAuthority,validPickupPilotTenant } from '../lib/industry/food-register-pickup-pilot.js';
 import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
@@ -53,6 +53,7 @@ const failure = {
 const menuFailures = {
   REGISTER_MENU_NOT_FOUND: [404,'No active menu is available at this station.'],
   REGISTER_STATION_NOT_FOUND: [404,'This register station is not available.'],
+  REGISTER_MENU_QUICK_PICK_READ_ONLY: [409,'Quick-pick markers are read-only until this workspace is enabled. No menu was changed.'],
   REGISTER_MENU_REVIEW_CHANGED: [409,'The reviewed modifier draft changed. Inspect the exact edition again.'],
   REGISTER_MENU_BASE_CHANGED: [409,'The active menu changed. Reload it before publishing this draft.'],
   REGISTER_MENU_CONFLICT: [409,'This menu revision was already published with different details.'],
@@ -110,6 +111,11 @@ function invalid(reply: FastifyReply) {
 export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env:NodeJS.ProcessEnv=process.env): Promise<void> {
   await registerFoodRegisterStockRoutes(app);
   const pickupTenantId=foodPickupPilotTenant(env);
+  const quickPickTenantId=validPickupPilotTenant(env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID);
+  const canWriteQuickPick=(request:FastifyRequest)=>{
+    const {tenantContext,tenantModuleAccessLevel}=context(request);
+    return pickupPilotAuthority(tenantContext,tenantModuleAccessLevel,quickPickTenantId)?.manager===true;
+  };
   await registerFoodRegisterPickupRoutes(app,{pilotTenantId:pickupTenantId});
   const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control','no-store'); };
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess('food-truck-ops')] };
@@ -179,9 +185,11 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     try {
       const result=await readRegisterStations(tenantContext.tenantId,user.id,manager(request),input.data.after);
       const access=pickupPilotAuthority(tenantContext,tenantModuleAccessLevel,pickupTenantId);
-      if(!access)return result;
-      return {...result,stations:result.stations.map(station=>access.manager||station.assignedToYou
-        ?{...station,pickupDisplayAvailable:true as const}:station)};
+      const quickPick=canWriteQuickPick(request);
+      if(!access&&!quickPick)return result;
+      return {...result,stations:result.stations.map(station=>({...station,
+        ...(access&&(access.manager||station.assignedToYou)?{pickupDisplayAvailable:true as const}:{}),
+        ...(quickPick?{quickPickWritesAvailable:true as const}:{})}))};
     } catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root + '/cashiers', read, async (request, reply) => {
@@ -216,7 +224,7 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     if(!path.success||!body.success||!query.success)return reply.code(400).send({code:'REGISTER_INVALID_MENU',error:'Check item IDs, prices, favorites, and modifier limits.'});
     const {tenantContext,user}=context(request);
     try{return await reviewRegisterMenuModifiers({tenant:tenantContext.tenantId,actor:user.id,station:path.data.stationId,
-      command:path.data.menuId,base:query.data.base==='none'?null:query.data.base},body.data);}
+      command:path.data.menuId,base:query.data.base==='none'?null:query.data.base},body.data,canWriteQuickPick(request));}
     catch(error){return errorResponse(request,reply,error);}
   });
   app.put(root + '/:stationId/menus/:menuId', { ...write, bodyLimit: 65536 }, async (request, reply) => {
@@ -228,7 +236,7 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     }
     const { tenantContext, user } = context(request);
     try {
-      const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review);
+      const result = await publishRegisterMenu(tenantContext.tenantId,user.id,path.data.stationId,path.data.menuId,data.data,query.data.base==='none'?null:query.data.base,query.data.review,canWriteQuickPick(request));
       return reply.code(result.created ? 201 : 200).send(result.value);
     } catch (error) { return errorResponse(request,reply,error); }
   });

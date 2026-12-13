@@ -40,8 +40,8 @@ function reorder(list:string[],target:string,delta:number) {
   return out;
 }
 
-export default function FoodTruckMenuEditor({tenant,station,updated}:{
-  tenant:string;station:string;updated:()=>void;
+export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWrites=false}:{
+  tenant:string;station:string;updated:()=>void;quickPickWrites?:boolean;
 }) {
   const [shown,setShown]=useState(false);
   const [nonce,setNonce]=useState(0);
@@ -131,7 +131,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       if(command.definition.effectiveAt) setStatus('Scheduled for '+new Date(result.effectiveAt).toLocaleString()+'. The active menu is unchanged.');
       else {setBasis(result.id);setStatus('Active menu published. Existing tickets keep their original price.');updated();}
     }catch(error){
-      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST','REGISTER_MENU_REVIEW_CHANGED'].includes(String(code(error))))
+      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST','REGISTER_MENU_REVIEW_CHANGED','REGISTER_MENU_QUICK_PICK_READ_ONLY'].includes(String(code(error))))
         setPending(null);
       setError(message(error));
     }finally{locked.current=false;setBusy(false);}
@@ -160,7 +160,8 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       {items.map((item,i)=><details key={item.id} open={items.length===1||undefined} style={panel}>
         <summary>{item.name||'Item '+(i+1)}</summary>
         <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
-        <QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>
+        {quickPickWrites?<QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>:
+          item.badge&&<p>Quick-pick marker retained. Publishing marked editions is currently disabled for this workspace.</p>}
         <label>Allergy notes<input style={input} maxLength={300} value={item.allergyNotes} onChange={e=>change(item.id,v=>({...v,allergyNotes:e.target.value}))}/></label>
         <label>Kitchen routing<select style={input} value={item.prepLane??''} onChange={e=>{
           const selected=e.currentTarget.value;
