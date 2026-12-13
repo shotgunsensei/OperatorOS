@@ -3343,8 +3343,8 @@ export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
 export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPrepLane};
 export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
-export type FoodKitchenState = 'active'|'ready';
-export type FoodKitchenCommand = {action:'ready'|'recall';revision:number;commandId:string};
+export type FoodKitchenState = 'active'|'ready'|'offline-review';
+export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string};
 export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;lines:{
   name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
 }[]};

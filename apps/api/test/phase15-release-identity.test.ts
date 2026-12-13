@@ -70,9 +70,9 @@ test('runtime identity binds the build to deployment time and database release v
       deployedAt: '2026-07-29T20:05:00.000Z',
       databaseRelease: {
         contractVersion: 1,
-        releaseVersion: 84,
-        stepCount: 84,
-        lastStep: 'hoa_private_case_followups',
+        releaseVersion: 85,
+        stepCount: 85,
+        lastStep: 'food_register_offline_kitchen_recovery',
       },
     },
   );

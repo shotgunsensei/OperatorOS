@@ -76,16 +76,21 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   },[tenant,active.stationId,active.lane,state,after,refresh]);
   const go=(cursor:FoodKitchenCursor|null)=>{setView(null);setError('');setAfter(cursor);setRefresh(v=>v+1);};
   const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
-  async function act(ticket?:FoodKitchenTicket){
+  async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action']){
     if(writing.current)return;
     if(ticket&&pending)return;
     const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
-      command:{action:ticket.readyAt?'recall' as const:'ready' as const,revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
+      command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
     if(!request)return;
     writing.current=true;setBusy(true);setPending(request);setActionError('');setStatus('');
     try{
       await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
-      setPending(null);setStatus(request.command.action==='ready'?'Ticket marked ready.':'Ticket returned to active prep.');
+      setPending(null);
+      setStatus({
+        ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',
+        'send-offline-to-prep':'Offline ticket sent to active prep.',
+        'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
+      }[request.command.action]);
       go(null);
     }catch(e){
       const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
@@ -100,25 +105,31 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} onClick={()=>pick('active')}>Active tickets</button>
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
+      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
     {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void act()}>Retry ticket action</button>}
     {error&&<p role="alert">{error}</p>}
     {!view&&!error&&<p role="status">Loading paid tickets…</p>}
-    {view?.tickets.length===0&&<p>{state==='active'?'No active tickets on this page.':'No ready tickets on this page.'}</p>}
+    {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
+    {view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
+      'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
     {view?.tickets.map(ticket=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <strong>Ticket {ticket.orderId.slice(-6).toUpperCase()}</strong>
-      <time dateTime={ticket.queuedAt}>Queued {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
+      <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
       <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>
         <strong>{line.quantity} × {line.name}</strong> · {line.variantName}
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket)}>
+      {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
+        <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
+      </div>:<button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket)}>
         {ticket.readyAt?'Recall to prep':'Mark ready'}
-      </button>
+      </button>}
     </article>)}
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
       <button type="button" style={button} onClick={()=>go(null)}>{after?'Back to first page':'Refresh tickets'}</button>

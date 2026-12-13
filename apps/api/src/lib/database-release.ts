@@ -76,6 +76,7 @@ import { ensureOutCallResourceTables, verifyOutCallResourceTables } from './outc
 import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './industry/food-register-offline-cash.js';
 import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
 import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from './industry/food-register-availability.js';
+import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } from './industry/food-register-kitchen-recovery-db-init.js';
 import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
 import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
 import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
@@ -176,6 +177,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_offline_cash_batches: ensureFoodRegisterOfflineCash,
   hoa_private_case_portal: () => applyPropertyCasesSchema(databasePool),
   hoa_private_case_followups: () => applyPropertyCaseFollowupSchema(databasePool),
+  food_register_offline_kitchen_recovery: ensureFoodRegisterKitchenRecovery,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -774,6 +776,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterOfflineCash();
   await verifyPropertyCasesSchema(databasePool);
   await verifyPropertyCaseFollowupSchema(databasePool);
+  await verifyFoodRegisterKitchenRecovery();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

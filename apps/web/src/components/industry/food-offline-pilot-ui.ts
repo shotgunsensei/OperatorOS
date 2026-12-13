@@ -66,7 +66,7 @@ function mount(root:HTMLElement) {
       return;
     }
     if(state==='settled'&&receipt){
-      panel.append(element('p','Test cash synced. Not sent to kitchen while offline.'));
+      panel.append(element('p','Test cash synced. Routed tickets still need review in Kitchen before prep.'));
       const receipts=element('ul');
       for(const entry of receipt.sales)receipts.append(element('li','Receipt '+entry.receiptId+' · '+money(entry.appliedCents)+' · change '+money(entry.changeCents)));
       panel.append(receipts,act('Done with this test drawer',async()=>{await releaseSettledOfflineSelection(current);await redraw();}));

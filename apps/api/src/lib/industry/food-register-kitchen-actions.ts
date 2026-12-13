@@ -4,7 +4,8 @@ import { databasePool, db } from '../../db.js';
 import { KitchenAccessError, type KitchenScope, type PrepLane } from './food-register-kitchen-access.js';
 
 type Action = 'ready'|'recall';
-type Command = {action:Action;revision:number;commandId:string};
+type RecoveryAction = 'send-offline-to-prep'|'mark-offline-fulfilled';
+type Command = {action:Action|RecoveryAction;revision:number;commandId:string};
 type Result = {revision:number;readyAt:string|Date|null};
 const serialize=(row:Result)=>({revision:row.revision,readyAt:row.readyAt?new Date(row.readyAt).toISOString():null});
 
@@ -81,9 +82,36 @@ export async function changeKitchenTicket(s:KitchenScope,station:string,lane:Pre
     if(!allowed.rows.length)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
     const ticketScope=sql`tenant_id=${s.tenantId} AND station_id=${station} AND drawer_id=${drawer}
       AND order_id=${order} AND lane=${lane}`;
-    const ticket=(await tx.execute<Result>(sql`SELECT revision,ready_at AS "readyAt"
+    const ticket=(await tx.execute<Result & {
+      recoveryState:'pending'|'sent'|'fulfilled'|null; recoveryActor:string|null; recoveryCommand:string|null;
+    }>(sql`SELECT revision,ready_at AS "readyAt",offline_recovery_state AS "recoveryState",
+      offline_recovery_actor_id AS "recoveryActor",offline_recovery_command_id AS "recoveryCommand"
       FROM food_register_kitchen_tickets WHERE ${ticketScope} FOR UPDATE`)).rows[0];
     if(!ticket)throw new KitchenAccessError('KITCHEN_LANE_NOT_FOUND');
+    if(input.action==='send-offline-to-prep'||input.action==='mark-offline-fulfilled'){
+      const state=input.action==='send-offline-to-prep'?'sent':'fulfilled';
+      const response={revision:1,readyAt:null};
+      if(ticket.recoveryCommand===input.commandId){
+        if(ticket.recoveryActor!==s.actorId||ticket.recoveryState!==state||input.revision!==0)
+          throw new KitchenAccessError('KITCHEN_COMMAND_CONFLICT');
+        // Replay the original disposition after later ready/recall transitions.
+        return response;
+      }
+      if(ticket.recoveryState!=='pending'||ticket.revision!==0||input.revision!==0)
+        throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+      const recovered=await tx.execute(sql`
+        UPDATE food_register_kitchen_tickets
+        SET offline_recovery_state=${state},offline_recovery_actor_id=${s.actorId},
+          offline_recovery_command_id=${input.commandId}::uuid,offline_recovery_at=statement_timestamp(),
+          revision=1,queued_at=CASE WHEN ${state}='sent' THEN statement_timestamp() ELSE queued_at END
+        WHERE ${ticketScope} AND offline_recovery_state='pending' AND revision=0
+        RETURNING 1`);
+      if(!recovered.rows.length)throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+      return response;
+    }
+    if(ticket.recoveryCommand===input.commandId)throw new KitchenAccessError('KITCHEN_COMMAND_CONFLICT');
+    if(ticket.recoveryState==='pending'||ticket.recoveryState==='fulfilled')
+      throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
     const actionScope=sql`tenant_id=${s.tenantId} AND drawer_id=${drawer} AND order_id=${order} AND lane=${lane}`;
     const prior=(await tx.execute<Result & {actorId:string|null;action:Action}>(sql`
       SELECT revision,ready_at AS "readyAt",actor_id AS "actorId",action FROM food_register_kitchen_actions

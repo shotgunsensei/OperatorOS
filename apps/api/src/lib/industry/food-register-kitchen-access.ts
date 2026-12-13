@@ -4,7 +4,13 @@ import { databasePool, db } from '../../db.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 
 export type PrepLane = 'hot' | 'cold';
-export type KitchenQueueState = 'active'|'ready';
+export type KitchenQueueState = 'active'|'ready'|'offline-review';
+function queueStateFilter(alias:'k'|'q',state:KitchenQueueState) {
+  const source=sql`${sql.identifier(alias)}.offline_recovery_state`;
+  if(state==='offline-review')return sql`${source}='pending'`;
+  return sql`(${source} IS NULL OR ${source}='sent') AND
+    (${sql.identifier(alias)}.ready_at IS NOT NULL)=${state==='ready'}`;
+}
 export type KitchenScope = { tenantId:string; actorId:string; manager:boolean };
 type Assignment = { staffId:string|null; revision:number };
 type PrepTicket = {
@@ -77,12 +83,12 @@ export async function readKitchenQueue(s:KitchenScope, station:string, lane:Prep
       SELECT k.queued_at,k.drawer_id,k.order_id FROM allowed st
       JOIN food_register_kitchen_tickets k ON k.tenant_id=st.tenant_id AND k.station_id=st.id AND k.lane=${lane}
       WHERE k.drawer_id=${after?.drawerId??null} AND k.order_id=${after?.orderId??null}
-        AND (k.ready_at IS NOT NULL)=${state==='ready'}
+        AND ${queueStateFilter('k',state)}
     )
     SELECT q.order_id AS "orderId",q.drawer_id AS "drawerId",q.queued_at AS "queuedAt",q.lines,q.ready_at AS "readyAt",q.revision,
       (NOT ${Boolean(after)} OR EXISTS(SELECT 1 FROM anchor)) AS "cursorOk"
     FROM allowed st LEFT JOIN food_register_kitchen_tickets q ON q.tenant_id=st.tenant_id AND q.station_id=st.id AND q.lane=${lane}
-      AND (q.ready_at IS NOT NULL)=${state==='ready'}
+      AND ${queueStateFilter('q',state)}
       AND (NOT ${Boolean(after)} OR (q.queued_at,q.drawer_id,q.order_id) >
         (SELECT queued_at,drawer_id,order_id FROM anchor))
     ORDER BY q.queued_at,q.drawer_id,q.order_id LIMIT 26`);

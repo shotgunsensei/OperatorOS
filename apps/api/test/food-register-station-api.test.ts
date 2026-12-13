@@ -37,6 +37,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await verifyFoodRegisterKitchenStaff();
   await ensureFoodRegisterKitchenActions();
   await verifyFoodRegisterKitchenActions();
+  const {ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery} =
+    await import('../src/lib/industry/food-register-kitchen-recovery-db-init.js');
+  await ensureFoodRegisterKitchenRecovery();
+  await ensureFoodRegisterKitchenRecovery();
+  await verifyFoodRegisterKitchenRecovery();
   await ensureFoodRegisterAvailability();
   await verifyFoodRegisterAvailability();
   const { ensureFoodRegisterOffline, verifyFoodRegisterOffline } = await import('../src/lib/industry/food-register-offline.js');
@@ -210,7 +215,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);
     const next = randomUUID();
     check(await call('PUT',menus+next+'?base=none',manager,{...definition,taxBasisPoints:850}),409);
-    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold'},salsa] };
+    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold'},salsa,{...taco,id:'hot-taco'}] };
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),201);
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),200);
     const stale = check(await call('PUT',menus+randomUUID()+'?base='+v1,manager,definition),409);
@@ -609,8 +614,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const quoteCents = finalPayment.appliedCents + 200;
       const { quoteRegisterMenuSelection }=await import('@operatoros/sdk/food-register-pricing');
       assert.equal(quoteRegisterMenuSelection(grant.definition,clientOrder).totalCents,quoteCents);
-      const sale = {orderId:randomUUID(),receivedCents:quoteCents+133,expectedTotalCents:quoteCents,
-        tipCents:clientOrder.tipCents,lines:clientOrder.lines};
+      const recoveryLines=[...clientOrder.lines,{...clientOrder.lines[0],itemId:'hot-taco'}];
+      const recoveryCents=quoteRegisterMenuSelection(grant.definition,{...clientOrder,lines:recoveryLines}).totalCents;
+      const sale = {orderId:randomUUID(),receivedCents:recoveryCents+133,expectedTotalCents:recoveryCents,
+        tipCents:clientOrder.tipCents,lines:recoveryLines};
       const batch = {grantId:request.grantId,menuId:next,complete:true as const,sales:[sale]};
       const signed = (body= batch,key=privateKey) => ({...body,signature:sign('sha256',
         offlineCashMessage(offlineScope,body),{key,dsaEncoding:'ieee-p1363'}).toString('base64url')});
@@ -650,7 +657,48 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(rows.rows.length,1);
       const prep=await db.execute(sql`SELECT lane FROM food_register_kitchen_tickets
         WHERE tenant_id=${t} AND drawer_id=${offlineDrawer} AND order_id=${sale.orderId}`);
-      assert.equal(prep.rows.length,1);
+      assert.deepEqual(prep.rows.map(row=>row.lane).sort(),['cold','hot']);
+      const findTicket = async (lane:string,user:User,state:string) =>
+        (check(await call('GET',lane+'?state='+state,user),200).tickets as Array<{orderId:string;revision:number}>)
+          .filter(ticket=>ticket.orderId===sale.orderId);
+      const actionOn=(path:string)=>path+'/tickets/'+offlineDrawer+'/'+sale.orderId+'/action';
+      assert.deepEqual(await findTicket(hot,cashier,'active'),[]);
+      assert.deepEqual(await findTicket(cold,manager,'active'),[]);
+      const [hotPending]=await findTicket(hot,cashier,'offline-review');
+      const [coldPending]=await findTicket(cold,manager,'offline-review');
+      assert.equal(hotPending.revision,0);
+      assert.equal(coldPending.revision,0);
+      const send={action:'send-offline-to-prep',revision:0,commandId:randomUUID()};
+      const fulfilled={action:'mark-offline-fulfilled',revision:0,commandId:randomUUID()};
+      check(await call('PUT',actionOn(hot),outsider,send,outsider.currentTenantId),404);
+      check(await call('PUT',actionOn(cold),coworker,fulfilled),404);
+      check(await call('PUT',actionOn(hot),cashier,{...send,action:'ready'}),409);
+      const sent=check(await call('PUT',actionOn(hot),cashier,send),200);
+      assert.deepEqual(check(await call('PUT',actionOn(hot),cashier,send),200),sent);
+      check(await call('PUT',actionOn(hot),cashier,{...send,action:'mark-offline-fulfilled'}),409);
+      const manual=check(await call('PUT',actionOn(cold),manager,fulfilled),200);
+      assert.deepEqual(check(await call('PUT',actionOn(cold),manager,fulfilled),200),manual);
+      check(await call('PUT',actionOn(cold),manager,{...send,commandId:randomUUID()}),409);
+      check(await call('PUT',actionOn(cold),manager,{...fulfilled,action:'ready',revision:1}),409);
+      assert.deepEqual(await findTicket(hot,cashier,'offline-review'),[]);
+      assert.deepEqual(await findTicket(cold,manager,'offline-review'),[]);
+      assert.equal((await findTicket(hot,cashier,'active')).length,1);
+      assert.deepEqual(await findTicket(cold,manager,'active'),[]);
+      assert.deepEqual(await findTicket(cold,manager,'ready'),[]);
+      assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
+      assert.equal((await findTicket(hot,cashier,'active')).length,1);
+      const audit=await db.execute(sql`SELECT lane,offline_recovery_state AS state,
+          offline_recovery_actor_id AS actor_id,offline_receipt_id AS receipt_id,
+          offline_recovery_command_id AS command_id
+        FROM food_register_kitchen_tickets WHERE tenant_id=${t} AND drawer_id=${offlineDrawer}
+          AND order_id=${sale.orderId} ORDER BY lane`);
+      assert.deepEqual(audit.rows,[
+        {lane:'cold',state:'fulfilled',actor_id:manager.id,receipt_id:receiptId,command_id:fulfilled.commandId},
+        {lane:'hot',state:'sent',actor_id:cashier.id,receipt_id:receiptId,command_id:send.commandId},
+      ]);
+      const afterRecovery=await db.execute(sql`SELECT count(*)::int AS count FROM food_register_cash_postings
+        WHERE tenant_id=${t} AND drawer_id=${offlineDrawer} AND order_id=${sale.orderId}`);
+      assert.deepEqual(afterRecovery.rows,[{count:1}]);
       await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[{...sale,receivedCents:sale.receivedCents+1}]})),
         {code:'REGISTER_OFFLINE_BATCH_CONFLICT'});
       assert.equal(check(await call('PUT',enrollPath,cashier,freshLauncher),409).code,'REGISTER_DRAWER_OFFLINE_ALREADY_USED');
@@ -660,7 +708,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const grants=await db.execute(sql`SELECT id FROM food_register_offline_grants
         WHERE tenant_id=${t} AND drawer_id=${offlineDrawer}`);
       assert.deepEqual(grants.rows.map(row=>row.id),[request.grantId]);
-      const counted=2500+quoteCents*2;
+      const counted=2500+quoteCents+recoveryCents;
       const closed=check(await call('PUT',url+'/close',cashier,{countedCents:counted}),201);
       assert.equal(closed.varianceCents,0);
       check(await call('GET',setupPath,cashier),404);

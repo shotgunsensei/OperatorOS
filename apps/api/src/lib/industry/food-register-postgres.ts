@@ -6,7 +6,7 @@ import {
 } from './food-register-settlement.js';
 
 export class PgSettlementTransaction implements SettlementTransaction {
-  constructor(private readonly client: PoolClient) {}
+  constructor(private readonly client: PoolClient, private readonly mode: 'ordinary'|'offline-recovery' = 'ordinary') {}
 
   async lockAuthorizedOrder(s: SettlementScope, orderId: string): Promise<LockedCashOrder | null> {
     // Lock the assigned drawer before the order; closing must use the same
@@ -70,9 +70,12 @@ export class PgSettlementTransaction implements SettlementTransaction {
     // tender data enters the prep queue. Partial payment and exact replay do
     // not enter this branch. Failure to enqueue rolls payment back as well.
     if (r.receiptId !== null && update.rows[0]?.with_routed_lines) {
+      const requiresReview=this.mode==='offline-recovery';
       const queued = await this.client.query(`
-        INSERT INTO food_register_kitchen_tickets (tenant_id,station_id,drawer_id,order_id,lane,lines)
+        INSERT INTO food_register_kitchen_tickets (tenant_id,station_id,drawer_id,order_id,lane,lines
+          ${requiresReview?',offline_recovery_state,offline_receipt_id':''})
         SELECT o.tenant_id,o.station_id,o.drawer_id,o.id,parts.lane,parts.lines
+          ${requiresReview?",'pending',$4":''}
         FROM food_register_orders o
         CROSS JOIN LATERAL (
           SELECT line->>'prepLane' AS lane, jsonb_agg(jsonb_build_object(
@@ -88,7 +91,7 @@ export class PgSettlementTransaction implements SettlementTransaction {
           GROUP BY line->>'prepLane'
         ) parts
         WHERE o.tenant_id=$1 AND o.drawer_id=$2 AND o.id=$3 AND o.station_id IS NOT NULL
-      `, [s.tenantId,s.drawerId,cmd.orderId]);
+      `, requiresReview?[s.tenantId,s.drawerId,cmd.orderId,r.receiptId]:[s.tenantId,s.drawerId,cmd.orderId]);
       if (!queued.rowCount) throw new Error('Paid routed ticket did not reach a prep lane');
     }
   }

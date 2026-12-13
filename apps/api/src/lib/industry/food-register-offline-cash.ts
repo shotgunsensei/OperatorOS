@@ -108,7 +108,7 @@ async function settle(client: PoolClient, scope: Scope, batch: Batch & {signatur
     WHERE tenant_id=$1 AND station_id=$2 AND id=$3`,[tenant,locked.station_id,batch.menuId])).rows[0];
   const definition = registerMenuDefinition.parse(menu?.definition);
   const result: BatchResult = {grantId:batch.grantId,sales:[]};
-  const settlement = new PgSettlementTransaction(client);
+  const settlement = new PgSettlementTransaction(client,'offline-recovery');
   for (const sale of batch.sales) {
     if (sale.lines.some(line => grant.sold_out_item_ids.includes(line.itemId)))
       throw new RegisterOfflineError('REGISTER_OFFLINE_BATCH_INVALID');

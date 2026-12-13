@@ -30,10 +30,10 @@ const stationBody = z.object({ label: z.string().trim().min(1).max(100), cashier
 const drawerBody = z.object({ floatCents: z.number().int().min(0).max(999_999_999) }).strict();
 const pageQuery = z.object({ after: identifier.optional() }).strict();
 const kitchenPath=stationPath.extend({lane:z.enum(['hot','cold'])});
-const ticketPage=z.object({state:z.enum(['active','ready']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
+const ticketPage=z.object({state:z.enum(['active','ready','offline-review']).default('active'),drawerId:identifier.optional(),orderId:identifier.optional()})
   .strict().refine(value=>Boolean(value.drawerId)===Boolean(value.orderId));
 const actionPath=kitchenPath.extend({drawerId:identifier,orderId:identifier});
-const actionBody=z.object({action:z.enum(['ready','recall']),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+const actionBody=z.object({action:z.enum(['ready','recall','send-offline-to-prep','mark-offline-fulfilled']),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
 const assignmentBody=z.object({staffId:identifier.nullable(),revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
 
 const failure = {

@@ -310,7 +310,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         WHERE tenant_id=$1 AND station_id=$2 AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1`,
       [actor.tenant_id,stationId])).rows[0].id;
       const scope={tenant:actor.tenant_id,actor:actor.id,drawer};
-      const sale={orderId:randomUUID(),expectedTotalCents:250,receivedCents:300,tipCents:0,
+      const sale={orderId:randomUUID().toString(),expectedTotalCents:250,receivedCents:300,tipCents:0,
         lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:[]}]};
       type Pilot=typeof import('../src/components/industry/food-offline-session');
       const path='/api/modules/food-truck-ops/register/drawers/'+drawer;
@@ -443,7 +443,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(release()).rejects.toThrow('OFFLINE_SETTLEMENT_REQUIRED');
       expect(await sync()).toEqual(committed);
       await launcher.reload();
-      await expect(launcher.getByText('Test cash synced. Not sent to kitchen while offline.')).toBeVisible();
+      await expect(launcher.getByText('Test cash synced. Routed tickets still need review in Kitchen before prep.')).toBeVisible();
       const done=launcher.getByRole('button',{name:'Done with this test drawer'});
       await done.click();
       await expect(done).toHaveCount(0);
@@ -454,6 +454,24 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         (SELECT count(*)::int FROM food_register_kitchen_tickets WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane='cold') AS prep`,
       [actor.tenant_id,drawer,orderId]);
       expect(proof.rows).toEqual([{cash:1,prep:1}]);
+      const recoveryTicket=kitchen.getByRole('article').filter({
+        hasText:'Ticket '+orderId.slice(-6).toUpperCase(),
+      });
+      await expect(recoveryTicket).toHaveCount(0);
+      await kitchen.getByRole('button',{name:'Offline cash review'}).click();
+      await expect(recoveryTicket).toHaveCount(1);
+      await expect(recoveryTicket.getByRole('button',{name:'Send to prep'})).toBeVisible();
+      await recoveryTicket.getByRole('button',{name:'Already fulfilled by hand'}).click();
+      await expect(kitchen.getByText('Recorded as already fulfilled. Not sent to prep.')).toBeVisible();
+      await expect(recoveryTicket).toHaveCount(0);
+      await kitchen.getByRole('button',{name:'Active tickets'}).click();
+      await expect(kitchen.getByText('Iced tea',{exact:false}).first()).toBeVisible();
+      await expect(recoveryTicket).toHaveCount(0);
+      const audit=await pg.query(`SELECT offline_recovery_state AS state,offline_receipt_id AS receipt,
+        offline_recovery_actor_id AS actor FROM food_register_kitchen_tickets
+        WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3 AND lane='cold'`,
+      [actor.tenant_id,drawer,orderId]);
+      expect(audit.rows).toEqual([{state:'fulfilled',receipt:committed!.sales[0].receiptId,actor:actor.id}]);
       expect(await put(path+'/close',{countedCents:1250})).toMatchObject({status:201,body:{varianceCents:0}});
     }finally{await context.setOffline(false); await launcher.close(); await pg.end();}
   });
