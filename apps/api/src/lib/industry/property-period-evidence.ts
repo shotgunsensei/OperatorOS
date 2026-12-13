@@ -78,7 +78,7 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
  type Vendor={review_id:string;source_digest:string;verify_hash:string;verification_note:string;amount_cents:number;occurred_on:string;
   invoice_cents:number;job_id:string;reference_code:string;quote_reference:string;quote_cents:number;invoice_reference:string;
   variance_reason:string|null;approved_at:Date;accepted_at:Date};
- async function source(db:Query,actor:PropertyActor,unitId:string,assessmentId:string,vendorId:string):Promise<Evidence>{
+ async function assessmentSource(db:Query,actor:PropertyActor,unitId:string,assessmentId:string):Promise<Source>{
   const a=(await db.query<Assessment>(`
    SELECT a.owner_key,a.cents,a.effective_on::text,a.source_digest,a.receipt_hash,a.review_hash,a.reviewed_by,a.proposed_by,
     a.owner_receipt_id,a.attestation_id,a.reference_token,r.inputs,r.label
@@ -105,6 +105,9 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
    a.owner_receipt_id,a.owner_key,a.effective_on,a.cents,a.reference_token,a.proposed_by]);
   if(sourceDigest!==a.source_digest||baseReceipt!==a.receipt_hash||a.review_hash!==hash([
     'hoa-independent-receivable-review-v1',actor.tenantId,assessmentId,unitId,baseReceipt,a.reviewed_by]))throw conflict();
+  return {date:a.effective_on,cents:a.cents,receipt:a.review_hash,sourceDigest};
+ }
+ async function vendorSource(db:Query,actor:PropertyActor,unitId:string,vendorId:string):Promise<Source>{
   const v=(await db.query<Vendor>(`
    SELECT h.review_id,h.source_digest,h.verification_hash AS verify_hash,h.verification_note,h.amount_cents,h.occurred_on::text,
      h.reference_code,r.job_id,r.quote_reference,r.quote_cents,r.invoice_reference,r.invoice_cents,r.variance_reason,r.approved_at,w.accepted_at
@@ -120,8 +123,10 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
     v.variance_reason,v.approved_at.toISOString(),v.accepted_at.toISOString()]);
   const vendorDigest=hash([vendorId,v.review_id,v.source_digest,v.reference_code,v.amount_cents,v.occurred_on]);
   if(v.source_digest!==vendorSource||v.verify_hash!==hash([vendorDigest,v.verification_note,'historical_evidence_verified']))throw conflict();
-  return {assessment:{date:a.effective_on,cents:a.cents,receipt:a.review_hash,sourceDigest},
-    vendor:{date:v.occurred_on,cents:v.amount_cents,receipt:v.verify_hash,sourceDigest:vendorSource}};
+  return {date:v.occurred_on,cents:v.amount_cents,receipt:v.verify_hash,sourceDigest:vendorSource};
+ }
+ async function source(db:Query,actor:PropertyActor,unitId:string,assessmentId:string,vendorId:string):Promise<Evidence>{
+  return {assessment:await assessmentSource(db,actor,unitId,assessmentId),vendor:await vendorSource(db,actor,unitId,vendorId)};
  }
  async function readPacket(db:Query,actor:PropertyActor,unitId:string,id:string,lock=false){
   return (await db.query<Packet>(`SELECT ${fields} FROM hoa_period_evidence_packets WHERE tenant_id=$1 AND unit_key=$2 AND packet_id=$3
@@ -131,6 +136,40 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
   if([e.assessment.date,e.vendor.date].some(d=>d<from||d>=endBefore))throw conflict();
  }
  return {
+  choices(actor:PropertyActor,unitId:string,assessmentId:string,month:string){
+   return managed(actor,async db=>{
+    const bounds=hoaEvidenceMonthBounds(month);
+    if(!bounds)throw conflict();
+    const clock=(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0];
+    if(!clock||bounds.endBefore>clock.today)throw conflict();
+    // Authorize the exact reviewed owner designation first; never query vendor evidence before it.
+    const assessment=await assessmentSource(db,actor,unitId,assessmentId);
+    if(assessment.date<bounds.from||assessment.date>=bounds.endBefore)throw conflict();
+    const viable=(await db.query<{id:string}>(`
+      SELECT h.evidence_id AS id FROM hoa_vendor_historical_refs h
+      JOIN hoa_vendor_closeout_reviews r ON r.tenant_id=h.tenant_id AND r.review_id=h.review_id
+      JOIN hoa_vendor_work w ON w.tenant_id=r.tenant_id AND w.job_id=r.job_id
+      WHERE h.tenant_id=$1 AND w.unit_id=$2 AND h.occurred_on >=$3::date AND h.occurred_on<$4::date
+      AND h.verified_at IS NOT NULL AND h.verified_by IS NOT NULL AND h.verification_hash IS NOT NULL
+      AND r.approved_at IS NOT NULL AND w.state='accepted' AND w.revoked_at IS NULL
+      ORDER BY h.occurred_on,h.evidence_id LIMIT 26
+    `,[actor.tenantId,unitId,bounds.from,bounds.endBefore])).rows;
+    if(viable.length>25)throw conflict();
+    const sources:Array<{id:string;date:string;cents:number;receipt:string}>=[];
+    for(const item of viable){
+      try{const v=await vendorSource(db,actor,unitId,item.id);sources.push({id:item.id,date:v.date,cents:v.cents,receipt:v.receipt});}
+      catch(error){if(!(error instanceof PropertyCaseError)||error.code==='HOA_MANAGER_REQUIRED')throw error;}
+    }
+    const packets=(await db.query<Packet>(`SELECT ${fields} FROM hoa_period_evidence_packets WHERE tenant_id=$1 AND unit_key=$2
+       AND assessment_id=$3 AND period_start=$4::date ORDER BY authored_at DESC,packet_id LIMIT 26`,
+      [actor.tenantId,unitId,assessmentId,bounds.from])).rows;
+    if(packets.length>25)throw conflict();
+    return {assessment,sources:sources.filter(source=>!packets.some(packet=>packet.vendor_id===source.id)),packets:packets.map(p=>({
+      id:p.packet_id,createdAt:p.authored_at,reviewedAt:p.reviewed_at,
+      vendorDate:p.sources.vendor.date,vendorCents:p.sources.vendor.cents,
+    })),onlySelectedEvidence:true as const};
+   });
+  },
   read(actor:PropertyActor,unitId:string,id:string){
    return managed(actor,async db=>{
     const row=await readPacket(db,actor,unitId,id);

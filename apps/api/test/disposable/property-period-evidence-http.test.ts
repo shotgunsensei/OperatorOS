@@ -74,7 +74,8 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     await app.register(cookie);
     await registerModuleShellRoutes(app,{OPERATOROS_HOA_VENDOR_REFERENCE_ENABLED:'1',OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED:'1'});
     assert.equal(await mountPropertyPeriodEvidenceIfEnabled(app,{}),'disabled');
-    assert.equal(await mountPropertyPeriodEvidenceIfEnabled(app,{OPERATOROS_HOA_PERIOD_EVIDENCE_ENABLED:'1'}),'registered');
+    assert.equal(await mountPropertyPeriodEvidenceIfEnabled(app,{OPERATOROS_HOA_PERIOD_EVIDENCE_ENABLED:'1',
+      OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED:'1',OPERATOROS_HOA_VENDOR_REFERENCE_ENABLED:'1'}),'registered');
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -163,6 +164,17 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     const packetBase='/v1/modules/'+slug+'/period-evidence-packets/';
     const make=(method:'GET'|'PUT',target:string,by:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
       api.inject({method,url:packetBase+target,payload,headers:signed(by,tenantId)});
+    const exactChoices='source-choices/'+unit.id+'/'+assessmentId+'?month=2025-08';
+    const options=await make('GET',exactChoices,manager);
+    assert.equal(options.statusCode,200,options.body);
+    assert.deepEqual(options.json().sources,[{id:refId,date:'2025-08-03',cents:10789,receipt:result[0].json().verificationHash}]);
+    assert.equal(options.json().assessment.receipt,witness.json().reviewHash);
+    assert.deepEqual(options.json().packets,[]);
+    assert.equal((await make('GET',exactChoices,vendor)).statusCode,403);
+    assert.equal((await make('GET',exactChoices,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await make('GET',exactChoices.replace(unit.id,randomUUID()),manager)).statusCode,404);
+    const capability=await api.inject({method:'GET',url:receivable,headers:signed(manager)});
+    assert.equal(capability.json().periodEvidenceAvailable,true);
     const packetId=randomUUID(),packetPath=unit.id+'/'+packetId;
     const request={month:'2025-08',assessmentId,vendorEvidenceId:refId,assessmentSeal:witness.json().reviewHash,vendorSeal:result[0].json().verificationHash,
       limitedEvidenceConfirmed:true};
@@ -182,6 +194,11 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(expected.noPostingOrBalances,true);
     assert.ok(!created.body.includes(resident.id)&&!created.body.includes(vendor.id));
     assert.equal((await make('PUT',unit.id+'/'+randomUUID(),manager,request)).statusCode,409);
+    const others=await make('GET',exactChoices,reviewer);
+    assert.equal(others.statusCode,200,others.body);
+    assert.equal(others.json().packets[0].id,packetId);
+    assert.equal((await make('GET',packetPath,reviewer)).json().canReview,true);
+    assert.equal((await make('GET',packetPath,manager)).json().canReview,false);
     const approval={proposalHash:expected.proposalHash,independentScopeConfirmed:true};
     assert.equal((await make('PUT',packetPath+'/review',manager,approval)).statusCode,403);
     const verified=await make('PUT',packetPath+'/review',reviewer,approval);

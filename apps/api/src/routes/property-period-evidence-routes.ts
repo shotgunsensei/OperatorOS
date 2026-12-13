@@ -1,5 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyReceivableReviewMounted} from '../lib/industry/property-receivable-review-integration.js';
+import {isPropertyPeriodEvidenceMounted,markPropertyPeriodEvidenceMounted} from '../lib/industry/property-period-evidence-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -12,8 +14,10 @@ const base='/v1/modules/'+slug+'/period-evidence-packets';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
 const path=z.object({unitId:uuid,packetId:uuid}).strict();
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const selection=z.object({unitId:uuid,assessmentId:uuid}).strict();
+const month=z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/);
 const empty=z.object({}).strict();
-const frozen=z.object({month:z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/),assessmentId:uuid,
+const frozen=z.object({month,assessmentId:uuid,
  vendorEvidenceId:uuid,assessmentSeal:digest,vendorSeal:digest,limitedEvidenceConfirmed:z.literal(true)}).strict();
 const review=z.object({proposalHash:digest,independentScopeConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
@@ -35,7 +39,10 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
 export async function mountPropertyPeriodEvidenceIfEnabled(app:FastifyInstance,environment:NodeJS.ProcessEnv=process.env){
-  if(environment.OPERATOROS_HOA_PERIOD_EVIDENCE_ENABLED!=='1')return 'disabled' as const;
+  if(environment.OPERATOROS_HOA_PERIOD_EVIDENCE_ENABLED!=='1'||
+    environment.OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED!=='1'||environment.OPERATOROS_HOA_VENDOR_REFERENCE_ENABLED!=='1'||
+    !isPropertyReceivableReviewMounted(app))return 'disabled' as const;
+  if(isPropertyPeriodEvidenceMounted(app))return 'registered' as const;
   try{await verifyPropertyReceivableReviewSchema(databasePool);await verifyPropertyHistoricalVendorRefSchema(databasePool);
     await verifyPropertyPeriodEvidenceSchema(databasePool);}catch{return 'schema_unavailable' as const;}
   const service=propertyPeriodEvidenceService(databasePool);
@@ -49,6 +56,12 @@ export async function mountPropertyPeriodEvidenceIfEnabled(app:FastifyInstance,e
 
 
 
+ app.get(base+'/source-choices/:unitId/:assessmentId',read,async(request,reply)=>{
+  try{
+   const keys=selection.parse(request.params),query=z.object({month}).strict().parse(request.query);
+   return await service.choices(actor(request),keys.unitId,keys.assessmentId,query.month);
+  }catch(error){return sendError(reply,request,error);}
+ });
  const exact=base+'/:unitId/:packetId';
  app.get(exact,read,async(request,reply)=>{
   try{empty.parse(request.query);const keys=path.parse(request.params);return await service.read(actor(request),keys.unitId,keys.packetId);}
@@ -67,5 +80,6 @@ export async function mountPropertyPeriodEvidenceIfEnabled(app:FastifyInstance,e
    return await service.approve(actor(request),keys.unitId,keys.packetId,review.parse(request.body).proposalHash);
   }catch(error){return sendError(reply,request,error);}
  });
+ markPropertyPeriodEvidenceMounted(app);
  return 'registered' as const;
 }
