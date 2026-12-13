@@ -44,3 +44,45 @@ export async function applyPropertyCasesSchema(db: Pick<PoolClient, 'query'>) {
     );
   `);
 }
+
+/** Read-only schema gate: do not register the route if the release is incomplete. */
+export async function verifyPropertyCasesSchema(db: Pick<PoolClient, 'query'>) {
+  const result=await db.query<{ready:boolean}>(`
+    SELECT NOT EXISTS (
+      SELECT 1 FROM (VALUES
+        ('hoa_case_residents','hoa_case_residents_pkey','p',NULL),
+        ('hoa_case_residents','hoa_case_residents_tenant_id_fkey','f','c'),
+        ('hoa_case_residents','hoa_case_residents_unit_id_fkey','f','c'),
+        ('hoa_case_residents','hoa_case_residents_user_id_fkey','f','c'),
+        ('hoa_case_residents','hoa_case_residents_changed_by_fkey','f','n'),
+        ('hoa_private_cases','hoa_private_cases_pkey','p',NULL),
+        ('hoa_private_cases','hoa_private_cases_tenant_id_fkey','f','c'),
+        ('hoa_private_cases','hoa_private_cases_unit_id_fkey','f','n'),
+        ('hoa_private_cases','hoa_private_cases_reporter_id_fkey','f','n'),
+        ('hoa_private_cases','hoa_private_cases_reviewer_id_fkey','f','n'),
+        ('hoa_private_cases','hoa_private_cases_description_check','c',NULL),
+        ('hoa_private_cases','hoa_private_cases_public_note_check','c',NULL),
+        ('hoa_private_cases','hoa_private_cases_internal_note_check','c',NULL),
+        ('hoa_private_cases','hoa_private_cases_status_check','c',NULL),
+        ('hoa_private_cases','hoa_private_cases_version_check','c',NULL),
+        ('hoa_private_cases','hoa_private_cases_check','c',NULL),
+        ('hoa_case_audit','hoa_case_audit_pkey','p',NULL),
+        ('hoa_case_audit','hoa_case_audit_tenant_id_fkey','f','c'),
+        ('hoa_case_audit','hoa_case_audit_actor_id_fkey','f','n'),
+        ('hoa_case_audit','hoa_case_audit_unit_id_fkey','f','n'),
+        ('hoa_case_audit','hoa_case_audit_tenant_id_case_id_fkey','f','c'),
+        ('hoa_case_audit','hoa_case_audit_event_check','c',NULL)
+      ) AS required(table_name,constraint_name,constraint_type,on_delete)
+      LEFT JOIN pg_constraint c ON c.conrelid=to_regclass(required.table_name)
+        AND c.conname=required.constraint_name AND c.contype::text=required.constraint_type AND c.convalidated
+        AND (required.on_delete IS NULL OR c.confdeltype::text=required.on_delete)
+      WHERE c.oid IS NULL
+    ) AND NOT EXISTS (
+      SELECT 1 FROM (VALUES ('idx_hoa_case_reporter'),('idx_hoa_case_reviewer')) AS required(name)
+      LEFT JOIN pg_index i ON i.indexrelid=to_regclass(required.name)
+        AND i.indrelid=to_regclass('hoa_private_cases') AND i.indisvalid AND i.indisready
+      WHERE i.indexrelid IS NULL
+    ) AS ready
+  `);
+  if(!result.rows[0]?.ready) throw new Error('Database release verification failed: HOA private case schema is incomplete');
+}

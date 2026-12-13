@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Pool } from 'pg';
-import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import { applyPropertyCasesSchema, verifyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
 import { propertyCaseService } from '../../src/lib/industry/property-cases.js';
 
 const url = process.env.HOA_CASE_DISPOSABLE_PG_URL;
@@ -35,7 +35,16 @@ test('private HOA cases: resident receipt, explicit reviewer, revocation, and cr
         module_slug text NOT NULL,item_type text NOT NULL,status text NOT NULL,deleted_at timestamptz);
     `);
     const setup=await pool.connect();
-    try {await applyPropertyCasesSchema(setup);await applyPropertyCasesSchema(setup);} finally {setup.release();}
+    try {
+      await assert.rejects(verifyPropertyCasesSchema(setup),/schema is incomplete/);
+      await applyPropertyCasesSchema(setup);
+      await applyPropertyCasesSchema(setup);
+      await verifyPropertyCasesSchema(setup);
+      await setup.query('DROP INDEX idx_hoa_case_reporter');
+      await assert.rejects(verifyPropertyCasesSchema(setup),/schema is incomplete/);
+      await applyPropertyCasesSchema(setup);
+      await verifyPropertyCasesSchema(setup);
+    } finally {setup.release();}
     const [tenant,foreign,unit,foreignUnit,manager,reporter,otherResident,reviewer,vendor,foreignReporter,externalReviewer,id] =
       Array.from({length:12},()=>randomUUID());
     await pool.query('INSERT INTO tenants(id) SELECT unnest($1::varchar[])',[[tenant,foreign]]);
