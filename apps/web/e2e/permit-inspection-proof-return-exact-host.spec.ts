@@ -185,7 +185,8 @@ test('signed Permit worker replaces returned exact inspection proof while author
       const workerBoard=await board(technicianPage);
       const card=visibleInspection(technicianPage);
       const evidenceDesk=card.locator('details').filter({has:technicianPage.getByText(/^Field evidence \(/)});
-      await evidenceDesk.locator('summary').click();
+      await workerBoard.getByRole('button',{name:'Open this inspection’s evidence register',exact:true}).click();
+      await expect(evidenceDesk.getByLabel('Evidence title')).toBeFocused();
       await evidenceDesk.getByLabel('Evidence title').fill(title);
       await evidenceDesk.getByLabel('Observed').fill(day(-2));
       await evidenceDesk.getByLabel('Evidence type').selectOption('correction');

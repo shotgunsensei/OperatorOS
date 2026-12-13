@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
@@ -61,6 +61,14 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
+  const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
+  const evidenceTarget=useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    if(evidenceJump&&evidenceTarget.current){
+      const details=evidenceTarget.current.closest('details');
+      if(details){details.open=true;evidenceTarget.current.focus();}
+    }
+  },[evidenceJump]);
   useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump,records]);
   const projects = records.filter(item => item.kind === 'project');
   const selected = projects.find(item => item.id === projectId) ?? projects[0];
@@ -369,7 +377,13 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </aside>
           {selected&&history&&<ConstructionInspectionCorrections key={tenantId+':'+selected.id}
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}
-            attempts={history.attempts} evidence={history.evidence} focusId={jump?.id}/>}
+            attempts={history.attempts} evidence={history.evidence} focusId={jump?.id}
+            openEvidence={inspectionId=>{
+              const inspection=inspections.find(source=>source.id===inspectionId);
+              if(!canWrite||!inspection)return;
+              setSelectedPermit(String(inspection.data.permitId));
+              setEvidenceJump({tenantId,projectId:selected.id,inspectionId});
+            }}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
@@ -414,7 +428,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               <summary>Field evidence ({history?.evidence.filter(e => e.data.inspectionId === item.id).length ?? 0})</summary>
               <ul>{history?.evidence.filter(e => e.data.inspectionId === item.id).map(e => <li key={e.id}><strong>{String(e.data.observed)} · {e.title}</strong> {String(e.data.observation)}{e.data.reference && <small>Reference: {String(e.data.reference)}</small>}</li>)}</ul>
               {canWrite && <form style={stack} onSubmit={e => add(e, 'inspection_evidence', 'recorded', f => ({ inspectionId:item.id, observed:value(f,'observed'), category:value(f,'category'), observation:value(f,'observation'), reference:value(f,'reference') }))}>
-                <label>Evidence title <input name="title" required minLength={2} maxLength={160} placeholder="Door closer on level 2" /></label>
+                <label>Evidence title <input ref={evidenceJump?.tenantId===tenantId&&evidenceJump.projectId===selected.id&&evidenceJump.inspectionId===item.id?evidenceTarget:undefined} name="title" required minLength={2} maxLength={160} placeholder="Door closer on level 2" /></label>
                 <div style={row}><label>Observed <input name="observed" type="date" required /></label>
                   <label>Evidence type <select name="category"><option value="field_note">Field note</option><option value="photo_reference">Photo reference</option><option value="report_reference">Inspector report reference</option><option value="correction">Correction / follow-up</option></select></label></div>
                 <label>Observation <textarea name="observation" required maxLength={750} /></label>

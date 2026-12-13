@@ -29,8 +29,8 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
-export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;openEvidence?:(inspectionId:string)=>void;
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
   const [team,setTeam]=useState<Member[]>();
@@ -150,6 +150,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Return exact proof</button>
           </form></details>}
         {item.status==='verified'&&<small>Verified {new Date(String(item.data.verifiedAt)).toLocaleDateString()} · {attempts.find(a=>a.id===item.data.reinspectionId)?.title??'Recorded reinspection'}</small>}
+        {canWrite&&item.canSubmit&&typeof fail?.data.inspectionId==='string'&&openEvidence&&
+          <button type="button" disabled={working} style={buttonStyles.secondary}
+            onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
         {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item.data.assigneeId)}>
           <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
