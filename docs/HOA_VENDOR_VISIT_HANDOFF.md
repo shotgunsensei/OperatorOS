@@ -1,0 +1,7 @@
+# HOA-04 visit readiness and scheduling hold
+
+At integrated 5a0c394, the module has current vendor work and signed offer acknowledgments, but no established authoritative property scheduling time zone. An operator's browser zone and a UTC event timestamp are not reliable location scheduling inputs. This guarded internal queue shows active undispatched-to-visit work whose exact current assignment is already acknowledged. It displays the missing trusted zone and exact local start/end. It can record an immutable internal hold tied to the existing acknowledgment hash. Nothing is booked or communicated. Only current eligible managers have access; the current vendor, resident, unrelated tenant and generic surfaces do not. Receipt payloads contain no vendor/unit identity, instructions, access information, links or messages. Revoke/reassign/completion invalidates current queue visibility and writes, but preserves manager-only hold history.
+
+Before any future real scheduling, establish a property-managed IANA zone, handle DST gap/overlap explicitly, and keep time snapshots tied to exact active jobs plus a scoped in-app vendor acknowledgment. No clock guessing, public calendar, contact details, notification, dispatch, funds, or vendor changes here.
+
+Selective integration: additive isolated DDL, verify before mounting only in the guarded manager desk; registrar default off. Signed disposable selector property-vendor-visit-handoff-http.test.ts; 390px routed fixture property-vendor-visit-handoff.spec.ts. No shared registry or schema number.
