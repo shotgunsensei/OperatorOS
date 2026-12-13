@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../../schema.js';
-import { buildConstructionCloseout, type ConstructionPacketRow } from './construction-closeout-manifest.js';
+import { buildConstructionCloseout, verifyConstructionCloseoutV2, type ConstructionPacketRow } from './construction-closeout-manifest.js';
 
 const slug='permit-warranty';
 const type='construction_closeout_manifest_v1'; // Not a generic industry kind; no generic write registration.
@@ -32,10 +32,10 @@ function fields(row:Snapshot) {
   catch{throw new ConstructionCloseoutError('BAD_PACKET','The stored packet could not be verified.');}
   if(createHash('sha256').update(manifest,'utf8').digest('hex')!==digest||!payload||payload.tenantId!==row.tenantId||
     payload.projectId!==row.data.projectId||payload.attestedBy!==attestedBy||payload.version!==serial||
-    payload.previousSha256!==previousDigest||attestedBy!==row.createdByUserId) {
+    payload.previousSha256!==previousDigest||attestedBy!==row.createdByUserId||!verifyConstructionCloseoutV2(payload)) {
     throw new ConstructionCloseoutError('BAD_PACKET','The stored packet could not be verified.');
   }
-  return {id:row.id,digest,manifest,attestedBy,serial,previousDigest,attestedAt:row.createdAt.toISOString()};
+  return {id:row.id,digest,manifest,attestedBy,serial,previousDigest,attestedAt:row.createdAt.toISOString(),format:payload.format as string};
 }
 
 async function readOwnedProject(tx:Pick<Tx,'execute'>,s:Scope) {
@@ -50,7 +50,7 @@ async function latestPacket(tx:Tx,s:Scope) {
   return latest?fields(latest):undefined;
 }
 function metadata(p:ReturnType<typeof fields>) {
-  return {id:p.id,digest:p.digest,attestedBy:p.attestedBy,attestedAt:p.attestedAt,serial:p.serial,previousDigest:p.previousDigest};
+  return {id:p.id,digest:p.digest,attestedBy:p.attestedBy,attestedAt:p.attestedAt,serial:p.serial,previousDigest:p.previousDigest,format:p.format};
 }
 
 async function records(tx:Tx,s:Scope) {
@@ -63,15 +63,15 @@ async function records(tx:Tx,s:Scope) {
     ), job_inspections AS (
       SELECT id FROM scoped WHERE item_type='industry_v1:inspection' AND data->>'permitId' IN (SELECT id FROM job_permits)
     )
-    SELECT id, tenant_id AS "tenantId", CASE WHEN item_type='construction_inspection_correction_v1' THEN 'assigned_correction' WHEN item_type='construction_field_punch_v1' THEN 'field_punch' ELSE substring(item_type from 13) END AS kind, title,status,version,
-      to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",data
+    SELECT id, tenant_id AS "tenantId", CASE WHEN item_type='construction_inspection_correction_v1' THEN 'assigned_correction' WHEN item_type='construction_field_punch_v1' THEN 'field_punch' WHEN item_type='construction_punch_review_v1' THEN 'field_punch_review' ELSE substring(item_type from 13) END AS kind, title,status,version,
+      to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",created_by_user_id AS "createdBy",data
     FROM scoped WHERE
       (item_type='industry_v1:project' AND id=${s.projectId}) OR
       (item_type='industry_v1:permit' AND id IN (SELECT id FROM job_permits)) OR
       (item_type='industry_v1:inspection' AND id IN (SELECT id FROM job_inspections)) OR
       (item_type IN ('industry_v1:inspection_attempt','industry_v1:inspection_evidence')
         AND data->>'inspectionId' IN (SELECT id FROM job_inspections)) OR
-      (item_type IN ('industry_v1:closeout','industry_v1:crew_milestone','construction_inspection_correction_v1','construction_field_punch_v1') AND data->>'projectId'=${s.projectId})
+      (item_type IN ('industry_v1:closeout','industry_v1:crew_milestone','construction_inspection_correction_v1','construction_field_punch_v1','construction_punch_review_v1') AND data->>'projectId'=${s.projectId})
     ORDER BY id LIMIT 801`);
   if(result.rows.length>800)throw new ConstructionCloseoutError('NOT_READY','This job has too many rows for one closeout packet.');
   return result.rows;
@@ -93,7 +93,7 @@ export async function reviewConstructionCloseout(s:Scope) {
     const last=await latestPacket(tx,s);
     const proposal=preview(s,new Date(),await records(tx,s),last);
     return {expectedVersion:last?.serial??0,sourceSha256:proposal.sourceSha256,
-      projectTitle:proposal.packet.projectTitle,entries:proposal.packet.entries};
+      projectTitle:proposal.packet.projectTitle,entries:proposal.packet.entries,coverage:proposal.packet.coverage};
   });
 }
 
@@ -145,5 +145,11 @@ export async function readConstructionCloseout(s:Scope,packetId:string) {
   await readOwnedProject(db,s);
   const [packet]=await db.select().from(items).where(and(scope(s.tenantId,s.projectId),eq(items.id,packetId))).limit(1);
   if(!packet)throw missing();
-  return fields(packet);
+  const result=fields(packet);
+  if(result.format==='operatoros-permit-closeout-v2'&&result.serial>1){
+    const [older]=await db.select().from(items).where(and(scope(s.tenantId,s.projectId),sql`${serialSort}=${result.serial-1}`)).limit(1);
+    if(!older||fields(older).digest!==result.previousDigest)
+      throw new ConstructionCloseoutError('BAD_PACKET','The packet predecessor could not be verified.');
+  }
+  return result;
 }

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
+import { estimateComponentCost } from './food-register-cost-estimate.js';
 import type { SaleUsageStatus } from './food-register-sale-usage.js';
 
 type Scope={tenant:string;station:string;actor:string};
@@ -13,6 +14,15 @@ export const recipeKey=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
 export const ingredientInput=z.object({
   name:bounded(80),unit:z.enum(['g','mL','each']),lowStockAt:z.number().int().min(0).max(max).nullable(),
 }).strict();
+export const registerCostEvidenceInput=z.object({
+  commandId:stockId,unit:z.enum(['g','mL','each']),
+  purchaseDate:z.string().regex(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/).refine(value=>{
+    const parsed=new Date(value+'T00:00:00.000Z');
+    return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===value;
+  }),sourceRef:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/),
+  netCents:z.number().int().min(0).max(max),netQuantity:z.number().int().min(1).max(max),
+}).strict();
+type CostInput=z.infer<typeof registerCostEvidenceInput>;
 export const stockMovementInput=z.object({
   kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
   revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
@@ -34,7 +44,7 @@ type Recipe=Omit<RecipeInput,'ingredients'> & {id:string;menuId:string;revision:
 
 type Refusal='REGISTER_STOCK_NOT_FOUND'|'REGISTER_STOCK_MANAGER_REQUIRED'|'REGISTER_INGREDIENT_CONFLICT'|
   'REGISTER_STOCK_CONFLICT'|'REGISTER_STOCK_CHANGED'|'REGISTER_STOCK_INITIAL_COUNT_REQUIRED'|'REGISTER_STOCK_TOO_LOW'|
-  'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
+  'REGISTER_COST_CONFLICT'|'REGISTER_COST_SOURCE_MISMATCH'|'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
 export class RegisterStockError extends Error {
   constructor(readonly code:Refusal){super(code);}
 }
@@ -213,6 +223,83 @@ export async function listRegisterSaleUsage(s:Scope,after?:string){
   const entries=observed.rows.filter(row=>row.receiptId!==null).slice(0,25)
     .map(({receiptId,status,recordedAt})=>({receiptId,status,recordedAt:new Date(recordedAt).toISOString()}));
   return {entries,nextCursor:observed.rows.length>25?entries.at(-1)?.receiptId??null:null};
+}
+
+type ReceiptCostScope=Scope & {drawer:string;receipt:string};
+type StoreCostRow=CostInput & {recordedBy:string|null;recordedAt:string|Date};
+const costScope=(s:ReceiptCostScope)=>sql`tenant_id=${s.tenant} AND station_id=${s.station} AND drawer_id=${s.drawer} AND receipt_id=${s.receipt}`;
+const costColumns=sql`e.command_id AS "commandId",e.unit,to_char(e.purchase_date,'YYYY-MM-DD') AS "purchaseDate",
+  e.source_ref AS "sourceRef",e.net_cents AS "netCents",e.net_quantity AS "netQuantity",
+  e.recorded_by AS "recordedBy",e.recorded_at AS "recordedAt"`;
+const costValue=(row:StoreCostRow)=>({...row,recordedAt:new Date(row.recordedAt).toISOString()});
+const findUsage=async(tx:Executor,s:ReceiptCostScope)=>{
+  const sale=(await tx.execute<{status:SaleUsageStatus;paidDay:string}>(sql`
+    SELECT u.status,to_char(p.posted_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS "paidDay"
+    FROM food_register_sale_stock_usage u JOIN food_register_cash_postings p
+      ON p.tenant_id=u.tenant_id AND p.drawer_id=u.drawer_id AND p.receipt_id=u.receipt_id
+    WHERE u.tenant_id=${s.tenant} AND u.station_id=${s.station} AND u.drawer_id=${s.drawer} AND u.receipt_id=${s.receipt}
+  `)).rows[0];
+  if(!sale)throw notFound();
+  return sale;
+};
+
+export async function readReceiptCostEstimate(s:ReceiptCostScope){
+  await authorize(db,s,false);
+  const usage=await findUsage(db,s);
+  if(usage.status!=='deducted')return {status:'untracked' as const,reason:usage.status,estimatedCents:null,components:[]};
+  const rows=await db.execute<{ingredientId:string;name:string;unit:Ingredient['unit'];quantity:number;basis:StoreCostRow|null}>(sql`
+    SELECT c.ingredient_id AS "ingredientId",i.name,c.unit,c.quantity,
+      CASE WHEN e.command_id IS NULL THEN NULL ELSE json_build_object('commandId',e.command_id,'unit',e.unit,
+      'purchaseDate',to_char(e.purchase_date,'YYYY-MM-DD'),'sourceRef',e.source_ref,'netCents',e.net_cents,'netQuantity',e.net_quantity,
+      'recordedAt',e.recorded_at,'recordedBy',e.recorded_by) END AS basis
+    FROM food_register_sale_stock_components c JOIN food_register_ingredients i
+      ON i.tenant_id=c.tenant_id AND i.station_id=c.station_id AND i.id=c.ingredient_id
+    LEFT JOIN food_register_receipt_cost_evidence e ON e.tenant_id=c.tenant_id AND e.station_id=c.station_id
+      AND e.drawer_id=c.drawer_id AND e.receipt_id=c.receipt_id AND e.ingredient_id=c.ingredient_id
+    WHERE c.tenant_id=${s.tenant} AND c.station_id=${s.station} AND c.drawer_id=${s.drawer} AND c.receipt_id=${s.receipt}
+    ORDER BY i.name,c.ingredient_id
+  `);
+  let total=0n;
+  const components=rows.rows.map(row=>{
+    const {basis,...component}=row;
+    if(!basis||basis.unit!==row.unit||basis.purchaseDate>usage.paidDay)return {...component,evidence:null,estimatedCents:null};
+    const cents=estimateComponentCost({...basis,quantity:row.quantity});
+    total+=cents;
+    return {...component,evidence:costValue(basis),estimatedCents:cents.toString()};
+  });
+  const complete=components.length>0&&components.every(row=>row.evidence!==null);
+  // Do not present a partial estimate as the price of the recipe.
+  return {status:complete?'complete' as const:'missing_evidence' as const,estimatedCents:complete?total.toString():null,
+    components:complete?components:components.map(row=>({...row,estimatedCents:null}))};
+}
+
+export async function recordReceiptCostEvidence(s:ReceiptCostScope,ingredient:string,input:CostInput){
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const usage=await findUsage(tx,s);
+    if(usage.status!=='deducted')throw notFound();
+    const component=(await tx.execute<{unit:Ingredient['unit']}>(sql`SELECT unit FROM food_register_sale_stock_components
+      WHERE ${costScope(s)} AND ingredient_id=${ingredient}::uuid`)).rows[0];
+    if(!component)throw notFound();
+    if(input.unit!==component.unit||input.purchaseDate>usage.paidDay)
+      throw new RegisterStockError('REGISTER_COST_SOURCE_MISMATCH');
+    const existing=(await tx.execute<StoreCostRow>(sql`SELECT ${costColumns} FROM food_register_receipt_cost_evidence e
+      WHERE ${costScope(s)} AND ingredient_id=${ingredient}::uuid`)).rows[0];
+    if(existing){
+      if(existing.recordedBy!==s.actor||existing.commandId!==input.commandId||existing.unit!==input.unit||
+        existing.purchaseDate!==input.purchaseDate||existing.sourceRef!==input.sourceRef||
+        existing.netCents!==input.netCents||existing.netQuantity!==input.netQuantity)
+        throw new RegisterStockError('REGISTER_COST_CONFLICT');
+      return {created:false,value:costValue(existing)};
+    }
+    const saved=(await tx.execute<StoreCostRow>(sql`INSERT INTO food_register_receipt_cost_evidence AS e
+      (tenant_id,station_id,drawer_id,receipt_id,ingredient_id,command_id,unit,purchase_date,source_ref,net_cents,net_quantity,recorded_by)
+      VALUES (${s.tenant},${s.station},${s.drawer},${s.receipt},${ingredient}::uuid,${input.commandId}::uuid,${input.unit},
+        ${input.purchaseDate}::date,${input.sourceRef},${input.netCents},${input.netQuantity},${s.actor})
+      ON CONFLICT DO NOTHING RETURNING ${costColumns}`)).rows[0];
+    if(!saved)throw new RegisterStockError('REGISTER_COST_CONFLICT');
+    return {created:true,value:costValue(saved)};
+  });
 }
 
 const forVariant=(menu:string,item:string,variant:string)=>sql`r.menu_id=${menu} AND r.item_id=${item} AND r.variant_id=${variant}`;

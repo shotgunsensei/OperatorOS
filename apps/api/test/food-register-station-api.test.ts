@@ -41,6 +41,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterSaleUsage();
   await ensureFoodRegisterSaleUsage();
   await verifyFoodRegisterSaleUsage();
+  const {ensureFoodRegisterCostEvidence,verifyFoodRegisterCostEvidence}=await import('../src/lib/industry/food-register-cost-evidence-schema.js');
+  await ensureFoodRegisterCostEvidence();
+  await ensureFoodRegisterCostEvidence();
+  await verifyFoodRegisterCostEvidence();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
@@ -412,6 +416,35 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const usedReceipt=receiptsUse[0].receiptId;
     const entries=check(await call('GET',usageList,manager),200).entries;
     assert.deepEqual(entries.map(({receiptId,status}:{receiptId:string;status:string})=>[receiptId,status]),[[usedReceipt,'deducted']]);
+    const purchasePath=usageStock+'/drawers/'+usageDrawer+'/receipts/'+usedReceipt+'/cost-evidence';
+    const paidStock=check(await call('GET',purchasePath,manager),200);
+    assert.equal(paidStock.status,'missing_evidence');
+    assert.equal(paidStock.estimatedCents,null);
+    assert.equal(paidStock.components.length,2);
+    const beansCost={commandId:randomUUID(),unit:'g',purchaseDate:'2000-01-01',sourceRef:'SYN-REF-1',netCents:100,netQuantity:320};
+    check(await call('PUT',purchasePath+'/'+foreignId,cashier,beansCost),403);
+    check(await call('GET',purchasePath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',purchasePath.replace(usageStock,stock),manager),404);
+    check(await call('PUT',purchasePath+'/'+randomUUID(),manager,beansCost),404);
+    check(await call('PUT',purchasePath+'/'+foreignId,manager,{...beansCost,unit:'mL'}),409);
+    check(await call('PUT',purchasePath+'/'+foreignId,manager,{...beansCost,purchaseDate:'2099-01-01'}),409);
+    check(await call('PUT',purchasePath+'/'+foreignId,manager,{...beansCost,purchaseDate:'2001-02-29'}),400);
+    const costReplay=await Promise.all([call('PUT',purchasePath+'/'+foreignId,manager,beansCost),
+      call('PUT',purchasePath+'/'+foreignId,manager,beansCost)]);
+    assert.deepEqual(costReplay.map(response=>response.statusCode).sort(),[200,201]);
+    assert.deepEqual(costReplay[0].json(),costReplay[1].json());
+    assert.equal(costReplay[0].json().recordedBy,manager.id);
+    check(await call('PUT',purchasePath+'/'+foreignId,manager,{...beansCost,netCents:101}),409);
+    check(await call('PUT',purchasePath+'/'+companionId,manager,{...beansCost,unit:'mL'}),409);
+    const incompleteCost=check(await call('GET',purchasePath,manager),200);
+    assert.equal(incompleteCost.estimatedCents,null);
+    assert.ok(incompleteCost.components.every((row:{estimatedCents:unknown})=>row.estimatedCents===null));
+    check(await call('PUT',purchasePath+'/'+companionId,manager,{...beansCost,commandId:randomUUID(),unit:'mL',
+      sourceRef:'SYN-REF-2',netCents:3,netQuantity:400}),201);
+    const completeCost=check(await call('GET',purchasePath,manager),200);
+    assert.equal(completeCost.status,'complete');
+    assert.equal(completeCost.estimatedCents,'127');
+    assert.deepEqual(completeCost.components.map(({estimatedCents}:{estimatedCents:string})=>estimatedCents).sort(),['125','2']);
     const pinned=await db.execute(sql`SELECT recipe_lines,requirements FROM food_register_sale_recipe_snapshots
       WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${soldId}`);
     assert.deepEqual(pinned.rows[0].recipe_lines,[{itemId:'salsa',variantId:'regular',quantity:2,recipeId:pinnedId,recipeRevision:1}]);
@@ -426,6 +459,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const dryReceipt=check(await call('POST',dry+'/cash',cashier,{operationId:'usage-shortage',expectedVersion:1,receivedCents:400}),200).receiptId;
     const dryStatus=check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt);
     assert.equal(dryStatus.status,'insufficient_stock');
+    const dryPurchase=usageStock+'/drawers/'+usageDrawer+'/receipts/'+dryReceipt+'/cost-evidence';
+    assert.deepEqual(check(await call('GET',dryPurchase,manager),200),
+      {status:'untracked',reason:'insufficient_stock',estimatedCents:null,components:[]});
+    check(await call('PUT',dryPurchase+'/'+foreignId,manager,beansCost),404);
     // The well-stocked mL component sorts before the short g component.
     // It was deducted only on the covered sale, never alone on the shortage.
     const liquidMovements=check(await call('GET',companion+'/movements',manager),200).movements;

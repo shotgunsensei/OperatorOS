@@ -67,6 +67,7 @@ if (code === 0) {
     // The approved industry apps must exercise real authenticated record
     // operations on the disposable database, not only route rendering.
     'test/food-register-discount-quote.test.ts',
+    'test/food-register-cost-estimate.test.ts',
     'test/food-register-station-api.test.ts',
     'test/industry-consignment-property-integration.test.ts',
     'test/church-adult-attendance-integration.test.ts',
@@ -74,16 +75,19 @@ if (code === 0) {
     'test/church-free-events-integration.test.ts',
     'test/church-small-groups-integration.test.ts',
     'test/church-small-group-join-integration.test.ts',
+    'test/church-service-handoff-integration.test.ts',
     'test/consignment-roll-forward.test.ts',
     'test/permit-punch-list-routes.test.ts',
     'test/permit-crew-dispatch-routes.test.ts',
     'test/permit-cost-controls-routes.test.ts',
     'test/permit-exception-desk-routes.test.ts',
+    'test/permit-private-closeout-routes.test.ts',
     'test/disposable/property-board-minutes-http.test.ts',
     'test/disposable/property-vendor-closeout-http.test.ts',
     'test/disposable/property-arc-http.test.ts',
     'test/disposable/property-issue-cure-http.test.ts',
     'test/disposable/property-board-followthrough-http.test.ts',
+    'test/disposable/property-policy-records-http.test.ts',
     'test/industry-food-pet-workflows.test.ts',
     'test/platform-tenant-hard-delete.test.ts',
   ], { env: applyEnv });

@@ -9,8 +9,10 @@ test.beforeAll(async()=>{
  const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
  import React from 'react';import {createRoot} from 'react-dom/client';
  import Pet from './src/components/industry/PetServiceOperations';
+ import AuthProvider from './src/components/AuthProvider';
  const App=Pet;localStorage.setItem('activeTenantId','tenant-sample');
- createRoot(document.getElementById('root')).render(<App tenantId="tenant-sample" canWrite={true}/>);
+ const widget=<App tenantId="tenant-sample" canWrite={true}/>;
+ createRoot(document.getElementById('root')).render(location.search==='?signed=1'?<AuthProvider>{widget}</AuthProvider>:widget);
  `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'pet-service-browser-fixture.js',
  format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -18,10 +20,12 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
+   if(u.pathname==='/api/auth/me'&&session)return r.fulfill({json:{user:{id:session.userId,email:'worker@example.invalid',
+     name:'Morgan',role:'member',status:'active',createdAt:'2026-12-01T00:00:00.000Z',currentTenantId:'tenant-sample'}}});
    if(!u.pathname.includes('/industry-operations'))return r.abort();
    expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
@@ -125,7 +129,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
    }
    return r.abort();
  });
- await page.goto('http://daily.invalid/'+app);await page.addScriptTag({content:bundle});
+ await page.goto('http://daily.invalid/'+app+(session?'?signed=1':''));await page.addScriptTag({content:bundle});
 }
 test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
  await page.setViewportSize({width:1024,height:768});
@@ -770,4 +774,102 @@ test('pet reminder review books no sends and records channel opt-out evidence',a
   await expect(desk.getByText('Excluded · household declined this channel')).toBeVisible();
   expect(records.filter(item=>item.kind==='reminder_review').map(item=>item.data.decision))
     .toEqual(['excluded_no_preference','reviewed_no_send','excluded_opt_out']);
+});
+
+test('pet interrupted care choices stay only in tab and require explicit live recovery',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const session={userId:'active-worker'};
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('visit','service_booking','Assigned care visit','arrived',{petId:'pet',workerQualificationId:'worker',date:'2027-06-09',
+      startTime:'09:00',duration:45,staff:'Morgan',location:'Private location',instruction:'Internal instructions',followUp:'',
+      actualArrivalWorkerId:session.userId,actualArrivedAt:'2027-06-09T13:00:00.000Z'})];
+  let writes=0;
+  page.on('request',r=>{if(r.method()==='PATCH'&&r.url().includes('/industry-operations'))writes++;});
+  await openFixture(page,'pet',records,session);
+  await page.getByLabel('Agenda date').fill('2027-06-09');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const form=page.getByRole('form',{name:'Complete visit'});
+  const controls=form.getByRole('region',{name:'Interrupted checklist recovery'});
+  await expect(controls).toBeVisible();
+  await form.getByLabel('Record the care I provided on this visit').check();
+  await form.getByLabel('Water',{exact:true}).selectOption('offered');
+  await form.getByLabel('Planned activity').selectOption('adapted');
+  await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await form.getByLabel('Follow-up for staff').fill('Private transient note');
+  await page.context().setOffline(true);
+  await controls.getByRole('button',{name:'Keep checklist in this tab'}).click();
+  await expect(controls.getByText(/Nothing was submitted or attested/)).toBeVisible();
+  expect(await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)])).toEqual(['tenant-sample']);
+  await form.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('button',{name:'Record completion'}).click();
+  await controls.getByRole('button',{name:'Recover checklist'}).click();
+  await expect(controls.getByText(/Reconnect and then choose Recover checklist/)).toBeVisible();
+  await page.context().setOffline(false);
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  await controls.getByRole('button',{name:'Recover checklist'}).click();
+  await expect(controls.getByText(/Choices recovered/)).toBeVisible();
+  await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
+  await expect(form.getByLabel('Planned activity')).toHaveValue('adapted');
+  await expect(form.getByLabel('End-of-visit observation')).toHaveValue('needs_followup');
+  await expect(form.getByLabel('Follow-up for staff')).toHaveValue('');
+  await expect(form.getByLabel('Add an owner-facing visit report')).not.toBeChecked();
+  expect(writes).toBe(0);
+  expect(records.find(item=>item.id==='visit')?.data.careWater).toBeUndefined();
+  await form.getByLabel('Follow-up for staff').fill('Freshly reviewed note');
+  await form.getByRole('button',{name:'Complete visit'}).click();
+  await expect(page.getByText('Completed',{exact:true}).last()).toBeVisible();
+  expect(writes).toBe(1);
+  expect(records.find(item=>item.id==='visit')?.data.careWater).toBe('offered');
+});
+
+test('pet interrupted care choices are discarded when the live visit version changes',async({page})=>{
+  const session={userId:'active-worker'};
+  const visit=row('visit','service_booking','Assigned care visit','arrived',{petId:'pet',workerQualificationId:'worker',
+    date:'2027-06-09',startTime:'09:00',duration:45,staff:'Morgan',actualArrivalWorkerId:session.userId,
+    actualArrivedAt:'2027-06-09T13:00:00.000Z'});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),visit];
+  await openFixture(page,'pet',records,session);
+  await page.getByLabel('Agenda date').fill('2027-06-09');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const form=page.getByRole('form',{name:'Complete visit'});
+  await form.getByLabel('Record the care I provided on this visit').check();
+  await form.getByLabel('Water',{exact:true}).selectOption('offered');
+  await form.getByLabel('Planned activity').selectOption('adapted');
+  await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await form.getByRole('button',{name:'Keep checklist in this tab'}).click();
+  await form.getByRole('button',{name:'Cancel',exact:true}).click();
+  visit.version++;
+  await page.getByRole('button',{name:'Record completion'}).click();
+  await form.getByRole('button',{name:'Recover checklist'}).click();
+  await expect(form.getByText(/The visit changed or is no longer assigned/)).toBeVisible();
+  await expect(form.getByRole('button',{name:'Recover checklist'})).toHaveCount(0);
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  expect(visit.data.careWater).toBeUndefined();
+});
+
+test('pet interrupted care choices never recover under a different live account',async({page})=>{
+  const session={userId:'active-worker'};
+  const visit=row('visit','service_booking','Assigned care visit','arrived',{petId:'pet',workerQualificationId:'worker',
+    date:'2027-06-09',startTime:'09:00',duration:45,staff:'Morgan',actualArrivalWorkerId:session.userId,
+    actualArrivedAt:'2027-06-09T13:00:00.000Z'});
+  await openFixture(page,'pet',[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),visit],session);
+  await page.getByLabel('Agenda date').fill('2027-06-09');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const form=page.getByRole('form',{name:'Complete visit'});
+  await form.getByLabel('Record the care I provided on this visit').check();
+  await form.getByLabel('Water',{exact:true}).selectOption('offered');
+  await form.getByLabel('Planned activity').selectOption('adapted');
+  await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await form.getByRole('button',{name:'Keep checklist in this tab'}).click();
+  await form.getByRole('button',{name:'Cancel',exact:true}).click();
+  session.userId='different-worker';
+  await page.getByRole('button',{name:'Record completion'}).click();
+  await form.getByRole('button',{name:'Recover checklist'}).click();
+  await expect(form.getByText(/The signed-in account changed/)).toBeVisible();
+  await expect(form.getByRole('button',{name:'Recover checklist'})).toHaveCount(0);
+  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
+  expect(visit.data.careWater).toBeUndefined();
 });

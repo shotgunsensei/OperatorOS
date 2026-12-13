@@ -4,6 +4,7 @@ import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteA
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
+  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,
 } from '../lib/industry/food-register-stock.js';
 
 const slug='food-truck-ops';
@@ -13,6 +14,9 @@ const recipePath=root+'/menus/:menuId/recipes';
 const station=z.object({stationId:stockId}).strict();
 const ingredient=station.extend({ingredientId:stockId});
 const movement=ingredient.extend({movementId:stockId});
+const receiptCost=station.extend({drawerId:stockId,receiptId:stockId});
+const componentCost=receiptCost.extend({ingredientId:stockId});
+const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
 const menu=station.extend({menuId:stockId});
 const recipe=menu.extend({recipeId:stockId});
 const page=z.object({after:stockId.optional()}).strict();
@@ -27,6 +31,8 @@ const failures={
   REGISTER_STOCK_CHANGED:[409,'Stock changed. Review the latest count before recording another movement.'],
   REGISTER_STOCK_INITIAL_COUNT_REQUIRED:[409,'Record a physical count before a delivery or waste entry.'],
   REGISTER_STOCK_TOO_LOW:[409,'Waste cannot exceed recorded stock. Do a physical count first if needed.'],
+  REGISTER_COST_CONFLICT:[409,'Existing purchase evidence is immutable. Reload the saved source.'],
+  REGISTER_COST_SOURCE_MISMATCH:[409,'Use the consumed ingredient unit and a purchase date no later than the paid date (UTC).'],
   REGISTER_STOCK_LIMIT:[409,'Stock quantity exceeds the allowed limit.'],
   REGISTER_RECIPE_MENU_CHANGED:[409,'The active menu changed. Reopen it before publishing a recipe.'],
   REGISTER_RECIPE_CONFLICT:[409,'This published recipe reference already has different details.'],
@@ -88,6 +94,22 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{return await readRegisterWasteReview(scope(request,path.data.stationId));}
     catch(error){return fail(request,reply,error);}
+  });
+  app.get(costRoute,guard,async(request,reply)=>{
+    const path=receiptCost.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {stationId,drawerId,receiptId}=path.data;
+    try{return await readReceiptCostEstimate({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(costRoute+'/:ingredientId',guard,async(request,reply)=>{
+    const path=componentCost.safeParse(request.params),body=registerCostEvidenceInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {stationId,drawerId,receiptId,ingredientId}=path.data;
+    try{
+      const out=await recordReceiptCostEvidence({...scope(request,stationId),drawer:drawerId,receipt:receiptId},ingredientId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/sale-usage',guard,async(request,reply)=>{
     const path=station.safeParse(request.params),query=page.safeParse(request.query);

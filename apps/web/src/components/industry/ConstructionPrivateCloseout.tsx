@@ -4,9 +4,10 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
-type Packet={id:string;digest:string;serial:number;attestedAt:string;previousDigest:string|null};
+type Packet={id:string;digest:string;serial:number;attestedAt:string;previousDigest:string|null;format?:string};
 type Review={expectedVersion:number;sourceSha256:string;projectTitle:string;
-  entries:Array<{id:string;kind:string;title:string;rowVersion:number;reference?:string;outcome?:string;recordedSigner?:string}>};
+  entries:Array<{id:string;kind:string;title:string;rowVersion:number;reference?:string;outcome?:string;recordedSigner?:string;fileContent?:'no_original_file'|'not_applicable'}>;
+  coverage?:{verifiedInternalEntries:number;referenceOnlyEntries:number;originalFilesIncluded:number;externalSignaturesVerified:boolean};};
 type Index={packets:Packet[];nextBefore:number|null};
 type AttestRequest={expectedVersion:number;expectedSourceSha256:string;requestId:string};
 class RequestFailure extends Error {
@@ -102,12 +103,13 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
 
   return <section style={{...cardStyle,padding:space.lg,overflowWrap:'anywhere'}} aria-label="Private closeout packets">
     <h3>Private closeout packets</h3>
-    <p>Attest the reviewed list of job references. This is an internal record, not an external signature or a download of original files.</p>
+    <p>Attest verified internal records and their references. Original files are not included or authenticated. This is not an external signature or authority approval.</p>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
     <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void run(refresh)}>Refresh saved versions</button>
     {index && (index.packets.length?<ol>{index.packets.map((packet,i)=><li key={packet.id}>
       <p><strong>Version {packet.serial}{i===0?' · Latest':''}</strong> · {stamp(packet.attestedAt)}</p>
+      {packet.format==='operatoros-permit-closeout-v2'&&<p>Verified internal record manifest · Original files: none included</p>}
       <p>Fingerprint: <code>{packet.digest}</code>{packet.previousDigest && <> · Previous: <code>{packet.previousDigest}</code></>}</p>
       <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void run(async()=>{
         const value=await baseRequest<{packet:Packet & {manifest:string}}>('/'+encodeURIComponent(packet.id));
@@ -123,9 +125,12 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
       {review && <div>
         <h4>{review.projectTitle} · Proposed version {review.expectedVersion+1}</h4>
         <p>Reviewed source fingerprint: <code>{review.sourceSha256}</code></p>
+        {review.coverage&&<p>Verified internal entries: {review.coverage.verifiedInternalEntries} · Reference-only entries: {review.coverage.referenceOnlyEntries}
+          {' · '}Original files included: {review.coverage.originalFilesIncluded}. External signatures were not verified.</p>}
         <ul>{review.entries.map(entry=><li key={entry.kind+':'+entry.id}>
           {entry.title} · {entry.kind.replaceAll('_',' ')} · record v{entry.rowVersion}{entry.outcome?' · '+entry.outcome.replaceAll('_',' '):''}
           {entry.reference?' · Reference: '+entry.reference:''}{entry.recordedSigner?' · Recorded signer: '+entry.recordedSigner:''}
+          {entry.fileContent==='no_original_file'?' · Original file not included':''}
         </li>)}</ul>
         <label><input type="checkbox" checked={confirmed} disabled={working||!!request.current}
           onChange={e=>setConfirmed(e.target.checked)} /> I reviewed these exact references and attest this version.</label>

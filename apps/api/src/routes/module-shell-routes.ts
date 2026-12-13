@@ -5,6 +5,7 @@ import { registerPropertyVendorWorkRoutes } from './property-vendor-work-routes.
 import { registerPropertyPreventiveRoutes } from './property-preventive-routes.js';
 import { registerPropertyOwnershipRoutes } from './property-ownership-routes.js';
 import { registerPropertyBoardMinutesRoutes } from './property-board-minutes-routes.js';
+import { registerPropertyPolicyRecordsRoutes } from './property-policy-records-routes.js';
 import { registerPropertyBoardFollowthroughRoutes } from './property-board-followthrough-routes.js';
 import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js';
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
@@ -654,6 +655,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
   registerPropertyArcRoutes(app);
   registerPropertyIssueCureRoutes(app);
   registerPropertyBoardFollowthroughRoutes(app);
+  registerPropertyPolicyRecordsRoutes(app);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);

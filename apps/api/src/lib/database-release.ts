@@ -3,6 +3,8 @@ import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-
 import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
+import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import { ensureFoodRegisterCostEvidence, verifyFoodRegisterCostEvidence } from './industry/food-register-cost-evidence-schema.js';
 import { applyPropertyBoardFollowthroughSchema, verifyPropertyBoardFollowthroughSchema } from './industry/property-board-followthrough.js';
 import { applyPropertyIssueCureSchema, verifyPropertyIssueCureSchema } from './industry/property-issue-cure.js';
 import { applyPropertyArcSchema, verifyPropertyArcSchema } from './industry/property-arc.js';
@@ -208,6 +210,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_architectural_review: () => applyPropertyArcSchema(databasePool),
   hoa_private_issue_cure: () => applyPropertyIssueCureSchema(databasePool),
   hoa_private_board_followthrough: () => applyPropertyBoardFollowthroughSchema(databasePool),
+  food_register_cost_evidence: ensureFoodRegisterCostEvidence,
+  hoa_private_policy_records: () => applyPropertyPolicyRecordsSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -822,6 +826,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyArcSchema(databasePool);
   await verifyPropertyIssueCureSchema(databasePool);
   await verifyPropertyBoardFollowthroughSchema(databasePool);
+  await verifyFoodRegisterCostEvidence();
+  await verifyPropertyPolicyRecordsSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

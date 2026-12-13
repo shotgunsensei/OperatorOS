@@ -8,6 +8,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
+import FoodTruckReceiptCost from './FoodTruckReceiptCost';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
@@ -178,6 +179,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
+        {canManage&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
         <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>

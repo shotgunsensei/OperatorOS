@@ -552,6 +552,48 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal((await call('PATCH',stockPath,withdraw,outsider)).statusCode,404);
     const frozenCustody=await stage(inventory,departure,'withdrawn',notice);
     assert.equal((await call('PATCH',stockPath,{expectedVersion:frozenCustody.version,status:'sold',data:{saleDate:today,saleCents:1000}})).statusCode,409);
+    const followPickup=(reference:string,lastReviewId:string|null=null)=>({
+      kind:'pickup_queue_review',title:'Fixture internal follow-up',data:{
+        stockId:departure.id,expectedVersion:frozenCustody.version,lastReviewId,nextCheckOn:today,
+        outcome:'awaiting_pickup',reference,reason:'Reviewed the original notice and pickup desk records.',reviewed:true,
+      },
+    });
+    const firstPickupReview=followPickup('PICKUP-QUEUE-001');
+    assert.equal((await call('POST',inventory,firstPickupReview,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,firstPickupReview,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{
+      ...firstPickupReview,data:{...firstPickupReview.data,expectedVersion:1},
+    })).statusCode,409);
+    assert.equal((await call('POST',inventory,{
+      ...firstPickupReview,data:{...firstPickupReview.data,nextCheckOn:yesterday},
+    })).statusCode,409);
+    const firstPickupRace=await Promise.all([
+      call('POST',inventory,firstPickupReview),
+      call('POST',inventory,{...firstPickupReview,data:{...firstPickupReview.data,reference:'pickup-queue-001'}}),
+    ]);
+    assert.deepEqual(firstPickupRace.map(res=>res.statusCode).sort(),[200,201],firstPickupRace.map(res=>res.body).join(' '));
+    const persistedPickupReview=firstPickupRace[0].json();
+    assert.equal(firstPickupRace[1].json().id,persistedPickupReview.id);
+    assert.equal(persistedPickupReview.data.pickupDueOn,notice.pickupDueOn);
+    assert.equal(persistedPickupReview.data.noticeReference,notice.noticeReference);
+    assert.equal(persistedPickupReview.data.reviewNumber,1);
+    assert.equal(persistedPickupReview.data.reviewerId,staff.id);
+    assert.equal((await call('POST',inventory,followPickup('PICKUP-QUEUE-STALE'))).statusCode,409);
+    const nextPickup=followPickup('PICKUP-QUEUE-002',persistedPickupReview.id);
+    const secondPickupReview=await checked('POST',inventory,{...nextPickup,data:{...nextPickup.data,outcome:'verify_documents'}});
+    assert.equal(secondPickupReview.data.reviewNumber,2);
+    assert.equal(secondPickupReview.data.outcome,'verify_documents');
+    assert.equal((await call('PATCH',inventory+'/'+persistedPickupReview.id,{expectedVersion:persistedPickupReview.version,title:'Rewrite queue record'})).statusCode,409);
+    const afterPickup=await checked('GET',inventory);
+    assert.deepEqual(afterPickup.records.find((r:IndustryRow)=>r.id===departure.id),frozenCustody);
+    const unprivilegedQueue=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert.equal(unprivilegedQueue.statusCode,200,unprivilegedQueue.body);
+    assert(!unprivilegedQueue.json().records.some((r:IndustryRow)=>r.id===secondPickupReview.id));
+    const queueAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,persistedPickupReview.id),eq(activityFeed.action,'consignment_pickup_followup_recorded')));
+    assert.equal(queueAudit.length,1);
+    assert.equal(queueAudit[0].userId,staff.id);
+
     const currentCustody=await checked('GET',inventory);
     assert.equal(currentCustody.records.find((r:IndustryRow)=>r.id===departure.id).status,'withdrawn');
     const handoff={handoffOn:today,handoffReference:'SYNTH-HANDOFF-2',handoffRecipient:'Charity desk receipt'};
@@ -560,6 +602,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const duplicateDonation=await Promise.all([call('PATCH',stockPath,authorized),call('PATCH',stockPath,authorized)]);
     assert.deepEqual(duplicateDonation.map(r=>r.statusCode).sort(),[200,409],duplicateDonation.map(r=>r.body).join(' '));
     const donated=duplicateDonation.find(r=>r.statusCode===200)!.json();
+    const completedPickup=followPickup('PICKUP-QUEUE-CLOSED',secondPickupReview.id);
+    assert.equal((await call('POST',inventory,{...completedPickup,data:{...completedPickup.data,expectedVersion:donated.version}})).statusCode,409);
     assert.equal(donated.data.donationAuthorization,'SYNTH-CONSENT-17');
     assert.equal(donated.data.consignorShareBps,6000);
     assert.equal((await call('PATCH',stockPath,{expectedVersion:donated.version,data:{handoffReference:'REWRITE'}})).statusCode,409);

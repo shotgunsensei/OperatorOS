@@ -142,6 +142,23 @@ test('signed field punch list preserves before and after references with indepen
     const history=expectStatus(await call(owner,'GET',punch),200).records.find((r:{id:string})=>r.id===opened.id).reviewHistory;
     assert.deepEqual(history.map((r:{status:string;afterReference:string;attempt:number})=>[r.status,r.afterReference,r.attempt]),
       [['returned','SYN-AFTER',1],['accepted','SYN-REWORK-AFTER',2]]);
+    const packetPath='/projects/'+project.id+'/closeout-packets';
+    const packet=expectStatus(await call(owner,'POST',packetPath,{requestId:randomUUID(),expectedVersion:0,expectedSourceSha256:review.sourceSha256}),201).packet;
+    const exportData=JSON.parse(packet.manifest);
+    const exact=exportData.entries.find((x:{id:string})=>x.id===opened.id+':after');
+    assert.equal(exact.fileContent,'no_original_file');
+    assert.equal(exact.source.id,opened.id);
+    assert.ok(exact.relatedSources.some((r:{id:string})=>r.id===replaced.id));
+    assert.ok(exact.relatedSources.some((r:{id:string;kind:string})=>r.id===history[1].id&&r.kind==='field_punch_review'));
+    assert.equal(exportData.coverage.originalFilesIncluded,0);
+    assert.ok(exportData.coverage.referenceOnlyEntries>=2);
+    const [backing]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
+      eq(moduleWorkflowItems.id,replaced.id))).limit(1);
+    assert.ok(backing);
+    await db.update(moduleWorkflowItems).set({data:{...backing.data,reference:'MISMATCHED-SYNTHETIC-REF'}}).where(eq(moduleWorkflowItems.id,backing.id));
+    expectStatus(await call(owner,'GET',reviewPath),409);
+    assert.equal(expectStatus(await call(owner,'GET',packetPath+'/'+packet.id),200).packet.manifest,packet.manifest);
+    await db.update(moduleWorkflowItems).set({data:backing.data}).where(eq(moduleWorkflowItems.id,backing.id));
     const own=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),assigneeId:owner.id}),201).record;
     const selfProof=expectStatus(await evidence(owner,inspectionId,'SYN-SELF-PROOF','2026-12-05'),201);
     const selfSubmitted=expectStatus(await call(owner,'PATCH',punch+'/'+own.id,submit(selfProof.id,own.version)),200).record;
