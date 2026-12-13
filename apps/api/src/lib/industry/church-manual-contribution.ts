@@ -4,7 +4,8 @@ type Entry={entryRef:string;occurredOn:string;grossCents:number;feeCents:number;
 export type ChurchContributionBatch={
   batchRef:string;currency:'USD';entries:Entry[];totals:{grossCents:number;feeCents:number;netCents:number;allocatedCents:number};
 };
-export type ChurchContributionPilot={tenantId:string;recorders:string[];reviewers:string[]};
+export type ChurchContributionPilot={tenantId:string;recorders:string[];reviewers:string[];closingReviewers:string[];funds:ChurchSyntheticFund[];firstMonth:string};
+export type ChurchSyntheticFund={code:string;classification:'unrestricted'|'earmarked'};
 const hexUuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const invalid=()=>new Error('CHURCH_MANUAL_CONTRIBUTION_INVALID');
@@ -93,15 +94,55 @@ export function parseStoredChurchContributionBatch(payload:unknown,today:string,
 }
 
 /** An explicit, single-tenant allowlist; absent or invalid config mounts nothing. No default privilege. */
+export function churchPostingMonth(value:unknown):value is string {
+  return typeof value==='string'&&/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(value);
+}
+export function nextChurchPostingMonth(month:string) {
+  if(!churchPostingMonth(month))throw invalid();
+  const [year,number]=month.split('-').map(Number);
+  const next=new Date(Date.UTC(year,number,1)).toISOString().slice(0,7);
+  if(!churchPostingMonth(next))throw invalid();
+  return next;
+}
+export function churchRosteredFinanceMonth(batch:ChurchContributionBatch,funds:readonly ChurchSyntheticFund[]){
+  const months=new Set(batch.entries.map(row=>row.occurredOn.slice(0,7)));
+  if(months.size!==1)throw invalid();
+  const month=[...months][0];
+  if(!churchPostingMonth(month))throw invalid();
+  const registered=new Set(funds.map(fund=>fund.code));
+  if(batch.entries.some(row=>row.allocations.some(allocation=>!registered.has(allocation.code))))throw invalid();
+  return month;
+}
+export function summarizeChurchContributionMonth(batches:readonly ChurchContributionBatch[],funds:readonly ChurchSyntheticFund[]){
+  const byFund=new Map(funds.map(fund=>[fund.code,0]));
+  for(const batch of batches){
+    churchRosteredFinanceMonth(batch,funds);
+    for(const entry of batch.entries)for(const {code,cents} of entry.allocations)byFund.set(code,byFund.get(code)!+cents);
+  }
+  const summary=totals(batches.flatMap(batch=>batch.entries));
+  const fundTotals=funds.map(fund=>({...fund,cents:byFund.get(fund.code)!}));
+  if(summary.allocatedCents!==summary.grossCents||summary.grossCents-summary.feeCents!==summary.netCents||
+    fundTotals.reduce((sum,row)=>sum+row.cents,0)!==summary.grossCents)throw invalid();
+  return {totals:summary,fundTotals};
+}
 export function parseChurchContributionPilot(value:string|undefined):ChurchContributionPilot|null {
   if(!value||value.length>4096)return null;
   try {
-    const raw=exact(JSON.parse(value),['tenantId','recorders','reviewers']);
+    const raw=exact(JSON.parse(value),['tenantId','recorders','reviewers','closingReviewers','funds','firstMonth']);
     const tenantId=token(raw.tenantId,hexUuid);
     if(!Array.isArray(raw.recorders)||!Array.isArray(raw.reviewers)||!raw.recorders.length||!raw.reviewers.length||
-      raw.recorders.length>20||raw.reviewers.length>20)return null;
+      !Array.isArray(raw.closingReviewers)||!raw.closingReviewers.length||
+      raw.recorders.length>20||raw.reviewers.length>20||raw.closingReviewers.length>20)return null;
     const recorders=raw.recorders.map(item=>token(item,hexUuid)),reviewers=raw.reviewers.map(item=>token(item,hexUuid));
-    unique([...recorders,...reviewers]);
-    return {tenantId,recorders,reviewers};
+    const closingReviewers=raw.closingReviewers.map(item=>token(item,hexUuid));
+    unique([...recorders,...reviewers,...closingReviewers]);
+    if(!churchPostingMonth(raw.firstMonth)||!Array.isArray(raw.funds)||raw.funds.length<1||raw.funds.length>20)return null;
+    const funds=raw.funds.map((value):ChurchSyntheticFund=>{
+      const row=exact(value,['code','classification']),code=token(row.code,/^[A-Z][A-Z0-9_-]{1,23}$/);
+      if(row.classification!=='unrestricted'&&row.classification!=='earmarked')throw invalid();
+      return {code,classification:row.classification};
+    }).sort((a,b)=>compare(a.code,b.code));
+    unique(funds.map(fund=>fund.code));
+    return {tenantId,recorders,reviewers,closingReviewers,funds,firstMonth:raw.firstMonth};
   } catch{return null;}
 }
