@@ -1,0 +1,119 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Fields=Record<string,string|number|boolean|null>;
+type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean};
+type Binding={id:string;name:string;title:string;crew:string;workArea:string;endsAt:string};
+type Queue={orders:Order[];eligible:Binding[]};
+const deck={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
+const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
+const status:Record<string,string>={issued:'Issued internally',acknowledged:'Acknowledged',clarification_requested:'Clarification requested',superseded:'Superseded'};
+const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+
+export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;
+}){
+  const [queue,setQueue]=useState<Queue>();
+  const [error,setError]=useState('');
+  const [message,setMessage]=useState('');
+  const [working,setWorking]=useState(false);
+  const [rev,setRev]=useState(0);
+  const controller=useRef<AbortController>();
+  const pending=useRef<{key:string;id:string}>();
+  const busy=useRef(false);
+  const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/subcontractor-work-orders';
+  function same(){if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');}
+  async function api<T>(path:string,opts:RequestInit={}){
+    same();const response=await fetch(base+path,{...opts,cache:'no-store',credentials:'include',
+      headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const result=await response.json();same();
+    if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'The work-order request could not be confirmed.');
+    return result as T;
+  }
+  useEffect(()=>{
+    const ctrl=new AbortController();controller.current=ctrl;pending.current=undefined;busy.current=false;
+    setQueue(undefined);setError('');setMessage('');setWorking(false);
+    void (async()=>{
+      try{
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');
+        const response=await fetch(base,{signal:ctrl.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
+        const body=await response.json();
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');
+        if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'The work-order queue could not load.');
+        if(!ctrl.signal.aborted)setQueue(body as Queue);
+      }catch(e){if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'The work orders could not load.');}
+    })();
+    return()=>ctrl.abort();
+  },[base,tenantId,rev]);
+  async function post(path:string,data:Record<string,string|number>,notice:string,reset?:HTMLFormElement){
+    if(!controller.current||busy.current)return;
+    const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
+    const refresh=async()=>{const current=await api<Queue>('',{signal});if(!signal.aborted)setQueue(current);};
+    try{
+      const key=path+JSON.stringify(data);
+      if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+      await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId:pending.current.id})});
+      if(signal.aborted)return;
+      pending.current=undefined;reset?.reset();setMessage(notice);await refresh();
+    }catch(e){
+      if(!signal.aborted){
+        setError(e instanceof Error?e.message:'The work order could not be confirmed.');
+        try{await refresh();}catch{/* No change inferred. */}
+      }
+    }finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
+  }
+  function issue(event:FormEvent<HTMLFormElement>,prior?:Order){
+    event.preventDefault();
+    const target=event.currentTarget,f=new FormData(target);
+    void post(prior?'/'+prior.id+'/replace':'',{dispatchId:val(f,'dispatch'),title:val(f,'title'),trade:val(f,'trade'),
+      workRole:val(f,'role'),scope:val(f,'scope'),due:val(f,'due'),...(prior?{expectedVersion:prior.version,reason:val(f,'reason')}:{}),
+    },prior?'Replacement issued. The earlier scope and response were kept.':'Internal work order issued. No message was sent.',target);
+  }
+  function response(event:FormEvent<HTMLFormElement>,row:Order){
+    event.preventDefault();
+    const target=event.currentTarget,f=new FormData(target);
+    void post('/'+row.id+'/respond',{expectedVersion:row.version,decision:val(f,'decision'),note:val(f,'note')},
+      'Response recorded for this exact work-order edition.',target);
+  }
+  function orderForm(prior?:Order){
+    return <form style={formStyle} onSubmit={e=>issue(e,prior)}>
+      <label>Current named job assignment <select name="dispatch" required defaultValue={String(prior?.data.dispatchId??'')}>
+        <option value="" disabled>Select existing job assignment</option>
+        {queue?.eligible.map(a=><option key={a.id} value={a.id}>{a.name} · {a.title} · {a.workArea}</option>)}</select></label>
+      <label>Internal work-order title <input name="title" required minLength={2} maxLength={160} defaultValue={prior?.title}/></label>
+      <label>Subcontractor or trade label <input name="trade" required maxLength={120} defaultValue={String(prior?.data.trade??'')}/></label>
+      <label>Assigned work role <input name="role" required maxLength={120} defaultValue={String(prior?.data.workRole??'')}/></label>
+      <label>Exact work instructions <textarea name="scope" required maxLength={1800} defaultValue={String(prior?.data.scope??'')}/></label>
+      <label>Internal due date <input name="due" type="date" required defaultValue={String(prior?.data.due??'')}/></label>
+      {prior&&<label>Reason for replacing this edition <textarea name="reason" required maxLength={750}/></label>}
+      <button type="submit" style={buttonStyles.secondary} disabled={working}>{prior?'Issue replacement edition':'Issue internal work order'}</button>
+    </form>;
+  }
+  return <section aria-label="Internal subcontractor work orders" style={deck}>
+    <h4>Internal subcontractor work orders</h4>
+    <p>Only an existing, currently assigned member on this job can respond. This does not invite a vendor, create a contract, grant portal access, or send a message.</p>
+    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setRev(v=>v+1)}>Refresh work orders</button>
+    {queue?.orders.length===0&&<p>No work orders visible for this job.</p>}
+    {canManage&&canWrite&&queue&&(queue.eligible.length>0?<details><summary>New subcontractor work order</summary>{orderForm()}</details>:
+      <p>Schedule an active named crew appointment on this job before issuing a work order.</p>)}
+    {queue?.orders.map(o=><article key={o.id} style={{...formStyle,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
+      <h5>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
+      <p>{String(o.data.trade)} · {String(o.data.assigneeName)} · {String(o.data.workRole)} · Due {String(o.data.due)}</p>
+      <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>
+      {o.data.receiptId&&<p>Recorded response: {status[String(o.data.response)]??String(o.data.response)}
+        {o.data.responseNote?' · '+String(o.data.responseNote):''}</p>}
+      {o.data.supersededReason&&<small>Replacement reason: {String(o.data.supersededReason)}</small>}
+      {canWrite&&o.canRespond&&<form style={formStyle} onSubmit={e=>response(e,o)}>
+        <label>Response to this exact edition <select name="decision">
+          <option value="acknowledged">Acknowledge scope</option><option value="clarification_requested">Request clarification</option></select></label>
+        <label>Notes for the manager <textarea name="note" maxLength={750}/></label>
+        <button type="submit" disabled={working} style={buttonStyles.secondary}>Record written response</button>
+      </form>}
+      {canWrite&&o.canReplace&&!!queue?.eligible.length&&<details><summary>Replace this work-order edition</summary>{orderForm(o)}</details>}
+    </article>)}
+  </section>;
+}

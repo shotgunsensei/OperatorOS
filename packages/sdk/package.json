@@ -29,6 +29,10 @@
       "production": "./dist/church-volunteer-window.js",
       "default": "./src/church-volunteer-window.ts"
     },
+    "./church-resource-window": {
+      "production": "./dist/church-resource-window.js",
+      "default": "./src/church-resource-window.ts"
+    },
     "./events": {
       "production": "./dist/events.js",
       "default": "./src/events.ts"

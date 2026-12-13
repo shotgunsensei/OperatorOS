@@ -34,6 +34,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
@@ -278,6 +279,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if(slug==='consignment'&&input.kind==='stock_item'&&
           ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('Reviewed batch intake evidence can only be recorded by the batch command.');
         if(slug==='consignment'&&input.kind==='stock_item'&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('The workspace freezes separately recorded custody terms at intake.');
         if(slug==='consignment'&&input.kind==='stock_item'&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data,key)))
@@ -303,6 +306,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
+          if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
           if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -448,6 +453,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Frozen custody terms cannot be changed on an existing intake.');
+          if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
           if(slug==='consignment'&&kind==='pos_sale_association')throw badState('A recorded POS sale association cannot be rewritten.');
           if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
@@ -470,6 +478,10 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Record a reviewed bin movement to update a stock location.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          if(slug==='consignment'&&kind==='stock_item'&&data.sku!==current.data.sku){
+            if(current.data.batchIntakeId)throw badState('A reviewed batch stock SKU cannot be rewritten.');
+            await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,current.id,badState);
+          }
           if(slug==='consignment'&&kind==='stock_item'){
             if(isConsignmentCustodyStage(status)){
               if(input.title&&input.title!==current.title)throw badState('Keep the original item title in custody records.');

@@ -9,6 +9,7 @@ import ConsignmentStockBins from './ConsignmentStockBins';
 import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import ConsignmentBatchIntake from './ConsignmentBatchIntake';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -21,7 +22,7 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
@@ -62,6 +63,7 @@ function worksheetLines(value:unknown):Array<{id:string;title:string;sku:string;
 export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
   const [tab,setTab]=useState<Tab>('Inventory');
+  const [batchNotice,setBatchNotice]=useState('');
   const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
   const [markdownNotice,setMarkdownNotice]=useState('');
   const [binNotice,setBinNotice]=useState('');
@@ -222,7 +224,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <p style={{margin:0,color:semantic.textMuted}}>Track stock, record completed sales, and see what's owed. This workspace does not take payments or move money.</p>
       {!ops.loading && !ops.error && <div style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
     </header>
-    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins'&&name!=='Stock report'&&name!=='Payable proof'&&name!=='Pickup queue')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins'&&name!=='Stock report'&&name!=='Payable proof'&&name!=='Pickup queue'&&name!=='Batch intake')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} ops={ops} canEdit={canEdit}
+      notice={batchNotice} onNotice={setBatchNotice}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={tenantId} ops={ops} canEdit={canEdit}
       onOpen={id=>{setTab('Inventory');setSelected(id);setFormError('');setScannedSku('');setScan('');}}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Payable proof'&&<ConsignmentPayableProof key={tenantId} tenantId={tenantId}
@@ -252,6 +256,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
+            {Boolean(record.data.batchIntakeId)&&<small>Intake: {String(record.data.batchCondition).replaceAll('_',' ')} · {String(record.data.batchCategory)}</small>}
             {Boolean(record.data.binCode)&&<small>{['received','on_floor','held'].includes(record.status)?'Bin: ':'Last stock bin: '}{String(record.data.binCode)}</small>}
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
             <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>

@@ -116,6 +116,26 @@ const seriesVersion=(input:unknown)=>{
   if(!data.durationMinutes)delete data.durationMinutes;
   return data;
 };
+const resourceFields=record({code:{max:32,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(value)},
+  category:{max:9,required:true,check:value=>value==='room'||value==='equipment'},location:required(120),
+  campusId:optionalId,campusTimeZone:{...timeZone,required:false,check:value=>!value||!!timeZone.check?.(value)}});
+const churchResource=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=resourceFields({campusId:'',campusTimeZone:'',...input});
+  if(!data.campusId&&!data.campusTimeZone){delete data.campusId;delete data.campusTimeZone;}
+  else if(!data.campusId||!data.campusTimeZone)throw new Error('INDUSTRY_FIELDS_INVALID');
+  return data;
+};
+const optionalReservationDate:Field={...day,required:false,check:value=>!value||!!day.check?.(value)};
+const reservationFields=record({resourceId:id,date:day,setupStart:reservationTime,useStart:reservationTime,
+  useEnd:reservationTime,resetEnd:reservationTime,useDate:optionalReservationDate,useEndDate:optionalReservationDate,resetDate:optionalReservationDate});
+const churchReservation=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=reservationFields({useDate:'',useEndDate:'',resetDate:'',...input});
+  for(const key of ['useDate','useEndDate','resetDate'])if(!data[key]||data[key]===data.date)delete data[key];
+  return data;
+};
+
 export const churchContract = {
   church_campus: {
     parse:record({code:campusCode,timeZone}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
@@ -250,25 +270,25 @@ export const churchContract = {
     },
   },
   church_resource: {
-    parse:record({code:{max:32,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(value)},
-      category:{max:9,required:true,check:value=>value==='room'||value==='equipment'},location:required(120)}),
+    parse:churchResource,
     initial:'active',managerWriteOnly:true,transitions:{active:['retired'],retired:[]},
     validateState(next,current) {
       if(current?.status==='retired')throw new Error('A retired resource cannot be changed.');
-      if(current&&(next.data.code!==current.data.code||next.data.category!==current.data.category))
-        throw new Error('The resource code and category are permanent.');
+      if(current&&['code','category','campusId','campusTimeZone'].some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The resource code, category and campus clock are permanent.');
     },
   },
   resource_reservation: {
-    parse:record({resourceId:id,date:day,setupStart:reservationTime,useStart:reservationTime,
-      useEnd:reservationTime,resetEnd:reservationTime}),
+    parse:churchReservation,
     initial:'requested',parent:{kind:'church_resource',field:'resourceId'},
     transitions:{requested:['approved','rejected','cancelled'],approved:['completed','cancelled'],
       rejected:[],cancelled:[],completed:[]},
     validateState(next,current) {
-      const {setupStart,useStart,useEnd,resetEnd}=next.data;
-      if(String(setupStart)>String(useStart)||String(useStart)>=String(useEnd)||String(useEnd)>String(resetEnd))
-        throw new Error('Enter an ordered setup, use and reset window on the same day. Overnight requests are not supported.');
+      const {date,setupStart,useStart,useEnd,resetEnd}=next.data;
+      const setup=String(date)+'T'+String(setupStart),use=String(next.data.useDate||date)+'T'+String(useStart);
+      const finish=String(next.data.useEndDate||date)+'T'+String(useEnd),reset=String(next.data.resetDate||date)+'T'+String(resetEnd);
+      if(setup>use||use>=finish||finish>reset)
+        throw new Error('Enter an ordered setup, use and reset window. A legacy request must stay on the same day.');
       if(current&&!['requested','approved'].includes(current.status))
         throw new Error('This reservation is closed.');
       if(current&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))

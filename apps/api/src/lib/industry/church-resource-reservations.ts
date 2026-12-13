@@ -2,6 +2,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
+import { churchResourceWindow,churchResourceWindowsOverlap } from '@operatoros/sdk/church-resource-window';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
@@ -14,14 +15,20 @@ const scope=(tenantId:string,kind:string)=>[
 ];
 
 /** Call only inside the existing tenant/module write transaction, after the
- * advisory lock and strict Church contract. Canonical ISO date and HH:MM
- * comparisons describe one site's civil date, not UTC or all-day bookings.
+ * advisory lock and strict Church contract. Known campus resources use exact
+ * elapsed occupancy, while legacy resources retain same-day civil evidence.
  */
 export async function enforceChurchResourceReservation(input:Input) {
   const {tx,tenantId,slug,kind,next,current,canManage,badState,notFound,managerRequired}=input;
   if(slug!=='church-ops')return;
   if(kind==='church_resource') {
     if(!current) {
+      if(next.data.campusId) {
+        const [campus]=await tx.select().from(items).where(and(...scope(tenantId,'church_campus'),eq(items.id,String(next.data.campusId)),
+          eq(items.status,'active'))).limit(1);
+        if(!campus)throw notFound();
+        if(campus.data.timeZone!==next.data.campusTimeZone)throw badState('Choose the resource campus’s configured IANA clock.');
+      }
       const duplicate=await tx.select({id:items.id}).from(items).where(and(
         ...scope(tenantId,'church_resource'),sql`(${items.data} ->> 'code') = ${String(next.data.code)}`,
       )).limit(1);
@@ -41,21 +48,36 @@ export async function enforceChurchResourceReservation(input:Input) {
   // A release or rejection is allowed even if the resource was retired.
   if(current&&next.status!=='approved')return;
   const resourceId=String(next.data.resourceId);
-  const [resource]=await tx.select({status:items.status}).from(items).where(and(
+  const [resource]=await tx.select().from(items).where(and(
     ...scope(tenantId,'church_resource'),eq(items.id,resourceId),
   )).limit(1);
   if(!resource)throw notFound();
   if(resource.status!=='active')throw badState('This room or equipment is not available for a new reservation.');
 
+  const zone=typeof resource.data.campusTimeZone==='string'?resource.data.campusTimeZone:undefined;
+  if(resource.data.campusId) {
+    const [campus]=await tx.select().from(items).where(and(...scope(tenantId,'church_campus'),
+      eq(items.id,String(resource.data.campusId)),eq(items.status,'active'))).limit(1);
+    if(!campus)throw notFound();
+    if(!zone||campus.data.timeZone!==zone)throw badState('This resource’s campus clock could not be verified.');
+  }
+  let nextWindow;
+  try{nextWindow=churchResourceWindow(next.data,zone);}
+  catch(e){throw badState(e instanceof Error?e.message:'The reservation window could not be verified.');}
   if(next.status==='approved') {
-    const conflict=await tx.select({id:items.id}).from(items).where(and(
+    const candidates=await tx.select({data:items.data}).from(items).where(and(
       ...scope(tenantId,'resource_reservation'),eq(items.status,'approved'),current?ne(items.id,current.id):undefined,
       sql`(${items.data} ->> 'resourceId') = ${resourceId}`,
-      sql`(${items.data} ->> 'date') = ${String(next.data.date)}`,
-      // Half-open [setup, reset end): an exact handoff boundary can book.
-      sql`(${items.data} ->> 'setupStart') < ${String(next.data.resetEnd)}`,
-      sql`(${items.data} ->> 'resetEnd') > ${String(next.data.setupStart)}`,
-    )).limit(1);
-    if(conflict.length)throw badState('The room or equipment already has an approved reservation that overlaps setup, use or reset.');
+      sql`(${items.data} ->> 'date') <= ${nextWindow.resetDate}`,
+      sql`coalesce(${items.data} ->> 'resetDate',${items.data} ->> 'date') >= ${nextWindow.date}`,
+    )).limit(1001);
+    if(candidates.length>1000)throw badState('Too many existing approvals to verify this resource window.');
+    for(const candidate of candidates) {
+      let prior;
+      try{prior=churchResourceWindow(candidate.data,zone);}
+      catch{throw badState('An existing approved reservation needs schedule review before another approval.');}
+      if(churchResourceWindowsOverlap(nextWindow,prior))
+        throw badState('The room or equipment already has an approved reservation that overlaps setup, use or reset.');
+    }
   }
 }

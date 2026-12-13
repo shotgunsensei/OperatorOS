@@ -615,6 +615,67 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(termsAudit.length,1);
     assert.equal(termsAudit[0].userId,staff.id);
 
+    const batchAgreement=await checked('POST',inventory,{kind:'consignor_agreement',title:'Batch intake written split',data:{
+      consignorId:frozenParty.id,effectiveOn:today,consignorShareBps:6025,
+    }});
+    const batchItem=(sku:string)=>({title:'Synthetic intake '+sku.toUpperCase(),sku,askingCents:2001,condition:'excellent',category:'Home'});
+    const batchRequest=(reference:string,items:ReturnType<typeof batchItem>[],consignorShareBps=6025)=>({
+      kind:'batch_intake',title:'Reviewed batch fixture',data:{consignorId:frozenParty.id,reference,consignorShareBps,
+        rowsA:JSON.stringify(items.slice(0,4)),rowsB:JSON.stringify(items.slice(4)),verified:true},
+    });
+    const batchGood=batchRequest('BATCH-FIXTURE-001',[batchItem('BATCH-TAG-A'),batchItem('BATCH-TAG-B')]);
+    assert.equal((await call('POST',inventory,batchGood,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,batchGood,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,batchRequest('BATCH-INTERNAL-DUP',[batchItem('SAME-SKU'),batchItem('same-sku')]))).statusCode,400);
+    assert.equal((await call('POST',inventory,batchRequest('BATCH-CONFLICT',[batchItem('SHOULD-NOT-BE-RECEIVED'),batchItem('custody-legacy')]))).statusCode,409);
+    assert.equal((await call('POST',inventory,batchRequest('BATCH-WRONG-SPLIT',[batchItem('WRONG-SPLIT-SKU')],6024))).statusCode,409);
+    const beforeBatchIntake=await checked('GET',inventory);
+    assert(!beforeBatchIntake.records.some((row:IndustryRow)=>row.data.sku==='SHOULD-NOT-BE-RECEIVED'||row.data.sku==='WRONG-SPLIT-SKU'));
+    assert(!beforeBatchIntake.records.some((row:IndustryRow)=>row.data.reference==='BATCH-CONFLICT'));
+    const intakeRace=await Promise.all([
+      call('POST',inventory,batchGood),
+      call('POST',inventory,batchRequest('batch-fixture-001',[batchItem('batch-tag-a'),batchItem('batch-tag-b')])),
+    ]);
+    assert.deepEqual(intakeRace.map(res=>res.statusCode).sort(),[200,201],intakeRace.map(res=>res.body).join(' '));
+    const batchReceipt=intakeRace[0].json();
+    assert.equal(batchReceipt.id,intakeRace[1].json().id);
+    assert.equal(batchReceipt.data.itemCount,2);
+    assert.equal(batchReceipt.data.agreementId,batchAgreement.id);
+    assert.equal(batchReceipt.data.custodyTermsId,storedCustodyTerms.id);
+    assert.equal((await call('POST',inventory,batchRequest('BATCH-FIXTURE-001',[batchItem('BATCH-TAG-C')]))).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+batchReceipt.id,{expectedVersion:batchReceipt.version,title:'Rewrite reviewed intake'})).statusCode,409);
+    const batchReceiptRows=JSON.parse(batchReceipt.data.receiptRows) as Array<{id:string;sku:string;askingCents:number}>;
+    const nativeBatchRead=(await checked('GET',inventory)).records as Array<IndustryRow & {kind:string}>;
+    const batchStock=nativeBatchRead.filter(row=>row.kind==='stock_item'&&row.data.batchIntakeId===batchReceipt.id);
+    assert.equal(batchStock.length,2);
+    for(const line of batchReceiptRows){
+      const stock=nativeBatchRead.find(row=>row.id===line.id)!;
+      assert.equal(stock.status,'received');
+      assert.equal(stock.data.sku,line.sku);
+      assert.equal(stock.data.askingPriceCents,line.askingCents);
+      assert.equal(stock.data.consignorShareBps,6025);
+      assert.equal(stock.data.agreementId,batchAgreement.id);
+      assert.equal(stock.data.custodyTermsId,storedCustodyTerms.id);
+      assert.equal(stock.data.batchCondition,'excellent');
+      assert.equal(stock.data.batchCategory,'Home');
+      assert.equal(stock.data.saleCents,null);
+      assert.equal(stock.data.settlementReference,null);
+    }
+    assert.equal((await call('POST',inventory,{kind:'stock_item',title:'Manual duplicate into batch lane',
+      data:{...stockData,consignorId:frozenParty.id,sku:'batch-tag-a'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+legacyWithoutTerms.id,{expectedVersion:legacyWithoutTerms.version,data:{sku:'batch-tag-b'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+batchStock[0].id,{expectedVersion:batchStock[0].version,data:{sku:'BATCH-RENAMED'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+batchStock[0].id,{expectedVersion:batchStock[0].version,data:{batchCondition:'new'}})).statusCode,400);
+    const stagedBatchItem=await stage(inventory,batchStock[0],'on_floor');
+    assert.equal(stagedBatchItem.data.batchIntakeId,batchReceipt.id);
+    assert.equal(stagedBatchItem.data.custodyTermsSnapshot,batchReceipt.data.custodyTermsSnapshot);
+    const batchReceiptFinal=(await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===batchReceipt.id);
+    assert.deepEqual(batchReceiptFinal,batchReceipt);
+    const batchAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,batchReceipt.id),eq(activityFeed.action,'consignment_batch_intake_recorded')));
+    assert.equal(batchAudit.length,1);
+    assert.equal(batchAudit[0].userId,staff.id);
+
     const prepareCustody=async(title:string)=>stage(inventory,await checked('POST',inventory,{
       kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000},
     }),'on_floor');

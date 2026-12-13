@@ -1,6 +1,7 @@
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
+import { BATCH_CONDITIONS,parseConsignmentBatchIntake } from './consignment-batch-intake.js';
 import { parseConsignmentPosAssociation } from './consignment-pos-association.js';
 import { parseConsignmentPickupReview } from './consignment-pickup-queue.js';
 import { parseConsignmentDiscrepancyReview } from './consignment-discrepancy-review.js';
@@ -40,6 +41,7 @@ function parseStock(raw:unknown):Data {
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
   const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
+  const hasBatch=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'batchIntakeId');
   const hasTerms=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyTermsId');
   const hasBin=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'binCode');
   const linkedPayout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'payoutReceiptId');
@@ -51,7 +53,8 @@ function parseStock(raw:unknown):Data {
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
-    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[]),...(hasTerms?['custodyTermsId','custodyTermsSnapshot']:[])]);
+    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[]),...(hasTerms?['custodyTermsId','custodyTermsSnapshot']:[]),...(hasBatch?['batchIntakeId','batchCondition','batchCategory']:[])]);
+  if(hasBatch&&!BATCH_CONDITIONS.some(condition=>condition===row.batchCondition))throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
@@ -84,6 +87,7 @@ function parseStock(raw:unknown):Data {
     ...(linkedPayout?{payoutReceiptId:textField(row.payoutReceiptId,36)}:{}),
     ...(hasBin?{binCode:normalizeConsignmentBin(row.binCode),binTransferId:textField(row.binTransferId,36)}:{}),
     ...(hasTerms?{custodyTermsId:textField(row.custodyTermsId,36),custodyTermsSnapshot:JSON.stringify(readFrozenCustodyTerms(row.custodyTermsId,row.custodyTermsSnapshot))}:{}),
+    ...(hasBatch?{batchIntakeId:textField(row.batchIntakeId,36),batchCondition:row.batchCondition,batchCategory:textField(row.batchCategory,32)}:{}),
   };
 }
 
@@ -203,6 +207,8 @@ function validateStock(next: Stage, current?:Stage) {
   if (!current) return;
   if (['consignorShareBps','agreementId','agreementEffectiveOn'].some(key=>current.data[key]!==data[key]))
     throw new Error('The consignor split and its agreement are frozen at intake.');
+  if(['batchIntakeId','batchCondition','batchCategory'].some(key=>current.data[key]!==data[key])||current.data.batchIntakeId&&current.data.sku!==data.sku)
+    throw new Error('Reviewed intake facts and the batch SKU cannot be rewritten.');
   if(['custodyTermsId','custodyTermsSnapshot'].some(key=>current.data[key]!==data[key]))
     throw new Error('Custody terms are frozen at intake.');
   const immutable = current.status === 'settled' ? Object.keys(data)
@@ -379,6 +385,7 @@ export const consignmentContract = {
     },
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
   },
+  batch_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBatchIntake,parent:{kind:'consignor',field:'consignorId'}},
   pos_sale_association:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentPosAssociation},
   pos_evidence_review: {
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
