@@ -115,6 +115,8 @@ import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from '
 import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
 import { applyPropertyVendorVisitHandoffSchema, verifyPropertyVendorVisitHandoffSchema } from './industry/property-vendor-visit-handoff.js';
 import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema } from './industry/property-vendor-visit-proposals.js';
+import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSchema } from './industry/property-receivable-review.js';
+import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
 import { applyPropertyTimeZoneSchema, verifyPropertyTimeZoneSchema } from './industry/property-time-zone.js';
 import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
 import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
@@ -253,6 +255,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_managed_unit_time_zones: () => applyPropertyTimeZoneSchema(databasePool),
   hoa_private_vendor_visit_holds: () => applyPropertyVendorVisitHandoffSchema(databasePool),
   hoa_private_vendor_visit_proposals: () => applyPropertyVisitProposalSchema(databasePool),
+  hoa_private_receivable_source_attestations: () => applyPropertyReceivableReviewSchema(databasePool),
+  food_private_catering_prep_handoffs: ensureFoodCateringPrepHandoff,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -890,6 +894,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyTimeZoneSchema(databasePool);
   await verifyPropertyVendorVisitHandoffSchema(databasePool);
   await verifyPropertyVisitProposalSchema(databasePool);
+  await verifyPropertyReceivableReviewSchema(databasePool);
+  await verifyFoodCateringPrepHandoff();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

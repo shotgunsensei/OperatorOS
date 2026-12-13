@@ -161,6 +161,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
   await coldReadiness.getByRole('button',{name:'Mark ready',exact:true}).click();
   await expect(coldReadiness.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
+  if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
+    await prepReadiness.getByRole('button',{name:'Load private handoff receipts',exact:true}).click();
+    await expect(prepReadiness.getByText(/A different manager must record the receiving station/)).toBeVisible();
+    await expect(coldReadiness.getByRole('button',{name:'Record manager handoff'})).toHaveCount(0);
+  }else{
+    await expect(prepReadiness.getByRole('button',{name:'Load private handoff receipts',exact:true})).toHaveCount(0);
+  }
   await expect(prepReadiness.getByText(/\$45\.36/)).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Close catering'}).click();
@@ -893,6 +900,24 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await expect(reviewingTicket.getByText('Manager-approved priority',{exact:true})).toBeVisible();
       await expect(reviewingTicket.getByRole('button',{name:'Mark ready',exact:true})).toBeVisible();
       expect(await reviewer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+      if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
+        await reviewer.getByRole('button',{name:'Open private catering',exact:true}).click();
+        await reviewer.getByRole('button',{name:'Load inquiries',exact:true}).click();
+        await reviewer.getByRole('button',{name:'SYN-PHONE-CATERING · Approved quote',exact:true}).click();
+        const ready=reviewer.getByRole('region',{name:'Manager prep readiness',exact:true});
+        await ready.getByRole('button',{name:'Load prep readiness',exact:true}).click();
+        await ready.getByRole('button',{name:'Load private handoff receipts',exact:true}).click();
+        const intake=ready.getByRole('form',{name:'Record internal handoff for Iced tea carafes',exact:true});
+        await intake.getByRole('combobox',{name:/^Receiving station/}).selectOption(testStation);
+        await intake.getByLabel('Internal handoff reference',{exact:true}).fill('SYN-HANDOFF-TEA');
+        await intake.getByRole('checkbox',{name:/I received the counted portions/}).check();
+        const [saved]=await Promise.all([reviewer.waitForResponse(response=>new URL(response.url()).pathname.includes('/prep-handoffs/')
+          &&response.request().method()==='PUT'),intake.getByRole('button',{name:'Record manager handoff',exact:true}).click()]);
+        expect(saved.status(),await saved.text()).toBe(201);
+        expect(await saved.json()).toMatchObject({stationId:testStation,readyUnits:2,shortfall:0,reference:'SYN-HANDOFF-TEA',reviewRevision:2});
+        await expect(ready.getByText(/2 ready, 0 missing · SYN-HANDOFF-TEA/)).toBeVisible();
+        await expect(ready.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
+      }
     }finally{await reviewerContext.close();}
   });
   await test.step('Manager comps one frozen line on the phone register', async()=>{

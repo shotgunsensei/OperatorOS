@@ -16,7 +16,7 @@ const columns=sql`state,shortfall,revision,quote_id AS "quoteId",inquiry_id AS "
 const iso=(value:string|Date)=>new Date(value).toISOString();
 const wire=(row:Stored)=>({state:row.state,shortfall:row.shortfall,revision:row.revision,reviewedAt:iso(row.reviewedAt)});
 const target=(s:Scope)=>sql`tenant_id=${s.tenant} AND inquiry_id=${s.inquiry}::uuid AND quote_id=${s.quote}::uuid`;
-async function findBrief(tx:Tx,s:Scope,write:boolean){
+export async function findBrief(tx:Tx,s:Scope,write:boolean){
   try{await authorizeFoodCatering(tx,s);}
   catch(e){if(e instanceof FoodCateringError)throw refuse('CATERING_PREP_UNAVAILABLE');throw e;}
   const row=(await tx.execute<{commandId:string;lines:unknown;dueAt:string|Date;serviceAt:string|Date;headcount:number}>(sql`

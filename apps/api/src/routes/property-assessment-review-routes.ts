@@ -4,6 +4,7 @@ import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {isPropertyReceivableReviewMounted} from '../lib/industry/property-receivable-review-integration.js';
 import {propertyAssessmentReviewService} from '../lib/industry/property-assessment-review.js';
 
 const base='/v1/modules/'+slug+'/assessment-reviews';
@@ -40,6 +41,9 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
 export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,service=propertyAssessmentReviewService(databasePool)){
+  function capability<T extends {state:string}>(review:T){
+    return review.state==='approved'&&isPropertyReceivableReviewMounted(app)?{...review,receivableSourceReviewAvailable:true as const}:review;
+  }
   const read={
     onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
@@ -60,13 +64,13 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
   app.get(base+'/:reviewId',read,async(request,reply)=>{
     try{
       empty.parse(request.query);
-      return await service.read(actor(request),reviewPath.parse(request.params).reviewId);
+      return capability(await service.read(actor(request),reviewPath.parse(request.params).reviewId));
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:reviewId/confirm',write,async(request,reply)=>{
     try{
       empty.parse(request.query);
-      return await service.approve(actor(request),reviewPath.parse(request.params).reviewId,confirmation.parse(request.body).reviewDigest);
+      return capability(await service.approve(actor(request),reviewPath.parse(request.params).reviewId,confirmation.parse(request.body).reviewDigest));
     }catch(error){return sendError(reply,request,error);}
   });
 }

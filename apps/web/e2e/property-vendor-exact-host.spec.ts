@@ -140,6 +140,66 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     const exported=JSON.parse(await readFile((await receiptDownload.path())!,'utf8'));
     expect(exported).toMatchObject({kind:'HOA_INTERNAL_ASSESSMENT_REVIEW_RECEIPT',centsPerUnit:1235,totalCents:1235});
     expect(JSON.stringify(exported)).not.toContain(manager.id);
+    const sourceEnabled=process.env.OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED==='1';
+    const sourceChoice=assessment.getByRole('combobox',{name:'Unit for historical source review',exact:true});
+    if(sourceEnabled){
+      // The represented owner of the original fixture cannot file evidence for that assessment.
+      await expect(sourceChoice).toBeVisible();
+      await sourceChoice.selectOption(unit.body.id);
+      await expect(assessment.getByRole('button',{name:'Record source attestation',exact:true})).toHaveCount(0);
+      const second=await requestJson(page,tenant,operational,'POST',{kind:'unit',status:'active',
+        title:'Synthetic source test unit',data:{propertyName:'Synthetic Oaks',unitCode:'TEST-2'}});
+      expect(second.status,JSON.stringify(second.body)).toBe(201);
+      await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
+      await ownerDesk.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(second.body.id);
+      await ownerDesk.getByLabel('Ownership as of',{exact:true}).fill(today);
+      await ownerDesk.getByRole('button',{name:'Load ownership timeline',exact:true}).click();
+      await expect(ownerDesk.getByText('No primary designation recorded for this date.',{exact:true})).toBeVisible();
+      await ownerDesk.getByRole('combobox',{name:'Verified owner account',exact:true}).selectOption(vendor.id);
+      await ownerDesk.locator('input[name="effective"]').fill(today);
+      await ownerDesk.getByRole('checkbox',{name:/I verified the unit, designated owner and effective date/}).check();
+      await ownerDesk.getByRole('button',{name:'Record verified designation',exact:true}).click();
+      await expect(ownerDesk.getByRole('heading',{name:'Transfer recorded',exact:true})).toBeVisible();
+      await page.getByRole('button',{name:'Assessment review',exact:true}).click();
+      await assessment.getByRole('textbox',{name:'Review title',exact:true}).fill('Synthetic historical assessment evidence');
+      await assessment.locator('input[name="effective"]').fill(today);
+      await assessment.getByRole('textbox',{name:'Amount per selected unit (USD)',exact:true}).fill('18.20');
+      await assessment.getByRole('checkbox',{name:/Synthetic Oaks/}).check();
+      await assessment.getByRole('button',{name:'Create sealed preview',exact:true}).click();
+      await assessment.getByRole('checkbox',{name:/I verified these selected units/}).check();
+      await assessment.getByRole('button',{name:'Approve internal review',exact:true}).click();
+      await expect(sourceChoice).toBeVisible();
+      const [scoped]=await Promise.all([page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/units/'+second.body.id)
+        &&new URL(response.url()).pathname.includes('/receivable-source-review/')),sourceChoice.selectOption(second.body.id)]);
+      expect(scoped.status()).toBe(200);
+      const approvedReviewId=new URL(scoped.url()).pathname.split('/').at(-3)!;
+      const panel=assessment.getByRole('region',{name:'Internal receivable source review',exact:true});
+      await expect(panel).toContainText('No balance or amount due available');
+      await panel.getByLabel('Internal opaque reference',{exact:true}).fill('REF-SYNTHUNITSOURCE');
+      await panel.getByLabel('Cents recorded in the historical source',{exact:true}).fill('1820');
+      await panel.getByRole('checkbox',{name:/I checked separately retained historical evidence/}).check();
+      await panel.getByRole('button',{name:'Record source attestation',exact:true}).click();
+      await expect(panel).toContainText('REF-SYNTHUNITSOURCE');
+      await expect(panel.getByRole('button',{name:'Record independent review',exact:true})).toHaveCount(0);
+      const independentContext=await browser.newContext({viewport:{width:390,height:844}});
+      try{
+        await independentContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)
+          ?route.continue({headers:{...route.request().headers(),'x-forwarded-for':'10.78.27.39'}}):route.abort());
+        const independent=await independentContext.newPage();
+        await login(independent,rootUrl,reviewerEmail,password);
+        await independent.goto(app+'/app/apps/'+slug);
+        await independent.getByRole('button',{name:'Assessment review',exact:true}).click();
+        await independent.getByText('Open a saved review',{exact:true}).click();
+        await independent.getByLabel('Review reference',{exact:true}).fill(approvedReviewId);
+        await independent.getByRole('button',{name:'Load saved review',exact:true}).click();
+        await independent.getByRole('combobox',{name:'Unit for historical source review',exact:true}).selectOption(second.body.id);
+        const reviewPanel=independent.getByRole('region',{name:'Internal receivable source review',exact:true});
+        await reviewPanel.getByRole('checkbox',{name:/I independently compared/}).check();
+        await reviewPanel.getByRole('button',{name:'Record independent review',exact:true}).click();
+        await expect(reviewPanel).toContainText('Independently reviewed.');
+        await expect(reviewPanel).toContainText('No balance or amount due available');
+      }finally{await independentContext.close();}
+    }else await expect(sourceChoice).toHaveCount(0);
 
     const grant=await requestJson(page,tenant,privateRoute+'/portal-only/'+vendor.id,'PUT',{});
     expect(grant.status,JSON.stringify(grant.body)).toBe(200);

@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -13,6 +13,13 @@ type Line=FoodCateringReadiness['lines'][number];
 
 export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenant:string;inquiry:string;quote:string}){
   const [report,setReport]=useState<FoodCateringReadiness|null>(null);
+  const [handoffs,setHandoffs]=useState<{handoffs:FoodCateringHandoff[];eligible:number[]}|null>(null);
+  const [stations,setStations]=useState<FoodRegisterStation[]>([]);
+  const loadHandoffs=async()=>{
+    const evidence=await api.cateringPrepHandoffs(tenant,inquiry,quote);
+    setHandoffs(evidence);
+    if(evidence.eligible.length)setStations((await api.stations(tenant)).stations);
+  };
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -37,7 +44,26 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
         }
         throw e;
       }
-      setPending(null);await refresh();
+      setPending(null);setHandoffs(null);await refresh();
+    };
+    void run(async()=>{setPending(()=>work);await work();});
+  }
+  function accept(event:FormEvent<HTMLFormElement>,line:Line){
+    event.preventDefault();
+    if(disabled||!line.review||line.review.state==='needs_review')return;
+    const data=new FormData(event.currentTarget),ref=String(data.get('reference')??'').trim().toUpperCase();
+    if(!/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(ref)||data.get('confirm')!=='yes')return;
+    const command=crypto.randomUUID(),shortfall=line.review.shortfall??0;
+    const input={stationId:String(data.get('station')),reviewRevision:line.review.revision,readyUnits:line.quantity-shortfall,
+      shortfall,reference:ref,internalOnly:true as const};
+    const work=async()=>{
+      try{await api.recordCateringPrepHandoff(tenant,inquiry,quote,line.lineNo,command,input);}
+      catch(e){
+        const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+        if(code&&!code.endsWith('_RETRY'))setPending(null);
+        throw e;
+      }
+      setPending(null);await loadHandoffs();
     };
     void run(async()=>{setPending(()=>work);await work();});
   }
@@ -57,6 +83,8 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original prep review</button></div>}
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(refresh)}>{report?'Refresh prep readiness':'Load prep readiness'}</button>
     {report&&<>
+      {report.internalHandoffEnabled&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(loadHandoffs)}>Load private handoff receipts</button>}
+      {handoffs&&<p>Internal handoff only. A different manager must record the receiving station. It does not mark anything sent.</p>}
       <p>Prep due {utc(report.dueAt)} · Service {utc(report.serviceAt)} · {report.headcount} guests</p>
       {report.lines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
         <strong>{line.item}</strong><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
@@ -66,6 +94,19 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
           onClick={()=>save(line,{state:'ready',revision:line.review?.revision??0})}>Mark ready</button>
         {line.review&&line.review.state!=='needs_review'&&<button type="button" style={button} disabled={disabled}
           onClick={()=>save(line,{state:'needs_review',revision:line.review?.revision??0})}>Return to needs review</button>}
+        {handoffs?.handoffs.filter(row=>row.lineNo===line.lineNo).map(row=><p key={row.reference}>
+          Internal handoff to {row.stationLabel}: {row.readyUnits} ready, {row.shortfall} missing · {row.reference}
+          {row.reviewRevision!==line.review?.revision?' · Historical readiness revision '+row.reviewRevision:''}
+        </p>)}
+        {handoffs?.eligible.includes(line.lineNo)&&line.review&&<form aria-label={'Record internal handoff for '+line.item}
+          style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>accept(e,line)}>
+          <p>{line.quantity-(line.review.shortfall??0)} ready, {line.review.shortfall??0} missing</p>
+          <label>Receiving station <select name="station" required defaultValue=""><option value="">Select station</option>
+            {stations.map(station=><option key={station.id} value={station.id}>{station.label}</option>)}</select></label>
+          <label>Internal handoff reference <input name="reference" minLength={6} maxLength={40} required autoComplete="off"/></label>
+          <label><input type="checkbox" name="confirm" value="yes" required/> I received the counted portions internally.</label>
+          <button type="submit" style={button} disabled={disabled}>Record manager handoff</button>
+        </form>}
         <form aria-label={'Report shortage for '+line.item} style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>shortage(e,line)}>
           <label>Missing quantity<input name="shortfall" inputMode="numeric" maxLength={4} required disabled={disabled}
             style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>

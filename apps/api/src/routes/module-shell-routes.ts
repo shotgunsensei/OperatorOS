@@ -20,6 +20,7 @@ import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
 import { registerPropertyVendorCloseoutRoutes } from './property-vendor-closeout-routes.js';
 import { registerPropertyAssessmentReviewRoutes } from './property-assessment-review-routes.js';
+import { mountPropertyReceivableReviewIfEnabled } from '../lib/industry/property-receivable-review-integration.js';
 import { registerIndustryOperationsRoutes } from '../routes/industry-operations-routes.js';
 import { createRevenueReadRepository } from '../lib/tradeflowkit-revenue-reads.js';
 import { registerTradeFlowKitRevenueReadRoutes } from './tradeflowkit-revenue-read-routes.js';
@@ -659,6 +660,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   registerPropertyPreventiveRoutes(app);
   registerPropertyOwnershipRoutes(app);
   registerPropertyAssessmentReviewRoutes(app);
+  await mountPropertyReceivableReviewIfEnabled(app,environment);
   registerPropertyBoardMinutesRoutes(app);
   registerPropertyVendorCloseoutRoutes(app);
   registerPropertyArcRoutes(app);
