@@ -62,6 +62,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
 import { registerConsignmentDrawerSourceReview } from '../lib/industry/consignment-drawer-source-review.js';
+import { registerConsignmentDrawerRecount } from '../lib/industry/consignment-drawer-recount.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
 import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-tag-print-batch.js';
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
@@ -269,6 +270,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerSourceReview(app,hasManagerAccess);
+  registerConsignmentDrawerRecount(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
