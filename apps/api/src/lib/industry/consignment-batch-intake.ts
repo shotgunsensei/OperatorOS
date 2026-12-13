@@ -53,8 +53,8 @@ const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,s
 /** Existing single intake can retain old duplicate cases but cannot duplicate a protected batch SKU. */
 export async function assertConsignmentBatchSkuAvailable(tx:Tx,tenantId:string,sku:unknown,exceptId:string|null,badState:Failure){
   const [prior]=await tx.select({id:items.id}).from(items).where(and(...lane(tenantId),eq(items.itemType,stockType),
-    sql`${items.data} ? 'batchIntakeId'`,sql`lower(${items.data}->>'sku') = lower(${String(sku)})`,exceptId?ne(items.id,exceptId):undefined)).limit(1);
-  if(prior)throw badState('This SKU belongs to a reviewed batch and cannot be duplicated.');
+    sql`(${items.data} ? 'batchIntakeId' OR ${items.data} ? 'intakeSplitExceptionId')`,sql`lower(${items.data}->>'sku') = lower(${String(sku)})`,exceptId?ne(items.id,exceptId):undefined)).limit(1);
+  if(prior)throw badState('This SKU belongs to reviewed intake and cannot be duplicated.');
 }
 export async function recordConsignmentBatchIntake(
   tx:Tx,{tenantId,actorId}:Actor,data:Data,badState:Failure,

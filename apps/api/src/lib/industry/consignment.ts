@@ -2,6 +2,7 @@ import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan, parseConsi
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
 import {parseConsignmentIntakeReview} from './consignment-intake-review.js';
+import {parseConsignmentSplitException} from './consignment-split-exception.js';
 import { BATCH_CONDITIONS,parseConsignmentBatchIntake } from './consignment-batch-intake.js';
 import { parseConsignmentPosUnknownResolution } from './consignment-pos-unknown-resolution.js';
 import { parseConsignmentPosAssociation } from './consignment-pos-association.js';
@@ -39,6 +40,7 @@ const dollarsLimit = 99_999_999;
 function parseStock(raw:unknown):Data {
   const keys=['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate','settledDate','settlementReference'];
   const hasAgreement=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'agreementId');
+  const hasException=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'intakeSplitExceptionId');
   const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const linkedReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnReceiptId');
@@ -51,7 +53,7 @@ function parseStock(raw:unknown):Data {
   const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
   const hasHandoff=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'handoffOn');
   const hasAuthorization=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'donationAuthorization');
-  const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[]),
+  const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasException?['intakeSplitExceptionId']:[]),...(hasHold?['holdBy','holdUntil']:[]),
     ...(hasReturn?['returnDate','saleReceiptReference','refundReceiptReference','returnDisposition','refundedItemCents']:[]),
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),...(linkedReturn?['returnReceiptId']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
@@ -75,6 +77,7 @@ function parseStock(raw:unknown):Data {
     settledDate: row.settledDate === null ? null : date(row.settledDate),
     settlementReference: row.settlementReference === null ? null : textField(row.settlementReference, 90),
     ...(hasAgreement?{agreementId:textField(row.agreementId,36),agreementEffectiveOn:date(row.agreementEffectiveOn)}:{}),
+    ...(hasException?{intakeSplitExceptionId:textField(row.intakeSplitExceptionId,36)}:{}),
     ...(hasHold?{holdBy:textField(row.holdBy,36),holdUntil}:{}),
     ...(hasReturn?{returnDate:date(row.returnDate),saleReceiptReference:textField(row.saleReceiptReference,90),
       refundReceiptReference:textField(row.refundReceiptReference,90),returnDisposition:row.returnDisposition,
@@ -210,6 +213,8 @@ function validateStock(next: Stage, current?:Stage) {
     if (typeof data.settledDate !== 'string' || typeof data.saleDate !== 'string' || data.settledDate < data.saleDate || !data.settlementReference) throw new Error('Use a settlement date on or after the sale and include an external receipt reference.');
   } else if (data.settledDate !== null || data.settlementReference !== null) throw new Error('Settlement fields are only available when recording a settlement.');
   if (!current) return;
+  if(current.data.intakeSplitExceptionId!==data.intakeSplitExceptionId||current.data.intakeSplitExceptionId&&current.data.sku!==data.sku)
+    throw new Error('The reviewed split-exception receipt and its original SKU cannot be rewritten.');
   if (['consignorShareBps','agreementId','agreementEffectiveOn'].some(key=>current.data[key]!==data[key]))
     throw new Error('The consignor split and its agreement are frozen at intake.');
   if(['batchIntakeId','batchCondition','batchCategory'].some(key=>current.data[key]!==data[key])||current.data.batchIntakeId&&current.data.sku!==data.sku)
@@ -406,6 +411,7 @@ export const consignmentContract = {
     },
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
   },
+  intake_split_exception:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentSplitException,parent:{kind:'consignor',field:'consignorId'}},
   intake_review:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentIntakeReview},
   batch_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBatchIntake,parent:{kind:'consignor',field:'consignorId'}},
   pos_unknown_resolution:{initial:'resolved',managerOnly:true,transitions:{resolved:[]},parse:parseConsignmentPosUnknownResolution},

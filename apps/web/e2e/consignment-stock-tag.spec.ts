@@ -203,6 +203,14 @@ async function start(page:Page,path:string,rows:Row[]){
       });
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='intake_split_exception'){
+      expect(d.data).toMatchObject({agreementId:'exception-agreement',agreementVersion:1,baseShareBps:6025,exceptionShareBps:5750,verified:true});
+      const receipt=row('exception-receipt','intake_split_exception','Reviewed one-item split exception','recorded',{...d.data,
+        receivedOn:new Date().toISOString().slice(0,10),agreementEffectiveOn:new Date().toISOString().slice(0,10),stockId:'exception-stock'});
+      rows.push(receipt,row('exception-stock','stock_item',d.data.itemTitle,'received',{sku:d.data.sku,
+        consignorShareBps:5750,askingPriceCents:d.data.askingCents,intakeSplitExceptionId:'exception-receipt'}));
+      return r.fulfill({status:201,json:receipt});
+    }
     if(d.kind==='batch_intake'){
       expect(d.data).toMatchObject({consignorId:'batch-owner',reference:'BATCH-PHONE-007',consignorShareBps:6025,verified:true});
       const requested=JSON.parse(d.data.rowsA);
@@ -562,6 +570,32 @@ test('manager records one untaxed original receipt line and preserves its siblin
  expect(rows.find(record=>record.id===other.id)).toEqual(other);
 });
 
+test('manager reviews a predecessor and receives a one-item split exception on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const rows=[row('exception-owner','consignor','Reviewed store consignor','active',{reference:'SYNTH-PARTY'}),
+  row('exception-agreement','consignor_agreement','Original written split','recorded',{consignorId:'exception-owner',effectiveOn:today,consignorShareBps:6025})];
+ await start(page,'phone-split-exception',rows);
+ await page.getByText('One-item split exception',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Receive one split exception'});
+ await form.getByLabel('Exception consignor').selectOption('exception-owner');
+ await expect(form.getByText(/Current predecessor: 60\.25%/)).toBeVisible();
+ await form.getByLabel('Exception item title').fill('Reviewed stool');
+ await form.getByLabel('Exception item SKU').fill('EXCEPTION-PHONE-1');
+ await form.getByLabel('Exception asking price (USD)').fill('25.01');
+ await form.getByLabel('One-item consignor share (%)').fill('57.50');
+ await form.getByLabel('Exception evidence reference').fill('SYNTH-PHONE-EXCEP');
+ await form.getByLabel('Reason for this one-item exception').fill('Reviewed the original and approved this one tagged item.');
+ await form.getByRole('checkbox').check();
+ await form.getByRole('button',{name:'Seal exception and receive item'}).click();
+ await expect(page.getByText('Reviewed stool',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByText('One-item split exception',{exact:true}).click();
+ const proof=page.getByRole('region',{name:'One-item exception receipts'});
+ await expect(proof.getByText('SYNTH-PHONE-EXCEP · EXCEPTION-PHONE-1 · 60.25% → 57.50%')).toBeVisible();
+ expect(rows[1].data.consignorShareBps).toBe(6025);
+ expect(rows.filter(item=>item.kind==='intake_split_exception')).toHaveLength(1);
+});
 test('manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const today=new Date().toISOString().slice(0,10);

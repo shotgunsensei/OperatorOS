@@ -11,6 +11,7 @@ import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
+import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
@@ -314,6 +315,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
+          {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
             <h3>Record a sale already completed</h3>
             <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
@@ -376,6 +378,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           </> : <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/><small>No active agreement. The manual split will be frozen at intake.</small></label>}
           <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Receive stock</button>
         </form>}
+        {ops.canManage&&<ConsignmentSplitException key={tenantId} ops={ops} canEdit={canEdit}/>}
       </div>
     </div>}
     {!ops.loading&&!ops.error&&tab==='Checkout'&&<div style={grid}>
