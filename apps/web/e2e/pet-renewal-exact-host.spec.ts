@@ -116,6 +116,34 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     expect(issued).toEqual([expect.objectContaining({data:{petId:p.id,credits:2,noShowPolicy:'consume',serviceType:'training',
       validFrom:date(30),validThrough:date(60)}})]);
     expect(retained.find(r=>r.kind==='package_renewal')).toMatchObject({status:'approved',data:{successorPackageId:issued[0].id}});
+    const post=async(kind:string,title:string,data:Record<string,unknown>)=>(await json<Row>(page,tenant,operations,'POST',{kind,title,data})).data;
+    const pine=await post('pet_profile','Synthetic Pine',{householdId:h.id,species:'Dog',handling:'Synthetic private handling'});
+    const occurrence=await post('group_class','Synthetic exact readiness class',{classLabel:'Synthetic exact readiness class',
+      date:date(6),startTime:'09:00',duration:45,capacity:3});
+    const mossSeat=await post('class_enrollment','Moss reservation',{classId:occurrence.id,petId:p.id});
+    const pineSeat=await post('class_enrollment','Pine reservation',{classId:occurrence.id,petId:pine.id});
+    await post('eligibility_review','Exact dated Pine review',{petId:pine.id,effectiveFrom:date(6),decision:'hold',
+      validThrough:null,reviewNote:'Synthetic private review'});
+    await page.reload({waitUntil:'domcontentloaded'});
+    const roster=page.getByRole('article',{name:'Synthetic exact readiness class',exact:true});
+    await roster.getByRole('button',{name:'Show class roster',exact:true}).click();
+    const readiness=roster.getByRole('region',{name:'Pre-class roster readiness',exact:true});
+    const check=readiness.getByRole('button',{name:'Check reserved roster',exact:true});
+    await expect(check).toBeEnabled();
+    const [verified]=await Promise.all([
+      page.waitForResponse(res=>new URL(res.url()).pathname===operations+'/class-readiness'),
+      check.click(),
+    ]);
+    expect(verified.status()).toBe(200);
+    expect(verified.request().method()).toBe('GET');
+    expect(verified.headers()['cache-control']).toContain('no-store');
+    expect(await verified.text()).not.toMatch(/Synthetic private|householdId|reviewNote|contact/);
+    await expect(readiness.getByText('Synthetic Moss · Recorded checks passed',{exact:true})).toBeVisible();
+    await expect(readiness.getByText('Synthetic Pine · Blocked by these checks',{exact:true})).toBeVisible();
+    await expect(readiness.getByText('Dated service eligibility or required intake is not clear.',{exact:true})).toBeVisible();
+    expect((await current()).filter(row=>row.id===mossSeat.id||row.id===pineSeat.id)
+      .map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)))
+      .toEqual([mossSeat,pineSeat].map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)));
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {

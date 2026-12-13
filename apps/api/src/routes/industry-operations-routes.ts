@@ -1,3 +1,4 @@
+import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
@@ -250,6 +251,24 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      app.get(path + '/class-readiness', {preHandler:readGuards}, async (request,reply) => {
+        reply.header('Cache-Control','private, no-store');
+        if(!hasManagerAccess(request))return reply.code(404).send({error:'Class readiness not found.'});
+        const input=z.object({classId:idSchema,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/)
+          .transform(Number).refine(n=>n<=2147483646)}).strict().safeParse(request.query);
+        if(!input.success)return reply.code(400).send({error:'Choose an exact recorded class occurrence.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        try{
+          const result=await db.transaction(tx=>readPetClassReadiness(tx,tenantId,input.data.classId,input.data.expectedVersion),
+            {isolationLevel:'repeatable read',accessMode:'read only'});
+          if(result.state==='not_found')return reply.code(404).send({error:'Class readiness not found.'});
+          if(result.state==='stale')return reply.code(409).send({error:'The class changed or closed. Reload the roster.'});
+          return result;
+        }catch{
+          request.log.error('Pet class readiness verification unavailable');
+          return reply.code(503).send({error:'Class readiness is temporarily unavailable. No roster changes were made.'});
+        }
+      });
       app.get(path + '/eligibility-desk', {preHandler:readGuards}, async (request,reply) => {
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Review queue not found.'});
