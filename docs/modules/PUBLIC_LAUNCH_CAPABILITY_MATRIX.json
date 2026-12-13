@@ -36895,14 +36895,6 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
-      "line": 24,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
       "line": 27,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
@@ -36911,7 +36903,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
-      "line": 28,
+      "line": 30,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36919,31 +36911,47 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
-      "line": 66,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
+      "line": 31,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
-      "line": 80,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
-      "line": 81,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
       "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
       "line": 87,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
+      "line": 101,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
+      "line": 102,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
+      "line": 108,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionEquipmentWarranty.tsx",
+      "line": 122,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
