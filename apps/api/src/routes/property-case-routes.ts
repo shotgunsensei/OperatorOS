@@ -1,0 +1,87 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { databasePool } from '../db.js';
+import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
+import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
+
+const slug = 'hoa-property-management';
+const base = `/v1/modules/${slug}/private-cases`;
+const uuid = z.string().uuid().transform(s=>s.toLowerCase());
+const casePath = z.object({caseId:uuid}).strict();
+const grantPath = z.object({unitId:uuid,userId:uuid}).strict();
+const version = z.number().int().min(1).max(2147483646);
+const empty = z.object({}).strict();
+const submit = z.object({unitId:uuid,description:z.string().trim().min(10).max(2000)}).strict();
+const assignment = z.object({expectedVersion:version,reviewerId:uuid.nullable()}).strict();
+const grant = z.object({active:z.boolean()}).strict();
+const review = z.object({expectedVersion:version,status:z.enum(['under_review','closed']),
+  residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable()}).strict();
+
+function actor(request: FastifyRequest): PropertyActor {
+  const auth = request as FastifyRequest & { tenantContext: TenantContext; user:{id:string}; tenantModuleAccessLevel:string };
+  const manager = auth.tenantModuleAccessLevel==='manager' || (auth.tenantModuleAccessLevel==='user' &&
+    ['owner','admin'].includes(auth.tenantContext.role));
+  return { tenantId:auth.tenantContext.tenantId, userId:auth.user.id, manager };
+}
+function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
+  if(error instanceof z.ZodError) return reply.code(400).send({code:'HOA_CASE_INVALID',error:'Check the case fields.'});
+  if(error instanceof PropertyCaseError) {
+    if(error.code==='HOA_CASE_CONFLICT') return reply.code(409).send({code:error.code,error:'The report changed. Reload and try again.'});
+    if(error.code==='HOA_MANAGER_REQUIRED') return reply.code(403).send({code:error.code,error:'This operation requires manager access.'});
+    return reply.code(404).send({code:error.code,error:'Report or assignment not found.'});
+  }
+  // Never serialize a database error or a sensitive report into logs or JSON.
+  request.log.error('HOA private case operation failed');
+  return reply.code(503).send({code:'HOA_CASE_RETRY',error:'Could not confirm the operation. Reload before retrying.'});
+}
+
+/** Register only after the resident/vendor role fences cover other module surfaces. */
+export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool)) {
+  const read = {
+    onRequest: async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug)],
+  };
+  const write = { ...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess] };
+  app.put(base+'/residency/:unitId/:userId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {unitId,userId}=grantPath.parse(request.params);
+      return await service.setResident(actor(request),unitId,userId,grant.parse(request.body).active);
+    } catch(error) {return respond(reply,request,error);}
+  });
+  app.get(base+'/routing',read,async(request,reply)=>{
+    try {empty.parse(request.query);return await service.listRoutingQueue(actor(request));}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {caseId}=casePath.parse(request.params);
+      const {unitId,description}=submit.parse(request.body);
+      const result=await service.submit(actor(request),caseId,unitId,description);
+      return reply.code(result.created?201:200).send(result.receipt);
+    } catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/:caseId',read,async(request,reply)=>{
+    try {empty.parse(request.query);return await service.readResidentReceipt(actor(request),casePath.parse(request.params).caseId);}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/reviewer',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {expectedVersion,reviewerId}=assignment.parse(request.body);
+      return await service.assignReviewer(actor(request),casePath.parse(request.params).caseId,expectedVersion,reviewerId);
+    } catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/:caseId/review',read,async(request,reply)=>{
+    try {empty.parse(request.query);return await service.readReview(actor(request),casePath.parse(request.params).caseId);}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.patch(base+'/:caseId/review',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {expectedVersion,status,residentUpdate,internalNote}=review.parse(request.body);
+      return await service.updateReview(actor(request),casePath.parse(request.params).caseId,expectedVersion,status,residentUpdate,internalNote);
+    } catch(error){return respond(reply,request,error);}
+  });
+}
