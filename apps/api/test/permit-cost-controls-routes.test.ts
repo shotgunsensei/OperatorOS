@@ -72,12 +72,19 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     expectStatus(await call(staff,'GET',cost),404);
     expectStatus(await call(owner,'GET','/projects/'+sibling.id+'/estimates/'+estimate.id+'/cost-controls'),404);
     async function seedPlan(estimateId:string,title:string,status:string,delta:string){
-      // Private fixture seed: the generic change-plan registry mount lives in the
-      // integrated root, not in this independent feature branch. The signed
-      // cost command still validates the real stored plan status/version/scope.
+      const data={estimateId,scope:'Synthetic scope variation',costDeltaCents:delta,scheduleDeltaDays:'2',reason:'Synthetic scope change'};
+      const response=await add('change_order_plan',title,data);
+      if(response.statusCode===201){
+        const draft=response.json();
+        return status==='draft'?draft:expectStatus(await call(owner,'PATCH','/industry-operations/'+draft.id,
+          {expectedVersion:draft.version,status}),200);
+      }
+      // The independent Permit draft has not mounted the central kind; the joined signed run must use the real native create above.
+      expectStatus(response,400);
+      assert.match(response.body,/correct record type and starting stage/);
       const [row]=await db.insert(moduleWorkflowItems).values({
         tenantId:owner.currentTenantId,createdByUserId:owner.id,moduleSlug:'permit-warranty',itemType:'industry_v1:change_order_plan',
-        title,status,data:{estimateId,scope:'Synthetic scope variation',costDeltaCents:delta,scheduleDeltaDays:'2',reason:'Synthetic scope change'},
+        title,status,data,
       }).returning();
       return row;
     }
@@ -88,8 +95,24 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(baseline.budgetCents,100000);
     assert.equal(baseline.approvals.length,0);
     assert.equal(baseline.unapprovedPlans.length,1);
+    const comparison=(id:string)=>(cost+'/changes/'+id+'/comparison');
+    expectStatus(await call(staff,'GET',comparison(ready.id)),404);
+    expectStatus(await call(other,'GET',comparison(ready.id)),404);
+    expectStatus(await call(owner,'GET',comparison(elsewhere.id)),404);
+    expectStatus(await call(owner,'GET',comparison(unsent.id)),409);
+    const reviewed=expectStatus(await call(owner,'GET',comparison(ready.id)),200).comparison;
+    assert.equal(reviewed.estimate.id,estimate.id);
+    assert.equal(reviewed.estimate.version,estimate.version);
+    assert.equal(reviewed.estimate.recordedAcceptanceReference,'BASE-CUSTOMER-1');
+    assert.equal(reviewed.beforeAuthorizedCents,100000);
+    assert.equal(reviewed.projectedAuthorizedCents,112550);
+    assert.equal(reviewed.beforeRecordedDays,null);
+    assert.equal(reviewed.proposal.scheduleDeltaDays,2);
+    const discount=await seedPlan(estimate.id,'Credit approved separately','ready_for_review','-505');
+    const stale=expectStatus(await call(owner,'GET',comparison(discount.id)),200).comparison;
+    assert.equal(stale.projectedAuthorizedCents,99495);
     const approval={action:'approve_change',requestId:randomUUID(),planId:ready.id,expectedPlanVersion:ready.version,
-      approvedBy:'Synthetic reviewer',approvalReference:'WRITTEN-CHANGE-1',occurredOn:today};
+      approvedBy:'Synthetic reviewer',approvalReference:'WRITTEN-CHANGE-1',occurredOn:today,expectedComparisonSha256:reviewed.sha256};
     expectStatus(await call(staff,'POST',cost,approval),404);
     expectStatus(await call(owner,'POST',cost,{...approval,planId:elsewhere.id}),404);
     expectStatus(await call(owner,'POST',cost,{...approval,planId:unsent.id}),409);
@@ -100,9 +123,21 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(approved.data.costDeltaCents,12550);
     assert.equal(approved.data.scheduleDeltaDays,2);
     assert.equal(approved.data.approvalReference,'WRITTEN-CHANGE-1');
-    const discount=await seedPlan(estimate.id,'Credit approved separately','ready_for_review','-505');
-    expectStatus(await call(owner,'POST',cost,{...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,
-      approvalReference:'WRITTEN-CREDIT-2'}),201);
+    assert.equal(approved.data.beforeAuthorizedCents,100000);
+    assert.equal(approved.data.afterAuthorizedCents,112550);
+    assert.equal(approved.data.comparisonSha256,reviewed.sha256);
+    assert.equal(JSON.parse(approved.data.reviewedComparison).estimate.id,estimate.id);
+    const credit={...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,approvalReference:'WRITTEN-CREDIT-2'};
+    expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:stale.sha256}),409);
+    const nextComparison=expectStatus(await call(owner,'GET',comparison(discount.id)),200).comparison;
+    assert.equal(nextComparison.beforeAuthorizedCents,112550);
+    assert.equal(nextComparison.projectedAuthorizedCents,112045);
+    assert.equal(nextComparison.beforeRecordedDays,2);
+    assert.equal(nextComparison.projectedRecordedDays,4);
+    assert.equal(nextComparison.approvals[0].reference,'WRITTEN-CHANGE-1');
+    const creditSaved=expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:nextComparison.sha256}),201).record;
+    assert.equal(creditSaved.data.afterAuthorizedCents,112045);
+    assert.equal(creditSaved.data.approvalReference,'WRITTEN-CREDIT-2');
 
     const commitment={action:'commit_cost',requestId:randomUUID(),trade:'Electrical',description:'Synthetic trade work',
       amountCents:80000,sourceReference:'PO-SYN-1',occurredOn:today};

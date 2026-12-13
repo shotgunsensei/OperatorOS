@@ -12,7 +12,7 @@ const maxCents=999_999_999;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;estimateId:string;actorId:string};
-type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string};
+type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string;expectedComparisonSha256:string};
 type Commit={action:'commit_cost';trade:string;description:string;amountCents:number;sourceReference:string;occurredOn:string};
 type Incurred={action:'record_actual';commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
 type Input=(Approval|Commit|Incurred)&{requestId:string};
@@ -86,6 +86,56 @@ export async function listConstructionCosts(s:Scope){
         costDeltaCents:Number(p.data.costDeltaCents),scheduleDeltaDays:Number(p.data.scheduleDeltaDays)}))};
   });
 }
+async function findChangePlan(tx:Tx,s:Scope,planId:string){
+  const [plan]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),eq(items.id,planId),
+    sql`${items.data}->>'estimateId'=${s.estimateId}`)).limit(1);
+  if(!plan)throw missing();
+  return plan;
+}
+function changeComparison(s:Scope,estimate:Row,plan:Row,baselineCents:number,rows:Row[]){
+  if(plan.status!=='ready_for_review')throw blocked('Choose a ready immutable proposal for this comparison.');
+  if(estimate.data.projectId!==s.projectId||plan.data.estimateId!==estimate.id)throw missing();
+  const acceptanceRef=field(estimate,'approvalRef'),acceptanceDate=field(estimate,'decidedOn');
+  if(!acceptanceRef.trim()||!validDay(acceptanceDate))throw blocked('Review the exact acceptance record of this estimate first.');
+  try{checkConstructionChangeOrderBaseline(estimate,plan);}catch(e){throw blocked(e instanceof Error?e.message:'The proposal could not be verified.');}
+  const rawDays=field(plan,'scheduleDeltaDays'),delta=Number(plan.data.costDeltaCents);
+  if(!/^(0|-?[1-9][0-9]{0,3})$/.test(rawDays)||Math.abs(Number(rawDays))>730)
+    throw blocked('This proposal has no verified recorded planned day impact. Review the exact proposal first.');
+  const proposedDays=Number(rawDays);
+  const approvals=rows.filter(row=>row.itemType===approvalType);
+  if(approvals.some(row=>row.data.planId===plan.id))throw blocked('This proposal already has a written approval record.');
+  if(approvals.length>120)throw blocked('The comparison exceeds the supported exact approval history limit.');
+  let beforeAuthorizedCents=baselineCents,beforeRecordedDays:number|null=null;
+  const approved=approvals.map(row=>{
+    const reference=field(row,'approvalReference'),occurredOn=field(row,'occurredOn');
+    if(!reference.trim()||!validDay(occurredOn)||occurredOn<acceptanceDate||!safe(row.data.costDeltaCents)||
+      !safe(row.data.scheduleDeltaDays)||Math.abs(Number(row.data.scheduleDeltaDays))>730||!safe(row.data.planVersion)||
+      Number(row.data.planVersion)<1||!field(row,'planId')||row.status!=='recorded')
+      throw blocked('A prior authorized change is missing verified date, amount or planned day evidence.');
+    beforeAuthorizedCents=addCents(beforeAuthorizedCents,Number(row.data.costDeltaCents));
+    beforeRecordedDays=(beforeRecordedDays??0)+Number(row.data.scheduleDeltaDays);
+    return {id:row.id,version:row.version,planId:field(row,'planId'),planVersion:Number(row.data.planVersion),reference,occurredOn,
+      costDeltaCents:Number(row.data.costDeltaCents),scheduleDeltaDays:Number(row.data.scheduleDeltaDays)};
+  });
+  const projectedAuthorizedCents=addCents(beforeAuthorizedCents,delta);
+  if(beforeAuthorizedCents<1||projectedAuthorizedCents<1)throw blocked('The comparison requires positive before and projected authorized totals.');
+  const facts={projectId:s.projectId,estimate:{id:estimate.id,version:estimate.version,title:estimate.title,baselineCents,recordedAcceptanceDate:acceptanceDate,
+      recordedAcceptanceReference:acceptanceRef},
+    proposal:{id:plan.id,version:plan.version,title:plan.title,scope:field(plan,'scope'),costDeltaCents:delta,scheduleDeltaDays:proposedDays},
+    approvals:approved,beforeAuthorizedCents,projectedAuthorizedCents,beforeRecordedDays,projectedRecordedDays:(beforeRecordedDays??0)+proposedDays};
+  const canonical=JSON.stringify(facts);
+  if(Buffer.byteLength(canonical,'utf8')>98_304)throw blocked('The exact comparison is too large to seal safely.');
+  return {facts,canonical,sha256:digest(facts)};
+}
+export async function inspectConstructionChangeComparison(s:Scope,planId:string){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const plan=await findChangePlan(tx,s,planId);
+    const compared=changeComparison(s,estimate,plan,baselineCents,await ledgers(tx,s));
+    return {comparison:{...compared.facts,sha256:compared.sha256}};
+  });
+}
 export async function recordConstructionCost(s:Scope,c:Input){
   return db.transaction(async tx=>{
     await lock(tx,s);
@@ -102,20 +152,21 @@ export async function recordConstructionCost(s:Scope,c:Input){
     const normalizedReference=normalize(c.action==='approve_change'?c.approvalReference:c.sourceReference);
     let data:Row['data'],type:string,title:string;
     if(c.action==='approve_change'){
-      const [plan]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),eq(items.id,c.planId),
-        sql`${items.data}->>'estimateId'=${s.estimateId}`)).limit(1);
-      if(!plan)throw missing();
+      const plan=await findChangePlan(tx,s,c.planId);
       if(plan.status!=='ready_for_review'||plan.version!==c.expectedPlanVersion)
         throw blocked('The change proposal changed or is not ready for review. Reopen the exact proposal.');
       if(c.occurredOn<field(estimate,'decidedOn'))throw blocked('The written change approval cannot precede the accepted estimate.');
-      if(rows.some(row=>row.itemType===approvalType&&row.data.planId===plan.id))throw blocked('This change proposal already has an approval record.');
-      try{checkConstructionChangeOrderBaseline(estimate,plan);}catch(e){throw blocked(e instanceof Error?e.message:'The proposal could not be verified.');}
-      const delta=Number(plan.data.costDeltaCents),days=Number(plan.data.scheduleDeltaDays);
-      if(!Number.isSafeInteger(days)||Math.abs(days)>730||current.budgetCents+delta<1||current.budgetCents+delta>maxCents)
-        throw blocked('The cumulative approved budget or schedule impact is outside the supported range.');
+      const compared=changeComparison(s,estimate,plan,baselineCents,rows);
+      if(compared.sha256!==c.expectedComparisonSha256)
+        throw blocked('The authorized figures or reviewed proposal changed. Reload the exact comparison before recording a written approval.');
+      if(current.budgetCents!==compared.facts.beforeAuthorizedCents)
+        throw blocked('The authorized ledger could not be reconciled to this comparison.');
       type=approvalType;title=plan.title;
-      data={planId:plan.id,planVersion:plan.version,scope:field(plan,'scope'),costDeltaCents:delta,scheduleDeltaDays:days,
-        approvedBy:c.approvedBy,approvalReference:c.approvalReference,occurredOn:c.occurredOn};
+      const {proposal,beforeAuthorizedCents,projectedAuthorizedCents,beforeRecordedDays,projectedRecordedDays}=compared.facts;
+      data={planId:plan.id,planVersion:plan.version,scope:proposal.scope,costDeltaCents:proposal.costDeltaCents,scheduleDeltaDays:proposal.scheduleDeltaDays,
+        approvedBy:c.approvedBy,approvalReference:c.approvalReference,occurredOn:c.occurredOn,beforeAuthorizedCents,
+        afterAuthorizedCents:projectedAuthorizedCents,beforeRecordedDays,afterRecordedDays:projectedRecordedDays,comparisonSha256:compared.sha256,
+        reviewedComparison:compared.canonical};
     }else if(c.action==='commit_cost'){
       type=commitmentType;title=c.trade;
       data={trade:c.trade,description:c.description,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
