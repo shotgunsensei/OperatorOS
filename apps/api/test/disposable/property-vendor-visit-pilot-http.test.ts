@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eq,inArray } from 'drizzle-orm';
+import { and,eq,inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { databasePool, db } from '../../src/db.js';
 import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess,users as usersTable } from '../../src/schema.js';
@@ -12,7 +12,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 import {applyPropertyVendorVisitHandoffSchema,verifyPropertyVendorVisitHandoffSchema} from '../../src/lib/industry/property-vendor-visit-handoff.js';
 import {applyPropertyTimeZoneSchema} from '../../src/lib/industry/property-time-zone.js';
-import {applyPropertyVisitProposalSchema,verifyPropertyVisitProposalSchema,resolvePropertyVisitLocal} from '../../src/lib/industry/property-vendor-visit-proposals.js';
+import {applyPropertyVisitAcknowledgmentSchema,verifyPropertyVisitAcknowledgmentSchema,applyPropertyVisitProposalSchema,verifyPropertyVisitProposalSchema,resolvePropertyVisitLocal} from '../../src/lib/industry/property-vendor-visit-proposals.js';
 import {mountPropertyVendorVisitProposalsIfEnabled} from '../../src/lib/industry/property-vendor-visit-proposal-integration.js';
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/vendor-offers';
@@ -38,6 +38,26 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
   await applyPropertyTimeZoneSchema(databasePool);
   await applyPropertyVisitProposalSchema(databasePool);
   await verifyPropertyVisitProposalSchema(databasePool);
+  await applyPropertyVisitAcknowledgmentSchema(databasePool);
+  await verifyPropertyVisitAcknowledgmentSchema(databasePool);
+  const isolated=await databasePool.connect();
+  try{
+    await isolated.query('BEGIN');
+    await isolated.query(`CREATE TEMP TABLE hoa_vendor_visit_proposals(
+      tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,proposal_hash text NOT NULL,
+      UNIQUE(tenant_id,job_id,proposal_hash));
+      CREATE TEMP TABLE hoa_vendor_visit_acknowledgments(
+       tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,id uuid NOT NULL,
+       proposal_hash text NOT NULL,vendor_key varchar(36) NOT NULL,ack_hash text NOT NULL,recorded_at timestamptz NOT NULL,
+       PRIMARY KEY(tenant_id,job_id,id),
+       CONSTRAINT hoa_vendor_visit_ack_once UNIQUE(tenant_id,job_id,proposal_hash),
+       CONSTRAINT hoa_vendor_visit_ack_proposal FOREIGN KEY(tenant_id,job_id,proposal_hash)
+        REFERENCES hoa_vendor_visit_proposals(tenant_id,job_id,proposal_hash) ON DELETE CASCADE,
+       CONSTRAINT hoa_vendor_visit_acknowledgments_ack_hash_check CHECK(ack_hash<>'')
+      )`);
+    await assert.rejects(verifyPropertyVisitAcknowledgmentSchema(isolated),/schema unavailable/);
+  }finally{try{await isolated.query('ROLLBACK');}finally{isolated.release();}}
+
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
   const users:FixtureUser[]=[];
   const tenants:string[]=[];
@@ -78,10 +98,24 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
       assert.equal(await mountPropertyVendorOffersIfEnabled(disabled,{}),'disabled');
       assert.equal((await disabled.inject({url:base+'/vendor/access'})).statusCode,404);
     }finally{await disabled.close();}
+    const ackOff=Fastify();
+    try{
+      assert.equal(await mountPropertyVendorVisitProposalsIfEnabled(ackOff,{
+        OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED:'1',OPERATOROS_HOA_VENDOR_OFFERS_ENABLED:'1',
+        OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED:'1',OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED:'0',
+      }),'registered');
+      const old='/v1/modules/'+slug+'/vendor-visit-proposals';
+      assert.ok(ackOff.hasRoute({method:'GET',url:old+'/:jobId'}));
+      assert.ok(ackOff.hasRoute({method:'PUT',url:old+'/:jobId/proposals/:proposalId'}));
+      for(const [method,url] of [['GET',old+'/vendor-window-access'],['GET',old+'/:jobId/vendor-window'],
+        ['PUT',old+'/:jobId/vendor-window/:receiptId']] as const){
+        assert.equal(ackOff.hasRoute({method,url}),false,url);
+      }
+    }finally{await ackOff.close();}
     app=Fastify();
     await app.register(cookie);
     await registerModuleShellRoutes(app,{OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED:'1',
-       OPERATOROS_HOA_VENDOR_OFFERS_ENABLED:'1',OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED:'1'});
+       OPERATOROS_HOA_VENDOR_OFFERS_ENABLED:'1',OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED:'1',OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED:'1'});
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -124,6 +158,7 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
     });
     assert.equal((await handoff('GET','',manager)).statusCode,404);
     assert.deepEqual((await handoff('GET',path,manager)).json(),{acceptedOffer:null});
+
     const accepted=await response(id,randomUUID(),vendor,{revision:0,offerDigest:offer.digest,decision:'acknowledged',reason:null});
     assert.equal(accepted.statusCode,201,accepted.body);
     const offerHash=accepted.json().receiptHash;
@@ -179,16 +214,47 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
     assert.equal(original.startAt,input.localStart+':00.000Z');
     assert.equal(original.internalProposalOnly,true);
     assert.equal(original.zoneHash,input.zoneHash);
+    const vendorWindow=(method:'GET'|'PUT',who:FixtureUser,suffix='',payload?:Record<string,unknown>,scope=tenant)=>
+      api.inject({method,url:jobBase+'/vendor-window'+suffix,payload,headers:signed(who,scope)});
+    const ackAccess='/v1/modules/'+slug+'/vendor-visit-proposals/vendor-window-access';
+    assert.deepEqual((await api.inject({url:ackAccess,headers:signed(vendor)})).json(),{enabled:true});
+    assert.equal((await api.inject({url:ackAccess,headers:signed(manager)})).statusCode,404);
+    const window=await vendorWindow('GET',vendor);
+    assert.equal(window.statusCode,200,window.body);
+    assert.equal(window.headers['cache-control'],'no-store');
+    assert.equal(window.json().current.proposalHash,original.proposalHash);
+    assert.doesNotMatch(window.body,/unitId|vendorId|offerHash|holdHash|instructions/);
+    for(const denied of [manager,resident,replacement])assert.equal((await vendorWindow('GET',denied)).statusCode,404);
+    assert.equal((await vendorWindow('GET',otherManager,'',undefined,otherManager.currentTenantId)).statusCode,404);
+    const ackKey='/'+randomUUID(),ackBody={proposalHash:original.proposalHash,internalOnlyConfirmed:true};
+    assert.equal((await vendorWindow('PUT',vendor,ackKey,{...ackBody,proposalHash:'f'.repeat(64)})).statusCode,409);
+    const acknowledgments=await Promise.all([1,2].map(()=>vendorWindow('PUT',vendor,ackKey,ackBody)));
+    assert.deepEqual(acknowledgments.map(r=>r.statusCode).sort(),[200,201],acknowledgments.map(r=>r.body).join('\n'));
+    assert.deepEqual(acknowledgments[0].json(),acknowledgments[1].json());
+    assert.deepEqual((await read(manager)).json().acknowledgment,acknowledgments[0].json());
+    assert.equal((await vendorWindow('PUT',vendor,'/'+randomUUID(),ackBody)).statusCode,409);
+    const grantScope=and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,vendor.id),eq(tenantUserModuleAccess.moduleId,module.id));
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(grantScope);
+    assert.equal((await vendorWindow('GET',vendor)).statusCode,404);
+    assert.ok([403,404].includes((await vendorWindow('PUT',vendor,ackKey,ackBody)).statusCode));
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(grantScope);
+    const retained=await task('GET','/mine',vendor);
+    assert.equal(retained.json().work.find((row:{id:string})=>row.id===id)?.state,'dispatched');
     const changed=await declare('America/New_York',input.zoneHash);
     assert.equal(changed.statusCode,201,changed.body);
     assert.equal((await propose(manager,randomUUID(),{...input,priorHash:original.proposalHash})).statusCode,409);
     const after=(await read(manager)).json();
     assert.equal(after.current,null);
     assert.deepEqual(after.history,[original]);
+    assert.equal(after.acknowledgment,null);
+    assert.deepEqual(after.acknowledgmentHistory,[acknowledgments[0].json()]);
+    assert.equal((await vendorWindow('PUT',vendor,ackKey,ackBody)).statusCode,409);
     assert.equal((await task('PUT',path+'/revoke',manager,{})).statusCode,200);
     assert.equal((await propose(manager,randomUUID(),{...input,zoneHash:changed.json().eventHash,priorHash:original.proposalHash})).statusCode,409);
     assert.deepEqual((await read(manager)).json().history,[original]);
     assert.deepEqual((await handoff('GET',path,manager)).json(),{acceptedOffer:null});
+    assert.equal((await vendorWindow('GET',vendor)).statusCode,404);
+    assert.equal((await vendorWindow('PUT',vendor,ackKey,ackBody)).statusCode,404);
   } finally {
     await app?.close();
     if(tenants.length){

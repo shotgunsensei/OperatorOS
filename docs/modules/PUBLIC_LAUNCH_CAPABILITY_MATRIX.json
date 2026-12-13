@@ -868,6 +868,7 @@
         "GET base+'/:issueId'",
         "GET base+'/:jobId'",
         "GET base+'/:jobId'",
+        "GET base+'/:jobId/vendor-window'",
         "GET base+'/:lane/access'",
         "GET base+'/:meetingId'",
         "GET base+'/:meetingId/revisions/:revision'",
@@ -933,6 +934,7 @@
         "GET base+'/routing'",
         "GET base+'/source-choices/:unitId/:assessmentId'",
         "GET base+'/team'",
+        "GET base+'/vendor-window-access'",
         "GET base+'/work-options'",
         "GET closePath",
         "GET costPath",
@@ -1197,6 +1199,7 @@
         "PUT base+'/:jobId/proposals/:proposalId'",
         "PUT base+'/:jobId/responses/:eventId'",
         "PUT base+'/:jobId/revoke'",
+        "PUT base+'/:jobId/vendor-window/:receiptId'",
         "PUT base+'/:meetingId/drafts/:draftId'",
         "PUT base+'/:meetingId/revisions/:revision/sign'",
         "PUT base+'/:planId'",
@@ -7698,6 +7701,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "GET base+'/:jobId/vendor-window'",
+      "source": "apps/api/src/routes/property-vendor-visit-proposals-routes.ts",
+      "line": 61,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "GET base+'/:lane/access'",
       "source": "apps/api/src/routes/property-vendor-offers-routes.ts",
       "line": 44,
@@ -8149,6 +8159,13 @@
       "key": "GET base+'/team'",
       "source": "apps/api/src/routes/construction-correction-routes.ts",
       "line": 39,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET base+'/vendor-window-access'",
+      "source": "apps/api/src/routes/property-vendor-visit-proposals-routes.ts",
+      "line": 52,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14665,7 +14682,7 @@
       "type": "apiRoute",
       "key": "PUT base+'/:jobId/proposals/:proposalId'",
       "source": "apps/api/src/routes/property-vendor-visit-proposals-routes.ts",
-      "line": 51,
+      "line": 75,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14680,6 +14697,13 @@
       "key": "PUT base+'/:jobId/revoke'",
       "source": "apps/api/src/routes/property-vendor-work-routes.ts",
       "line": 76,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "PUT base+'/:jobId/vendor-window/:receiptId'",
+      "source": "apps/api/src/routes/property-vendor-visit-proposals-routes.ts",
+      "line": 65,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -19863,7 +19887,7 @@
     },
     {
       "source": "apps/api/src/lib/database-release.ts",
-      "line": 851,
+      "line": 852,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -24415,7 +24439,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/property-vendor-visit-proposals.ts",
-      "line": 76,
+      "line": 79,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/property-vendor-visit-proposals.ts",
+      "line": 117,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46287,7 +46319,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 119,
+      "line": 133,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46295,7 +46327,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 120,
+      "line": 134,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46303,7 +46335,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 127,
+      "line": 144,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46311,7 +46343,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 130,
+      "line": 147,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46319,7 +46351,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 132,
+      "line": 149,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46327,7 +46359,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 137,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46335,7 +46367,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 152,
+      "line": 169,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46343,7 +46375,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 156,
+      "line": 173,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46351,7 +46383,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 157,
+      "line": 174,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46359,7 +46391,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorOfferDesk.tsx",
-      "line": 158,
+      "line": 175,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46372,6 +46404,22 @@
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyVendorVisitAcknowledgment.tsx",
+      "line": 49,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyVendorVisitAcknowledgment.tsx",
+      "line": 54,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorVisitPilot.tsx",
@@ -46391,7 +46439,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorVisitProposal.tsx",
-      "line": 67,
+      "line": 68,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46399,7 +46447,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyVendorVisitProposal.tsx",
-      "line": 76,
+      "line": 77,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

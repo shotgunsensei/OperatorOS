@@ -34,7 +34,7 @@ function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
 }
 
 /** Separate opt-in registrar. Mount only after schema verification and portal fences. */
-export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=false,service=propertyVisitProposalService(databasePool)){
+export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=false,service=propertyVisitProposalService(databasePool),ackEnabled=false){
   if(!enabled)return;
   const read={
     onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
@@ -45,9 +45,33 @@ export function registerPropertyVisitProposalRoutes(app:FastifyInstance,enabled=
 
 
  app.get(base+'/:jobId',read,async(request,reply)=>{
-  try{empty.parse(request.query);return await service.read(actor(request),path.parse(request.params).jobId);}
+  try{empty.parse(request.query);return await service.read(actor(request),path.parse(request.params).jobId,ackEnabled);}
   catch(error){return sendError(reply,request,error);}
  });
+ if(ackEnabled){
+  app.get(base+'/vendor-window-access',read,async(request,reply)=>{
+   try{
+    empty.parse(request.query);
+    const auth=request as FastifyRequest & {tenantContext:TenantContext;hoaPortalOnly?:boolean;tenantModuleAccessLevel?:string};
+    if(!auth.hoaPortalOnly||auth.tenantContext.viaPlatformRole||auth.tenantContext.membershipRole!=='member'||
+      !['user','manager'].includes(auth.tenantModuleAccessLevel??''))throw new PropertyCaseError('HOA_CASE_NOT_FOUND');
+    return {enabled:true};
+   }catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/:jobId/vendor-window',read,async(request,reply)=>{
+   try{empty.parse(request.query);return await service.vendorRead(actor(request),path.parse(request.params).jobId);}
+   catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:jobId/vendor-window/:receiptId',write,async(request,reply)=>{
+   try{
+    empty.parse(request.query);
+    const {jobId,receiptId}=path.extend({receiptId:uuid}).parse(request.params);
+    const {proposalHash}=z.object({proposalHash:hash,internalOnlyConfirmed:z.literal(true)}).strict().parse(request.body);
+    const result=await service.vendorAcknowledge(actor(request),jobId,receiptId,proposalHash);
+    return reply.code(result.created?201:200).send(result.acknowledgment);
+   }catch(error){return sendError(reply,request,error);}
+  });
+ }
  app.put(base+'/:jobId/proposals/:proposalId',write,async(request,reply)=>{
   try{
    empty.parse(request.query);
