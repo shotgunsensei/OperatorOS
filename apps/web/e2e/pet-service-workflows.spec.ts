@@ -1666,3 +1666,54 @@ test('Pet sealed restart restores only fixed choices, rechecks the new signed sc
   expect(records.find(row=>row.id==='visit')?.data).toMatchObject({
     careWater:'offered',careActivity:'adapted',careCondition:'needs_followup',followUp:'Fresh manual note'});
 });
+
+test('Pet independent manager opens a completed care handoff and assigned worker acknowledges it on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('care-visit','service_booking','Completed care visit','completed',{
+    petId:'pet',date:'2027-06-12',startTime:'09:00',duration:30,staff:'Assigned worker',location:'Managed room',
+    workerQualificationId:'qualified-record',careRecordedAt:'2027-06-12T14:30:00.000Z',
+    careWater:'needs_followup',careCondition:'needs_followup',followUp:'Private notes outside this handoff',
+  })];
+  let lane:'manager'|'worker'='manager',status='not_opened';
+  const commands:unknown[]=[];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  await page.route('**/industry-operations/completed-care-handoff*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    expect(req.headers()['x-tenant-id']).toBe('tenant-sample');
+    if(req.method()==='GET'){
+      expect(Object.fromEntries(url.searchParams)).toEqual({visitId:'care-visit',expectedVersion:'1'});
+    }else{
+      expect(req.method()).toBe('POST');
+      const body=req.postDataJSON();
+      commands.push(body);
+      if(lane==='manager'){
+        expect(body).toEqual({visitId:'care-visit',expectedVersion:1,action:'open'});
+        status='awaiting_worker';
+      }else{
+        expect(body).toEqual({visitId:'care-visit',expectedVersion:1,action:'acknowledge',handoffId:'immutable-handoff'});
+        status='acknowledged';
+      }
+    }
+    return route.fulfill({json:{visitVersion:1,date:'2027-06-12',observation:'water_and_condition',state:status,
+      handoffId:status==='not_opened'?null:'immutable-handoff',acknowledgedAt:status==='acknowledged'?'2027-06-12T14:31:00.000Z':null,
+      canOpen:lane==='manager'&&status==='not_opened',canAcknowledge:lane==='worker'&&status==='awaiting_worker'}});
+  });
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByRole('button',{name:'Show all dates',exact:true}).click();
+  await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
+  const visit=agenda.getByRole('article',{name:'Completed care visit'});
+  const handoff=visit.getByRole('region',{name:'Internal completed-care handoff'});
+  await handoff.getByRole('button',{name:'Check handoff status'}).click();
+  await expect(handoff.getByRole('status')).toHaveText('No handoff open');
+  expect(commands).toHaveLength(0);
+  await handoff.getByRole('button',{name:'Open staff handoff'}).click();
+  await expect(handoff.getByRole('status')).toHaveText('Awaiting assigned worker acknowledgment');
+  await expect(handoff.getByRole('button',{name:'Acknowledge staff review'})).toHaveCount(0);
+  lane='worker';
+  await handoff.getByRole('button',{name:'Check handoff status'}).click();
+  await handoff.getByRole('button',{name:'Acknowledge staff review'}).click();
+  await expect(handoff.getByRole('status')).toHaveText('Assigned worker acknowledged');
+  await expect(handoff).not.toContainText('Private notes outside this handoff');
+  expect(commands).toHaveLength(2);
+  expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});

@@ -1,3 +1,5 @@
+import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
+import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
 import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
@@ -49,6 +51,7 @@ import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-pay
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
+import { registerConsignmentDrawerSourceReview } from '../lib/industry/consignment-drawer-source-review.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
 import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-tag-print-batch.js';
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
@@ -253,6 +256,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentDrawerSourceReview(app,hasManagerAccess);
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
@@ -263,6 +267,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
   await registerChurchResourceReplacementRoutes(app,hasManagerAccess);
   await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
+  await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
@@ -271,6 +276,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{
         reply.header('Cache-Control','private, no-store');
         const errors={error:'Current assigned visit recovery scope was not confirmed.'};

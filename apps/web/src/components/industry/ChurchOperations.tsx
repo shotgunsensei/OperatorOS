@@ -1,4 +1,5 @@
 'use client';
+import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
@@ -307,6 +308,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             disabled={disabled||!!error} create={create} update={update} run={handle}/>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
+            tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
             records={records} disabled={disabled||!!error} create={create} run={handle}/>}
           {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}

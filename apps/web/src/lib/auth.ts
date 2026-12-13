@@ -3473,7 +3473,7 @@ const cateringReadinessPath=(id:string,quote:string)=>'/catering/'+encodeURIComp
 const cateringPath=(id:string)=>'/catering/'+encodeURIComponent(id);
 export type FoodPickupCapacitySlot={start:string;end:string;limit:number};
 export type FoodPickupCapacityReview={stopVersion:number;date:string;timezone:string;baseRevision:number;paused:boolean;reviewed:true;slots:FoodPickupCapacitySlot[]};
-export type FoodPickupCapacity={status:'closed'|'unplanned'|'stale'|'paused'|'reviewed';revision:number;
+export type FoodPickupCapacity={stockPlanningAvailable?:true;status:'closed'|'unplanned'|'stale'|'paused'|'reviewed';revision:number;
   stop:{date:string;startTime:string;version:number;status:string};
   plan:{revision:number;stopVersion:number;date:string;timezone:string;paused:boolean;slots:FoodPickupCapacitySlot[];reviewedAt:string}|null};
 export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'reviewed'|'candidate';
@@ -3557,6 +3557,14 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPickupMenuReview>(tenant,pickupCapacityPath(stop,station)+'/menu-review'),
   confirmStopPickupMenu:(tenant:string,stop:string,station:string,command:string,input:{planRevision:number;menuId:string;reviewed:true})=>
     foodRegisterFetch<{planRevision:number;menuId:string}>(tenant,pickupCapacityPath(stop,station)+'/menu-review/'+encodeURIComponent(command),'PUT',input),
+  stopStockDesk:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
+    foodRegisterFetch<import('./food-stock-stop-desk').StopStockDesk>(tenant,pickupCapacityPath(stop,station)+'/stock-desk','GET',undefined,signal),
+  reviewStopStock:(tenant:string,stop:string,station:string,operation:string,input:import('./food-stock-stop-desk').StopStockReview)=>
+    foodRegisterFetch<import('./food-stock-stop-desk').StopStockPlan>(tenant,
+      pickupCapacityPath(stop,station)+'/stock-plans/'+encodeURIComponent(operation),'PUT',input),
+  writeStopStock:(tenant:string,stop:string,station:string,drawer:string,order:string,operation:string,input:import('./food-stock-stop-desk').StopStockAction)=>
+    foodRegisterFetch<{planningOnly:true;quantity:number}>(tenant,pickupCapacityPath(stop,station)+'/stock-claims/'+encodeURIComponent(drawer)+'/'+
+      encodeURIComponent(order)+'/'+encodeURIComponent(operation),'PUT',input),
   pickupCapacity:(tenant:string,stop:string,station:string)=>foodRegisterFetch<FoodPickupCapacity>(tenant,pickupCapacityPath(stop,station)),
   reviewPickupCapacity:(tenant:string,stop:string,station:string,id:string,input:FoodPickupCapacityReview)=>
     foodRegisterFetch<{revision:number}>(tenant,pickupCapacityPath(stop,station)+'/'+encodeURIComponent(id),'PUT',input),

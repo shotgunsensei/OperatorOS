@@ -119,6 +119,7 @@ import { applyPropertyReceivableReviewSchema, verifyPropertyReceivableReviewSche
 import { ensureFoodCateringPrepHandoff, verifyFoodCateringPrepHandoff } from './industry/food-catering-prep-handoff.js';
 import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './industry/food-catering-cost-plan.js';
 import { ensureFoodCateringDepositPlan, verifyFoodCateringDepositPlan } from './industry/food-catering-deposit-plan.js';
+import { ensureFoodStopStockCap, verifyFoodStopStockCap } from './industry/food-stop-stock-cap.js';
 import { ensureFoodVoidReview, verifyFoodVoidReview } from './industry/food-void-review.js';
 import { applyPropertyTimeZoneSchema, verifyPropertyTimeZoneSchema } from './industry/property-time-zone.js';
 import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
@@ -263,6 +264,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_private_catering_line_cost_estimates: ensureFoodCateringCostPlan,
   food_private_closed_drawer_void_reviews: ensureFoodVoidReview,
   food_private_catering_deposit_plan: ensureFoodCateringDepositPlan,
+  food_private_stop_stock_planning: ensureFoodStopStockCap,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -905,6 +907,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodCateringCostPlan();
   await verifyFoodVoidReview();
   await verifyFoodCateringDepositPlan();
+  await verifyFoodStopStockCap();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

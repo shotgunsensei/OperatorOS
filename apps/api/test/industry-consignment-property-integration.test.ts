@@ -1267,6 +1267,37 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(discrepancyAudit.length,1);
     assert.equal(discrepancyAudit[0].userId,staff.id);
 
+    const sourceReview=inventory+'/drawer-source-review';
+    const archiveList=await call('GET',sourceReview);
+    assert.equal(archiveList.statusCode,200,archiveList.body);
+    assert.equal(archiveList.headers['cache-control'],'no-store');
+    assert(archiveList.json().records.some((entry:{id:string})=>entry.id===balancedClose.id));
+    const exactDrawer=sourceReview+'/'+blindClose.id+'?version=1';
+    assert.equal((await cashierRequest('GET',sourceReview)).statusCode,403);
+    assert.equal((await call('GET',exactDrawer,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',exactDrawer,undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',sourceReview+'/'+blindClose.id+'?version=2')).statusCode,409);
+    const verifiedSource=await call('GET',exactDrawer);
+    assert.equal(verifiedSource.statusCode,200,verifiedSource.body);
+    assert.equal(verifiedSource.json().proof.status,'verified');
+    assert.deepEqual(verifiedSource.json().proof.lines,[{id:savedLinked.id,recordedOn:today,tenderReference:'DRAWER-CASH-001',cents:9625}]);
+    assert.equal(verifiedSource.json().archive.archive.countedCents,10619);
+    assert.equal(verifiedSource.json().archive.archive.note,undefined);
+    assert.equal(verifiedSource.json().archive.archive.cashierId,undefined);
+    const balancedSource=await call('GET',sourceReview+'/'+balancedClose.id+'?version=1');
+    assert.equal(balancedSource.json().proof.status,'verified');
+    assert.deepEqual(balancedSource.json().proof.lines,[]);
+    const missingShift='d3200000-0000-4000-8000-000000000006';
+    const baseSource={tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment'};
+    await db.insert(moduleWorkflowItems).values({...baseSource,id:missingShift,itemType:'industry_v1:cash_shift',
+      status:'closed',title:'Disposable missing evidence opening',data:{shiftOn:today,openingCents:1000}});
+    const {id:_blindCloseId,...sealedData}=blindClose;
+    const [missingSource]=await db.insert(moduleWorkflowItems).values({...baseSource,itemType:'industry_v1:cash_shift_close',
+      status:'closed',title:'Disposable missing evidence close',data:{...sealedData,shiftId:missingShift}}).returning({id:moduleWorkflowItems.id});
+    const shortage=await call('GET',sourceReview+'/'+missingSource.id+'?version=1');
+    assert.equal(shortage.statusCode,200,shortage.body);
+    assert.deepEqual(shortage.json().proof,{status:'sources_missing',receiptCount:1,foundCount:0,missingCount:1,lines:[],nextOffset:null});
+    assert.deepEqual((await cashierRequest('GET',drawerPath)).json().lastClose,blindClose);
     const [unchangedDrawerSale]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linkedStock.id));
     assert.equal(unchangedDrawerSale.data.saleCents,9500);
     assert.equal(unchangedDrawerSale.data.consignorShareBps,linkedStock.data.consignorShareBps);

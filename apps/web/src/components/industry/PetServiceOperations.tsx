@@ -1,5 +1,6 @@
 'use client';
 
+import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
@@ -436,6 +437,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
+              {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
+                (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
+                <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} ready={ready}/>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {(!row.data.workerQualificationId||store.canManage)&&<>

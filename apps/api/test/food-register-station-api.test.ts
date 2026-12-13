@@ -61,6 +61,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await verifyFoodPickupMenu();
   const {ensureFoodPickupAllocation,verifyFoodPickupAllocation}=await import('../src/lib/industry/food-pickup-allocation-schema.js');
   await ensureFoodPickupAllocation();await ensureFoodPickupAllocation();await verifyFoodPickupAllocation();
+  const {ensureFoodStopStockCap,verifyFoodStopStockCap}=await import('../src/lib/industry/food-stop-stock-cap.js');
+  await ensureFoodStopStockCap();await ensureFoodStopStockCap();await verifyFoodStopStockCap();
   const {ensureFoodRegisterCostEvidence,verifyFoodRegisterCostEvidence}=await import('../src/lib/industry/food-register-cost-evidence-schema.js');
   await ensureFoodRegisterCostEvidence();
   await ensureFoodRegisterCostEvidence();
@@ -169,6 +171,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
+    process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED='1';
     try { await registerModuleShellRoutes(app); }
     finally {
@@ -176,6 +179,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
+      delete process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED;
     }
     assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
@@ -1645,6 +1649,51 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const takeLater={...takeSlot,slotStart:'17:30',revision:1};
     check(await call('PUT',assign(orderIds[won]),cashier,takeLater),201);
     check(await call('PUT',refs[lost],cashier,takeSlot),201);
+    const capId=randomUUID(), capPath=allocationPlan+'/stock-plans/'+capId, stockClaim=(order:string,key=randomUUID())=>
+      allocationPlan+'/stock-claims/'+allocationDrawer+'/'+order+'/'+key;
+    const planCap={menuId:allocationMenu,itemId:'taco',planRevision:1,countRevision:1,quantity:1,internalOnly:true};
+    await(async()=>{
+      check(await call('PUT',capPath,cashier,planCap),403);
+      check(await call('PUT',capPath,manager,planCap),409);
+      check(await call('PUT',allocationSpot+'/availability/taco',manager,{expectedMenuId:allocationMenu,revision:0,
+        soldOut:false,countedUnits:1,commandId:randomUUID()}),200);
+      const desk=allocationPlan+'/stock-desk';
+      const exactCount=check(await call('GET',desk,manager),200);
+      assert.equal(exactCount.status,'planning_only');
+      assert.equal(exactCount.candidates.find((item:{itemId:string})=>item.itemId==='taco')?.units,1);
+      assert.deepEqual(exactCount.tickets,[]);
+      check(await call('GET',desk,coworker),404);
+      check(await call('GET',desk,outsider,undefined,outsider.currentTenantId),404);
+      const cap=check(await call('PUT',capPath,manager,planCap),201);
+      const signedDesk=check(await call('GET',desk,cashier),200);
+      assert.deepEqual(signedDesk.candidates,[]);
+      assert.deepEqual(new Set(signedDesk.tickets.filter((row:{canClaim:boolean})=>row.canClaim)
+        .map((row:{orderId:string})=>row.orderId)),new Set([orderIds[won],orderIds[lost]]));
+      assert.equal(signedDesk.plans[0]?.id,cap.id);
+      assert.deepEqual(check(await call('PUT',capPath,manager,planCap),200),cap);
+      assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[cap]);
+      check(await call('GET',allocationPlan+'/stock-plans',coworker),404);
+      check(await call('GET',allocationPlan+'/stock-plans',outsider,undefined,outsider.currentTenantId),404);
+      const orders=[orderIds[won],orderIds[lost]], routes=orders.map(id=>stockClaim(id));
+      const commands=[{action:'claim',capId,orderVersion:1,allocationRevision:2},{action:'claim',capId,orderVersion:1,allocationRevision:1}];
+      check(await call('PUT',routes[0],coworker,commands[0]),404);
+      check(await call('PUT',routes[0],cashier,{...commands[0],allocationRevision:1}),409);
+      const claimed=await Promise.all(routes.map((url,index)=>call('PUT',url,cashier,commands[index])));
+      assert.deepEqual(claimed.map(r=>r.statusCode).sort(),[201,409]);
+      const i=claimed.findIndex(r=>r.statusCode===201), loser=1-i, saved=claimed[i].json();
+      assert.equal(saved.quantity,1);assert.equal(saved.planningOnly,true);
+      const retained=check(await call('GET',desk,cashier),200);
+      const held=retained.tickets.find((row:{orderId:string})=>row.orderId===orders[i]);
+      assert.equal(held?.claimId,saved.id);assert.equal(held?.canRelease,true);assert.equal(held?.canClaim,false);
+      assert.deepEqual(check(await call('PUT',routes[i],cashier,commands[i]),200),saved);
+      const release=stockClaim(orders[i]),releaseCommand={action:'release',capId,orderVersion:1,claimId:saved.id};
+      check(await call('PUT',release,cashier,{...releaseCommand,orderVersion:2}),409);
+      const races=await Promise.all([call('PUT',release,cashier,releaseCommand),call('PUT',release,cashier,releaseCommand)]);
+      assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,201]);
+      assert.deepEqual(races[0].json(),races[1].json());
+      assert.equal(check(await call('PUT',routes[loser],cashier,commands[loser]),201).quantity,1);
+      assert.deepEqual((await db.execute(sql`SELECT 1 FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${allocationDrawer}`)).rows,[]);
+    })();
     assert.equal(check(await call('PUT',assign(orderIds[2]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
     check(await call('PUT',allocationOrders+orderIds[lost]+'/void',cashier,{expectedVersion:1,reason:'Synthetic ticket reverted'}),201);
     check(await call('PUT',assign(orderIds[2]),cashier,takeSlot),201);
@@ -1656,12 +1705,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
       {operationId:'pay-after-private-slot',expectedVersion:1,receivedCents:paymentAfterSlot.remainingCents}),200);
     check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:2}),409);
+    assert.equal(check(await call('PUT',stockClaim(orderIds[2]),cashier,{action:'claim',capId,orderVersion:2,allocationRevision:1}),409).code,'STOP_STOCK_TENDER');
     assert.equal(check(await call('PUT',assign(orderIds[3]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
     check(await call('PUT',assign(orderIds[won]),cashier,{action:'release',revision:2,orderVersion:1}),201);
     check(await call('PUT',assign(orderIds[3]),cashier,{...takeSlot,slotStart:'17:30'}),201);
     check(await call('PUT',assign(orderIds[3]),cashier,{...takeSlot,slotStart:'17:45',revision:1}),409);
     const slotCount=await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_allocations WHERE tenant_id=${t} AND stop_id=${allocationStop}`);
     assert.equal(slotCount.rows[0]?.n,6);
+    check(await call('PUT',allocationPlan+'/'+randomUUID(),manager,{...allocationInput,baseRevision:1,paused:true}),201);
+    assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[]);
+    check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
 
     const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
     const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;

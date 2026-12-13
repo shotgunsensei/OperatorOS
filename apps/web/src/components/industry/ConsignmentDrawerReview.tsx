@@ -2,6 +2,7 @@
 import {useEffect,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import ConsignmentDrawerSourceReview from './ConsignmentDrawerSourceReview';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -75,6 +76,7 @@ export default function ConsignmentDrawerReview({tenantId,canEdit}:{tenantId:str
   },[tenantId,offset,refresh]);
   return <section aria-label="Drawer discrepancy reviews" style={panel}>
     <h2>Drawer discrepancy reviews</h2>
+    <ConsignmentDrawerSourceReview key={tenantId} tenantId={tenantId}/>
     <p>Review nonzero variances on already sealed drawer counts. A review preserves the original count and only records what the manager could verify.</p>
     <button type="button" style={buttonStyles.secondary} onClick={()=>setRefresh(n=>n+1)}>Reload drawer discrepancies</button>
     {error&&<p role="alert">{error}</p>}

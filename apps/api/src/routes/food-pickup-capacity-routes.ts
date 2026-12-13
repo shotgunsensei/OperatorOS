@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
+import {readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readPickupMenuBoard} from '../lib/industry/food-pickup-menu-board.js';
 import {confirmPickupMenu,PickupMenuError,pickupMenuReview,readPickupMenu} from '../lib/industry/food-pickup-menu.js';
 import {PickupCapacityError,readPickupCapacity,reviewPickupCapacity} from '../lib/industry/food-pickup-capacity.js';
@@ -45,6 +46,12 @@ const allocationErrors={
 } as const satisfies Record<PickupAllocationError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PICKUP_PLAN_INVALID',error:'Check the station, date, named time zone, time windows and slot limits.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof StopStockCapError){
+    const map={STOP_STOCK_NOT_FOUND:[404,'The private stock plan or assigned held ticket is unavailable.'],STOP_STOCK_STALE:[409,'Stop, count, held ticket or allocation changed.'],
+      STOP_STOCK_CONFLICT:[409,'This review or operation already belongs to different evidence.'],STOP_STOCK_TENDER:[409,'A tendered ticket cannot change a planning claim.'],
+      STOP_STOCK_CAPACITY:[409,'Not enough reviewed units remain for this planning claim.']} as const;
+    const [status,message]=map[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof PickupAllocationError){const [status,message]=allocationErrors[error.code];return reply.code(status).send({code:error.code,error:message});}
   if(error instanceof PickupMenuError){const [status,message]=menuErrors[error.code];return reply.code(status).send({code:error.code,error:message});}
   if(error instanceof PickupCapacityError){const [status,message]=failures[error.code];return reply.code(status).send({code:error.code,error:message});}
@@ -55,6 +62,44 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
   const read={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
   const write={...read,preHandler:[...read.preHandler,requireTenantModuleWriteAccess],bodyLimit:8192};
+  let stopStockEnabled=false;
+  if(process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED==='1'){
+    try{await verifyFoodStopStockCap();stopStockEnabled=true;}
+    catch{app.log.warn('Private stop stock planning unavailable until schema verification');}
+  }
+  if(stopStockEnabled){
+    app.get(root+'/stock-desk',read,async(request,reply)=>{
+      const p=path.safeParse(request.params);
+      if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+      const s=scope(request,p.data.stopId,p.data.stationId);
+      if(!s)return fail(request,reply,new StopStockCapError('STOP_STOCK_NOT_FOUND'));
+      try{return await readStopStockDesk(s);}catch(e){return fail(request,reply,e);}
+    });
+    app.get(root+'/stock-plans',read,async(request,reply)=>{
+      const p=path.safeParse(request.params);
+      if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+      const s=scope(request,p.data.stopId,p.data.stationId);
+      if(!s)return fail(request,reply,new StopStockCapError('STOP_STOCK_NOT_FOUND'));
+      try{return await listStopStockCaps(s);}catch(e){return fail(request,reply,e);}
+    });
+    app.put(root+'/stock-plans/:commandId',write,async(request,reply)=>{
+      const p=command.safeParse(request.params),b=stopStockCapInput.safeParse(request.body);
+      if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+      const s=scope(request,p.data.stopId,p.data.stationId);
+      if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required to review a private stock plan.'});
+      try{const r=await reviewStopStockCap(s,p.data.commandId,b.data);return reply.code(r.created?201:200).send(r.value);}
+      catch(e){return fail(request,reply,e);}
+    });
+    app.put(root+'/stock-claims/:drawerId/:orderId/:commandId',write,async(request,reply)=>{
+      const p=allocation.safeParse(request.params),b=stopStockClaimInput.safeParse(request.body);
+      if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+      const s=scope(request,p.data.stopId,p.data.stationId);
+      if(!s)return fail(request,reply,new StopStockCapError('STOP_STOCK_NOT_FOUND'));
+      try{const r=await writeStopStockClaim({...s,manager:false},p.data.drawerId,p.data.orderId,p.data.commandId,b.data);
+        return reply.code(r.created?201:200).send(r.value);}
+      catch(e){return fail(request,reply,e);}
+    });
+  }
   app.get(root+'/allocations',write,async(request,reply)=>{
     const p=path.safeParse(request.params);
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
@@ -101,7 +146,8 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,p.data.stopId,p.data.stationId);
     if(!s)return fail(request,reply,new PickupCapacityError('PICKUP_PLAN_NOT_FOUND'));
-    try{return await readPickupCapacity(s);}catch(e){return fail(request,reply,e);}
+    try{const view=await readPickupCapacity(s);return stopStockEnabled?{...view,stockPlanningAvailable:true}:view;}
+    catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:commandId',write,async(request,reply)=>{
     const p=command.safeParse(request.params),body=pickupSlotPlan.safeParse(request.body);

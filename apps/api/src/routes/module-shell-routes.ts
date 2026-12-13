@@ -22,6 +22,7 @@ import { registerPropertyVendorCloseoutRoutes } from './property-vendor-closeout
 import { registerPropertyAssessmentReviewRoutes } from './property-assessment-review-routes.js';
 import { mountPropertyReceivableReviewIfEnabled } from '../lib/industry/property-receivable-review-integration.js';
 import { mountPropertyAgingReviewIfEnabled } from './property-aging-review-routes.js';
+import { mountPropertyBankReferencePreviewIfEnabled } from './property-bank-reference-preview-routes.js';
 import { registerIndustryOperationsRoutes } from '../routes/industry-operations-routes.js';
 import { createRevenueReadRepository } from '../lib/tradeflowkit-revenue-reads.js';
 import { registerTradeFlowKitRevenueReadRoutes } from './tradeflowkit-revenue-read-routes.js';
@@ -669,6 +670,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   registerPropertyBoardFollowthroughRoutes(app);
   registerPropertyPolicyRecordsRoutes(app);
   await mountPropertyAgingReviewIfEnabled(app,environment);
+  await mountPropertyBankReferencePreviewIfEnabled(app,environment);
   await mountPropertyAdvisoryPollIfEnabled(app,environment);
   await mountPropertyBudgetPlanIfEnabled(app,environment);
   await mountPropertyHistoricalVendorRefIfEnabled(app,environment);
