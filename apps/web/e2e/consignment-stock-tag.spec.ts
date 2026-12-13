@@ -19,6 +19,16 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(u.pathname.endsWith('/industry-operations/tag-reprint')){
+    expect(r.request().method()).toBe('POST');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const d=r.request().postDataJSON();
+    const matches=rows.filter(item=>item.kind==='stock_item'&&String(item.data.sku).trim().toUpperCase()===String(d.sku).trim().toUpperCase());
+    const [item]=matches;
+    if(matches.length!==1||!item||item.id!==d.id||item.version!==d.version||item.data.sku!==d.sku||!['on_floor','received'].includes(item.status))
+      return r.fulfill({status:409,json:{error:'No unique current printable tag. Refresh inventory and verify the item and barcode.'}});
+    return r.fulfill({json:{id:item.id,version:item.version,sku:item.data.sku,title:item.title,askingCents:item.data.askingPriceCents}});
+  }
   if(r.request().method()==='PATCH'&&/\/industry-operations\/stock-cart-[ab]$/.test(u.pathname)){
     const id=u.pathname.split('/').at(-1), current=rows.find(row=>row.id===id)!;
     const d=r.request().postDataJSON();
@@ -1143,6 +1153,16 @@ test('stock tag identifies the exact SKU, exports a printable label, and flags a
  expect(label).toContain('aria-label="Code 39 barcode"');
  expect(label).toContain('$19.99');
  expect(label).not.toContain('Tall vase');
+ const beforeVersion=rows[0].version;
+ rows[0]={...rows[0],version:beforeVersion+1}; // Another terminal changed stock after the original scan.
+ let staleDownload=false;const track=()=>{staleDownload=true;};
+ page.on('download',track);
+ await page.getByRole('button',{name:'Download printable tag'}).click();
+ await expect(page.getByRole('alert')).toContainText('No unique current printable tag.');
+ page.off('download',track);
+ expect(staleDownload).toBe(false);
+ expect(rows[0].version).toBe(beforeVersion+1);
+
  await lookup.fill('dUp');await lookup.press('Enter');
  await expect(page.getByRole('status')).toContainText('Multiple items share this tag');
  await expect(page.getByText('Old orange vase',{exact:true})).toBeVisible();

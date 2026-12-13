@@ -903,6 +903,7 @@
         "GET base+'/mine'",
         "GET base+'/mine/:serviceId'",
         "GET base+'/missed-exceptions/access'",
+        "GET base+'/receipt/:id'",
         "GET base+'/requests/:requestId'",
         "GET base+'/review'",
         "GET base+'/routing-options'",
@@ -985,6 +986,7 @@
         "GET station + '/history/:drawerId/close-export'",
         "GET station + '/history/:drawerId/movements'",
         "GET station + '/receipt-lookup'",
+        "GET station+acknowledgement",
         "GET String(first.data.sourceId)",
         "GET taskId",
         "GET templates",
@@ -1069,6 +1071,7 @@
         "POST base+'/action'",
         "POST base+'/apply'",
         "POST base+'/commit'",
+        "POST base+'/confirm'",
         "POST base+'/cost-to-complete'",
         "POST base+'/link'",
         "POST base+'/manager/:serviceId'",
@@ -1081,6 +1084,7 @@
         "POST base+'/record'",
         "POST base+'/request'",
         "POST base+'/respond'",
+        "POST base+'/review'",
         "POST base+project",
         "POST base+project+'/:deadlineId/review'",
         "POST orderPath + '/cash'",
@@ -7859,6 +7863,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "GET base+'/receipt/:id'",
+      "source": "apps/api/src/routes/church-resource-replacement-routes.ts",
+      "line": 129,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "GET base+'/requests/:requestId'",
       "source": "apps/api/src/routes/property-policy-records-routes.ts",
       "line": 62,
@@ -7952,7 +7963,7 @@
       "type": "apiRoute",
       "key": "GET closePath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 285,
+      "line": 297,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -7980,7 +7991,7 @@
       "type": "apiRoute",
       "key": "GET drawerPath+'/offline/setup'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 146,
+      "line": 147,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8225,7 +8236,7 @@
       "type": "apiRoute",
       "key": "GET movementPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 327,
+      "line": 339,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8246,14 +8257,14 @@
       "type": "apiRoute",
       "key": "GET orderListPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 174,
+      "line": 175,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET orderPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 180,
+      "line": 181,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8288,28 +8299,28 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 319,
+      "line": 323,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 282,
+      "line": 286,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 300,
+      "line": 304,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 262,
+      "line": 266,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8351,14 +8362,14 @@
       "type": "apiRoute",
       "key": "GET receiptListPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 227,
+      "line": 228,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET receiptListPath + '/:receiptId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 233,
+      "line": 234,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8372,7 +8383,7 @@
       "type": "apiRoute",
       "key": "GET refundPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 260,
+      "line": 272,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8624,28 +8635,35 @@
       "type": "apiRoute",
       "key": "GET station + '/history'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 212,
+      "line": 213,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/history/:drawerId/close-export'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 220,
+      "line": 221,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/history/:drawerId/movements'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 312,
+      "line": 324,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/receipt-lookup'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 206,
+      "line": 207,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET station+acknowledgement",
+      "source": "apps/api/src/routes/food-register-routes.ts",
+      "line": 262,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9646,7 +9664,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 517,
+      "line": 521,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13403,6 +13421,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "POST base+'/confirm'",
+      "source": "apps/api/src/routes/church-resource-replacement-routes.ts",
+      "line": 98,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "POST base+'/cost-to-complete'",
       "source": "apps/api/src/routes/construction-cost-control-routes.ts",
       "line": 56,
@@ -13487,6 +13512,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "POST base+'/review'",
+      "source": "apps/api/src/routes/church-resource-replacement-routes.ts",
+      "line": 88,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "POST base+project",
       "source": "apps/api/src/routes/construction-jurisdiction-deadline-routes.ts",
       "line": 113,
@@ -13510,7 +13542,7 @@
       "type": "apiRoute",
       "key": "POST orderPath + '/cash'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 361,
+      "line": 373,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13531,7 +13563,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 344,
+      "line": 348,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13545,7 +13577,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 309,
+      "line": 313,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14252,7 +14284,7 @@
       "type": "apiRoute",
       "key": "PUT closePath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 277,
+      "line": 289,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14273,7 +14305,7 @@
       "type": "apiRoute",
       "key": "PUT drawerPath+'/offline/'+suffix",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 160,
+      "line": 161,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14322,21 +14354,21 @@
       "type": "apiRoute",
       "key": "PUT movementPath + '/:movementId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 319,
+      "line": 331,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT orderPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 188,
+      "line": 189,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT orderPath + '/void'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 344,
+      "line": 356,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14364,7 +14396,7 @@
       "type": "apiRoute",
       "key": "PUT refundPath+'/:refundId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 267,
+      "line": 279,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -16695,7 +16727,7 @@
       "type": "provider",
       "key": "OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 144,
+      "line": 145,
       "ownerCapabilityId": "platform-administration-runtime"
     },
     {
@@ -26460,7 +26492,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 491,
+      "line": 495,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31132,7 +31164,31 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 27,
+      "line": 37,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 40,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 42,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 49,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31140,7 +31196,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 27,
+      "line": 49,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31148,39 +31204,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 34,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 39,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 41,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 43,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 51,
+      "line": 60,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31188,7 +31212,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 51,
+      "line": 60,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31204,7 +31228,127 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 107,
+      "line": 65,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 76,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 82,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 95,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 100,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 102,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 104,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 112,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 112,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 121,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 121,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 130,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 130,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 131,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 136,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 179,
       "term": "Temporary",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31212,7 +31356,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 123,
+      "line": 195,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31220,7 +31364,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 123,
+      "line": 195,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31228,7 +31372,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 126,
+      "line": 198,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31236,7 +31380,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 126,
+      "line": 198,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31244,7 +31388,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 141,
+      "line": 214,
       "term": "Temporary",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31252,7 +31396,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 142,
+      "line": 215,
       "term": "Temporary",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31260,7 +31404,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 168,
+      "line": 241,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31268,7 +31412,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 168,
+      "line": 241,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31276,7 +31420,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 171,
+      "line": 244,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31284,7 +31428,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 171,
+      "line": 244,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31292,7 +31436,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 173,
+      "line": 247,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31300,7 +31444,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 173,
+      "line": 247,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31308,7 +31452,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 204,
+      "line": 249,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31316,7 +31460,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 204,
+      "line": 249,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31324,7 +31468,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 209,
+      "line": 280,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31332,7 +31476,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 209,
+      "line": 280,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31340,7 +31484,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 210,
+      "line": 285,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 285,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ChurchResources.tsx",
+      "line": 286,
       "term": "temporary",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31348,7 +31508,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 222,
+      "line": 298,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31356,7 +31516,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 222,
+      "line": 298,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31364,7 +31524,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 222,
+      "line": 298,
       "term": "temporary",
       "classification": "bounded-test-or-example-mode",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -31372,7 +31532,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 232,
+      "line": 308,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31380,7 +31540,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 232,
+      "line": 308,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31388,7 +31548,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 235,
+      "line": 311,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -31396,7 +31556,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 241,
+      "line": 317,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -31404,7 +31564,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ChurchResources.tsx",
-      "line": 241,
+      "line": 317,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32732,7 +32892,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 30,
+      "line": 31,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32740,7 +32900,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 33,
+      "line": 34,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32748,7 +32908,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 38,
+      "line": 39,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32756,7 +32916,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 41,
+      "line": 42,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32764,7 +32924,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 197,
+      "line": 148,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32772,7 +32932,39 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 230,
+      "line": 149,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 152,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 154,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 221,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 254,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32780,7 +32972,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 256,
+      "line": 281,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32788,75 +32980,11 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 256,
+      "line": 281,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 257,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 271,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 273,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 275,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 276,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 277,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 278,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 280,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
@@ -32868,7 +32996,71 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 294,
+      "line": 296,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 298,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 300,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 301,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 302,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 303,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 305,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 307,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 319,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -32876,7 +33068,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 297,
+      "line": 322,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32884,7 +33076,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 310,
+      "line": 335,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32892,7 +33084,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 328,
+      "line": 353,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32900,7 +33092,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 339,
+      "line": 364,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32908,7 +33100,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 351,
+      "line": 376,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -32916,27 +33108,11 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 352,
+      "line": 377,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 366,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 375,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
@@ -32948,7 +33124,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 423,
+      "line": 400,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 416,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32956,7 +33140,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 432,
+      "line": 448,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 457,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -32964,7 +33156,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 434,
+      "line": 459,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32972,7 +33164,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 451,
+      "line": 476,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -32980,27 +33172,11 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 460,
+      "line": 485,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 462,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 475,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
@@ -33012,7 +33188,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 503,
+      "line": 500,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33020,7 +33196,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 529,
+      "line": 512,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33028,7 +33204,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 540,
+      "line": 528,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33044,7 +33220,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
-      "line": 570,
+      "line": 565,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 579,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentOperations.tsx",
+      "line": 595,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35180,7 +35372,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 29,
+      "line": 30,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35188,7 +35380,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 103,
+      "line": 129,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35196,7 +35388,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 112,
+      "line": 137,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35204,7 +35396,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 118,
+      "line": 143,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35212,7 +35404,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 120,
+      "line": 149,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35220,7 +35412,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 120,
+      "line": 151,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
+      "line": 151,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -35228,7 +35428,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 122,
+      "line": 153,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -51389,6 +51589,14 @@
     {
       "source": "apps/web/src/lib/food-receipt-print.ts",
       "line": 20,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/lib/food-refund-acknowledgment.ts",
+      "line": 15,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",

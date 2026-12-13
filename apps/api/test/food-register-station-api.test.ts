@@ -1102,6 +1102,29 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',history,coworker),404);
     check(await call('GET',history,outsider,undefined,outsider.currentTenantId),404);
     const exportPath=history+'/'+d+'/close-export';
+    await(async()=>{
+      const path='/drawers/'+d+'/receipts/'+receipt.id+'/cash-refunds/'+refund.id+'/acknowledgment';
+      const ack=spot+path;
+      const expected={stationId:s,drawerId:d,receiptId:receipt.id,refundId:refund.id,currency:'USD',amountCents:200,
+        originalTotalCents:567,recordedAt:refund.recordedAt,issuedAt:receipt.issuedAt};
+      assert.deepEqual(check(await call('GET',ack,cashier),200),expected);
+      assert.deepEqual(check(await call('GET',ack,manager),200),expected);
+      check(await call('GET',ack,coworker),404);
+      check(await call('GET',ack,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',second+path,manager),404);
+      check(await call('GET',ack.replace(receipt.id,randomUUID()),manager),404);
+      check(await call('GET',ack.replace(refund.id,randomUUID()),manager),404);
+      assert.equal(check(await call('GET',ack+'?include=reason',manager),400).code,'REGISTER_INVALID_REFUND');
+      const frozen=(await db.execute<{quote:unknown}>(sql`SELECT receipt_quote AS quote FROM food_register_cash_postings
+        WHERE tenant_id=${t} AND drawer_id=${d} AND receipt_id=${receipt.id}`)).rows[0].quote;
+      try{
+        await db.execute(sql`UPDATE food_register_cash_postings SET receipt_quote=jsonb_set(receipt_quote,'{totalCents}','566')
+          WHERE tenant_id=${t} AND drawer_id=${d} AND receipt_id=${receipt.id}`);
+        assert.equal(check(await call('GET',ack,manager),404).code,'REGISTER_REFUND_ACK_UNAVAILABLE');
+      }finally{await db.execute(sql`UPDATE food_register_cash_postings SET receipt_quote=${JSON.stringify(frozen)}::jsonb
+        WHERE tenant_id=${t} AND drawer_id=${d} AND receipt_id=${receipt.id}`);}
+      assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+    })();
     const exported={stationId:s,drawerId:d,openedAt:session.openedAt,closedAt:closed.closedAt,
       openingFloatCents:closed.openingFloatCents,appliedCashCents:closed.appliedCashCents,movementNetCents:closed.movementNetCents,
       refundedCashCents:closed.refundedCashCents,expectedCents:closed.expectedCents,countedCents:closed.countedCents,varianceCents:closed.varianceCents};

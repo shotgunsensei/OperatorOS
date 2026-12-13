@@ -3637,6 +3637,10 @@ export const foodRegisterApi = {
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/close-export'),
   closedShifts:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
+  refundAcknowledgment:(tenant:string,station:string,drawer:string,receipt:string,refund:string,signal?:AbortSignal)=>
+    foodRegisterFetch<import('./food-refund-acknowledgment').RefundAcknowledgment>(tenant,'/stations/'+encodeURIComponent(station)+
+      '/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(refund)+
+      '/acknowledgment','GET',undefined,signal),
   stationReceipt:(tenant:string,station:string,kind:'receiptId'|'orderId',reference:string)=>
     foodRegisterFetch<FoodStationReceiptLookup>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-lookup?'+kind+'='+encodeURIComponent(reference)+'&cashRefund=1'),
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>

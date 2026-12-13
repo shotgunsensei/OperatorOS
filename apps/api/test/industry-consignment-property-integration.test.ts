@@ -81,9 +81,27 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(foreignStock.statusCode,404,foreignStock.body);
     const saved=await checked('POST',inventory,{kind:'stock_item',title:'Reading lamp',data:stockData});
     const onFloor=await stage(inventory,saved,'on_floor');
+    const reprintPath=inventory+'/tag-reprint';
+    const requestTag={id:onFloor.id,version:onFloor.version,sku:onFloor.data.sku};
+    const denialAnonymous=await instance.inject({method:'POST',url:reprintPath,payload:requestTag});
+    assert.equal(denialAnonymous.statusCode,401);
+    const viewerReprint=await call('POST',reprintPath,requestTag,viewer,staff.currentTenantId);
+    assert.equal(viewerReprint.statusCode,403);
+    assert.equal((await call('POST',reprintPath,requestTag,outsider)).statusCode,409);
+    assert.equal((await call('POST',reprintPath,requestTag,outsider,staff.currentTenantId)).statusCode,404);
+    for(const wrong of [{version:saved.version},{sku:'ST-140'},{id:consignor.id}]){
+      assert.equal((await call('POST',reprintPath,{...requestTag,...wrong})).statusCode,409);
+    }
+    const printed=await call('POST',reprintPath,requestTag,coworker,staff.currentTenantId);
+    assert.equal(printed.statusCode,200,printed.body);
+    assert.equal(printed.headers['cache-control'],'no-store');
+    assert.deepEqual(printed.json(),{id:onFloor.id,version:onFloor.version,sku:'ST-14',title:'Reading lamp',askingCents:9500});
+    const unchanged=(await checked('GET',inventory)).records.find((item:IndustryRow)=>item.id===onFloor.id);
+    assert.deepEqual(unchanged,onFloor);
     const rejected=await call('PATCH',inventory+'/'+saved.id,{expectedVersion:onFloor.version,status:'sold'});
     assert.equal(rejected.statusCode,409,rejected.body);
     const sold=await stage(inventory,onFloor,'sold',{saleDate:'2026-12-04',saleCents:9041});
+    assert.equal((await call('POST',reprintPath,{...requestTag,version:sold.version})).statusCode,409);
     const paid=await stage(inventory,sold,'settled',{settledDate:'2026-12-05',settlementReference:'EXTERNAL-33'});
     assert.equal(paid.data.saleCents,9041);
     const list=await checked('GET',inventory);
@@ -120,7 +138,9 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       [reservedDuringCount.id,reservedDuringCount.version,'seen'],
     ]))).statusCode,409);
     await createCycleItem('Count duplicate label fixture A','COUNT-DUPE');
+    const reprintTwin=(await checked('GET',inventory)).records.find((item:IndustryRow)=>item.data.sku==='COUNT-DUPE');
     const ambiguous=await createCycleItem('Count duplicate label fixture B','count-dupe');
+    assert.equal((await call('POST',reprintPath,{id:reprintTwin.id,version:reprintTwin.version,sku:'COUNT-DUPE'})).statusCode,409);
     assert.equal((await call('POST',inventory,cycleBody('COUNT-AMBIGUOUS',[
       [ambiguous.id,ambiguous.version,'seen'],
     ]))).statusCode,409);

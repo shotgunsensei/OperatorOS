@@ -213,7 +213,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
-        <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage} onRecorded={refreshRefundStatus}/>
+        <FoodTruckCashRefunds key={station+':'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} manager={canManage} onRecorded={refreshRefundStatus}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
       {history?.shifts.length===0&&<p>No closed shifts found.</p>}
@@ -298,7 +298,7 @@ function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:Foo
     </form>}
     {drawer&&<>
       <OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />
-      <Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} canManage={canManage} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
+      <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
     </>}
   </>;
 }
@@ -340,7 +340,7 @@ function loadCash(tenant:string,drawer:string):Recovery {
   } catch {return {command:null,unreadable:true};}
 }
 
-function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean}) {
+function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [pendingLoaded,setPendingLoaded]=useState(false);
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
@@ -554,7 +554,7 @@ function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:
       <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
         <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button></div>
       <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
-      <FoodTruckCashRefunds key={receipt.id} tenant={tenant} drawer={drawer.id} receipt={receipt.id} manager={false}/>
+      <FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">

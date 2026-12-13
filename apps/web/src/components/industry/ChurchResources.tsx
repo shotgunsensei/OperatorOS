@@ -15,6 +15,7 @@ const val=(record:IndustryRecord,key:string)=>String(record.data[key]??'');
 const optionName=(record:IndustryRecord)=>record.title+' · '+val(record,'code');
 type Props={
   tenantId:string; records:readonly IndustryRecord[]; today:string; canWrite:boolean; canManage:boolean; disabled:boolean;
+  reload:()=>void;
   create:(draft:IndustryCreate)=>Promise<unknown>;
   update:(record:IndustryRecord,change:IndustryPatch)=>Promise<unknown>;
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<void>;
@@ -24,12 +25,72 @@ type Decision={id:string;status:'retired'|'cancelled'|'completed'|'released'};
 type Alternative={id:string;title:string;code:string;status:'clear'|'unavailable';reason?:string};
 const alternativesPath='/api/modules/church-ops/industry-operations/resource-alternatives';
 
-function OutageAlternativeReview({tenantId,booking,outage,disabled}:{tenantId:string;booking:IndustryRecord;outage:IndustryRecord;disabled:boolean}) {
+type ReplacementReceipt={id:string;originalId:string;originalApprovedVersion:number;originalReleasedVersion:number;replacementId:string;
+  replacementApprovedVersion:number;sourceLabel:string;replacementLabel:string;recordedAt:string;
+  timeZone:string;setupDate:string;setupStart:string;resetDate:string;resetEnd:string};
+type MoveReview={digest:string;source:{title:string;code:string;version:number};replacement:{id:string;title:string;code:string;version:number};
+  reservationId:string;reservationVersion:number;outageId:string;outageVersion:number;campus:string;timeZone:string;window:{
+    setupDate:string;setupStart:string;useDate:string;useStart:string;useEndDate:string;useEnd:string;resetDate:string;resetEnd:string;
+  }};
+const movePath='/api/modules/church-ops/industry-operations/resource-replacement';
+async function moveApi<T>(tenantId:string,path:string,payload?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before continuing.');
+  const response=await fetch(movePath+path,{method:payload?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'X-Tenant-Id':tenantId,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
+  if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check the schedule before continuing.');
+  const body=await response.json();
+  if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify the replacement.');
+  return body as T;
+}
+function ReplacementReceiptText({receipt}:{receipt:ReplacementReceipt}){
+  return <p>Receipt {receipt.id} · {receipt.sourceLabel} released · {receipt.replacementLabel} approved · Original approval v{receipt.originalApprovedVersion} retained.<br/>
+    {receipt.setupDate} {receipt.setupStart} through {receipt.resetDate} {receipt.resetEnd} · {receipt.timeZone}.</p>;
+}
+function ReplacementHistory({tenantId,booking,disabled}:{tenantId:string;booking:IndustryRecord;disabled:boolean}){
+  const [receipt,setReceipt]=useState<ReplacementReceipt|null>(null),[error,setError]=useState(''),[working,setWorking]=useState(false);
+  async function inspect(){
+    setWorking(true);setReceipt(null);setError('');
+    try{
+      const {receipt}=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/receipt/'+booking.id);
+      setReceipt(receipt);
+    }catch(e){setError(e instanceof Error?e.message:'Could not load the receipt.');}
+    finally{setWorking(false);}
+  }
+  return <details><summary>Outage replacement history</summary>
+    <button type="button" style={buttonStyles.secondary} disabled={disabled||working} onClick={()=>void inspect()}>Check recorded replacement</button>
+    {error&&<p role="status">{error}</p>}{receipt&&<ReplacementReceiptText receipt={receipt}/>}
+  </details>;
+}
+
+function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced}:{tenantId:string;booking:IndustryRecord;outage:IndustryRecord;disabled:boolean;onReplaced:(receipt:ReplacementReceipt)=>void}) {
   const [result,setResult]=useState<{checkedAt:string;alternatives:Alternative[]}|null>(null);
   const [working,setWorking]=useState(false);
   const [error,setError]=useState('');
+  const [proposal,setProposal]=useState<{candidateId:string;review:MoveReview}|null>(null);
+  const pair={reservationId:booking.id,reservationVersion:booking.version,outageId:outage.id,outageVersion:outage.version};
+  async function prepare(candidateId:string){
+    setWorking(true);setError('');setProposal(null);
+    try{
+      const {review}=await moveApi<{review:MoveReview}>(tenantId,'/review',{...pair,candidateId});
+      if(review.reservationId!==booking.id||review.reservationVersion!==booking.version||
+        review.outageId!==outage.id||review.outageVersion!==outage.version||review.replacement.id!==candidateId)throw new Error('The review does not match this booking.');
+      setProposal({candidateId,review});
+    }catch(e){setError(e instanceof Error?e.message:'Could not prepare the replacement.');}
+    finally{setWorking(false);}
+  }
+  async function replace(){
+    if(!proposal||working||disabled)return;
+    setWorking(true);setError('');
+    try{
+      const {receipt}=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/confirm',{
+        ...pair,candidateId:proposal.candidateId,reviewDigest:proposal.review.digest,confirmed:true,
+      });
+      setProposal(null);onReplaced(receipt);
+    }catch(e){setError(e instanceof Error?e.message:'Could not verify the booking result.');setProposal(null);}
+    finally{setWorking(false);}
+  }
   async function check(){
-    setWorking(true);setError('');setResult(null);
+    setWorking(true);setError('');setResult(null);setProposal(null);
     try{
       if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before checking.');
       const query=new URLSearchParams({reservationId:booking.id,reservationVersion:String(booking.version),
@@ -53,16 +114,27 @@ function OutageAlternativeReview({tenantId,booking,outage,disabled}:{tenantId:st
     </button>
     {error&&<p role="alert">{error}</p>}
     {result&&<div aria-live="polite">
-      <p>Schedule checked at {new Date(result.checkedAt).toISOString().replace('T',' ').replace('Z',' UTC')}. Use the reservation form to request an alternative; it must be reviewed and approved separately.</p>
+      <p>Schedule checked at {new Date(result.checkedAt).toISOString().replace('T',' ').replace('Z',' UTC')}. Review an alternative before deciding whether to replace the existing reservation.</p>
       {result.alternatives.length===0?<p>No active alternatives of this type on the same campus.</p>:<ul aria-label="Alternative resources">
         {result.alternatives.map(item=><li key={item.id}><strong>{item.title} · {item.code}</strong>:{' '}
-          {item.status==='clear'?'No conflict found at check time':item.reason||'Not available for this window'}</li>)}
+          {item.status==='clear'?'No conflict found at check time':item.reason||'Not available for this window'}
+          {item.status==='clear'&&<p><button type="button" style={buttonStyles.secondary} disabled={disabled||working}
+            onClick={()=>void prepare(item.id)}>Review moving to {item.title}</button></p>}</li>)}
       </ul>}
     </div>}
+    {proposal&&<section aria-label="Exact booking replacement confirmation">
+      <h4>Move {booking.title} to {proposal.review.replacement.title}?</h4>
+      <p>{proposal.review.campus} · {proposal.review.timeZone} · From {proposal.review.source.title} ({proposal.review.source.code}) to {proposal.review.replacement.title} ({proposal.review.replacement.code})</p>
+      <p>Setup: {proposal.review.window.setupDate} {proposal.review.window.setupStart} · In use: {proposal.review.window.useDate} {proposal.review.window.useStart} to {proposal.review.window.useEndDate} {proposal.review.window.useEnd} · Reset ends: {proposal.review.window.resetDate} {proposal.review.window.resetEnd}</p>
+      <p>Confirming approves the new resource and releases the old hold together. Original approval evidence is kept. No notifications are sent.</p>
+      <button type="button" style={buttonStyles.primary} disabled={disabled||working} onClick={()=>void replace()}>Confirm replacement</button>
+      <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setProposal(null)}>Keep original booking</button>
+    </section>}
   </details>;
 }
 
-export default function ChurchResources({tenantId,records,today,canWrite,canManage,disabled,create,update,run}:Props) {
+export default function ChurchResources({tenantId,records,today,canWrite,canManage,disabled,reload,create,update,run}:Props) {
+  const [latestMove,setLatestMove]=useState<ReplacementReceipt|null>(null);
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
   const [requestResource,setRequestResource]=useState('');
@@ -130,6 +202,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   return <section aria-label="Rooms and equipment" style={grid}>
     <section aria-label="Resource schedule" style={pane}>
       <h3>Room and equipment reservations</h3>
+      {canWrite&&canManage&&latestMove&&<div role="status"><ReplacementReceiptText receipt={latestMove}/></div>}
       <p>Only approved reservations hold a resource, from setup start through reset end. Campus-clock resources support the setup date and following date, with at most 36 elapsed hours and DST validation. Legacy resources use one local date. No external calendar sync.</p>
       <div style={row}>
         <label>Reservation date <input type="date" value={date} onChange={event=>setDate(event.target.value)} /></label>
@@ -165,7 +238,10 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
               :'This booking window intersects an outage; approval is blocked.'}</p>}
             {canWrite&&canManage&&record.status==='approved'&&futureOutages.slice(0,1).map(outage=>
               <OutageAlternativeReview key={record.id+':'+record.version+':'+outage.id+':'+outage.version}
-                tenantId={tenantId} booking={record} outage={outage} disabled={disabled}/>)}
+                tenantId={tenantId} booking={record} outage={outage} disabled={disabled}
+                onReplaced={receipt=>{setLatestMove(receipt);reload();}}/>)}
+            {canWrite&&canManage&&record.status==='cancelled'&&
+              <ReplacementHistory tenantId={tenantId} booking={record} disabled={disabled}/>}
             {canWrite&&canManage&&<div style={row}>
               {record.status==='requested'&&<>
                 <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||affected.length>0}

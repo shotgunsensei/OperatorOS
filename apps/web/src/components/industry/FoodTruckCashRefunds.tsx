@@ -1,7 +1,8 @@
 'use client';
 
-import { useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { foodRegisterApi as api, type FoodRegisterRefundInput, type FoodRegisterRefundPage } from '@/lib/auth';
+import {formatFoodRefundAcknowledgment} from '@/lib/food-refund-acknowledgment';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
 
 const control={width:'100%',boxSizing:'border-box',minHeight:44,padding:8,border:'1px solid '+semantic.border,
@@ -31,8 +32,8 @@ function loadPending(key:string):Pending|null {
   return data;
 }
 
-export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager,onRecorded}:{
-  tenant:string;drawer:string;receipt:string;manager:boolean;onRecorded?:(receiptId:string)=>void;
+export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,manager,onRecorded}:{
+  tenant:string;station:string;drawer:string;receipt:string;manager:boolean;onRecorded?:(receiptId:string)=>void;
 }) {
   const draftKey='food-register-refund-v1:'+tenant+':'+drawer+':'+receipt;
   const [page,setPage]=useState<FoodRegisterRefundPage|null>(null);
@@ -44,10 +45,34 @@ export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager,onRe
   const [status,setStatus]=useState('');
   const [problem,setProblem]=useState('');
   const running=useRef(false);
+  const [document,setDocument]=useState<{id:string;text:string;scope:string}|null>(null);
+  const ackRequest=useRef<AbortController|null>(null);
+  const activeScope=tenant+':'+station+':'+drawer+':'+receipt;
+  useEffect(()=>()=>{ackRequest.current?.abort();},[activeScope]);
+  async function prepareAcknowledgment(refund:FoodRegisterRefundPage['refunds'][number]) {
+    ackRequest.current?.abort();setDocument(null);setProblem('');
+    if(refund.receiptId!==receipt){setProblem('This event does not match the selected receipt. Refresh refund history.');return;}
+    const ac=new AbortController();ackRequest.current=ac;
+    try{
+      const record=await api.refundAcknowledgment(tenant,station,drawer,receipt,refund.id,ac.signal);
+      if(ac.signal.aborted)return;
+      const text=formatFoodRefundAcknowledgment(record,{stationId:station,drawerId:drawer,receiptId:receipt,
+        refundId:refund.id,amountCents:refund.amountCents,recordedAt:refund.recordedAt});
+      setDocument({id:refund.id,text,scope:activeScope});
+    }catch(error){if(!ac.signal.aborted)setProblem(details(error,'This exact recorded refund cannot be verified.'));}
+  }
+  function downloadAcknowledgment(file:NonNullable<typeof document>){
+    if(file.scope!==activeScope)return;
+    const link=window.document.createElement('a');
+    const url=URL.createObjectURL(new Blob([file.text],{type:'text/plain;charset=utf-8'}));
+    link.href=url;link.download='cash-refund-'+file.id+'.txt';window.document.body.appendChild(link);
+    try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60_000);}
+  }
 
   async function load(after?:string) {
     if(running.current)return;
     running.current=true;setBusy(true);setProblem('');
+    if(!after){ackRequest.current?.abort();setDocument(null);}
     try {
       const result=await api.receiptRefunds(tenant,drawer,receipt,after);
       setPage(previous=>({...result,refunds:after?[...(previous?.refunds??[]),...result.refunds]:result.refunds}));
@@ -78,6 +103,7 @@ export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager,onRe
       }catch{setStorageOk(false);setProblem('Could not save the retry reference. No refund request was sent.');return;}
     }
     running.current=true;setBusy(true);setPending(entry);setProblem('');setStatus('');
+    ackRequest.current?.abort();setDocument(null);
     try {
       const refund=await api.recordReceiptRefund(tenant,drawer,receipt,entry.id,entry.command);
       // Never open another entry against a stale summary after a confirmed write.
@@ -108,7 +134,12 @@ export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager,onRe
       {page.refunds.length===0&&<p>No cash refunds recorded.</p>}
       <ul>{page.refunds.map(refund=><li key={refund.id}>
         <strong>{usd(refund.amountCents)}</strong> · {refund.reason} · <time dateTime={refund.recordedAt}>{new Date(refund.recordedAt).toLocaleString()}</time>
+        <button type="button" style={button} disabled={busy} onClick={()=>void prepareAcknowledgment(refund)}>Prepare acknowledgment for {usd(refund.amountCents)}</button>
       </li>)}</ul>
+      {document?.scope===activeScope&&<section aria-label="Cash refund acknowledgment" style={{display:'grid',gap:8}}>
+        <pre style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{document.text}</pre>
+        <button type="button" style={button} onClick={()=>downloadAcknowledgment(document)}>Download cash refund acknowledgment</button>
+      </section>}
       {page.nextCursor&&<button type="button" style={button} disabled={busy} onClick={()=>void load(page.nextCursor??undefined)}>More refunds</button>}
     </>}
     {manager&&storageOk&&(page?.canRecord||pending)&&<form aria-label="Record cash refund" style={{display:'grid',gap:8}} onSubmit={e=>void submit(e)}>

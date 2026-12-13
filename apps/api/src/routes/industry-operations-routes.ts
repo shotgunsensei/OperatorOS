@@ -1,3 +1,4 @@
+import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
 import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
 import { registerChurchResourceAlternativeRoutes } from './church-resource-alternative-routes.js';
@@ -46,6 +47,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
+import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
@@ -241,6 +243,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  registerConsignmentTagReprint(app);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -250,6 +253,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchResourceAlternativeRoutes(app,hasManagerAccess);
+  await registerChurchResourceReplacementRoutes(app,hasManagerAccess);
   await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);

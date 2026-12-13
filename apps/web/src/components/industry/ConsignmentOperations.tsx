@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { getActiveTenantId } from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
@@ -69,6 +70,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
   const [markdownNotice,setMarkdownNotice]=useState('');
   const [binNotice,setBinNotice]=useState('');
+  const [tagPrintBusy,setTagPrintBusy]=useState(false),[tagPrintError,setTagPrintError]=useState('');
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
   const [scan,setScan]=useState('');
@@ -128,14 +130,36 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const selectedItem=stock.find(r=>r.id===selected);
   const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
-  function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard') {
-    if(!canWrite||ops.refreshRequired||record.tenantId!==tenantId||!['received','on_floor'].includes(record.status))return;
-    const html=consignmentLabelDocument(record.title,String(record.data.sku),money(Number(record.data.askingPriceCents)),format);
-    if(!html)return;
-    const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
-    const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
-    document.body.append(link);
-    try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard') {
+    if(!canWrite||tagPrintBusy||ops.refreshRequired||getActiveTenantId()!==tenantId||record.tenantId!==tenantId||
+      !['received','on_floor'].includes(record.status))return;
+    const sku=record.data.sku;
+    if(typeof sku!=='string')return;
+    setTagPrintBusy(true);setTagPrintError('');
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),8_000);
+    try{
+      const response=await fetch('/api/modules/consignment/industry-operations/tag-reprint',{
+        method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+        headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},
+        body:JSON.stringify({id:record.id,version:record.version,sku}),
+      });
+      const value=await response.json();
+      if(getActiveTenantId()!==tenantId)throw new Error('Shop changed. Open its inventory before printing.');
+      if(!response.ok)throw new Error(typeof value?.error==='string'?value.error:'Could not verify the exact tag.');
+      if(value.id!==record.id||value.version!==record.version||value.sku!==sku||
+        typeof value.title!=='string'||!Number.isSafeInteger(value.askingCents)||value.askingCents<1||value.askingCents>99_999_999)
+        throw new Error('The returned tag did not match the selected inventory item.');
+      const html=consignmentLabelDocument(value.title,value.sku,money(value.askingCents),format);
+      if(!html)throw new Error('This exact tag does not fit the selected label format.');
+      const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+      const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
+      document.body.append(link);
+      try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }catch(err){
+      setTagPrintError(controller.signal.aborted?'Tag validation timed out. Try again with a connection.':
+        err instanceof Error?err.message:'Could not verify the exact tag.');
+    }finally{clearTimeout(timeout);setTagPrintBusy(false);}
   }
   function downloadStatement() {
     if (!ops.canManage||ops.refreshRequired||!statementOwner) return;
@@ -247,6 +271,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
+        {tagPrintError&&<p role="alert">{tagPrintError}</p>}
         <form style={row} onSubmit={event=>{event.preventDefault();setSelected(null);setScannedSku(scan.trim());}}>
           <label style={field}>Scan or enter a tag<input value={scan} onChange={event=>setScan(event.target.value)} required maxLength={48}/></label>
           <button type="submit" style={buttonStyles.secondary}>Find exact tag</button>
@@ -277,9 +302,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
               {canLogSale(record) && !basketIds.includes(record.id)&&<button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
               {['received','on_floor'].includes(record.status)&&<>
-                <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>
+                <button type="button" style={buttonStyles.secondary} disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record)}>Download printable tag</button>
                 {typeof record.data.sku==='string'&&canPrintThermalStockTag(record.data.sku)&&<button type="button" style={buttonStyles.secondary}
-                  disabled={!canEdit} onClick={()=>downloadStockTag(record,'thermal')}>Download 4 × 2-inch tag</button>}
+                  disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record,'thermal')}>Download 4 × 2-inch tag</button>}
               </>}
             </div>}
           </li>)}

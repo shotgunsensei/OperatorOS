@@ -193,7 +193,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add to roster</button>
       </form>}
     </div> : view==='resources' ? <ChurchResources key={tenantId} tenantId={tenantId} records={records} today={today} canWrite={canWrite}
-      canManage={canManage} disabled={disabled||!!error} create={create} update={update} run={handle}/> : <>
+      canManage={canManage} disabled={disabled||!!error} reload={reload} create={create} update={update} run={handle}/> : <>
       <div style={line}>
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>

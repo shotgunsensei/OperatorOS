@@ -488,6 +488,37 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(cashSnapshot.getByText('Partial cash refund recorded: $0.50',{exact:true})).toBeVisible();
   await expect(cashSnapshot.getByText('Recorded cash after refunds: $1.50',{exact:true})).toBeVisible();
   await expect(cashSnapshot).not.toContainText('Synthetic customer accommodation');
+  const acknowledge=managerDesk.getByRole('button',{name:'Prepare acknowledgment for $0.50'});
+  const preview=managerDesk.getByRole('region',{name:'Cash refund acknowledgment'});
+  // The genuine response must travel through Chromium's loopback exact-host mapping.
+  // Playwright route.fetch uses Node DNS rather than that mapping.
+  const genuineAcknowledgment=page.waitForResponse(response=>new URL(response.url()).origin===appOrigin &&
+    new URL(response.url()).pathname.endsWith('/acknowledgment') && response.request().method()==='GET');
+  await acknowledge.click();
+  const signedAcknowledgment=await genuineAcknowledgment;
+  expect(signedAcknowledgment.status(),await signedAcknowledgment.text()).toBe(200);
+  const genuineAcknowledgmentBody=await signedAcknowledgment.json();
+  expect(genuineAcknowledgmentBody).toMatchObject({receiptId,amountCents:50,currency:'USD'});
+  await expect(preview).toContainText('Recorded cash returned: $0.50 USD');
+  await page.route(signedAcknowledgment.url(),route=>route.fulfill({
+    status:200,json:{...genuineAcknowledgmentBody,receiptId:randomUUID()},
+  }));
+  await acknowledge.click();
+  await expect(managerDesk.getByRole('alert')).toContainText('This exact recorded refund cannot be verified.');
+  await expect(preview).toHaveCount(0);
+  await page.unroute(signedAcknowledgment.url());
+  await acknowledge.click();
+  await expect(preview).toContainText('Recorded cash returned: $0.50 USD');
+  await expect(preview).toContainText('Original paid receipt reference: '+receiptId);
+  await expect(preview).not.toContainText('Synthetic customer accommodation');
+  const ackEvent=page.waitForEvent('download');
+  await preview.getByRole('button',{name:'Download cash refund acknowledgment'}).click();
+  const ackDownload=await ackEvent;
+  expect(ackDownload.suggestedFilename()).toMatch(/^cash-refund-[a-f0-9-]+\.txt$/);
+  const {readFile}=await import('node:fs/promises');
+  const downloaded=await readFile((await ackDownload.path())!,'utf8');
+  expect(downloaded).toContain('This did not send money or credit.');
+  expect(downloaded).not.toContain('Synthetic customer accommodation');
   const costDesk=managerDesk.getByRole('region',{name:'Purchase evidence and recipe estimate'});
   await costDesk.getByRole('button',{name:'Load recipe estimate'}).click();
   await expect(costDesk.getByText(/Estimate withheld until every used ingredient/)).toBeVisible();

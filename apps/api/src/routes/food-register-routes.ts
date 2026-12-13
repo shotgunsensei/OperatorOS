@@ -15,6 +15,7 @@ import { registerCashInDatabase } from '../lib/industry/food-register-postgres.j
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
+import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
 import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -256,6 +257,17 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   }
   const invalidRefund=(reply:FastifyReply)=>reply.code(400).send({
     code:'REGISTER_INVALID_REFUND',error:'Check the receipt, amount and reason.',
+  });
+  const acknowledgement="/drawers/:drawerId/receipts/:receiptId/cash-refunds/:refundId/acknowledgment";
+  app.get(station+acknowledgement,read,async(request,reply)=>{
+    const p=stationSchema.extend({drawerId:id,receiptId:id,refundId:id}).safeParse(request.params);
+    if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try{
+      const s=registerReadScope(request,p.data.drawerId);
+      const record=await readCashRefundAcknowledgment(s,p.data.stationId,p.data.receiptId,p.data.refundId);
+      if(!record)return reply.code(404).send({code:'REGISTER_REFUND_ACK_UNAVAILABLE',error:'This exact recorded refund cannot be verified.'});
+      return record;
+    }catch(error){return refundFailure(request,reply,error);}
   });
   app.get(refundPath,read,async(request,reply)=>{
     const path=receiptPath.safeParse(request.params),query=listQuery.safeParse(request.query);
