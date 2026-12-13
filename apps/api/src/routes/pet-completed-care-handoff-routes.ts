@@ -1,3 +1,4 @@
+import {registerPetCareCorrection} from './pet-care-correction-routes.js';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
@@ -32,6 +33,7 @@ function timestamp(val:unknown){
 
 export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,guards:preHandlerHookHandler[],
     managerAllowed:(request:unknown)=>boolean,lock:(tx:Tx,tenantId:string)=>Promise<void>){
+  registerPetCareCorrection(app,path+'/correction',guards,managerAllowed,lock);
   async function run(request:FastifyRequest,input:z.infer<typeof command>|z.infer<typeof query>){
     const identity=signed(request);
     if(!identity)return {status:404,body:missing};
