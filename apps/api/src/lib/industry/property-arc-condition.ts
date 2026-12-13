@@ -1,0 +1,237 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+
+type Query=Pick<PoolClient,'query'>;
+type Source={case_id:string;unit_id:string|null;title:string;author_id:string|null;reviewer_id:string|null;revision:number;decision_hash:string;decided_on:string};
+type Condition={condition_id:string;case_id:string;unit_id:string|null;source_revision:number;source_hash:string;title:string;directive:string;
+  inspector_id:string|null;recorded_by:string|null;initial_due:string;next_due:string|null;state:'pending'|'reinspection_due'|'satisfied';count:number};
+type Attempt={attempt_id:string;attempt_no:number;scheduled_due:string;inspected_on:string;outcome:'satisfied_internally'|'needs_reinspection';
+  next_due:string|null;reference_code:string;finding:string;receipt_hash:string};
+type Open={caseId:string;revision:number;decisionHash:string;title:string;directive:string;inspectorId:string;dueOn:string};
+type Inspect={expectedCount:number;snapshotDigest:string;inspectedOn:string;outcome:Attempt['outcome'];nextDue:string|null;referenceCode:string;finding:string};
+const sourceFields="c.case_id,c.unit_id,c.title,c.author_id,p.reviewer_id,p.revision,p.decision_hash,((p.decided_at AT TIME ZONE 'UTC')::date)::text AS decided_on";
+const fields='condition_id,case_id,unit_id,source_revision,source_hash,title,directive,inspector_id,recorded_by,initial_due::text,next_due::text,state,attempt_count AS count';
+const attemptFields='attempt_id,attempt_no,scheduled_due::text,inspected_on::text,outcome,next_due::text,reference_code,finding,receipt_hash';
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const digest=(c:Condition,previous:Attempt|null)=>hash([c.condition_id,c.case_id,c.unit_id,c.source_revision,c.source_hash,c.title,c.directive,
+  c.inspector_id,c.initial_due,c.next_due,c.count,previous?.receipt_hash??null]);
+const summary=(c:Condition)=>({id:c.condition_id,caseId:c.case_id,unitId:c.unit_id,sourceRevision:c.source_revision,title:c.title,
+  nextDue:c.next_due,state:c.state,count:c.count});
+const viewAttempt=(a:Attempt)=>({id:a.attempt_id,attempt:a.attempt_no,scheduledDue:a.scheduled_due,inspectedOn:a.inspected_on,
+  outcome:a.outcome,nextDue:a.next_due,referenceCode:a.reference_code,finding:a.finding,receiptHash:a.receipt_hash});
+export async function applyPropertyArcConditionSchema(db:Query){
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_arc_conditions(
+      tenant_id varchar(36) NOT NULL,
+      condition_id uuid NOT NULL,
+      case_id uuid NOT NULL,
+      unit_id varchar(36) REFERENCES module_workflow_items(id) ON DELETE SET NULL,
+      source_revision integer NOT NULL,
+      source_hash varchar(64) NOT NULL CHECK(source_hash ~ '^[a-f0-9]{64}$'),
+      title text NOT NULL CHECK(char_length(title) BETWEEN 4 AND 120),
+      directive text NOT NULL CHECK(char_length(directive) BETWEEN 8 AND 600),
+      inspector_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      recorded_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      initial_due date NOT NULL,
+      next_due date,
+      state text NOT NULL DEFAULT 'pending',
+      attempt_count integer NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 20),
+      PRIMARY KEY(tenant_id,condition_id),
+      CONSTRAINT hoa_arc_conditions_source_fk FOREIGN KEY(tenant_id,case_id,source_revision) REFERENCES hoa_arc_packets(tenant_id,case_id,revision) ON DELETE CASCADE,
+      CONSTRAINT hoa_arc_conditions_state CHECK((state='pending' AND attempt_count=0 AND next_due IS NOT NULL AND next_due=initial_due)
+        OR (state='reinspection_due' AND attempt_count>0 AND next_due IS NOT NULL)
+        OR (state='satisfied' AND attempt_count>0 AND next_due IS NULL))
+    );
+    CREATE TABLE IF NOT EXISTS hoa_arc_inspection_receipts(
+      tenant_id varchar(36) NOT NULL,
+      condition_id uuid NOT NULL,
+      attempt_id uuid NOT NULL,
+      attempt_no integer NOT NULL CHECK(attempt_no BETWEEN 1 AND 20),
+      scheduled_due date NOT NULL,
+      inspected_on date NOT NULL,
+      outcome text NOT NULL,
+      next_due date,
+      reference_code text NOT NULL CHECK(char_length(reference_code) BETWEEN 4 AND 100),
+      finding text NOT NULL CHECK(char_length(finding) BETWEEN 8 AND 600),
+      receipt_hash varchar(64) NOT NULL CHECK(receipt_hash ~ '^[a-f0-9]{64}$'),
+      input_digest varchar(64) NOT NULL CHECK(input_digest ~ '^[a-f0-9]{64}$'),
+      PRIMARY KEY(tenant_id,condition_id,attempt_id),
+      CONSTRAINT hoa_arc_inspection_condition_fk FOREIGN KEY(tenant_id,condition_id) REFERENCES hoa_arc_conditions(tenant_id,condition_id) ON DELETE CASCADE,
+      CONSTRAINT hoa_arc_inspection_attempt_once UNIQUE(tenant_id,condition_id,attempt_no),
+      CONSTRAINT hoa_arc_inspection_outcome CHECK((outcome='satisfied_internally' AND next_due IS NULL) OR
+        (outcome='needs_reinspection' AND next_due IS NOT NULL AND next_due>inspected_on))
+    );
+  `);
+}
+export async function verifyPropertyArcConditionSchema(db:Query){
+  const result=await db.query<{ready:boolean}>(`
+    SELECT NOT EXISTS(
+      SELECT 1 FROM (VALUES ('hoa_arc_conditions','hoa_arc_conditions_pkey','p',NULL),
+        ('hoa_arc_conditions','hoa_arc_conditions_source_fk','f','c'),('hoa_arc_conditions','hoa_arc_conditions_unit_id_fkey','f','n'),
+        ('hoa_arc_conditions','hoa_arc_conditions_inspector_id_fkey','f','n'),('hoa_arc_conditions','hoa_arc_conditions_state','c',NULL),
+        ('hoa_arc_inspection_receipts','hoa_arc_inspection_receipts_pkey','p',NULL),('hoa_arc_inspection_receipts','hoa_arc_inspection_condition_fk','f','c'),
+        ('hoa_arc_inspection_receipts','hoa_arc_inspection_attempt_once','u',NULL),('hoa_arc_inspection_receipts','hoa_arc_inspection_outcome','c',NULL)
+      ) AS required(table_name,name,kind,del) LEFT JOIN pg_constraint c ON c.conrelid=to_regclass(required.table_name) AND c.convalidated
+        AND c.conname=required.name AND c.contype::text=required.kind AND (required.del IS NULL OR c.confdeltype::text=required.del)
+      WHERE c.oid IS NULL
+    ) AS ready
+  `);
+  if(!result.rows[0]?.ready)throw new Error('Database release verification failed: HOA ARC condition schema incomplete');
+}
+export function propertyArcConditionService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const auth=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(auth.rows.length!==1||auth.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      const output=await op(db);await db.query('COMMIT');return output;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+  async function source(db:Query,tenant:string,id:string,write=false){
+    const locked=await db.query(`SELECT 1 FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2 ${write?'FOR UPDATE':'FOR SHARE'}`,[tenant,id]);
+    if(!locked.rows.length)return null;
+    const rows=await db.query<Source>(`
+      SELECT ${sourceFields} FROM hoa_arc_cases c JOIN LATERAL (SELECT revision,reviewer_id,decision_hash,decided_at,outcome
+        FROM hoa_arc_packets WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true
+      WHERE c.tenant_id=$1 AND c.case_id=$2 AND p.outcome='recommended' AND p.decided_at IS NOT NULL
+      AND p.decision_hash IS NOT NULL AND c.unit_id IS NOT NULL
+    `,[tenant,id]);
+    return rows.rows[0]??null;
+  }
+  async function unit(db:Query,tenant:string,id:string|null){
+    if(!id)return false;
+    const found=await db.query(`
+      SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management'
+      AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR UPDATE
+    `,[tenant,id]);
+    return found.rows.length===1;
+  }
+  async function eligible(db:Query,tenant:string,s:Source,user:string){
+    if(!s.author_id||!s.reviewer_id||user===s.author_id||user===s.reviewer_id||!s.unit_id)return false;
+    const lookup=await db.query(`
+      SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+      AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=$1 AND p.user_id=$2)
+      AND NOT EXISTS(SELECT 1 FROM hoa_case_residents r WHERE r.tenant_id=$1 AND r.unit_id=$3 AND r.user_id=$2 AND r.active)
+      AND (SELECT o.owner_user_id FROM hoa_unit_ownership_events o WHERE o.tenant_id=$1 AND o.unit_key=$3
+        AND o.effective_on<=(now() AT TIME ZONE 'UTC')::date ORDER BY o.effective_on DESC LIMIT 1) IS DISTINCT FROM $2
+      FOR SHARE OF m,u
+    `,[tenant,user,s.unit_id]);
+    return lookup.rows.length===1;
+  }
+  async function condition(db:Query,tenant:string,id:string,mode:'plain'|'share'|'write'='share'){
+    const rows=await db.query<Condition>(`
+      SELECT ${fields} FROM hoa_arc_conditions WHERE tenant_id=$1 AND condition_id=$2
+        ${mode==='write'?'FOR UPDATE':mode==='share'?'FOR SHARE':''}
+    `,[tenant,id]);
+    return rows.rows[0]??null;
+  }
+  async function attempts(db:Query,tenant:string,id:string){
+    const rows=await db.query<Attempt & {input_digest:string}>(`
+      SELECT ${attemptFields},input_digest FROM hoa_arc_inspection_receipts WHERE tenant_id=$1 AND condition_id=$2 ORDER BY attempt_no DESC
+    `,[tenant,id]);
+    return rows.rows;
+  }
+  function bind(c:Condition,s:Source|null):s is Source{
+    return Boolean(s&&s.revision===c.source_revision&&s.decision_hash===c.source_hash&&s.unit_id===c.unit_id);
+  }
+  return{
+    overview(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const rows=await db.query<Condition>(`
+          SELECT ${fields} FROM hoa_arc_conditions WHERE tenant_id=$1 ORDER BY next_due NULLS LAST,condition_id LIMIT 100
+        `,[actor.tenantId]);
+        const eligibleSources=await db.query<Source>(`
+          SELECT ${sourceFields} FROM hoa_arc_cases c JOIN LATERAL (SELECT revision,reviewer_id,decision_hash,decided_at,outcome
+            FROM hoa_arc_packets WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true
+          JOIN module_workflow_items u ON u.id=c.unit_id AND u.tenant_id=c.tenant_id AND u.deleted_at IS NULL AND u.status='active'
+          WHERE c.tenant_id=$1 AND (c.author_id=$2 OR p.reviewer_id=$2)
+            AND p.outcome='recommended' AND p.decided_at IS NOT NULL AND p.decision_hash IS NOT NULL
+          ORDER BY p.decided_at DESC,c.case_id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        const officers=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
+          ORDER BY u.name,u.id LIMIT 100
+        `,[actor.tenantId]);
+        return {conditions:rows.rows.map(summary),sources:eligibleSources.rows.map(s=>({caseId:s.case_id,title:s.title,unitId:s.unit_id,
+          revision:s.revision,decisionHash:s.decision_hash,decidedOn:s.decided_on})),officers:officers.rows};
+      });
+    },
+    read(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const c=await condition(db,actor.tenantId,id);
+        if(!c)throw missing();
+        const s=await source(db,actor.tenantId,c.case_id);
+        const inspector=Boolean(bind(c,s)&&c.inspector_id===actor.userId&&await eligible(db,actor.tenantId,s,actor.userId));
+        if(c.recorded_by!==actor.userId&&!inspector)throw missing();
+        const previous=await attempts(db,actor.tenantId,id);
+        return {condition:{...summary(c),directive:c.directive,sourceHash:c.source_hash,digest:digest(c,previous[0]??null)},
+          canInspect:inspector&&c.state!=='satisfied'&&c.count<20,attempts:previous.map(viewAttempt)};
+      });
+    },
+    open(actor:PropertyActor,id:string,input:Open){
+      return managed(actor,async db=>{
+        const same=(c:Condition)=>c.recorded_by===actor.userId&&c.case_id===input.caseId&&c.source_revision===input.revision
+          &&c.source_hash===input.decisionHash&&c.title===input.title&&c.directive===input.directive&&c.inspector_id===input.inspectorId&&c.initial_due===input.dueOn;
+        const prior=await condition(db,actor.tenantId,id,'plain');
+        if(prior){if(!same(prior))throw conflict();return {created:false,condition:summary(prior)};}
+        const s=await source(db,actor.tenantId,input.caseId,true);
+        if(!s||!(s.author_id===actor.userId||s.reviewer_id===actor.userId))throw missing();
+        if(s.revision!==input.revision||s.decision_hash!==input.decisionHash||input.dueOn<s.decided_on||!await unit(db,actor.tenantId,s.unit_id)
+           ||!await eligible(db,actor.tenantId,s,input.inspectorId))throw conflict();
+        const cap=await db.query<{full:boolean}>(`
+          SELECT count(*)>=25 AS full FROM hoa_arc_conditions WHERE tenant_id=$1 AND case_id=$2
+        `,[actor.tenantId,input.caseId]);
+        if(cap.rows[0].full)throw conflict();
+        const rows=await db.query<Condition>(`
+          INSERT INTO hoa_arc_conditions(tenant_id,condition_id,case_id,unit_id,source_revision,source_hash,title,directive,inspector_id,recorded_by,initial_due,next_due)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$11::date) ON CONFLICT DO NOTHING RETURNING ${fields}
+        `,[actor.tenantId,id,input.caseId,s.unit_id,input.revision,input.decisionHash,input.title,input.directive,input.inspectorId,actor.userId,input.dueOn]);
+        if(rows.rows[0])return {created:true,condition:summary(rows.rows[0])};
+        const raced=await condition(db,actor.tenantId,id,'plain');
+        if(!raced||!same(raced))throw conflict();
+        return {created:false,condition:summary(raced)};
+      });
+    },
+    inspect(actor:PropertyActor,id:string,key:string,input:Inspect){
+      return managed(actor,async db=>{
+        const c=await condition(db,actor.tenantId,id,'write');
+        if(!c||c.inspector_id!==actor.userId)throw missing();
+        const s=await source(db,actor.tenantId,c.case_id);
+        if(!bind(c,s)||!await unit(db,actor.tenantId,c.unit_id)||!await eligible(db,actor.tenantId,s,actor.userId))throw conflict();
+        const all=await attempts(db,actor.tenantId,id);
+        const inputDigest=hash([input.expectedCount,input.snapshotDigest,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding]);
+        const replay=all.find(a=>a.attempt_id===key);
+        if(replay){if(replay.input_digest!==inputDigest)throw conflict();return {created:false,attempt:viewAttempt(replay)};}
+        const previous=all[0]??null;
+        if(!c.next_due||c.state==='satisfied'||c.count>=20||input.expectedCount!==c.count||input.snapshotDigest!==digest(c,previous)
+          ||input.inspectedOn<s.decided_on||(previous&&input.inspectedOn<previous.inspected_on)
+          ||(input.outcome==='needs_reinspection'&&(!input.nextDue||input.nextDue<=input.inspectedOn)))throw conflict();
+        const clock=await db.query<{historical:boolean}>(`SELECT $1::date<=(now() AT TIME ZONE 'UTC')::date AS historical`,[input.inspectedOn]);
+        if(!clock.rows[0]?.historical)throw conflict();
+        const receiptHash=hash([inputDigest,c.source_hash,c.condition_id,key,c.next_due,c.count+1]);
+        const saved=await db.query<Attempt>(`
+          INSERT INTO hoa_arc_inspection_receipts(tenant_id,condition_id,attempt_id,attempt_no,scheduled_due,inspected_on,outcome,next_due,reference_code,finding,receipt_hash,input_digest)
+          VALUES($1,$2,$3,$4,$5::date,$6::date,$7,$8::date,$9,$10,$11,$12) RETURNING ${attemptFields}
+        `,[actor.tenantId,id,key,c.count+1,c.next_due,input.inspectedOn,input.outcome,input.nextDue,input.referenceCode,input.finding,receiptHash,inputDigest]);
+        await db.query(`
+          UPDATE hoa_arc_conditions SET state=$3,next_due=$4::date,attempt_count=attempt_count+1 WHERE tenant_id=$1 AND condition_id=$2
+        `,[actor.tenantId,id,input.outcome==='needs_reinspection'?'reinspection_due':'satisfied',input.nextDue]);
+        return {created:true,attempt:viewAttempt(saved.rows[0])};
+      });
+    },
+  };
+}
