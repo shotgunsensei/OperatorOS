@@ -58,6 +58,18 @@ const serviceTemplate=(input:unknown) => {
 };
 
 export const churchContract = {
+  volunteer_blackout: {
+    parse: record({ volunteerId:id, from:day, through:day }),
+    initial:'blocked', managerWriteOnly:true, parent:{kind:'volunteer',field:'volunteerId'},
+    transitions:{blocked:['withdrawn'],withdrawn:[]},
+    validateState(next,current) {
+      if(current?.status==='withdrawn')throw new Error('A withdrawn date block cannot be changed.');
+      const from=Date.parse(String(next.data.from)+'T00:00:00Z');
+      const through=Date.parse(String(next.data.through)+'T00:00:00Z');
+      if(through<from)throw new Error('The last unavailable date cannot be before the first.');
+      if((through-from)/86_400_000>=366)throw new Error('Choose at most 366 unavailable dates per entry.');
+    },
+  },
   service_template: {
     parse: serviceTemplate,
     initial: 'active', managerWriteOnly: true,
