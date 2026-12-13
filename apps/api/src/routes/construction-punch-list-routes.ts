@@ -14,6 +14,7 @@ const revision=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const change=z.discriminatedUnion('action',[
   z.object({action:z.literal('submit'),expectedVersion:revision,afterEvidenceId:uuid}).strict(),
   z.object({action:z.literal('accept'),expectedVersion:revision,acceptance:z.string().trim().min(1).max(750)}).strict(),
+  z.object({action:z.literal('return'),expectedVersion:revision,reason:z.string().trim().min(1).max(750)}).strict(),
 ]);
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_PUNCH_INVALID',error:'Check the punch list request.'});
