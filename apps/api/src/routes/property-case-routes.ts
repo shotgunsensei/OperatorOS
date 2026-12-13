@@ -74,7 +74,13 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     } catch(error){return respond(reply,request,error);}
   });
   app.get(base+'/:caseId/review',read,async(request,reply)=>{
-    try {empty.parse(request.query);return await service.readReview(actor(request),casePath.parse(request.params).caseId);}
+    try {
+      empty.parse(request.query);
+      // A grant downgraded to module viewer must not retain private evidence.
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      if(level!=='user' && level!=='manager') throw new PropertyCaseError('HOA_CASE_NOT_FOUND');
+      return await service.readReview(actor(request),casePath.parse(request.params).caseId);
+    }
     catch(error){return respond(reply,request,error);}
   });
   app.patch(base+'/:caseId/review',write,async(request,reply)=>{
