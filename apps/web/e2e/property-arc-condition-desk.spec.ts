@@ -52,11 +52,12 @@ test('390px ARC condition desk retains original receipt when independent inspect
   await page.setViewportSize({width:390,height:844});
   const source={caseId:randomUUID(),title:'Synthetic recommended exterior',unitId:randomUUID(),revision:2,decisionHash:'a'.repeat(64),decidedOn:'2026-12-11'};
   const inspector={id:randomUUID(),name:'Synthetic Independent Inspector'};
-  let independent=false;
+  let independent=false,firstOpenChanged=true;
   let state:Record<string,unknown>|null=null;
   let receipts:Array<Record<string,unknown>>=[];
   await installBundle(context,({path,method,body})=>{
-    if(path===''&&method==='GET')return {status:200,body:{sources:independent?[]:[source],conditions:state?[state]:[],officers:[inspector]}};
+    if(path===''&&method==='GET')return {status:200,body:{sources:independent?[]:[source],conditions:state?[state]:[],officers:[inspector],
+      dueQueue:independent&&state&&state.state!=='satisfied'?[{...state,dueOn:state.nextDue,window:'upcoming'}]:[]}};
     if(method==='PUT'&&/^\/[^/]+$/.test(path)){
       expect(body).toEqual({caseId:source.caseId,revision:2,decisionHash:source.decisionHash,title:'Synthetic trim check',directive:'Check the fictional exterior trim finish.',
         inspectorId:inspector.id,dueOn:'2026-12-17',internalOnlyConfirmed:true});
@@ -74,8 +75,14 @@ test('390px ARC condition desk retains original receipt when independent inspect
       state={...state,state:second?'satisfied':'reinspection_due',nextDue:input.nextDue,count:receipts.length,digest:'c'.repeat(64)};
       return {status:201,body:receipt};
     }
-    if(method==='GET'&&state&&path==='/'+state.id)return {status:200,body:{condition:state,attempts:receipts,
+    if(method==='GET'&&state&&path==='/'+state.id){
+      if(independent&&firstOpenChanged){
+        firstOpenChanged=false;
+        return {status:200,body:{condition:{...state,sourceHash:'f'.repeat(64)},attempts:receipts,canInspect:true}};
+      }
+      return {status:200,body:{condition:state,attempts:receipts,
       canInspect:independent&&state.state!=='satisfied'}};
+    }
     return {status:404};
   });
   await openFixture(page);
@@ -90,7 +97,14 @@ test('390px ARC condition desk retains original receipt when independent inspect
   await expect(page.getByRole('button',{name:'Record immutable inspection',exact:true})).toHaveCount(0);
   independent=true;
   await page.reload();
-  await page.getByRole('combobox',{name:'Open saved condition',exact:true}).selectOption({label:'Synthetic trim check · Pending internal inspection'});
+  const queue=page.getByRole('region',{name:'My due architectural inspections',exact:true});
+  await expect(queue.getByRole('heading',{name:'Upcoming',exact:true})).toBeVisible();
+  const next=queue.getByRole('button',{name:'Open exact inspection: Synthetic trim check'});
+  await next.click();
+  await expect(page.getByRole('alert')).toContainText('This exact inspection changed');
+  await expect(page.getByRole('button',{name:'Record immutable inspection',exact:true})).toHaveCount(0);
+  await next.click();
+  await expect(page.getByRole('region',{name:'Condition and retained inspections',exact:true})).toBeFocused();
   const enter=async(final:boolean)=>{
     await page.getByLabel('Actual inspection date',{exact:true}).fill('2026-12-12');
     await page.getByRole('combobox',{name:'Internal finding outcome',exact:true}).selectOption(final?'satisfied_internally':'needs_reinspection');
@@ -107,6 +121,7 @@ test('390px ARC condition desk retains original receipt when independent inspect
   await expect(page.getByText(/Inspection receipt: e{64}/)).toBeVisible();
   await expect(page.getByText(/Inspection receipt: d{64}/)).toBeVisible();
   await expect(page.getByRole('button',{name:'Record immutable inspection',exact:true})).toHaveCount(0);
+  await expect(next).toHaveCount(0);
   expect(receipts).toHaveLength(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

@@ -27,7 +27,7 @@ const inspection=z.object({expectedCount:z.number().int().min(0).max(20),snapsho
   internalOnlyConfirmed:z.literal(true)}).strict().refine(input=>(input.outcome==='needs_reinspection')===(input.nextDue!==null));
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
-  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+  const manager=!auth.hoaPortalOnly&&!auth.tenantContext.viaPlatformRole&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
     ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
   return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
 }

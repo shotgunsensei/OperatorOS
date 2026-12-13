@@ -13,7 +13,8 @@ type Condition={id:string;caseId:string;title:string;unitId:string;sourceRevisio
 type Attempt={id:string;attempt:number;scheduledDue:string;inspectedOn:string;outcome:'satisfied_internally'|'needs_reinspection';
   nextDue:string|null;referenceCode:string;finding:string;receiptHash:string};
 type Detail={condition:Condition;canInspect:boolean;attempts:Attempt[]};
-type Overview={sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
+type Due={id:string;title:string;unitId:string;sourceRevision:number;sourceHash:string;count:number;dueOn:string;window:'overdue'|'today'|'upcoming'};
+type Overview={dueQueue?:Due[];moreConditions?:boolean;sources:Source[];conditions:Condition[];officers:Array<{id:string;name:string}>};
 type Pending={id:string;path:string;body:unknown;kind:'open'|'inspect'};
 const labels={pending:'Pending internal inspection',reinspection_due:'Reinspection due',satisfied:'Satisfied internally',
   satisfied_internally:'Satisfied internally',needs_reinspection:'Reinspection needed'};
@@ -27,7 +28,9 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new ConditionError(403);
   if(!res.ok)throw new ConditionError(res.status);
-  return await res.json() as T;
+  const data=await res.json() as T;
+  if(getActiveTenantId()!==tenantId)throw new ConditionError(403);
+  return data;
 }
 
 /** Current unfenced HOA manager lane only. */
@@ -45,6 +48,9 @@ function Desk({tenantId}:{tenantId:string}){
   const [retry,setRetry]=useState<Pending|null>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Pending|null>(null);
+  const detailAnchor=useRef<HTMLElement|null>(null);
+  const focusQueued=useRef(false);
+  useEffect(()=>{if(detail&&focusQueued.current){focusQueued.current=false;detailAnchor.current?.focus();}},[detail]);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
     if(active.current)return;
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNote('');
@@ -63,13 +69,34 @@ function Desk({tenantId}:{tenantId:string}){
     const snapshot=await request<Overview>(tenantId,'',signal);
     if(!signal.aborted){setOverview(snapshot);setSourceId(current=>snapshot.sources.some(row=>row.caseId===current)?current:'');}
   },[tenantId]);
-  const refresh=useCallback(()=>void run(load),[load,run]);
+  const refresh=useCallback(()=>{setDetail(null);void run(load);},[load,run]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
     const state=await request<Detail>(tenantId,ref(id),signal);
     if(!signal.aborted){setDetail(state);setOutcome('');}
   }
-  function choose(id:string){setDetail(null);if(id)void run(signal=>read(id,signal));}
+  function choose(id:string){focusQueued.current=false;setDetail(null);if(id)void run(signal=>read(id,signal));}
+  function openDue(row:Due){
+    if(busy||pending.current)return;
+    focusQueued.current=false;setDetail(null);
+    void run(async signal=>{
+      let exact:Detail;
+      try{exact=await request<Detail>(tenantId,ref(row.id),signal);}
+      catch(cause){
+        if(cause instanceof ConditionError&&[404,409].includes(cause.status)&&!signal.aborted)await load(signal);
+        throw cause;
+      }
+      if(signal.aborted)return;
+      const c=exact.condition;
+      if(!exact.canInspect||c.id!==row.id||c.unitId!==row.unitId||c.sourceRevision!==row.sourceRevision||
+        c.sourceHash!==row.sourceHash||c.nextDue!==row.dueOn||c.count!==row.count||!c.digest){
+        await load(signal);
+        if(!signal.aborted)setError('This exact inspection changed or is no longer assigned to you. Review the refreshed queue.');
+        return;
+      }
+      focusQueued.current=true;setDetail(exact);setOutcome('');
+    });
+  }
   function save(draft:Pending){
     pending.current=draft;
     void run(async signal=>{
@@ -111,6 +138,20 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same condition operation</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload conditions and recommendations</button>
+    {overview&&<section aria-label="My due architectural inspections" style={card}>
+      <h3>My due architectural inspections</h3>
+      <p>Recorded due dates use UTC. Open the exact assigned inspection to record a finding.</p>
+      {!overview.dueQueue?.length&&<p>No current inspections assigned to you in this queue.</p>}
+      {(['overdue','today','upcoming'] as const).map(window=>{
+        const rows=overview.dueQueue?.filter(row=>row.window===window)??[];
+        return rows.length>0&&<div key={window}><h4>{{overdue:'Overdue',today:'Due today',upcoming:'Upcoming'}[window]}</h4>
+          <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · {row.dueOn} · Unit {row.unitId}
+            <div><button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>openDue(row)}>Open exact inspection: {row.title}</button></div>
+          </li>)}</ul>
+        </div>;
+      })}
+      {overview.moreConditions&&<p>Showing the first 100 accessible conditions, with assigned inspections first.</p>}
+    </section>}
     {!!overview?.sources.length&&<form style={card} onSubmit={open}>
       <label style={field}>Exact recommended ARC version<select style={{minWidth:0,width:'100%'}} value={sourceId} required disabled={locked}
         onChange={e=>setSourceId(e.target.value)}>
@@ -127,7 +168,7 @@ function Desk({tenantId}:{tenantId:string}){
     </form>}
     <label style={field}>Open saved condition<select style={{minWidth:0,width:'100%'}} value={current?.id??''} disabled={locked} onChange={e=>choose(e.target.value)}>
       <option value="">Select a condition</option>{overview?.conditions.map(row=><option key={row.id} value={row.id}>{row.title} · {labels[row.state]}</option>)}</select></label>
-    {current&&detail&&<section aria-label="Condition and retained inspections" style={card}>
+    {current&&detail&&<section aria-label="Condition and retained inspections" tabIndex={-1} ref={detailAnchor} style={card}>
       <h3 style={wrap}>{current.title}</h3>
       <p>{labels[current.state]}{current.nextDue&&' · Next due '+current.nextDue}</p>
       <p style={wrap}>{current.directive}</p><p style={wrap}>ARC v{current.sourceRevision}: {current.sourceHash}</p>
