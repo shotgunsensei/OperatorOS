@@ -1060,6 +1060,69 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       eq(activityFeed.entityId,blindClose.id),eq(activityFeed.action,'consignment_cash_shift_blind_closed')));
     assert.equal(drawerAudit.length,1);
     assert.equal(drawerAudit[0].userId,coworker.id);
+    const drawerReviews=inventory+'/drawer-discrepancies';
+    const reviewsBefore=await call('GET',drawerReviews);
+    assert.equal(reviewsBefore.statusCode,200,reviewsBefore.body);
+    assert.equal(reviewsBefore.headers['cache-control'],'no-store');
+    const openDiscrepancy=reviewsBefore.json().records.find((entry:{id:string})=>entry.id===blindClose.id);
+    assert.equal(openDiscrepancy.closed.cashierId,coworker.id);
+    assert.equal(openDiscrepancy.closed.varianceCents,-6);
+    assert.equal(openDiscrepancy.canReview,true);
+    assert.equal(openDiscrepancy.review,null);
+    assert.equal((await cashierRequest('GET',drawerReviews)).statusCode,403);
+    assert.equal((await call('GET',drawerReviews,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.deepEqual((await call('GET',drawerReviews,undefined,outsider)).json().records,[]);
+    const drawerManagerReview={closeId:blindClose.id,expectedVersion:1,expectedCents:10625,countedCents:10619,varianceCents:-6,
+      receiptDigest:blindClose.receiptDigest,outcome:'unexplained',reference:'DRAWER-REVIEW-001',
+      reason:'Independently reviewed exact signed cashier count and linked receipt digest.',reviewed:true};
+    assert.equal((await cashierRequest('POST',drawerReviews,drawerManagerReview)).statusCode,403);
+    assert.equal((await call('POST',drawerReviews,drawerManagerReview,outsider)).statusCode,404);
+    for(const patch of [{expectedVersion:2},{receiptDigest:'c'.repeat(64)},{countedCents:10618,varianceCents:-7}]){
+      const wrong=await call('POST',drawerReviews,{...drawerManagerReview,...patch});
+      assert.equal(wrong.statusCode,409,wrong.body);
+    }
+    const reviewedDrawer=await Promise.all([
+      call('POST',drawerReviews,drawerManagerReview),
+      call('POST',drawerReviews,{...drawerManagerReview,reference:'drawer-review-001'}),
+    ]);
+    assert.deepEqual(reviewedDrawer.map(r=>r.statusCode).sort(),[200,201],reviewedDrawer.map(r=>r.body).join(' '));
+    const managerReviewedDrawer=reviewedDrawer[0].json();
+    assert.equal(managerReviewedDrawer.id,reviewedDrawer[1].json().id);
+    assert.equal(managerReviewedDrawer.reviewerId,staff.id);
+    assert.equal(managerReviewedDrawer.cashierId,coworker.id);
+    assert.equal((await call('POST',drawerReviews,{...drawerManagerReview,reference:'SECOND-EXPLANATION'},
+      independentReviewer,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+managerReviewedDrawer.id,{expectedVersion:1,title:'Rewrite drawer variance'})).statusCode,404);
+    const preservedDrawer=(await cashierRequest('GET',drawerPath)).json().lastClose;
+    assert.deepEqual(preservedDrawer,blindClose);
+    const reviewedView=(await call('GET',drawerReviews)).json().records.find((entry:{id:string})=>entry.id===blindClose.id);
+    assert.equal(reviewedView.canReview,false);
+    assert.equal(reviewedView.review.id,managerReviewedDrawer.id);
+
+    const selfShift='d3200000-0000-4000-8000-000000000004';
+    await checked('POST',drawerPath+'/open',{shiftId:selfShift,openingCents:2000,verified:true});
+    const selfClose=await checked('POST',drawerPath+'/'+selfShift+'/close',{
+      countedCents:1990,note:'Counted manager drawer independently.',verified:true,
+    });
+    const selfAttest={...drawerManagerReview,closeId:selfClose.id,expectedCents:2000,countedCents:1990,varianceCents:-10,
+      receiptDigest:selfClose.receiptDigest,reference:'DRAWER-MANAGER-SELF'};
+    const selfDenied=await call('POST',drawerReviews,selfAttest);
+    assert.equal(selfDenied.statusCode,409,selfDenied.body);
+    assert.match(selfDenied.body,/different manager/);
+    const balancedShift='d3200000-0000-4000-8000-000000000005';
+    await checked('POST',drawerPath+'/open',{shiftId:balancedShift,openingCents:1000,verified:true});
+    const balancedClose=await checked('POST',drawerPath+'/'+balancedShift+'/close',{
+      countedCents:1000,note:'Balanced second manager drawer.',verified:true,
+    });
+    const balancedAttempt=await call('POST',drawerReviews,{...drawerManagerReview,closeId:balancedClose.id,
+      receiptDigest:balancedClose.receiptDigest,reference:'DRAWER-BALANCED-REVIEW'},independentReviewer,staff.currentTenantId);
+    assert.equal(balancedAttempt.statusCode,409,balancedAttempt.body);
+    assert(!(await call('GET',drawerReviews)).json().records.some((entry:{id:string})=>entry.id===balancedClose.id));
+    const discrepancyAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,managerReviewedDrawer.id),eq(activityFeed.action,'consignment_cash_drawer_discrepancy_reviewed')));
+    assert.equal(discrepancyAudit.length,1);
+    assert.equal(discrepancyAudit[0].userId,staff.id);
+
     const [unchangedDrawerSale]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linkedStock.id));
     assert.equal(unchangedDrawerSale.data.saleCents,9500);
     assert.equal(unchangedDrawerSale.data.consignorShareBps,linkedStock.data.consignorShareBps);

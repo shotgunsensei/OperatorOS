@@ -3363,6 +3363,12 @@ export type FoodPurchaseCostEvidence={commandId:string;unit:FoodStockUnit;purcha
 export type FoodPurchaseCostEstimate={status:'untracked'|'missing_evidence'|'complete';estimatedCents:string|null;reason?:string;
   components:{ingredientId:string;name:string;unit:FoodStockUnit;quantity:number;estimatedCents:string|null;
     evidence:(FoodPurchaseCostEvidence & {recordedAt:string;recordedBy:string|null})|null}[]};
+export type FoodReorderDraft={stockRevision:number;targetQuantity:number;sourceRef:string;note:string};
+export type FoodReorderWorksheet=FoodReorderDraft & {worksheetId:string;ingredientLabel:string;unit:FoodStockUnit;physicalCountId:string;
+  countedAt:string;countedQuantity:number;onHand:number;lowStockAt:number;reorderQuantity:number;createdAt:string;
+  reviewedAt:string|null;reviewReason:string|null;status:'draft'|'reviewed'|'stale'};
+export type FoodReorderDesk={current:{unit:FoodStockUnit;name:string;onHand:number|null;lowStockAt:number|null;revision:number};
+  eligible:boolean;basis:{id:string;countedAt:string;countedQuantity:number}|null;more:boolean;worksheets:FoodReorderWorksheet[]};
 export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
 export type FoodWasteReview={from:string;through:string;ingredientCount:string;ingredients:{
   ingredientId:string;name:string;unit:FoodStockUnit;wastedQuantity:string;entries:string;lastRecordedAt:string;
@@ -3483,6 +3489,13 @@ export const foodRegisterApi = {
   assignKitchen:(tenant:string,station:string,lane:FoodRegisterPrepLane,command:FoodKitchenAssignment & {commandId:string})=>
     foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','PUT',command),
 
+  reorderDesk:(tenant:string,station:string,ingredient:string)=>
+    foodRegisterFetch<FoodReorderDesk>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets'),
+  draftReorder:(tenant:string,station:string,ingredient:string,id:string,draft:FoodReorderDraft)=>
+    foodRegisterFetch<FoodReorderWorksheet>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(id),'PUT',draft),
+  reviewReorder:(tenant:string,station:string,ingredient:string,id:string,reviewId:string,input:{reason:string;reviewed:true})=>
+    foodRegisterFetch<FoodReorderWorksheet>(tenant,stockIngredient(station,ingredient)+'/reorder-worksheets/'+encodeURIComponent(id)+
+      '/reviews/'+encodeURIComponent(reviewId),'PUT',input),
   stockWasteReview:(tenant:string,station:string)=>
     foodRegisterFetch<FoodWasteReview>(tenant,stockPath(station)+'/waste-review'),
   receiptCostEstimate:(tenant:string,station:string,drawer:string,receipt:string)=>

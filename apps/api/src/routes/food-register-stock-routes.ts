@@ -1,6 +1,8 @@
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError} from '../lib/industry/food-stock-reorder.js';
+import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
   listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
@@ -14,6 +16,9 @@ const recipePath=root+'/menus/:menuId/recipes';
 const station=z.object({stationId:stockId}).strict();
 const ingredient=station.extend({ingredientId:stockId});
 const movement=ingredient.extend({movementId:stockId});
+const reorder=ingredient.extend({worksheetId:stockId});
+const mark= reorder.extend({reviewId:stockId});
+const reorderPath=ingredientPath+'/:ingredientId/reorder-worksheets';
 const receiptCost=station.extend({drawerId:stockId,receiptId:stockId});
 const componentCost=receiptCost.extend({ingredientId:stockId});
 const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
@@ -38,7 +43,17 @@ const failures={
   REGISTER_RECIPE_CONFLICT:[409,'This published recipe reference already has different details.'],
   REGISTER_RECIPE_CHANGED:[409,'A recipe revision changed. Review it before publishing another.'],
 } as const satisfies Record<RegisterStockError['code'],readonly [number,string]>;
+const reorderFailures={
+  STOCK_REORDER_NOT_FOUND:[404,'This private ingredient worksheet is not available.'],
+  STOCK_REORDER_CHANGED:[409,'The counted stock changed. Reload and draft a worksheet from the new balance.'],
+  STOCK_REORDER_NOT_LOW:[409,'The ingredient must have a physical count and be at or below its configured threshold.'],
+  STOCK_REORDER_CONFLICT:[409,'This review reference already belongs to another decision.'],
+  STOCK_REORDER_INVALID_TARGET:[409,'Set a whole-unit target greater than the ingredient’s low-stock threshold.'],
+} as const satisfies Record<StockReorderError['code'],readonly [number,string]>;
 const fail=(request:FastifyRequest,reply:FastifyReply,error:unknown)=>{
+  if(error instanceof StockReorderError){
+    const [status,message]=reorderFailures[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof RegisterStockError){
     const [status,message]=failures[error.code];
     return reply.code(status).send({code:error.code,error:message});
@@ -73,6 +88,37 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await createIngredient(scope(request,path.data.stationId),path.data.ingredientId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  const reorderScope=(request:FastifyRequest,stationId:string,ingredientId:string)=>{
+    if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)return null;
+    return {...scope(request,stationId),ingredient:ingredientId};
+  };
+  app.get(reorderPath,guard,async(request,reply)=>{
+    const p=ingredient.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await readFoodReorder(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId',guard,async(request,reply)=>{
+    const p=reorder.safeParse(request.params),data=reorderDraft.safeParse(request.body);
+    if(!p.success||!data.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{
+      const out=await draftFoodReorder(s,p.data.worksheetId,data.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId/reviews/:reviewId',guard,async(request,reply)=>{
+    const p=mark.safeParse(request.params),data=reorderReview.safeParse(request.body);
+    if(!p.success||!data.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{
+      const out=await reviewFoodReorder(s,p.data.worksheetId,p.data.reviewId,data.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
   });
   app.get(ingredientPath+'/:ingredientId/movements',guard,async(request,reply)=>{
     const path=ingredient.safeParse(request.params),query=page.safeParse(request.query);

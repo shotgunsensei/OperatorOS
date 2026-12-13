@@ -4,6 +4,7 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import {ensureFoodStockReorder,verifyFoodStockReorder} from './industry/food-stock-reorder-schema.js';
 import {applyPropertyMaintenanceHandoffSchema,verifyPropertyMaintenanceHandoffSchema} from './industry/property-maintenance-handoff.js';
 import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from './industry/property-arc-condition.js';
 import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
@@ -236,6 +237,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_arc_condition_evidence: () => applyPropertyArcConditionSchema(databasePool),
   food_kitchen_lane_expedite: ensureFoodKitchenExpedite,
   hoa_private_maintenance_handoffs: () => applyPropertyMaintenanceHandoffSchema(databasePool),
+  food_stock_reorder_worksheets: ensureFoodStockReorder,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -864,6 +866,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyArcConditionSchema(databasePool);
   await verifyFoodKitchenExpedite();
   await verifyPropertyMaintenanceHandoffSchema(databasePool);
+  await verifyFoodStockReorder();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

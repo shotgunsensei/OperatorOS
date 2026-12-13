@@ -60,6 +60,26 @@ async function start(page:Page,path:string,rows:Row[]){
     if(u.pathname.endsWith('/bookkeeper-bad'))return r.fulfill({json:{"archive":{"id":"bookkeeper-bad","month":"2026-10","consignorTitle":"Example shop","openingCents":1200,"salePayableCents":0,"recordedPaidCents":0,"recordedReturnCents":0,"adjustmentCents":-245,"closingCents":1200,"sourceDigest":"3333333333333333333333333333333333333333333333333333333333333333"},"proof":{"verified":false,"reason":"Retained source records do not match the archived statement. The original archive was not changed.","basis":null,"totalSources":0,"nextOffset":null,"lines":[]}}});
     return r.abort();
   }
+  if(u.pathname.endsWith('/industry-operations/drawer-discrepancies')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const source={id:'blind-fixture',version:1,cashierId:'cashier-fixture',shiftOn:'2026-12-12',closedOn:'2026-12-12',
+      expectedCents:4226,countedCents:4220,varianceCents:-6,receiptCount:1,receiptDigest:'a'.repeat(64),note:'Counted twice.'};
+    if(r.request().method()==='GET'){
+      const prior=rows.find(row=>row.kind==='cash_drawer_discrepancy_review');
+      return r.fulfill({json:{records:[
+        {id:source.id,closed:source,review:prior?{...prior.data,id:prior.id}:null,canReview:!prior},
+        {id:'own-fixture',closed:{...source,id:'own-fixture',expectedCents:1000,countedCents:995,varianceCents:-5},
+          review:null,canReview:false},
+      ],nextOffset:null}});
+    }
+    const data=r.request().postDataJSON();
+    expect(data).toMatchObject({closeId:'blind-fixture',expectedVersion:1,expectedCents:4226,countedCents:4220,varianceCents:-6,
+      receiptDigest:'a'.repeat(64),outcome:'unexplained',reference:'DRAWER-PHONE-REV',reviewed:true});
+    const saved=row('phone-review-sealed','cash_drawer_discrepancy_review','Manager-reviewed drawer variance','reviewed',{
+      ...data,reviewedOn:'2026-12-12',cashierId:'cashier-fixture',reviewerId:'other-manager-fixture',
+    });
+    rows.push(saved);return r.fulfill({status:201,json:{id:saved.id,...saved.data}});
+  }
   if(u.pathname.includes('/industry-operations/cash-shift')){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     const method=r.request().method();
@@ -716,6 +736,31 @@ test('manager reviews a closed payout worksheet and records exact existing exter
  await expect(panel.getByText(/external reference SYNTH-CHECK-004/)).toBeVisible();
  expect(rows[1].data.closingCents).toBe(1808);
  expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(1);
+});
+
+test('independent manager reviews exact sealed drawer discrepancy on a phone and does not edit the count',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows:Row[]=[];
+ await start(page,'drawer-review-phone',rows);
+ await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Drawer discrepancy reviews'});
+ await desk.getByText('Needs review · 2026-12-12 UTC · Variance -$0.05',{exact:true}).click();
+ await expect(desk.getByText('A different manager must review this cashier count.',{exact:true})).toBeVisible();
+ await desk.getByText('Needs review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await expect(desk.getByText('Expected $42.26 · Counted $42.20 · 1 linked receipt(s)',{exact:true})).toBeVisible();
+ const form=desk.getByRole('form',{name:'Review sealed drawer variance'});
+ await form.getByLabel('Review outcome').selectOption('unexplained');
+ await form.getByLabel('Manager evidence reference').fill('DRAWER-PHONE-REV');
+ await form.getByLabel('What did you verify?').fill('Independently reviewed the close and found no confirmed cause.');
+ await form.getByRole('checkbox',{name:/independently reviewed the sealed count/}).check();
+ await form.getByRole('button',{name:'Seal manager review'}).click();
+ await expect(desk.getByRole('region',{name:'Manager drawer evidence'})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
+ await desk.getByText('Reviewed · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await expect(desk.getByText('Still unexplained · DRAWER-PHONE-REV · 2026-12-12 UTC',{exact:true})).toBeVisible();
+ await expect(desk.getByText('Expected $42.26 · Counted $42.20 · 1 linked receipt(s)',{exact:true})).toBeVisible();
+ expect(rows.filter(record=>record.kind==='cash_drawer_discrepancy_review')).toHaveLength(1);
 });
 
 test('cashier opens counted float, explicitly links cash, then blind seals and reloads one drawer close',async({page})=>{

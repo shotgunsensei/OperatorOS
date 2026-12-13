@@ -68,7 +68,7 @@ const notFound=()=>new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
 
 // The mounted route uses central entitlement and write checks; money/stock
 // roles are rechecked in the write transaction against current membership.
-async function authorize(tx:Executor,s:Scope,lock:boolean){
+export async function authorizeFoodStockManager(tx:Executor,s:Scope,lock:boolean){
   const station=(await tx.execute<{role:string}>(sql`
     SELECT m.role FROM food_register_stations st
     JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
@@ -84,6 +84,8 @@ async function authorize(tx:Executor,s:Scope,lock:boolean){
     if(!grant.rows.length)throw new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED');
   }
 }
+
+const authorize=authorizeFoodStockManager;
 
 export async function createIngredient(s:Scope,id:string,input:IngredientInput) {
   return db.transaction(async tx=>{

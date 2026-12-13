@@ -3,6 +3,7 @@
 import { useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
   type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
+import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -225,6 +226,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
             <label>Stock reason<input style={field} name="reason" maxLength={200} required disabled={disabled} placeholder="No personal details"/></label>
             <button style={button} disabled={disabled}>Save stock movement</button>
           </form>
+          <FoodTruckReorderWorksheet key={tenant+':'+station+':'+current.id+':'+current.revision}
+            tenant={tenant} station={station} ingredient={current.id}/>
           <button type="button" style={button} disabled={disabled} onClick={()=>showHistory()}>View stock movement history</button>
           {history?.movements.length===0&&<p>No stock movements recorded.</p>}
           {history&&<ul>{history.movements.map(m=><li key={m.id}>
