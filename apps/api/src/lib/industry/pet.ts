@@ -92,9 +92,10 @@ export const petContract = {
         r.preferenceRevision<1||r.preferenceRevision>1000000))throw new Error('PET_REMINDER_PREFERENCE_REVISION_INVALID');
       if(r.channel!=='email'&&r.channel!=='sms')throw new Error('PET_REMINDER_CHANNEL_INVALID');
       if(r.preference!=='allowed'&&r.preference!=='declined'&&r.preference!=='unknown')throw new Error('PET_REMINDER_PREFERENCE_INVALID');
-      if(r.preference==='unknown'?r.source!=='not_confirmed':r.source!=='in_person'&&r.source!=='written_record')
-        throw new Error('PET_REMINDER_PREFERENCE_SOURCE_INVALID');
-      return {householdId:id(r.householdId),channel:r.channel,preference:r.preference,source:r.source,...(hasRevision?{preferenceRevision:r.preferenceRevision as number}:{})};
+      const source=r.source;
+      if((source!=='not_confirmed'&&source!=='in_person'&&source!=='written_record')||
+        ((r.preference==='unknown')!==(source==='not_confirmed')))throw new Error('PET_REMINDER_PREFERENCE_SOURCE_INVALID');
+      return {householdId:id(r.householdId),channel:r.channel,preference:r.preference,source,...(hasRevision?{preferenceRevision:r.preferenceRevision as number}:{})};
     },
     validateState(_next:unknown,current?:unknown){
       if(current)throw new Error('Recorded contact preferences are permanent. Record a new decision instead.');
