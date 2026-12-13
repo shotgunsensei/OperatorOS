@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchList } from './ConstructionPunchList';
@@ -33,6 +34,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [localError, setLocalError] = useState('');
   const [selectedPermit, setSelectedPermit] = useState('');
   const [packetPermit,setPacketPermit]=useState('');
+  const [costEstimate,setCostEstimate]=useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -199,6 +201,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p><strong>{formatEstimate(estimateTotalCents(q.data))}</strong> · Valid through {String(q.data.validThrough)}</p>
             {q.data.presentedOn && <p>Presented {String(q.data.presentedOn)}</p>}
             {q.data.decidedOn && <p>Decision {String(q.data.decidedOn)} · {String(q.data.decisionBy)} · Reference: {String(q.data.approvalRef)}</p>}
+            {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
+              onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
+            {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
+              tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite}/>}
             {canWrite && q.status==='draft' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{status:'presented',data:{
               ...q.data,presentedOn:value(f,'presented'),
             }}))}>

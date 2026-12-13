@@ -684,3 +684,37 @@ test('pet assigned care checklist is timestamped and only explicitly shared obse
     expect(Buffer.concat(chunks).toString('utf8')).toBe(expected);
   }
 });
+
+test('pet visit utilization counts only complete nonoverlapping actual evidence',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const timedRow=(id:string,title:string,start:string,end:string,actor='account',qualification='worker',status='completed')=>
+    row(id,'service_booking',title,status,{petId:'pet',workerQualificationId:qualification,date:'2027-06-09',startTime:'09:00',duration:5,
+      staff:qualification==='worker'?'Morgan':'Jules',location:'North studio',instruction:'',followUp:'Private note',
+      ...(start?{actualArrivedAt:'2027-06-09T'+start+':00.000Z',actualArrivalWorkerId:actor}:{}),
+      ...(end?{actualCompletedAt:'2027-06-09T'+end+':00.000Z',actualCompletionWorkerId:actor}:{})});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'account',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    row('backup','worker_qualification','Jules','qualified',{workerId:'backup-account',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    timedRow('valid','Verified first','13:00','13:45'),timedRow('touch','Verified next','13:45','14:15'),
+    timedRow('missing','Unverified old visit','','11:10'),timedRow('ongoing','Still checked in','09:00','','account','worker','arrived'),
+    timedRow('reverse','Reversed clocks','12:15','12:00'),timedRow('mismatch','Wrong actor','08:00','09:00','different-account'),
+    timedRow('over-1','Overlap first','10:00','10:30'),timedRow('over-2','Overlap middle','10:20','10:50'),
+    timedRow('over-3','Overlap last','10:48','11:00'),timedRow('independent','Second worker','13:15','13:30','backup-account','backup')];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private assigned visit time');
+  await desk.getByText('Assigned visit time review',{exact:true}).click();
+  await desk.getByLabel('Review from').fill('2027-06-09');
+  await desk.getByLabel('Review through').fill('2027-06-09');
+  await expect(desk.getByText('Observed total: 1h 30m 0s')).toBeVisible();
+  await expect(desk.getByText('3 verified · 7 need review')).toBeVisible();
+  const issues=desk.getByRole('region',{name:'Visit evidence needing review'});
+  await expect(issues.getByText(/Missing verified check-in/)).toBeVisible();
+  await expect(issues.getByText(/Finish not recorded/)).toBeVisible();
+  await expect(issues.getByText(/Finish precedes check-in/)).toBeVisible();
+  await expect(issues.getByText(/Worker evidence does not match the assignment/)).toBeVisible();
+  await expect(issues.getByText(/Overlapping observed visits for this worker/)).toHaveCount(3);
+  await desk.getByLabel('Review worker').selectOption('account');
+  await expect(desk.getByText('Observed total: 1h 15m 0s')).toBeVisible();
+  await expect(desk.getByText('2 verified · 7 need review')).toBeVisible();
+});

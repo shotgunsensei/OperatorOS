@@ -7,6 +7,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
   type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
+import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
@@ -174,6 +175,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       {original&&<article style={{overflowWrap:'anywhere'}}>
         <p>Original receipt {original.id}</p><p>Total {usd(original.totalCents)}</p>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
+        <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage}/>
@@ -514,6 +516,7 @@ function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
         <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button></div>
+      <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
       <FoodTruckCashRefunds key={receipt.id} tenant={tenant} drawer={drawer.id} receipt={receipt.id} manager={false}/>
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}

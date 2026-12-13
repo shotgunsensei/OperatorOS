@@ -3339,7 +3339,7 @@ export type FoodRegisterDiscountAudit=FoodRegisterDiscountCommand & {id:string;o
 export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
-  drawerId:string;
+  drawerId:string; issuedAt:string;
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
 export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number; refundedCashCents:number }

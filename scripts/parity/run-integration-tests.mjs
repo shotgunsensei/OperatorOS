@@ -76,9 +76,11 @@ if (code === 0) {
     'test/consignment-roll-forward.test.ts',
     'test/permit-punch-list-routes.test.ts',
     'test/permit-crew-dispatch-routes.test.ts',
+    'test/permit-cost-controls-routes.test.ts',
     'test/disposable/property-board-minutes-http.test.ts',
     'test/disposable/property-vendor-closeout-http.test.ts',
     'test/disposable/property-arc-http.test.ts',
+    'test/disposable/property-issue-cure-http.test.ts',
     'test/industry-food-pet-workflows.test.ts',
     'test/platform-tenant-hard-delete.test.ts',
   ], { env: applyEnv });

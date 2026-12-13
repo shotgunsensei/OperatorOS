@@ -7,6 +7,7 @@ import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
 import PropertyOwnershipDesk from './PropertyOwnershipDesk';
+import PropertyIssueCureDesk from './PropertyIssueCureDesk';
 import PropertyArchitecturalReview from './PropertyArchitecturalReview';
 import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
@@ -391,7 +392,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
-  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'>('operations');
+  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'>('operations');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -426,6 +427,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='board-minutes'} onClick={()=>setView('board-minutes')}>Board minutes</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='vendor-closeout'} onClick={()=>setView('vendor-closeout')}>Vendor closeout review</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='arc'} onClick={()=>setView('arc')}>Architectural review</button>}
+      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='issue-cure'} onClick={()=>setView('issue-cure')}>Issue and cure review</button>}
       {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
@@ -442,6 +444,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {view==='board-minutes'&&access.canRoute&&canWrite&&<PropertyBoardMinutes tenantId={tenantId}/>}
     {view==='vendor-closeout'&&access.canRoute&&canWrite&&<PropertyVendorCloseout tenantId={tenantId}/>}
     {view==='arc'&&access.canRoute&&canWrite&&<PropertyArchitecturalReview tenantId={tenantId}/>}
+    {view==='issue-cure'&&access.canRoute&&canWrite&&<PropertyIssueCureDesk tenantId={tenantId}/>}
     {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;

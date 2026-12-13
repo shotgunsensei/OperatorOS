@@ -34,7 +34,7 @@ async function requestJson(page:Page,tenant:string,path:string,method='GET',body
 }
 
 test('HOA exact-host retains vendor fence after assigned work is revoked',async({page,request,browser,context})=>{
-  test.setTimeout(105_000);
+  test.setTimeout(120_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
   const vendorEmail='hoa-vendor-'+randomUUID()+'@example.test';
@@ -213,6 +213,32 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(reviewerPage.getByText(/Decision receipt: [a-f0-9]{64}/)).toBeVisible();
     expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/architectural-review')).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Architectural review',exact:true})).toHaveCount(0);
+
+    await page.getByRole('button',{name:'Issue and cure review',exact:true}).click();
+    await page.getByRole('button',{name:'Open internal issue',exact:true}).click();
+    await page.getByRole('combobox',{name:'Exact property unit',exact:true}).selectOption(unit.body.id);
+    await page.getByLabel('Issue title',{exact:true}).fill('Synthetic guard rail observation');
+    await page.getByLabel('Internal observation',{exact:true}).fill('Synthetic guard rail requires a documented recheck.');
+    await page.getByLabel('Internal follow-up date',{exact:true}).fill(nextDue);
+    await page.getByRole('button',{name:'Save internal issue',exact:true}).click();
+    await page.getByRole('combobox',{name:'Investigator',exact:true}).selectOption(manager.id);
+    await page.getByRole('combobox',{name:'Independent reviewer',exact:true}).selectOption(reviewer.id);
+    await page.getByRole('button',{name:'Assign both officers',exact:true}).click();
+    await page.getByRole('combobox',{name:'Evidence type',exact:true}).selectOption('cure_check');
+    await page.getByLabel('Evidence reference',{exact:true}).fill('SYNTHETIC-RAIL-CHECK-1');
+    await page.getByLabel('Evidence notes',{exact:true}).fill('The synthetic guard rail passed the documented recheck.');
+    await page.getByRole('button',{name:'Record evidence reference',exact:true}).click();
+    await expect(page.getByText('The synthetic guard rail passed the documented recheck.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Record internal resolution',exact:true})).toHaveCount(0);
+    await reviewerPage.getByRole('button',{name:'Issue and cure review',exact:true}).click();
+    await reviewerPage.getByRole('combobox',{name:'Open existing issue',exact:true}).selectOption({label:'Synthetic guard rail observation · Assigned for review'});
+    await reviewerPage.getByRole('combobox',{name:'Internal resolution',exact:true}).selectOption('cure_recorded');
+    await reviewerPage.getByLabel('Resolution reason',{exact:true}).fill('The reviewed synthetic recheck supports recording a cure.');
+    await reviewerPage.getByRole('checkbox',{name:/I independently reviewed/}).check();
+    await reviewerPage.getByRole('button',{name:'Record internal resolution',exact:true}).click();
+    await expect(reviewerPage.getByText(/Resolution receipt: [a-f0-9]{64}/)).toBeVisible();
+    expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/issue-cure')).toMatchObject({status:403});
+    await expect(vendorPage.getByRole('button',{name:'Issue and cure review',exact:true})).toHaveCount(0);
 
     const vendorDeniedCloseout=await requestJson(vendorPage,tenant,closeoutRoute);
     expect(vendorDeniedCloseout).toMatchObject({status:403});

@@ -231,6 +231,29 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(receipt.getByText(/Total \$2\.00/)).toBeVisible();
   await expect(receipt.getByText('Approved discount $0.50',{exact:true})).toBeVisible();
   await expect(receipt.getByText('Synthetic manager accommodation')).toHaveCount(0);
+  const printDesk=receipt.getByRole('region',{name:'Print paid receipt'});
+  const frame=printDesk.frameLocator('iframe[title="Original paid receipt preview"]');
+  await printDesk.getByRole('button',{name:'Preview paid receipt'}).click();
+  await expect(frame.getByRole('heading',{name:'Original paid receipt'})).toBeVisible();
+  expect(await frame.locator('body').evaluate(el=>parseFloat(getComputedStyle(el).maxWidth))).toBeCloseTo(219.21,0);
+  const paidAt=await frame.locator('time').getAttribute('datetime');
+  expect(paidAt).toMatch(/^\d{4}-\d\d-\d\dT.*Z$/);
+  await expect(frame.getByText('−$0.50',{exact:true})).toBeVisible();
+  await expect(frame.getByText('Synthetic manager accommodation')).toHaveCount(0);
+  await expect(frame.locator('script,form,img,a')).toHaveCount(0);
+  await printDesk.getByLabel('Receipt paper').selectOption('80');
+  await expect(printDesk.locator('iframe')).toHaveCount(0);
+  await printDesk.getByRole('button',{name:'Preview paid receipt'}).click();
+  await expect(frame.locator('time')).toHaveAttribute('datetime',paidAt!);
+  expect(await frame.locator('body').evaluate(el=>parseFloat(getComputedStyle(el).maxWidth))).toBeCloseTo(302.36,0);
+  await printDesk.locator('iframe').evaluate((element)=>{
+    const iframe=element as HTMLIFrameElement;
+    iframe.contentWindow!.print=()=>{iframe.dataset.printInvoked='true';};
+  });
+  await printDesk.getByRole('button',{name:'Print paid receipt',exact:true}).click();
+  await expect(printDesk.locator('iframe')).toHaveAttribute('data-print-invoked','true');
+  await printDesk.getByRole('button',{name:'Close receipt preview'}).click();
+  await expect(printDesk.locator('iframe')).toHaveCount(0);
   await page.getByText('Item availability',{exact:true}).click();
   await availability.getByRole('button',{name:'Restock Iced tea'}).click();
   await expect(tiles.getByRole('button',{name:/Iced tea.*2.50/})).toBeEnabled();
@@ -493,10 +516,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.inspectOfflineRegister(scope);
       },{scope})).toEqual({state:'active',orderIds:[orderId]});
-      expect(await launcher.evaluate(({scope,sale})=>{
-        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
-        return foodPilot.beginOfflineRegisterHandoff(scope,sale);
-      },{scope,sale})).toBe('recorded');
+      // A reloaded launcher and its service worker can briefly share the
+      // selection lock. Retry only the exact journaled sale when it's busy.
+      await expect.poll(async()=>{
+        try {
+          return await launcher.evaluate(({scope,sale})=>{
+            const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+            return foodPilot.beginOfflineRegisterHandoff(scope,sale);
+          },{scope,sale});
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('OFFLINE_SELECTION_BUSY')) return 'busy';
+          throw error;
+        }
+      },{timeout:4_000}).toBe('recorded');
       await context.setOffline(false);
 
       const requests:string[]=[];

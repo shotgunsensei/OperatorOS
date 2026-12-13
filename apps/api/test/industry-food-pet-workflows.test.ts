@@ -790,6 +790,40 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const namedArrival=check(await patch(pet,namedCare,{status:'arrived'},staff),200);
     check(await patch(pet,namedArrival,finishCare,staff),409);
     check(await patch(pet,namedArrival,{status:'completed',data:{followUp:'Legacy completion without attestation'}},staff),200);
+    const clockSpoof={actualArrivedAt:'2027-06-09T12:00:00.000Z',actualArrivalWorkerId:backupActor.id};
+    const clockSeam=careVisit('12:30');
+    check(await post(pet,{...clockSeam,data:{...clockSeam.data,...clockSpoof}}),409);
+    const witnessed=check(await post(pet,clockSeam),201);
+    assert.equal(witnessed.data.actualArrivedAt,undefined);
+    check(await patch(pet,witnessed,{status:'arrived',data:clockSpoof},backupActor),409);
+    const checkedRangeStart=Date.now()-1000;
+    const arrivalRace=await Promise.all([patch(pet,witnessed,{status:'arrived'},backupActor),patch(pet,witnessed,{status:'arrived'},backupActor)]);
+    assert.deepEqual(arrivalRace.map(r=>r.statusCode).sort(),[200,409]);
+    const actualArrival=arrivalRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(actualArrival.data.actualArrivalWorkerId,backupActor.id);
+    assert.ok(Date.parse(actualArrival.data.actualArrivedAt)>=checkedRangeStart);
+    assert.equal(actualArrival.data.actualCompletedAt,undefined);
+    assert.deepEqual([actualArrival.data.date,actualArrival.data.startTime,actualArrival.data.duration],['2027-06-09','12:30',45]);
+    const finalizeClock={status:'completed',data:{followUp:'No follow-up needed'}};
+    check(await patch(pet,actualArrival,finalizeClock,staff),404);
+    check(await patch(pet,actualArrival,{...finalizeClock,data:{...finalizeClock.data,actualArrivalWorkerId:staff.id}},backupActor),409);
+    check(await patch(pet,actualArrival,{...finalizeClock,data:{...finalizeClock.data,actualCompletedAt:'2027-06-09T12:45:00.000Z',
+      actualCompletionWorkerId:backupActor.id}},backupActor),409);
+    const actualVisit=check(await patch(pet,actualArrival,finalizeClock,backupActor),200);
+    assert.equal(actualVisit.data.actualArrivedAt,actualArrival.data.actualArrivedAt);
+    assert.equal(actualVisit.data.actualCompletionWorkerId,backupActor.id);
+    assert.ok(Date.parse(actualVisit.data.actualCompletedAt)>=Date.parse(actualVisit.data.actualArrivedAt));
+    assert.ok(Date.parse(actualVisit.data.actualCompletedAt)<=Date.now()+1000);
+    check(await patch(pet,actualVisit,{data:{actualCompletedAt:'2027-06-09T13:00:00.000Z'}},backupActor),409);
+    const legacyArrival=check(await post(pet,careVisit('14:00')),201);
+    // Mimic a before-upgrade arrived record with no authoritative check-in clock.
+    await db.update(moduleWorkflowItems).set({status:'arrived'}).where(eq(moduleWorkflowItems.id,legacyArrival.id));
+    const legacyFinish=check(await patch(pet,legacyArrival,finalizeClock,backupActor),200);
+    assert.equal(legacyFinish.data.actualArrivedAt,undefined);
+    assert.equal(legacyFinish.data.actualArrivalWorkerId,undefined);
+    assert.equal(legacyFinish.data.actualCompletionWorkerId,backupActor.id);
+    assert.ok(Date.parse(legacyFinish.data.actualCompletedAt));
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===actualVisit.id),false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

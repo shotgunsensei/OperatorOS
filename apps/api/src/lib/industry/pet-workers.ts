@@ -3,6 +3,7 @@ import type {db} from '../../db.js';
 import {moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {assertPetWorkerNotAbsent,enforcePetWorkerTimeOff} from './pet-worker-time-off.js';
 import {attestPetCareChecklist} from './pet-care-checklist.js';
+import {guardPetVisitTime} from './pet-visit-time.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -44,6 +45,7 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   const assigned=chosen??prior;
   if(typeof assigned!=='string'){
     attestPetCareChecklist({next,current,actorId,badState}); // Named staff cannot prove who attested.
+    await guardPetVisitTime({tx,next,current,actorId,badState});
     return;
   }
   const [record]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
@@ -52,7 +54,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   if(record.data.workerId!==actorId && (!manager||['arrived','completed'].includes(next.status)))throw notFound();
   if(!manager && (!current || next.status===current.status || !['arrived','completed'].includes(next.status)))
     throw badState('Ask a manager to change the assigned booking.');
-  if(manager && ['cancelled','no_show'].includes(next.status))return;
+  if(manager && ['cancelled','no_show'].includes(next.status)){
+    await guardPetVisitTime({tx,next,current,actorId,badState});
+    return;
+  }
   const date=String(next.data.date);
   const available=record.status==='qualified'&&String(record.data.effectiveFrom)<=date&&String(record.data.validThrough)>=date &&
     await activePetWorker(tx,tenantId,{id:String(record.data.workerId)});
@@ -62,5 +67,6 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
   if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');
   attestPetCareChecklist({next,current,actorId,assignedWorkerId:record.data.workerId,badState});
+  await guardPetVisitTime({tx,next,current,actorId,assignedWorkerId:record.data.workerId,badState});
 
 }

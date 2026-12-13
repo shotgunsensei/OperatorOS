@@ -1,6 +1,6 @@
 # OperatorOS industry launch acceptance ledger
 
-This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v98 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
+This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v99 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
 
 - **Verified draft:** the stated operating function has concrete isolated evidence; no claim that the whole app or every integration is ready.
 - **Partial:** meaningful behavior or an authored candidate exists, but an approved workflow or acceptance step remains open.
@@ -13,7 +13,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | Consignment | 2 | 12 | 3 | 1 | 18 |
 | Church Ops | 0 | 12 | 3 | 3 | 18 |
 | Permit & Warranty | 1 | 13 | 3 | 1 | 18 |
-| HOA & Small Property | 0 | 9 | 8 | 2 | 19 |
+| HOA & Small Property | 0 | 10 | 7 | 2 | 19 |
 | Pet Service Business Manager | 1 | 10 | 3 | 4 | 18 |
 
 ## Food Truck Ops
@@ -91,7 +91,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | PW-01 | Lead, site and contact intake with duplicate detection; convert an accepted request into a job once. | **Partial**. Project/site records; no qualified lead conversion and deduped intake proof. |
 | PW-02 | Versioned estimates, unit costs/alternates and locked accepted proposals. | **Partial**. Manager accepted estimate/base price/durable decision proof; unit cost/alternates scope incomplete. |
 | PW-03 | Trade dispatch calendar, milestones, dependencies and double-booking warnings. | **Partial**. Managers schedule a named worker to a same-job milestone; overlapping shifts across jobs reject and the assignee can acknowledge. Replacement preserves original history. No full resource/dependency calendar. |
-| PW-04 | Signed change orders that update approved cost/schedule with a documented delta. | **Partial**. Internal estimate-linked manager review and one immutable proposal; not a signed change updating approved cost/schedule. |
+| PW-04 | Signed change orders that update approved cost/schedule with a documented delta. | **Partial**. An exact accepted estimate anchors immutable ready proposals; verified written approval references freeze authorized budget deltas. Committed and actual incurred cents are tracked separately by trade. Not a contract signature, changed schedule, invoice or payment. |
 | PW-05 | Versioned jurisdiction packet/checklist, missing documents and submission receipt log. | **Partial**. Manager-reviewed frozen checklist version and separately recorded actual submission receipt; reference archive, no automated filing. Exact-host synthetic manager tested downloaded digest and verified the authority record stayed unchanged. |
 | PW-06 | Pre-inspection readiness checklist with required evidence, separate from official result. | **Partial**. Existing approval/checklist references; pre-inspection proof independent from regulator not complete. |
 | PW-07 | Immutable failure → assigned correction → reinspection history; due dates and outcome visible. | **Verified draft**. Same-inspection failure, named correction, worker-authored proof, recorded passing reinspection and independent approval were exercised in authenticated PostgreSQL and the phone action flow. |
@@ -124,7 +124,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | HOA-11 | Vendor bills, quote/invoice/closeout matching, two-person approval where required, operating/reserve allocation and external paid receipt. | **Partial**. An internal manager matches a frozen quote to an actual invoice after accepted scoped work, explains any variance, and a different manager reviews the exact digest. No allocation to reserves, posting, payment, or external paid evidence. |
 | HOA-12 | Budget vs. actual, aging, reserves and traceable month-end board packet and exports. | **Not evidenced**. No reconciled board finance packet demonstrated. |
 | HOA-13 | Architectural request workflows with guidelines version, revisions, recusal, approved conditions and inspection. | **Partial**. Internal per-unit architectural packets are frozen, independently assigned, recusable and bound to an exact decision receipt. No governing-document adoption, resident upload, permit issuance, or notice. |
-| HOA-14 | Violations, private proof, approved notice, hearing/cure and reinspection; no automatic fines or liens. | **Not evidenced**. No approved violation/cure/reinspection case flow demonstrated. |
+| HOA-14 | Violations, private proof, approved notice, hearing/cure and reinspection; no automatic fines or liens. | **Partial**. A private internal issue binds the exact unit and current evidence. Verified historical designation is optional; a separate reviewer resolves against the exact cure evidence/version. No notices, legal findings, fines, or broad resident access. |
 | HOA-15 | Board meetings, minutes, motions, accountable actions, explicit supersession, terms and expiring handoff. | **Partial**. Manager minutes and action owners are bound to a frozen revision and signed by an independent reviewer; corrections keep past signed evidence. This does not run elections, assert quorum or control officer terms. |
 | HOA-16 | Private document versions and role-aware signed downloads or approved records request releases. | **Not evidenced**. No role-scoped private document downloads/records requests proven. |
 | HOA-17 | Eligibility-frozen nonbinding polling first; binding elections only with approved bylaws/jurisdiction rules and audit. | **Not evidenced**. No eligibility snapshot polling/election proof. |
@@ -149,7 +149,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | PET-12 | Household communication inbox, configurable reminders, opt-outs and visible delivery failures. | **Provider/pilot gate**. No owner inbox, consent delivery, or external sends proven. |
 | PET-13 | Visit-linked invoices, discounts, deposits/tips/refunds and tenant Stripe sandbox checkout; idempotent reconciliation. | **Provider/pilot gate**. An internal approved invoice for a completed standalone visit computes exact cents and excludes package-covered service. No sandbox settlement, card funds, refunds or tips proved. |
 | PET-14 | Recurring plans with pause/cancel policy and single issuance of renewal credits. | **Not evidenced**. No subscription renewal pause/single issuance evidence. |
-| PET-15 | Utilization, visits, deferred package balances, money reconciliation, payroll-ready time/mileage and permissioned exports. | **Partial**. Visit and wallet logs; no reconciled payroll/mileage or permissioned financial reporting package. |
+| PET-15 | Utilization, visits, deferred package balances, money reconciliation, payroll-ready time/mileage and permissioned exports. | **Partial**. A manager can review server-recorded time for the exact assigned visit and worker. Missing, reversed, contradictory or overlapping records are excluded and surfaced; no inferred payroll, mileage or financial export. |
 | PET-16 | Dry-run migration for households/pets/open credits with dedupe, reconciled totals and reversibility. | **Not evidenced**. No deduped household/credit migration proof. |
 | PET-17 | Assigned-time-limited key/access-code custody and auditable check-out and return; no home entry data in generic exports or offline cache. | **Provider/pilot gate**. No residential access-code workflow; out of pilot without strict time/scope and storage proof. |
 | PET-18 | Optional per-service on-duty location proof with consent/visibility controls; no continuous tracking and no service block if GPS is declined. | **Provider/pilot gate**. No location proof pilot; no continuous tracking. |
