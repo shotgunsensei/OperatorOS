@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_ROOT, REPOSITORY_ROOT } from './lib/compiler.mjs';
@@ -66,6 +67,12 @@ const browserEnv = {
   OUTCALL_URL: 'https://outcall.operatoros.net',
 };
 assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
+// Allocate per run only after proving the harness uses a disposable DB and
+// the guarded local exact-host proxy. Test identities create this tenant;
+// never arm an inherited tenant from a developer shell or hosted deploy.
+if (suite === 'all' || suite === 'e2e') {
+  browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = randomUUID();
+}
 mkdirSync(BUILD_ROOT, { recursive: true });
 
 const runtimeEnv = {

@@ -35,9 +35,8 @@ test.use({ actionTimeout: 12_000 });
 test('Food Truck exact-host two-device paid pickup and anonymous handoff',async({browser,request,foodRegisterCatalog})=>{
   void foodRegisterCatalog;
   const tenant=process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
-  test.skip(!tenant,'Requires the dedicated disposable selected pickup-pilot tenant');
-  expect(tenant).toMatch(/^[a-f0-9-]{36}$/);
-  if(!tenant)throw new Error('Missing selected pickup-pilot tenant');
+  if(!tenant)throw new Error('Run through the disposable exact-host harness to allocate a selected pickup-pilot tenant');
+  expect(tenant).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   test.setTimeout(110_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
