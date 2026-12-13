@@ -1,4 +1,4 @@
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {planPetClassSeries} from './pet-class-calendar.js';
@@ -17,7 +17,8 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
   const scope=(kind:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+kind));
   const zone=String(data.timeZone);
-  const [zoneConflict]=await tx.select({id:items.id}).from(items).where(and(scope('class_series'),
+  const [zoneConflict]=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+    isNull(items.deletedAt),inArray(items.itemType,['industry_v1:class_series','industry_v1:private_visit_series']),
     sql`${items.status} in ('draft','published')`,sql`${items.data}->>'timeZone'<>${zone}`)).limit(1);
   if(zoneConflict)throw badState('Use the same business time zone as the other class series.');
   let preview:ReturnType<typeof planPetClassSeries>;

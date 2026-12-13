@@ -42,7 +42,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='package_renewal'){
        const pack=rows.find(item=>item.id===body.data.packageId)!;
@@ -83,6 +83,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
          originalStaff:visit.data.staff,originalBookingVersion:visit.version,visitDate:visit.data.date,visitTime:visit.data.startTime});
      }
      if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
+     if(body.kind==='private_visit_series'){
+       const assigned=rows.find(item=>item.id===body.data.workerQualificationId)!;
+       const room=rows.find(item=>item.id===body.data.roomId)!;
+       Object.assign(saved.data,{workerLabel:assigned.title,roomLabel:room.data.roomLabel,preview:JSON.stringify([
+         {date:'2027-06-06',startsAtUtc:'2027-06-06T12:30:00.000Z'},
+         {date:'2027-06-13',startsAtUtc:'2027-06-13T12:30:00.000Z'}
+       ])});
+     }
      if(body.kind==='class_series'){
        expect(body.data.timeZone).toBe('America/New_York');
        saved.data.preview=JSON.stringify([
@@ -125,6 +133,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         booking.version+=1;
         Object.assign(saved.data,{replacementWorkerId:backup.data.workerId,replacementStaff:backup.title,
           reassignedBookingVersion:booking.version});
+      }
+      if(old.kind==='private_visit_series'&&body.status==='published'){
+        for(const slot of JSON.parse(String(old.data.preview))){
+          rows.push(row('new-'+rows.length,'service_booking',old.title,'booked',{date:slot.date,startTime:old.data.startTime,
+            duration:old.data.duration,staff:old.data.workerLabel,location:old.data.roomLabel,petId:old.data.petId,
+            packageId:old.data.packageId,roomId:old.data.roomId,workerQualificationId:old.data.workerQualificationId,
+            serviceType:old.data.serviceType,visitSeriesId:old.id,seriesOriginalDate:slot.date,instruction:'',followUp:''}));
+        }
       }
       if(old.kind==='class_series'&&body.status==='published'){
         for(const entry of JSON.parse(String(old.data.preview))){
@@ -980,4 +996,43 @@ test('pet manager explicitly issues one next package cycle with no credit rollov
   expect(records.filter(item=>item.kind==='visit_package').map(item=>[item.title,item.data.credits]))
     .toEqual([['July cycle',3],['August cycle',2]]);
   expect(records.find(item=>item.kind==='package_renewal')?.status).toBe('approved');
+});
+
+test('pet private weekly series previews dates then edits only one confirmed occurrence',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'assigned-account',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    row('room','pet_room','Quiet studio','available',{roomLabel:'Quiet studio',capacity:1,turnaroundMinutes:15}),
+    row('package','visit_package','June package','issued',{petId:'pet',credits:2,noShowPolicy:'release',serviceType:'training',
+      validFrom:'2027-06-01',validThrough:'2027-06-15'})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByRole('region',{name:'Weekly private visit planner'});
+  await desk.getByRole('button',{name:'Plan weekly private visits'}).click();
+  const form=desk.getByRole('form',{name:'Preview a private visit series'});
+  await form.getByLabel('Series label').fill('Private weekly lesson');
+  await form.getByLabel('Series pet').selectOption('pet');
+  await form.getByLabel('Series qualified worker').selectOption('worker');
+  await form.getByLabel('Series room').selectOption('room');
+  await form.getByLabel('Optional series credits').selectOption('package');
+  await form.getByLabel('First private visit date').fill('2027-06-06');
+  await form.getByLabel('Weekly visit time').fill('08:30');
+  await form.getByLabel('Total private visits').fill('2');
+  await form.getByLabel('Series time zone').fill('America/New_York');
+  await form.getByRole('button',{name:'Preview private dates'}).click();
+  const preview=desk.getByRole('article',{name:'Private weekly lesson private series'});
+  await expect(preview.getByText('2027-06-13 at 08:30',{exact:true})).toBeVisible();
+  expect(records.filter(item=>item.kind==='service_booking')).toHaveLength(0);
+  await preview.getByRole('button',{name:'Confirm all private visits'}).click();
+  await expect(preview.getByText(/Published/)).toBeVisible();
+  await page.getByLabel('Agenda date').fill('2027-06-06');
+  const first=page.getByRole('article',{name:'Private weekly lesson',exact:true});
+  await expect(first.getByText(/originally 2027-06-06/)).toBeVisible();
+  await first.getByRole('button',{name:'Reschedule'}).click();
+  await first.getByLabel('New visit date').fill('2027-06-07');
+  await first.getByRole('button',{name:'Save new time'}).click();
+  await expect(page.getByLabel('Agenda date')).toHaveValue('2027-06-07');
+  await expect(first.getByText(/originally 2027-06-06/)).toBeVisible();
+  expect(records.filter(item=>item.kind==='service_booking').map(item=>[item.data.date,item.data.packageId]))
+    .toEqual([['2027-06-07','package'],['2027-06-13','package']]);
 });

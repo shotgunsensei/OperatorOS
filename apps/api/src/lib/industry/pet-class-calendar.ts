@@ -17,7 +17,7 @@ export function planPetClassSeries(startsOn:string,startTime:string,timeZone:str
   const startDay=Date.parse(startsOn+'T00:00:00Z');
   if(!Number.isFinite(startDay)||new Date(startDay).toISOString().slice(0,10)!==startsOn||
     startsOn<'2026-01-01'||startsOn>'2100-12-31'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)||
-    !Number.isInteger(sessions)||sessions<2||sessions>12||!Number.isInteger(durationMinutes)||durationMinutes<0||durationMinutes>480)
+    !Number.isInteger(sessions)||sessions<2||sessions>12||!Number.isInteger(durationMinutes)||durationMinutes<0||durationMinutes>540)
     throw new Error('Choose 2–12 weekly dates and a valid local schedule from 2026 through 2100.');
   const format=formatter(timeZone);
   function civil(instant:number){

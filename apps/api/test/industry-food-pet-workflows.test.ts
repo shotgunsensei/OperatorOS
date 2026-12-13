@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess, users as userAccounts } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -920,6 +920,84 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(preservedCycle[0].data.credits,3);
     assert.equal(preservedAttendance[0].version,oldAttendance.version);
     assert.equal(preservedAttendance[0].status,'no_show');
+    const recurrencePet=await extra('Synthetic recurring pet');
+    const managedSeriesRoom=check(await post(pet,{kind:'pet_room',title:'Recurring Studio',
+      data:{roomLabel:'Recurring Studio',capacity:1,turnaroundMinutes:15}}),201);
+    const seriesCredit=async(credits:number)=>check(await post(pet,{kind:'visit_package',title:'Synthetic series credits',data:{
+      petId:recurrencePet.id,credits,noShowPolicy:'release',serviceType:'training',validFrom:'2027-06-01',validThrough:'2027-06-15'
+    }}),201);
+    const tooFewCredits=await seriesCredit(1),seriesPass=await seriesCredit(2);
+    const privatePlan=(packageId:string|null,startsOn='2027-06-06',startTime='08:30')=>({
+      kind:'private_visit_series',title:'Private weekly lesson',data:{label:'Private weekly lesson',petId:recurrencePet.id,
+        workerQualificationId:backupPass.id,roomId:managedSeriesRoom.id,packageId,serviceType:'training',
+        startsOn,startTime,duration:30,sessions:2,timeZone:'America/New_York'},
+    });
+    const recInput=privatePlan(seriesPass.id);
+    check(await post(pet,recInput,staff),403);
+    check(await post(pet,recInput,other),404);
+    check(await post(pet,{...recInput,data:{...recInput.data,timeZone:'UTC'}}),409);
+    check(await post(pet,privatePlan(null,'2027-03-07','02:30')),409);
+    check(await post(pet,{...recInput,data:{...recInput.data,preview:'[]',roomLabel:'Forged',workerLabel:'Forged'}}),409);
+    const noCreditDraft=check(await post(pet,privatePlan(tooFewCredits.id)),201);
+    const children=async(seriesId:string)=>db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
+      eq(moduleWorkflowItems.itemType,'industry_v1:service_booking'),sql`${moduleWorkflowItems.data}->>'visitSeriesId'=${seriesId}`));
+    assert.equal((await children(noCreditDraft.id)).length,0);
+    const insufficient=await patch(pet,noCreditDraft,{status:'published'},owner);
+    check(insufficient,409);
+    assert.match(insufficient.body,/2027-06-13.*No available visits/);
+    assert.equal((await children(noCreditDraft.id)).length,0);
+    check(await patch(pet,noCreditDraft,{status:'voided'}),200);
+    const recDraft=check(await post(pet,recInput),201);
+    assert.deepEqual(JSON.parse(recDraft.data.preview).map((item:{date:string})=>item.date),['2027-06-06','2027-06-13']);
+    check(await patch(pet,recDraft,{status:'published'},staff),404);
+    check(await patch(pet,recDraft,{status:'published',data:{sessions:3}},owner),409);
+    const workerBlock=check(await post(pet,{...visit,data:{...visit.data,petId:practicePet.id,date:'2027-06-13',
+      startTime:'08:40',staff:'Backup Jules',location:'Legacy external studio'}}),201);
+    const workerClash=await patch(pet,recDraft,{status:'published'},owner);
+    check(workerClash,409);
+    assert.match(workerClash.body,/2027-06-13.*overlapping visit/);
+    assert.equal((await children(recDraft.id)).length,0);
+    check(await patch(pet,workerBlock,{status:'cancelled'}),200);
+    const roomBlock=check(await post(pet,{...visit,data:{...visit.data,petId:practicePet.id,date:'2027-06-13',
+      startTime:'07:55',duration:25,staff:'Synthetic named worker',roomId:managedSeriesRoom.id,location:'Recurring Studio'}}),201);
+    const roomClash=await patch(pet,recDraft,{status:'published'},owner);
+    check(roomClash,409);
+    assert.match(roomClash.body,/2027-06-13.*turnaround/);
+    assert.equal((await children(recDraft.id)).length,0);
+    check(await patch(pet,roomBlock,{status:'cancelled'}),200);
+    const publishPrivate=await Promise.all([patch(pet,recDraft,{status:'published'}),patch(pet,recDraft,{status:'published'})]);
+    assert.deepEqual(publishPrivate.map(r=>r.statusCode).sort(),[200,409]);
+    const occurrences=(await children(recDraft.id)).sort((a,b)=>String(a.data.date).localeCompare(String(b.data.date)));
+    assert.equal(occurrences.length,2);
+    assert.ok(occurrences.every(row=>row.data.packageId===seriesPass.id&&row.data.workerQualificationId===backupPass.id&&
+      row.data.roomId===managedSeriesRoom.id));
+    const firstOccurrence=occurrences[0],secondOccurrence=occurrences[1];
+    const lostCredit=await post(pet,{...visit,data:{...visit.data,petId:recurrencePet.id,date:'2027-06-08',
+      startTime:'07:00',serviceType:'training',packageId:seriesPass.id}});
+    check(lostCredit,409);
+    assert.match(lostCredit.body,/No available visits/);
+    const carried=check(await patch(pet,firstOccurrence,{data:{date:'2027-06-07',startTime:'08:45'}}),200);
+    assert.deepEqual([carried.data.date,carried.data.seriesOriginalDate,carried.data.visitSeriesId,carried.data.packageId],
+      ['2027-06-07','2027-06-06',recDraft.id,seriesPass.id]);
+    check(await patch(pet,carried,{data:{seriesOriginalDate:'2027-06-07'}}),409);
+    const unchanged=(await children(recDraft.id)).find(row=>row.id===secondOccurrence.id);
+    assert.deepEqual([unchanged?.data.date,unchanged?.version],['2027-06-13',secondOccurrence.version]);
+    check(await patch(pet,carried,{status:'cancelled'}),200);
+    check(await post(pet,{...visit,data:{...visit.data,petId:recurrencePet.id,date:'2027-06-08',startTime:'07:00',
+      serviceType:'training',packageId:seriesPass.id}}),201);
+    const seriesGoal=check(await post(pet,{kind:'training_goal',title:'Synthetic series goal',
+      data:{petId:recurrencePet.id,goalLabel:'Calm doorway practice',targetPercent:70,minimumTrials:3}}),201);
+    const seriesMaterial=check(await post(pet,practiceTopic(3,'Work up to three calm steps.')),201);
+    const checkedOccurrence=check(await patch(pet,secondOccurrence,{status:'arrived'},backupActor),200);
+    const completedOccurrence=check(await patch(pet,checkedOccurrence,{status:'completed',data:{
+      ...activeCare,shareCareChecklist:true,followUp:'Internal reminder',ownerHomework:'Review the doorway cue privately.',
+      careOutcome:'adapted',ownerSummary:'Practice adapted to the pet.',trainingGoalId:seriesGoal.id,
+      observedAttempts:3,observedSuccesses:2,shareProgress:true,homeworkEditionId:seriesMaterial.id,
+    }},backupActor),200);
+    assert.deepEqual([completedOccurrence.data.visitSeriesId,completedOccurrence.data.seriesOriginalDate,completedOccurrence.data.packageId,
+      completedOccurrence.data.careRecordedBy,completedOccurrence.data.actualCompletionWorkerId,
+      completedOccurrence.data.trainingGoalId,completedOccurrence.data.homeworkRevisionSnapshot],
+      [recDraft.id,'2027-06-13',seriesPass.id,backupActor.id,backupActor.id,seriesGoal.id,3]);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

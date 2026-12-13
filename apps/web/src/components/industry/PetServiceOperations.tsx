@@ -5,6 +5,7 @@ import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
+import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
 import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
 import { usePetCareDraft } from './usePetCareDraft';
@@ -329,6 +330,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
+    <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
@@ -398,6 +400,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
               <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
+              {row.data.visitSeriesId&&<p style={css.quiet}>Weekly series occurrence · originally {row.data.seriesOriginalDate}</p>}
               {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}

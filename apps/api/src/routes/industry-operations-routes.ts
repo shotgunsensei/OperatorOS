@@ -10,6 +10,7 @@ import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import {enforcePetVisitSchedule} from '../lib/industry/pet-visit-schedule.js';
 import { activePetWorker, enforcePetWorker } from '../lib/industry/pet-workers.js';
 import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
 
@@ -117,30 +118,8 @@ async function enforce(
       throw badState('Add prep items and mark every item ready before moving the event forward.');
     }
   }
-  if (slug === 'pet-service-manager' && kind === 'service_booking' && next.status === 'booked') {
-    const sameDay = await tx.select({ id: items.id, data: items.data }).from(items).where(and(
-      ...scope(tenantId, slug), eq(items.itemType, typeName('service_booking')),
-      sql`${items.data} ->> 'date' = ${next.data.date}`,
-      sql`${items.status} in ('booked', 'arrived')`,
-      sql`(${items.data} ->> 'petId' = ${next.data.petId} or lower(${items.data} ->> 'staff') = lower(${next.data.staff}) or exists(select 1 from module_workflow_items mine
-        join module_workflow_items theirs on theirs.tenant_id=mine.tenant_id and theirs.module_slug=mine.module_slug
-          and theirs.item_type=mine.item_type and theirs.data->>'workerId'=mine.data->>'workerId'
-        where mine.tenant_id=${tenantId} and mine.module_slug=${slug} and mine.item_type=${typeName('worker_qualification')}
-          and mine.deleted_at is null and theirs.deleted_at is null
-          and mine.id::text=${next.data.workerQualificationId ?? null} and theirs.id::text=${items.data}->>'workerQualificationId'))`,
-    ));
-    const minutes = (time: Data[string]) => {
-      const [h, m] = String(time).split(':').map(Number);
-      return h * 60 + m;
-    };
-    const start = minutes(next.data.startTime);
-    const end = start + Number(next.data.duration);
-    if (end > 1440) throw badState('Choose a visit that ends on the same day.');
-    if (sameDay.some(row => {
-      const booked = minutes(row.data.startTime);
-      return row.id !== current?.id && start < booked + Number(row.data.duration) && booked < end;
-    })) throw badState('This pet or team member already has an overlapping visit.');
-  }
+  if(slug==='pet-service-manager'&&kind==='service_booking')
+    await enforcePetVisitSchedule({tx,tenantId,next,current,badState});
   if (slug === 'church-ops' && kind === 'coverage') {
     const name = String(next.data.assignment ?? '');
     const volunteerId = next.data.volunteerId || null;
