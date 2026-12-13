@@ -1,0 +1,430 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { getActiveTenantId } from '@/lib/auth';
+import PropertyOperations from './PropertyOperations';
+import PropertyVendorWork from './PropertyVendorWork';
+
+type Status='received'|'under_review'|'closed';
+type Receipt={id:string;status:Status;version:number;update:string|null};
+type Review=Receipt & {description:string;internalNote:string|null};
+type RouteItem=Receipt & {reviewerId:string|null};
+type Unit={id:string;property:string;code:string};
+type Choice={id:string;name:string};
+type Mode='resident'|'reviewer'|'manager';
+type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
+type Followup={id:string;note:string;receivedAt:string};
+type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean;canVendorWork?:boolean;canDispatchVendorWork?:boolean};
+type Props={tenantId:string;mode:Mode;followups?:boolean;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
+class CaseError extends Error {
+  constructor(readonly status:number,message:string){super(message);}
+}
+const root='/api/modules/hoa-property-management/private-cases';
+const statuses={received:'Received',under_review:'Under review',closed:'Closed'};
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const split={display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,20rem),1fr))',gap:space.md} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const label={display:'grid',gap:4} as const;
+const text=(data:FormData,key:string)=>String(data.get(key)??'').trim();
+const reference=(id:string)=>'/'+encodeURIComponent(id);
+const fallback='Could not confirm the operation. Refresh and try again.';
+
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,method='GET',body?:unknown):Promise<T> {
+  if(getActiveTenantId()!==tenantId) throw new CaseError(403,'Select this organization to open its workspace.');
+  const res=await fetch(root+path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':tenantId,...(body!==undefined?{'Content-Type':'application/json'}:{})},
+    ...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  if(getActiveTenantId()!==tenantId) throw new CaseError(403,'Organization changed. Open the correct workspace.');
+  if(!res.ok) {
+    const messages:Record<number,string>={
+      400:'Check the required fields.',
+      401:'Sign in again to continue.',
+      403:'This action is not available in your current role.',
+      404:'This report or assignment is no longer available to you.',
+      409:'The report changed. Refresh and try again.',
+    };
+    throw new CaseError(res.status,messages[res.status]??fallback);
+  }
+  return await res.json() as T;
+}
+
+/** Mount only on scoped HOA surfaces; no role authority is derived in the browser. */
+export default function PropertyPrivateCases(props:Props) {
+  return <Cases key={props.tenantId+':'+props.mode} {...props}/>;
+}
+
+function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],residentChoices=[]}:Props) {
+  const [overview,setOverview]=useState<Overview|null>(null);
+  const [selected,setSelected]=useState<Review|null>(null);
+  const [thread,setThread]=useState<{caseId:string;notes:Followup[]}|null>(null);
+  const [retryFollowup,setRetryFollowup]=useState(false);
+  const followupForm=useRef<HTMLFormElement|null>(null);
+  const pendingFollowup=useRef<{caseId:string;id:string;note:string}|null>(null);
+  const [error,setError]=useState('');
+  const [announcement,setAnnouncement]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [retryReady,setRetryReady]=useState(false);
+  const active=useRef<AbortController|null>(null);
+  const residentForm=useRef<HTMLFormElement|null>(null);
+  const unresolved=useRef<{id:string;unitId:string;description:string}|null>(null);
+  const load=useCallback(async (signal:AbortSignal)=>{
+    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing',signal)};
+    if(mode==='reviewer') return request<Overview>(tenantId,'/assigned',signal);
+    return request<Overview>(tenantId,'/mine',signal);
+  },[mode,tenantId]);
+
+  const run=useCallback(async(operation:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current) return;
+    const controller=new AbortController();
+    active.current=controller;
+    setBusy(true);setError('');
+    try{await operation(controller.signal);}
+    catch(problem){
+      if(!controller.signal.aborted){
+        if(problem instanceof CaseError && [401,403,404].includes(problem.status)){setSelected(null);setThread(null);}
+        setError(problem instanceof CaseError?problem.message:fallback);
+      }
+    }finally{
+      if(active.current===controller){
+        active.current=null;
+        if(!controller.signal.aborted)setBusy(false);
+      }
+    }
+  },[]);
+
+  useEffect(()=>{
+    void run(async signal=>{const next=await load(signal);if(!signal.aborted)setOverview(next);});
+    return ()=>{
+      active.current?.abort();
+      active.current=null;
+      unresolved.current=null;
+      pendingFollowup.current=null;
+    };
+  },[load,run]);
+
+  function refresh() {
+    setSelected(null);setThread(null);
+    void run(async signal=>{const next=await load(signal);if(!signal.aborted)setOverview(next);});
+  }
+  function submitReport(event?:FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if(event && !unresolved.current) {
+      const data=new FormData(event.currentTarget);
+      unresolved.current={id:crypto.randomUUID(),unitId:text(data,'unit'),description:text(data,'description')};
+    }
+    const draft=unresolved.current;
+    if(!draft)return;
+    void run(async signal=>{
+      try {
+        const saved=await request<Receipt>(tenantId,reference(draft.id),signal,'PUT',{unitId:draft.unitId,description:draft.description});
+        if(signal.aborted)return;
+        unresolved.current=null;setRetryReady(false);residentForm.current?.reset();
+        setOverview(current=>({...current,reports:[saved,...(current?.reports??[]).filter(row=>row.id!==saved.id)].slice(0,100)}));
+        setAnnouncement('Private report received. Reference '+saved.id);
+      } catch(problem) {
+        if(!signal.aborted){
+          if(problem instanceof CaseError && [400,403,404,409].includes(problem.status)){
+            unresolved.current=null;
+            setRetryReady(false);
+          } else setRetryReady(true);
+        }
+        throw problem;
+      }
+    });
+  }
+  function setResident(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields=new FormData(event.currentTarget);
+    const unit=text(fields,'unit'),person=text(fields,'person'),enabled=text(fields,'access')==='grant';
+    void run(async signal=>{
+      await request<{active:boolean}>(tenantId,'/residency'+reference(unit)+reference(person),signal,'PUT',{active:enabled});
+      if(!signal.aborted)setAnnouncement(enabled?'Private report access granted for this unit.':'Private report access removed for this unit.');
+    });
+  }
+  function limitToPortal(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data=new FormData(event.currentTarget);
+    if(data.get('confirm')!=='on')return;
+    const userId=text(data,'limitedPerson');
+    void run(async signal=>{
+      await request<{portalOnly:boolean}>(tenantId,'/portal-only'+reference(userId),signal,'PUT',{});
+      if(!signal.aborted)setAnnouncement('This account is restricted to the private property portal.');
+    });
+  }
+  function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
+    event.preventDefault();const user=text(new FormData(event.currentTarget),'reviewer')||null;
+    void run(async signal=>{
+      await request<Receipt>(tenantId,reference(item.id)+'/reviewer',signal,'PUT',{expectedVersion:item.version,reviewerId:user});
+      const next=await load(signal);
+      if(!signal.aborted){setOverview(next);setAnnouncement(user?'Reviewer assigned.':'Assignment removed.');}
+    });
+  }
+  const threadPath=(id:string)=>reference(id)+'/follow-ups';
+  async function readThread(id:string,signal:AbortSignal) {
+    const result=await request<{followups:Followup[]}>(tenantId,threadPath(id),signal);
+    if(!signal.aborted)setThread({caseId:id,notes:result.followups});
+  }
+  function openFollowups(id:string) {
+    setThread(null);
+    void run(signal=>readThread(id,signal));
+  }
+  function sendFollowup(caseId:string,event?:FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if(event && !pendingFollowup.current) {
+      pendingFollowup.current={caseId,id:crypto.randomUUID(),note:text(new FormData(event.currentTarget),'followup')};
+    }
+    const draft=pendingFollowup.current;
+    if(!draft||draft.caseId!==caseId)return;
+    void run(async signal=>{
+      try{
+        const saved=await request<Followup>(tenantId,threadPath(caseId)+reference(draft.id),signal,'PUT',{note:draft.note});
+        if(signal.aborted)return;
+        pendingFollowup.current=null;setRetryFollowup(false);followupForm.current?.reset();
+        setThread(current=>current?.caseId===caseId?{caseId,notes:[...current.notes.filter(row=>row.id!==saved.id),saved]}:current);
+        setAnnouncement('Follow-up received.');
+      }catch(problem){
+        if(!signal.aborted){
+          if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+            pendingFollowup.current=null;setRetryFollowup(false);
+          }else setRetryFollowup(true);
+        }
+        throw problem;
+      }
+    });
+  }
+  const noteList=(notes:Followup[])=>notes.length?<ul style={{paddingInlineStart:20}}>
+    {notes.map(note=><li key={note.id}><time dateTime={note.receivedAt}>{new Date(note.receivedAt).toLocaleString()}</time><p style={wrap}>{note.note}</p></li>)}
+  </ul>:<p>No follow-ups yet.</p>;
+
+  function openReview(id:string) {
+    setSelected(null);setThread(null);
+    void run(async signal=>{
+      const detail=await request<Review>(tenantId,reference(id)+'/review',signal);
+      if(followups)await readThread(id,signal);
+      if(!signal.aborted)setSelected(detail);
+    });
+  }
+  function saveReview(event:FormEvent<HTMLFormElement>,item:Review) {
+    event.preventDefault();const fields=new FormData(event.currentTarget);
+    void run(async signal=>{
+      const receipt=await request<Receipt>(tenantId,reference(item.id)+'/review',signal,'PATCH',{
+        expectedVersion:item.version,status:text(fields,'status'),residentUpdate:text(fields,'update'),internalNote:text(fields,'internal')||null,
+      });
+      if(signal.aborted)return;
+      setSelected(null);
+      setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>row.id===receipt.id?receipt:row)}));
+      setAnnouncement('Review saved.');
+    });
+  }
+
+  return <section style={{display:'grid',gap:space.md}} aria-label="Private property case workspace">
+    <header style={card}>
+      <h1 style={{margin:0}}>{mode==='resident'?'Private concerns':mode==='manager'?'Route private cases':'Assigned private reviews'}</h1>
+      <p style={{margin:0,color:semantic.textMuted}}>{mode==='resident'?'Report a concern and track the status privately. Not an emergency service.':
+        mode==='manager'?'Designate a reviewer. This queue does not show the report or board notes.':'Only open cases that you are assigned to review.'}</p>
+      <button type="button" disabled={busy||retryFollowup} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
+    </header>
+    {busy&&<p role="status">Working…</p>}
+    {error&&<p role="alert">{error}</p>}
+    {announcement&&<p role="status" style={wrap}>{announcement}</p>}
+    {overview&&mode==='resident'&&<div style={split}>
+      <form ref={residentForm} style={card} onSubmit={submitReport}>
+        <h2 style={{margin:0}}>Send a private concern</h2>
+        {!overview.units?.length?<p>No units are linked to your account. Ask your property manager to verify your access.</p>:<>
+          <label style={label}>Unit<select name="unit" required defaultValue="" disabled={busy||retryReady}>
+            <option value="" disabled>Select a unit</option>
+            {overview.units.map(unit=><option key={unit.id} value={unit.id}>{unit.property} · {unit.code}</option>)}
+          </select></label>
+          <label style={label}>Concern<textarea name="description" required minLength={10} maxLength={2000} rows={6} disabled={busy||retryReady}/></label>
+          {retryReady?<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>submitReport()}>Retry the same report</button>:
+            <button style={buttonStyles.primary} disabled={busy}>Send private report</button>}
+          {retryReady&&<p>The original submission may have reached us. Retry this report rather than creating another one.</p>}
+        </>}
+      </form>
+      <section style={card} aria-label="Your report receipts">
+        <h2 style={{margin:0}}>Your report receipts</h2>
+        {!overview.reports?.length?<p>No report receipts to show.</p>:<ul style={{display:'grid',gap:space.sm,paddingInlineStart:20}}>
+          {overview.reports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
+            <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
+              onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
+            {followups&&thread?.caseId===row.id&&<section aria-label="Private follow-ups" style={card}>
+              {noteList(thread.notes)}
+              {row.status!=='closed'&&<form ref={followupForm} onSubmit={event=>sendFollowup(row.id,event)} style={label}>
+                <label style={label}>Follow-up note<textarea name="followup" required maxLength={1500} rows={3} disabled={busy||retryFollowup}/></label>
+                <small>Only you and the reviewer assigned to this report can see the note.</small>
+                {retryFollowup?<button type="button" style={buttonStyles.primary} disabled={busy}
+                  onClick={()=>sendFollowup(row.id)}>Retry the same follow-up</button>:
+                  <button style={buttonStyles.primary} disabled={busy}>Send follow-up</button>}
+              </form>}
+            </section>}</li>)}
+        </ul>}
+      </section>
+    </div>}
+    {overview&&mode==='manager'&&<div style={split}>
+      <section style={card} aria-label="Resident reporting access">
+        <h2 style={{margin:0}}>Resident reporting access</h2>
+        {!unitChoices.length||!residentChoices.length?<p>Link a verified unit and resident from the authorized directory to manage reporting access.</p>:
+          <form style={label} onSubmit={setResident}>
+            <label style={label}>Unit<select name="unit" defaultValue="" required disabled={busy}>
+              <option value="" disabled>Select a unit</option>{unitChoices.map(choice=><option value={choice.id} key={choice.id}>{choice.name}</option>)}
+            </select></label>
+            <label style={label}>Resident<select name="person" defaultValue="" required disabled={busy}>
+              <option value="" disabled>Select a resident</option>{residentChoices.map(choice=><option value={choice.id} key={choice.id}>{choice.name}</option>)}
+            </select></label>
+            <label style={label}>Private reporting access<select name="access" defaultValue="grant" disabled={busy}>
+              <option value="grant">Grant access</option><option value="revoke">Remove access</option>
+            </select></label>
+            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access.</small>
+            <button style={buttonStyles.primary} disabled={busy}>Save resident access</button>
+          </form>}
+        {!!residentChoices.length&&<details>
+          <summary>Restrict a vendor or reviewer to the portal</summary>
+          <form style={label} onSubmit={limitToPortal}>
+            <label style={label}>Account<select name="limitedPerson" defaultValue="" required disabled={busy}>
+              <option value="" disabled>Select an account</option>{residentChoices.map(choice=><option value={choice.id} key={choice.id}>{choice.name}</option>)}
+            </select></label>
+            <label><input name="confirm" type="checkbox" required disabled={busy}/> Keep this account out of the general HOA workspace.</label>
+            <small>This does not grant access to reports. A reviewer still needs an explicit case assignment.</small>
+            <button style={buttonStyles.secondary} disabled={busy}>Restrict account</button>
+          </form>
+        </details>}
+      </section>
+      <section style={card} aria-label="Case routing queue">
+      {!overview.routing?.length&&<p>No open cases need routing.</p>}
+      {overview.routing?.map(row=><form key={row.id+':'+row.version} style={card} onSubmit={event=>route(event,row)}>
+        <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
+        <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy}>
+          <option value="">No reviewer</option>
+          {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
+          {reviewerChoices.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+        </select></label>
+        <button style={buttonStyles.primary} disabled={busy}>Save reviewer assignment</button>
+      </form>)}
+    </section></div>}
+    {overview&&mode==='reviewer'&&<div style={split}>
+      <section style={card} aria-label="Assigned reports">
+        {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
+        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy}
+          aria-pressed={selected?.id===row.id} onClick={()=>openReview(row.id)}>{statuses[row.status]} · {row.id}</button>)}
+      </section>
+      {selected&&<section style={card} aria-label="Private evidence">
+        <h2 style={{margin:0}}>Resident’s report</h2>
+        <p style={wrap}>{selected.description}</p>
+        {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
+        {selected.status==='closed'?
+          <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
+          <form style={label} onSubmit={event=>saveReview(event,selected)}>
+            <label style={label}>Status<select name="status" defaultValue="under_review" disabled={busy}>
+              <option value="under_review">Under review</option>{selected.status==='under_review'&&<option value="closed">Closed</option>}
+            </select></label>
+            <label style={label}>Update the resident will see<textarea name="update" required maxLength={300} rows={3}
+              defaultValue={selected.update??''} disabled={busy}/></label>
+            <label style={label}>Board-only note<textarea name="internal" maxLength={2000} rows={4}
+              defaultValue={selected.internalNote??''} disabled={busy}/></label>
+            <button style={buttonStyles.primary} disabled={busy}>Save review</button>
+          </form>}
+        <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close evidence view</button>
+      </section>}
+    </div>}
+  </section>;
+}
+
+/** Launch only from the approved, separate portal route; never mount the
+ * tenant-wide operations app behind this component. */
+export function PropertyResidentPortal({tenantId}:{tenantId:string}) {
+  return <ResidentPortal key={tenantId} tenantId={tenantId}/>;
+}
+
+function ResidentPortal({tenantId}:{tenantId:string}) {
+  const [ready,setReady]=useState<CaseAccess|null>(null);
+  const [error,setError]=useState('');
+  const [revision,setRevision]=useState(0);
+  const [mode,setMode]=useState<'resident'|'reviewer'|'vendor'>('resident');
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    setReady(null);setError('');setMode('resident');
+    void request<CaseAccess>(tenantId,'/access',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setReady(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[tenantId,revision]);
+
+  return <section style={{display:'grid',gap:space.md}} aria-label="Resident portal">
+    {error&&<p role="alert">{error}</p>}
+    {!ready&&!error&&<p role="status">Checking your portal access…</p>}
+    {ready&&!ready.portalOnly&&<p>This login is not scoped to the resident portal.</p>}
+    <div><button type="button" style={buttonStyles.secondary} onClick={()=>setRevision(n=>n+1)}>Recheck portal access</button></div>
+    {ready?.portalOnly&&<>
+      {(ready.canReview||ready.canVendorWork)&&<nav aria-label="Portal workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+        <button type="button" style={mode==='resident'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='resident'} onClick={()=>setMode('resident')}>My private reports</button>
+        {ready.canReview&&<button type="button" style={mode==='reviewer'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='reviewer'} onClick={()=>setMode('reviewer')}>Assigned reviews</button>}
+        {ready.canVendorWork&&<button type="button" style={mode==='vendor'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='vendor'} onClick={()=>setMode('vendor')}>Assigned vendor work</button>}
+      </nav>}
+      {mode==='vendor'&&ready.canVendorWork?<PropertyVendorWork tenantId={tenantId} mode="vendor"/>:
+        <PropertyPrivateCases tenantId={tenantId} mode={mode==='reviewer'&&ready.canReview?'reviewer':'resident'} followups={ready.followups}/>}
+    </>}
+  </section>;
+}
+
+/** Intended integration entry. Do not construct the ordinary board before
+ * the server resolves whether the active subject is portal-only. */
+type EntryProps={tenantId:string;canWrite:boolean;renderLegacy?:()=>ReactNode};
+export function PropertyWorkspaceEntry(props:EntryProps) {
+  return <WorkspaceEntry key={props.tenantId} {...props}/>;
+}
+
+function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
+  const [access,setAccess]=useState<CaseAccess|null>(null);
+  const [choices,setChoices]=useState<{units:Choice[];residents:Choice[];reviewers:Choice[]}|null>(null);
+  const [error,setError]=useState('');
+  const [directoryError,setDirectoryError]=useState('');
+  const [reload,setReload]=useState(0);
+  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'>('operations');
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setView('operations');
+    void request<CaseAccess>(tenantId,'/access',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setAccess(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[tenantId,reload]);
+
+  useEffect(()=>{
+    if(!access?.canRoute||access.portalOnly||view!=='routing')return;
+    const controller=new AbortController();
+    void request<{units:Choice[];residents:Choice[];reviewers:Choice[]}>(tenantId,'/routing-options',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setChoices(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setDirectoryError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[access,tenantId,view]);
+
+  if(!access)return <section style={card} aria-label="Property workspace access">
+    {error?<><p role="alert">{error}</p><button type="button" style={buttonStyles.secondary} onClick={()=>setReload(n=>n+1)}>Check access again</button></>:
+      <p role="status">Checking property workspace access…</p>}
+  </section>;
+  if(access.portalOnly)return <PropertyResidentPortal tenantId={tenantId}/>;
+  return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
+    {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>setView('operations')}>Property operations</button>
+      {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
+      {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
+      {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
+    </nav>}
+    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
+    {view==='routing'&&access.canRoute&&<>
+      {directoryError&&<p role="alert">{directoryError}</p>}
+      {!choices&&!directoryError&&<p role="status">Loading authorized routing choices…</p>}
+      <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
+        unitChoices={choices?.units} residentChoices={choices?.residents}/>
+    </>}
+    {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
+    {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
+  </section>;
+}

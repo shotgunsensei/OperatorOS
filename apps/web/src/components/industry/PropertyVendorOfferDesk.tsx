@@ -1,0 +1,157 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/vendor-offers';
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const ref=(id:string)=>'/'+encodeURIComponent(id);
+type Entry={jobId:string;eventId:string;revision:number;kind:'acknowledged'|'declined'|'reassigned';receiptHash:string;recordedAt:string};
+type Offer={id:string;instructions:string;canRespond:boolean;revision?:number;digest?:string;receipt?:Entry};
+type Management={jobs:Array<{id:string;offerStatus:string;state:string}>;vendors:Array<{id:string;name:string}>};
+type Detail={id:string;vendorId:string|null;instructions:string;history:Array<Entry&{vendorId:string;nextVendorId:string|null;reason:string|null}>;
+  canReassign:boolean;revision:number;declineHash:string|null};
+type Mode='vendor'|'manager';
+type Pending={id:string;path:string;body:unknown;kind:'acknowledged'|'declined'|'reassigned'};
+const labels:Record<string,string>={offered:'Offered',acknowledged:'Acknowledged',declined:'Declined',reassigned:'Reassigned'};
+const errors:Record<number,string>={400:'Check the response and reason.',401:'Sign in again.',403:'This role cannot use the offer workflow.',
+  404:'This assignment is no longer available.',409:'This offer or recipient changed. Reload before continuing.'};
+class OfferError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new OfferError(403);
+  const res=await fetch(root+path,{method:body===undefined?'GET':'PUT',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new OfferError(403);
+  if(!res.ok)throw new OfferError(res.status);
+  return await res.json() as T;
+}
+
+/** Mount by existing portal admission only. Never fall through to other desk on denial. */
+export default function PropertyVendorOfferDesk({tenantId,mode}:{tenantId:string;mode:Mode}){
+  return <Desk tenantId={tenantId} mode={mode} key={tenantId+':'+mode}/>;
+}
+function Desk({tenantId,mode}:{tenantId:string;mode:Mode}){
+  const [offers,setOffers]=useState<Offer[]>([]);
+  const [management,setManagement]=useState<Management|null>(null);
+  const [detail,setDetail]=useState<Detail|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [retry,setRetry]=useState<Pending|null>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Pending|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof OfferError&&[401,403,404,409].includes(cause.status)){
+          setOffers([]);setDetail(null);setManagement(null);
+        }
+        setError(cause instanceof OfferError?cause.message:'Could not confirm the operation. Retry this exact request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const load=useCallback(async(signal:AbortSignal)=>{
+    if(mode==='vendor'){
+      const current=await request<{offers:Offer[]}>(tenantId,'/mine',signal);
+      if(!signal.aborted)setOffers(current.offers);
+    }else{
+      const current=await request<Management>(tenantId,'/management',signal);
+      if(!signal.aborted)setManagement(current);
+    }
+  },[mode,tenantId]);
+  const refresh=useCallback(()=>void run(load),[load,run]);
+  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  async function read(id:string,signal:AbortSignal){
+    const row=await request<Detail>(tenantId,'/management'+ref(id),signal);
+    if(!signal.aborted)setDetail(row);
+  }
+  function choose(id:string){setDetail(null);if(id)void run(signal=>read(id,signal));}
+  function send(draft:Pending){
+    pending.current=draft;
+    void run(async signal=>{
+      let result:Entry;
+      try{result=await request<Entry>(tenantId,draft.path,signal,draft.body);}
+      catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof OfferError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
+          else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setDetail(null);
+      if(draft.kind==='declined')setOffers(list=>list.filter(row=>row.id!==draft.id));
+      setNotice(labels[draft.kind]+' · Receipt '+result.receiptHash);
+      if(mode==='manager')await read(draft.id,signal);
+      await load(signal);
+    });
+  }
+  const locked=busy||Boolean(retry);
+  function respond(event:FormEvent<HTMLFormElement>,offer:Offer,decision:'acknowledged'|'declined'){
+    event.preventDefault();if(!offer.canRespond||offer.revision===undefined||!offer.digest||pending.current)return;
+    const fields=new FormData(event.currentTarget);
+    send({id:offer.id,path:ref(offer.id)+'/responses'+ref(crypto.randomUUID()),kind:decision,body:{
+      revision:offer.revision,offerDigest:offer.digest,decision,reason:decision==='declined'?String(fields.get('reason')??'').trim():null,
+    }});
+  }
+  function reassign(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!detail?.canReassign||!detail.declineHash||pending.current)return;
+    const fields=new FormData(event.currentTarget);
+    if(fields.get('verified')!=='on')return;
+    send({id:detail.id,path:'/management'+ref(detail.id)+'/reassign'+ref(crypto.randomUUID()),kind:'reassigned',body:{
+      revision:detail.revision,declineHash:detail.declineHash,nextVendorId:String(fields.get('vendor')??''),reason:String(fields.get('reason')??'').trim(),internalOnlyConfirmed:true,
+    }});
+  }
+  const person=(id:string|null)=>management?.vendors.find(v=>v.id===id)?.name??id??'Unavailable';
+  return <section style={card} aria-label={mode==='vendor'?'My scoped vendor offers':'Internal vendor offer routing'}>
+    <h2 style={{margin:0}}>{mode==='vendor'?'My maintenance offers':'Vendor offer responses and reassignment'}</h2>
+    <p>Responses are internal. Declining removes assignment access. No emergency dispatch or external notice is sent.</p>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status" style={wrap}>{notice}</p>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>send(retry)}>Retry the same offer operation</button>}
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh assignment offers</button>
+    {mode==='vendor'&&!offers.length&&!busy&&<p>No active offers assigned to you.</p>}
+    {mode==='vendor'&&offers.map(offer=><article key={offer.id} style={card} aria-label="Offered maintenance assignment">
+      <p style={wrap}>Assignment {offer.id}</p><p style={wrap}>{offer.instructions}</p>
+      {offer.receipt&&<p style={wrap}>Acknowledgment receipt: {offer.receipt.receiptHash}</p>}
+      {offer.canRespond&&<>
+        <form style={field} onSubmit={event=>respond(event,offer,'acknowledged')}>
+          <button style={buttonStyles.primary} disabled={locked}>Acknowledge exact assignment</button>
+        </form>
+        <form style={field} onSubmit={event=>respond(event,offer,'declined')}>
+          <label style={field}>Decline reason<textarea name="reason" rows={3} minLength={5} maxLength={400} required disabled={locked}/></label>
+          <small>Decline only if you cannot take this assignment. You will no longer see its work details.</small>
+          <button style={buttonStyles.secondary} disabled={locked}>Decline exact assignment</button>
+        </form>
+      </>}
+    </article>)}
+    {mode==='manager'&&<>
+      <label style={field}>Open offer routing record<select style={{width:'100%',minWidth:0}} value={detail?.id??''} disabled={locked}
+        onChange={e=>choose(e.target.value)}>
+        <option value="">Select a job</option>{management?.jobs.map(row=><option key={row.id} value={row.id}>{labels[row.offerStatus]} · {row.id}</option>)}
+      </select></label>
+      {detail&&<section aria-label="Vendor offer history" style={card}>
+        <p style={wrap}>Original work instructions: {detail.instructions}</p>
+        <p style={wrap}>Current vendor record: {person(detail.vendorId)}</p>
+        {!!detail.history.length&&<ol style={{paddingInlineStart:20}}>{detail.history.map(row=><li key={row.eventId} style={wrap}>
+          {labels[row.kind]} · Version {row.revision} · {person(row.vendorId)}
+          {row.nextVendorId&&' to '+person(row.nextVendorId)}{row.reason&&': '+row.reason}
+          <p>Receipt: {row.receiptHash}</p>
+        </li>)}</ol>}
+        {detail.canReassign&&<form style={field} onSubmit={reassign}>
+          <label style={field}>Replacement vendor<select name="vendor" defaultValue="" required disabled={locked}>
+            <option value="">Select a different eligible fenced vendor</option>
+            {management?.vendors.filter(v=>v.id!==detail.vendorId).map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
+          </select></label>
+          <label style={field}>Reassignment reason<textarea name="reason" rows={3} required minLength={5} maxLength={400} disabled={locked}/></label>
+          <label><input name="verified" type="checkbox" required disabled={locked}/> I verified the decline and replacement. This keeps the original work history.</label>
+          <button style={buttonStyles.primary} disabled={locked}>Reassign declined work</button>
+        </form>}
+      </section>}
+    </>}
+  </section>;
+}

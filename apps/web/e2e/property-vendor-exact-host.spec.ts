@@ -1,0 +1,134 @@
+import { expect, test, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+
+const slug='hoa-property-management';
+const app='https://app.operatoros.net';
+const privateRoute='/api/modules/'+slug+'/private-cases';
+const vendorRoute='/api/modules/'+slug+'/vendor-work';
+const operational='/api/modules/'+slug+'/industry-operations';
+
+async function login(page:Page,root:string,email:string,password:string) {
+  await page.goto(root+'/app');
+  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+  await page.getByTestId('input-email').fill(email);
+  await page.getByTestId('input-password').fill(password);
+  await page.getByTestId('button-login').click();
+  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
+  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+}
+
+async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
+  return page.evaluate(async ({tenant,path,method,body})=>{
+    const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+    return {status:response.status,body:await response.json(),cache:response.headers.get('cache-control')};
+  },{tenant,path,method,body});
+}
+
+test('HOA exact-host retains vendor fence after assigned work is revoked',async({page,request,browser,context})=>{
+  test.setTimeout(70_000);
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
+  const vendorEmail='hoa-vendor-'+randomUUID()+'@example.test';
+  const password='Hoa-Private-Disposable-842!';
+  for(const [index,email] of [managerEmail,vendorEmail].entries()){
+    const res=await request.post(apiUrl+'/v1/auth/register',{headers:{
+      host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
+      'x-forwarded-for':'10.78.26.'+(33+index),
+    },data:{email,password,name:index?'Synthetic Vendor':'Synthetic Manager'}});
+    expect(res.status(),await res.text()).toBe(202);
+  }
+  const pg=new Client({connectionString:database.url});
+  const vendorContext=await browser.newContext({viewport:{width:390,height:844}});
+  await pg.connect();
+  let promoted=false;
+  let moduleId:string|undefined;
+  const permitted=new Set([rootUrl,app,'https://auth.operatoros.net']);
+  try{
+    for(const c of [context,vendorContext])await c.route('**/*',route=>
+      permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    const {rows}=await pg.query<{id:string;current_tenant_id:string;email:string}>(
+      'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,vendorEmail]]);
+    const manager=rows.find(row=>row.email===managerEmail)!;
+    const vendor=rows.find(row=>row.email===vendorEmail)!;
+    expect(manager.id).not.toEqual(vendor.id);
+    const tenant=manager.current_tenant_id;
+    const found=await pg.query<{id:string;status:string}>(`SELECT id,status FROM modules
+      WHERE slug=$1 AND base_url='/app/apps/hoa-property-management' AND archived_at IS NULL`,[slug]);
+    expect(found.rows).toHaveLength(1);
+    moduleId=found.rows[0].id;
+    if(found.rows[0].status==='coming_soon'){
+      const promotion=await pg.query("UPDATE modules SET status='beta' WHERE id=$1 AND status='coming_soon'",[moduleId]);
+      promoted=promotion.rowCount===1;
+    }
+    await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES ($1,$2,'enabled','admin',false)",[tenant,moduleId]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,vendor.id]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[tenant,vendor.id]);
+
+    await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'manager')",[tenant,manager.id,moduleId]);
+    await page.setViewportSize({width:390,height:844});
+    await login(page,rootUrl,managerEmail,password);
+    const unit=await requestJson(page,tenant,operational,'POST',{
+      kind:'unit',status:'active',title:'Synthetic unit',data:{propertyName:'Synthetic Pines',unitCode:'TEST-1'},
+    });
+    expect(unit.status,JSON.stringify(unit.body)).toBe(201);
+    const grant=await requestJson(page,tenant,privateRoute+'/portal-only/'+vendor.id,'PUT',{});
+    expect(grant.status,JSON.stringify(grant.body)).toBe(200);
+    await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'user')",[tenant,vendor.id,moduleId]);
+    const id=randomUUID();
+    const instructions='Inspect the exterior latch at the fictional shared entrance.';
+    const dispatch=await requestJson(page,tenant,vendorRoute+'/'+id,'PUT',{unitId:unit.body.id,vendorId:vendor.id,instructions});
+    expect(dispatch.status,JSON.stringify(dispatch.body)).toBe(201);
+
+    const vendorPage=await vendorContext.newPage();
+    await login(vendorPage,rootUrl,vendorEmail,password);
+    const genericRequests:string[]=[];
+    vendorPage.on('request',req=>{
+      const path=new URL(req.url()).pathname;
+      if(path===operational||path.endsWith('/work-items')||path.endsWith('/legacy-reference'))genericRequests.push(path);
+    });
+    await vendorPage.goto(app+'/app/apps/'+slug);
+    await vendorPage.getByRole('button',{name:'Assigned vendor work',exact:true}).click();
+    await expect(vendorPage.getByRole('heading',{name:'Your assigned work',exact:true})).toBeVisible();
+    await expect(vendorPage.getByText(instructions,{exact:true})).toBeVisible();
+    await expect(vendorPage.getByText('Synthetic Pines')).toHaveCount(0);
+    await expect(vendorPage.getByText('Earlier v2 records')).toHaveCount(0);
+    await expect(vendorPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
+    const proof='The exterior latch cycled correctly during the synthetic check.';
+    await vendorPage.getByLabel('Completion proof',{exact:true}).fill(proof);
+    await vendorPage.getByRole('button',{name:'Submit completion proof',exact:true}).click();
+    await expect(vendorPage.getByText('Completion proof saved.')).toBeVisible();
+    const accepted=await requestJson(page,tenant,vendorRoute+'/'+id+'/accept','PUT',{});
+    expect(accepted).toMatchObject({status:200,body:{state:'accepted',proof}});
+    const revoked=await requestJson(page,tenant,vendorRoute+'/'+id+'/revoke','PUT',{});
+    expect(revoked.status,JSON.stringify(revoked.body)).toBe(200);
+
+    // Same already-issued SSO cookie: a refresh should remove the sensitive work from its live view.
+    await vendorPage.getByRole('button',{name:'Refresh work',exact:true}).click();
+    await expect(vendorPage.getByText(instructions,{exact:true})).toHaveCount(0);
+    await expect(vendorPage.getByText(proof,{exact:true})).toHaveCount(0);
+    await vendorPage.reload();
+    await expect(vendorPage.getByRole('heading',{name:'Private concerns'})).toBeVisible();
+    await expect(vendorPage.getByRole('button',{name:'Assigned vendor work',exact:true})).toHaveCount(0);
+    await expect(vendorPage.getByText('Earlier v2 records')).toHaveCount(0);
+    await expect(vendorPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
+    expect(genericRequests).toEqual([]);
+    const denied=await requestJson(vendorPage,tenant,operational);
+    expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
+    const deniedNative=await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/work-items');
+    expect(deniedNative).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
+    const access=await requestJson(vendorPage,tenant,privateRoute+'/access');
+    expect(access).toMatchObject({status:200,body:{portalOnly:true}});
+    expect(access.body.canVendorWork).not.toBe(true);
+    const oldWork=await requestJson(vendorPage,tenant,vendorRoute+'/'+id+'/proof','PUT',{proof});
+    expect(oldWork).toMatchObject({status:404});
+    expect(await vendorPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  } finally {
+    await vendorContext.close();
+    try {if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[moduleId]);}
+    finally {await pg.end();}
+  }
+});

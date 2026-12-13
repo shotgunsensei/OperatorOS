@@ -1,0 +1,138 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyArcSchema,verifyPropertyArcSchema} from '../../src/lib/industry/property-arc.js';
+import {applyPropertyOwnershipSchema} from '../../src/lib/industry/property-ownership.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/architectural-review';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned reason', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyOwnershipSchema(databasePool);
+  await applyPropertyArcSchema(databasePool);
+  await applyPropertyArcSchema(databasePool);
+  await verifyPropertyArcSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerPropertyCaseRoutes}=await import('../../src/routes/property-case-routes.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app);
+    registerPropertyCaseRoutes(app);
+    const {registerPropertyArcRoutes}=await import('../../src/routes/property-arc-routes.js');
+    registerPropertyArcRoutes(app);
+    const {registerPropertyOwnershipRoutes}=await import('../../src/routes/property-ownership-routes.js');
+    registerPropertyOwnershipRoutes(app);
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
+    assert.equal(restricted.statusCode,200,restricted.body);
+    const owner=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/primary-owner-ledger/'+unit.id+'/transfers/'+randomUUID(),
+      headers:signed(manager),payload:{ownerAccountId:resident.id,effectiveOn:'2026-01-01',expectedPriorId:null,sourceConfirmed:true}});
+    assert.equal(owner.statusCode,201,owner.body);
+    const id=randomUUID(),first=randomUUID(),path='/'+id;
+    const body={unitId:unit.id,title:'Synthetic exterior improvement',expectedRevision:null,
+      summary:'Private description of the proposed fictional exterior improvement.',amendmentReason:null};
+    const draft=(key:string,user:FixtureUser,data:Record<string,unknown>)=>call('PUT',path+'/drafts/'+key,user,data);
+    const assign=(revision:number,user:FixtureUser,reviewerId:string)=>call('PUT',path+'/revisions/'+revision+'/assign',user,{reviewerId});
+    const decide=(version:number,user:FixtureUser,digest:string,reason='Fits the recorded internal review criteria.')=>
+      call('PUT',path+'/revisions/'+version+'/decide',user,{digest,internalOnlyConfirmed:true,outcome:'recommended',reason});
+    const created=await draft(first,manager,body);
+    assert.equal(created.statusCode,201,created.body);
+    assert.equal(created.headers['cache-control'],'no-store');
+    assert.deepEqual((await draft(first,manager,body)).json(),created.json());
+    assert.equal((await call('GET',path,vendor)).statusCode,403);
+    assert.equal((await call('GET',path,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('GET',path,alternate)).json().current.summary,undefined);
+    assert.equal((await call('GET','',reviewer)).json().requests[0].summary,undefined);
+    assert.equal((await assign(1,manager,manager.id)).statusCode,409);
+    assert.equal((await assign(1,manager,resident.id)).statusCode,409);
+    assert.equal((await assign(1,manager,vendor.id)).statusCode,409);
+    const assigned=await assign(1,manager,reviewer.id);
+    assert.equal(assigned.statusCode,200,assigned.body);
+    const sealed=await call('GET',path,reviewer);
+    assert.equal(sealed.json().current.summary,body.summary);
+    const recusal=await call('PUT',path+'/revisions/1/recuse',reviewer,{reason:'Potential personal conflict disclosed.'});
+    assert.equal(recusal.statusCode,200,recusal.body);
+    assert.equal((await call('GET',path,reviewer)).json().current.summary,undefined);
+    assert.equal((await decide(1,reviewer,sealed.json().current.digest)).statusCode,409);
+    const redraft=await draft(randomUUID(),manager,{...body,expectedRevision:1,amendmentReason:'Updated the scope before reassignment.'});
+    assert.equal(redraft.statusCode,201,redraft.body);
+    assert.equal((await assign(2,manager,reviewer.id)).statusCode,409);
+    const routed=await assign(2,manager,alternate.id);
+    assert.equal(routed.statusCode,200,routed.body);
+    const second=await call('GET',path,alternate);
+    assert.equal(second.json().canDecide,true);
+    assert.equal((await decide(2,alternate,sealed.json().current.digest)).statusCode,409);
+    assert.equal((await decide(2,manager,second.json().current.digest)).statusCode,409);
+    const decisions=await Promise.all([1,2].map(()=>decide(2,alternate,second.json().current.digest)));
+    assert.ok(decisions.every(r=>r.statusCode===200),decisions.map(r=>r.body).join('\n'));
+    assert.deepEqual(decisions[0].json(),decisions[1].json());
+    assert.match(decisions[0].json().decisionHash,/^[a-f0-9]{64}$/);
+    assert.equal(decisions[0].json().unitId,unit.id);
+    assert.equal((await decide(2,alternate,second.json().current.digest,'Different retrospective decision reason')).statusCode,409);
+    assert.equal((await draft(randomUUID(),manager,{...body,expectedRevision:2,amendmentReason:'Cannot overwrite a final recommendation.'})).statusCode,409);
+    assert.equal((await call('GET',path,manager)).json().history[0].decisionHash,decisions[0].json().decisionHash);
+    assert.equal((await call('GET',path,reviewer)).json().current.decisionReason,undefined);
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_arc_cases','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});
