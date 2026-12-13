@@ -215,3 +215,26 @@ export async function readConstructionCloseout(s:Scope,packetId:string,reader:Pi
   }
   return result;
 }
+
+/** Private manager selection gate. No stored text, original files, contacts or delivery action leave this view. */
+export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expectedDigest:string){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const selected=await readConstructionCloseout(s,packetId,tx);
+    if(selected.digest!==expectedDigest)throw new ConstructionCloseoutError('VERSION_CONFLICT','The selected fingerprint changed. Refresh saved versions.');
+    const latest=await verifiedLatest(tx,s);
+    const meta={version:selected.serial,attestedAt:selected.attestedAt,digest:selected.digest};
+    const withheld=(state:'legacy'|'superseded'|'blocked'|'changed')=>({state,...meta,summary:null});
+    if(selected.format!=='operatoros-permit-closeout-v2')return withheld('legacy');
+    if(latest?.id!==selected.id)return withheld('superseded');
+    let proposed:Proposal;
+    try{proposed=preview(s,new Date(),await records(tx,s),selected);}
+    catch(e){if(e instanceof ConstructionCloseoutError&&e.code==='NOT_READY')return withheld('blocked');throw e;}
+    if(compareCloseout(selected,proposed).state!=='matches')return withheld('changed');
+    const kinds=['permit','inspection','assigned_correction','field_punch','crew_milestone','closeout'] as const;
+    const saved=JSON.parse(selected.manifest) as Proposal['packet'];
+    const requirements=kinds.map(kind=>({kind,count:new Set(saved.entries.filter(entry=>entry.source.kind===kind).map(entry=>entry.source.id)).size}));
+    return {state:'current' as const,...meta,summary:{requirements,internalRecordCount:new Set(saved.entries.map(entry=>entry.source.id)).size,
+      originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false}};
+  });
+}
