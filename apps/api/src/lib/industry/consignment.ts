@@ -343,11 +343,15 @@ export const consignmentContract = {
   recorded_cart:{
     initial:'recorded',transitions:{recorded:[]},
     parse(raw:unknown):Data{
-      const r=strict(raw,['tenderReference','tenderMethod','recordedOn','itemRefs','externalTaxCents','recordedTenderCents']);
+      const linked=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'drawerShiftId');
+      const r=strict(raw,['tenderReference','tenderMethod','recordedOn','itemRefs','externalTaxCents','recordedTenderCents',...(linked?['drawerShiftId']:[])]);
+      if(linked&&(r.tenderMethod!=='cash'||typeof r.drawerShiftId!=='string'||!receiptItemId.test(r.drawerShiftId)))
+        throw new Error('CONSIGNMENT_FIELDS_INVALID');
       if(r.tenderMethod!=='cash'&&r.tenderMethod!=='external_card')throw new Error('CONSIGNMENT_FIELDS_INVALID');
       return {tenderReference:textField(r.tenderReference,90),tenderMethod:r.tenderMethod,recordedOn:date(r.recordedOn),
         itemRefs:JSON.stringify(readConsignmentCheckoutLines(r.itemRefs)),externalTaxCents:integer(r.externalTaxCents,0,dollarsLimit),
-        recordedTenderCents:integer(r.recordedTenderCents,1,9*dollarsLimit)};
+        recordedTenderCents:integer(r.recordedTenderCents,1,9*dollarsLimit),
+        ...(linked?{drawerShiftId:r.drawerShiftId}:{})};
     },
     validateState(_next:Stage,current?:Stage){
       if(current)throw new Error('An OperatorOS checkout receipt cannot be rewritten.');

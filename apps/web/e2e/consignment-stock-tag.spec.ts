@@ -14,6 +14,8 @@ test.beforeAll(async()=>{
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
 async function start(page:Page,path:string,rows:Row[]){
+ let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
+ let drawerCloseFixture:Record<string,unknown>|null=null;
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
@@ -56,6 +58,28 @@ async function start(page:Page,path:string,rows:Row[]){
     expect(u.searchParams.get('offset')).toBe('0');
     if(u.pathname.endsWith('/bookkeeper-good'))return r.fulfill({json:{"archive":{"id":"bookkeeper-good","month":"2026-11","consignorTitle":"Example shop","openingCents":1200,"salePayableCents":0,"recordedPaidCents":0,"recordedReturnCents":0,"adjustmentCents":-245,"closingCents":955,"sourceDigest":"3333333333333333333333333333333333333333333333333333333333333333"},"proof":{"verified":true,"reason":null,"basis":{"kind":"prior_statement","id":"prior-archive-123"},"totalSources":2,"nextOffset":null,"lines":[{"id":"synthetic-stock","kind":"sale","sourceType":"stock_item","on":"2026-10-15","scope":"opening","signedCents":1200},{"id":"synthetic-correction","kind":"adjustment","sourceType":"period_adjustment","on":"2026-11-01","scope":"movement","signedCents":-245}]}}});
     if(u.pathname.endsWith('/bookkeeper-bad'))return r.fulfill({json:{"archive":{"id":"bookkeeper-bad","month":"2026-10","consignorTitle":"Example shop","openingCents":1200,"salePayableCents":0,"recordedPaidCents":0,"recordedReturnCents":0,"adjustmentCents":-245,"closingCents":1200,"sourceDigest":"3333333333333333333333333333333333333333333333333333333333333333"},"proof":{"verified":false,"reason":"Retained source records do not match the archived statement. The original archive was not changed.","basis":null,"totalSources":0,"nextOffset":null,"lines":[]}}});
+    return r.abort();
+  }
+  if(u.pathname.includes('/industry-operations/cash-shift')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const method=r.request().method();
+    if(method==='GET')return r.fulfill({json:{active:drawerFixture,lastClose:drawerCloseFixture}});
+    if(u.pathname.endsWith('/open')){
+      const data=r.request().postDataJSON();
+      expect(data).toMatchObject({openingCents:1000,verified:true});
+      drawerFixture={id:data.shiftId,shiftOn:new Date().toISOString().slice(0,10),openingCents:1000};
+      return r.fulfill({status:201,json:drawerFixture});
+    }
+    if(u.pathname.endsWith('/close')){
+      const data=r.request().postDataJSON();
+      expect(data).toEqual({countedCents:4220,note:'Direct blind count after close.',verified:true});
+      expect(u.pathname).toContain(drawerFixture!.id);
+      const linked=rows.filter(record=>record.kind==='recorded_cart'&&record.data.drawerShiftId===drawerFixture!.id);
+      expect(linked).toHaveLength(1);
+      drawerCloseFixture={id:'drawer-closed-fixture',shiftId:drawerFixture!.id,shiftOn:drawerFixture!.shiftOn,
+        openingCents:1000,receiptCount:1,recordedCashCents:3226,expectedCents:4226,countedCents:4220,varianceCents:-6,note:data.note};
+      drawerFixture=null;return r.fulfill({status:201,json:drawerCloseFixture});
+    }
     return r.abort();
   }
   if(u.pathname.endsWith('/industry-operations/stock-report')){
@@ -122,7 +146,10 @@ async function start(page:Page,path:string,rows:Row[]){
       rows.push(record);return r.fulfill({status:201,json:record});
     }
     if(d.kind==='recorded_cart'){
-      expect(d.data.tenderReference).toBe('OUTSIDE-070');
+      if(path==='drawer-phone'){
+        expect(d.data.tenderReference).toBe('OUTSIDE-DRAWER-071');
+        expect(d.data.drawerShiftId).toBe(drawerFixture?.id);
+      }else expect(d.data.tenderReference).toBe('OUTSIDE-070');
       expect(d.data.externalTaxCents).toBe(125);
       expect(d.data.recordedTenderCents).toBe(3226);
       const requested=JSON.parse(d.data.itemRefs) as Array<{id:string;version:number;askingCents:number}>;
@@ -445,6 +472,54 @@ test('manager reviews a closed payout worksheet and records exact existing exter
  await expect(panel.getByText(/external reference SYNTH-CHECK-004/)).toBeVisible();
  expect(rows[1].data.closingCents).toBe(1808);
  expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(1);
+});
+
+test('cashier opens counted float, explicitly links cash, then blind seals and reloads one drawer close',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ await start(page,'drawer-phone',rows);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ await checkout.getByText('My cash drawer shift',{exact:true}).click();
+ const open=checkout.getByRole('form',{name:'Open cash shift'});
+ await open.getByLabel('Opening float counted (USD)').fill('10.00');
+ await open.getByRole('checkbox',{name:/counted this drawer opening float/}).check();
+ await open.getByRole('button',{name:'Open counted cash shift'}).click();
+ await expect(checkout.getByText(/Opening float \$10\.00/)).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ for(const sku of ['DISH-1','VASE-2']){
+   await scan.fill(sku);await scan.press('Enter');
+   await page.getByRole('button',{name:'Hold and add to checkout'}).click();
+   await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ }
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await checkout.getByRole('combobox',{name:'Already accepted tender'}).selectOption('cash');
+ await checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'}).fill('OUTSIDE-DRAWER-071');
+ await checkout.getByRole('textbox',{name:'Tax charged externally (USD)'}).fill('1.25');
+ await checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'}).fill('32.26');
+ await checkout.getByRole('checkbox',{name:/Link this already accepted cash/}).check();
+ await checkout.getByRole('checkbox',{name:/verified every held item/}).check();
+ await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+ await expect(page.getByRole('region',{name:'Recorded checkout receipts'}).getByText(/OUTSIDE-DRAWER-071.*\$32\.26/)).toBeVisible();
+ const blind=checkout.getByRole('form',{name:'Blind close cash shift'});
+ if(!(await blind.isVisible()))await checkout.getByText('My cash drawer shift',{exact:true}).click();
+ await expect(checkout.getByText('Expected: $42.26',{exact:true})).toHaveCount(0);
+ await blind.getByLabel('Independently counted drawer (USD)').fill('42.20');
+ await blind.getByLabel('Count note').fill('Direct blind count after close.');
+ await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
+ await blind.getByRole('button',{name:'Seal blind cash count'}).click();
+ const closed=checkout.getByRole('region',{name:'Last sealed cash close'});
+ await expect(closed.getByText('Expected: $42.26',{exact:true})).toBeVisible();
+ await expect(closed.getByText('Variance: -$0.06',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await checkout.getByText('My cash drawer shift',{exact:true}).click();
+ await expect(closed.getByText('Close drawer-closed-fixture',{exact:true})).toBeVisible();
+ await expect(checkout.getByRole('form',{name:'Open cash shift'})).toBeVisible();
 });
 
 test('scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{

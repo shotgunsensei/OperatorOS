@@ -12,6 +12,7 @@ import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
+import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
@@ -193,6 +194,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
