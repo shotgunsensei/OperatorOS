@@ -7,6 +7,7 @@ const slug='hoa-property-management';
 const app='https://app.operatoros.net';
 const privateRoute='/api/modules/'+slug+'/private-cases';
 const vendorRoute='/api/modules/'+slug+'/vendor-work';
+const preventiveRoute='/api/modules/'+slug+'/preventive-maintenance';
 const operational='/api/modules/'+slug+'/industry-operations';
 
 async function login(page:Page,root:string,email:string,password:string) {
@@ -79,6 +80,26 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       kind:'unit',status:'active',title:'Synthetic unit',data:{propertyName:'Synthetic Pines',unitCode:'TEST-1'},
     });
     expect(unit.status,JSON.stringify(unit.body)).toBe(201);
+    // A manager completes one real due inspection on the same hosted workspace.
+    const [{today}]=(await pg.query<{today:string}>("SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today")).rows;
+    const nextDue=new Date(Date.parse(today+'T00:00:00Z')+7*86_400_000).toISOString().slice(0,10);
+    await page.goto(app+'/app/apps/'+slug);
+    await page.getByRole('button',{name:'Preventive maintenance',exact:true}).click();
+    await page.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.body.id);
+    await page.getByRole('textbox',{name:'Asset name',exact:true}).fill('Synthetic common gate');
+    await page.getByRole('textbox',{name:'What to inspect',exact:true}).fill('Check latch movement and visible wear.');
+    await page.getByRole('spinbutton',{name:'Repeat every (days)',exact:true}).fill('7');
+    await page.locator('input[name="firstDue"]').fill(today);
+    await page.getByRole('button',{name:'Create schedule',exact:true}).click();
+    await expect(page.getByText('Schedule created. First inspection due '+today+'.',{exact:true})).toBeVisible();
+    const asset=page.getByRole('article',{name:'Synthetic common gate'});
+    const observation='Fictional gate latch moved normally during the inspection.';
+    await asset.getByRole('textbox',{name:'Inspection observation',exact:true}).fill(observation);
+    await asset.getByRole('button',{name:'Record inspection for '+today,exact:true}).click();
+    await expect(page.getByText('Inspection recorded. Next due '+nextDue+'.',{exact:true})).toBeVisible();
+    await asset.getByRole('button',{name:'View completed inspections',exact:true}).click();
+    await expect(asset.getByText(observation,{exact:false})).toBeVisible();
+
     const grant=await requestJson(page,tenant,privateRoute+'/portal-only/'+vendor.id,'PUT',{});
     expect(grant.status,JSON.stringify(grant.body)).toBe(200);
     await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'user')",[tenant,vendor.id,moduleId]);
@@ -120,6 +141,9 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(vendorPage.getByText('Earlier v2 records')).toHaveCount(0);
     await expect(vendorPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
     expect(genericRequests).toEqual([]);
+    await expect(vendorPage.getByRole('button',{name:'Preventive maintenance',exact:true})).toHaveCount(0);
+    const deniedMaintenance=await requestJson(vendorPage,tenant,preventiveRoute);
+    expect(deniedMaintenance).toMatchObject({status:403});
     const denied=await requestJson(vendorPage,tenant,operational);
     expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
     const deniedNative=await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/work-items');
