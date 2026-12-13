@@ -58,6 +58,7 @@ async function noUnlabelledControls(page: Page) {
 
 test.describe('Phase 50 PulseDesk route application', () => {
   test.setTimeout(300_000);
+  test.use({actionTimeout:15_000,navigationTimeout:30_000});
 
   test('healthcare owner routes, request journey, focused loaders, history, and accessibility pass', async ({ page }, testInfo) => {
     const consoleErrors: string[] = [];
@@ -128,7 +129,12 @@ test.describe('Phase 50 PulseDesk route application', () => {
     await page.goto(`${WEB}/assets`);
     await expect(page).toHaveURL(`${WEB}/operations`);
 
-    await page.getByTestId('pulsedesk-sidebar-knowledge').click();
+    const sidebar=page.getByTestId('pulsedesk-module-sidebar');
+    const knowledge=sidebar.getByTestId('pulsedesk-sidebar-knowledge');
+    await expect(knowledge).toBeHidden();
+    await sidebar.locator('summary').filter({hasText:'Communication and insight'}).click();
+    await expect(knowledge).toBeVisible();
+    await knowledge.click();
     await expect(page).toHaveURL(`${WEB}/knowledge`);
     await page.goBack();
     await expect(page).toHaveURL(`${WEB}/operations`);

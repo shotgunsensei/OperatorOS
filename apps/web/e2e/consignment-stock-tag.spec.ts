@@ -102,6 +102,16 @@ async function start(page:Page,path:string,rows:Row[]){
     }
     return r.abort();
   }
+  if(u.pathname.endsWith('/industry-operations/stock-export')){
+    expect(r.request().method()).toBe('GET');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(u.searchParams.get('consignorId')).toBe('csv-phone-consignor');
+    expect(u.searchParams.get('mode')).toBe('sold');
+    expect(u.searchParams.get('from')).toBe('2026-11-15');
+    expect(u.searchParams.get('through')).toBe('2026-11-30');
+    return r.fulfill({contentType:'text/csv; charset=utf-8',
+      body:'"stock_id","recorded_sale_cents","return_state"\r\n"fixture-source",2001,"full_return_recorded"\r\n'});
+  }
   if(u.pathname.endsWith('/industry-operations/stock-report')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -305,6 +315,26 @@ test('manager sees archived payable cents, opens signed source lines, and never 
  await expect(proof.getByRole('alert')).toContainText('Retained source records do not match');
  await expect(proof.getByText('Closing payable: $12.00',{exact:true})).toBeVisible();
  await expect(sources).toHaveCount(0);
+});
+
+test('manager filters consignor stock and downloads the exact local CSV with a phone viewport',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await start(page,'stock-export-phone',[row('csv-phone-consignor','consignor','CSV synthetic consignor','active',{reference:'CSV-PHONE'})]);
+ await page.getByRole('button',{name:'Stock report',exact:true}).click();
+ await page.getByText('Download consignor stock CSV',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Download consignor stock CSV'});
+ await form.getByLabel('CSV consignor').selectOption({label:'CSV synthetic consignor'});
+ await form.getByLabel('CSV stock lane').selectOption('sold');
+ await form.getByLabel('CSV from date (UTC)').fill('2026-11-15');
+ await form.getByLabel('CSV through date (UTC)').fill('2026-11-30');
+ const downloading=page.waitForEvent('download');
+ await form.getByRole('button',{name:'Download scoped stock CSV'}).click();
+ const downloaded=await downloading;
+ expect(downloaded.suggestedFilename()).toBe('consignment-stock-sold-2026-11-15-2026-11-30.csv');
+ const stream=await downloaded.createReadStream(),parts:Buffer[]=[];
+ for await(const fragment of stream)parts.push(Buffer.from(fragment));
+ expect(Buffer.concat(parts).toString()).toBe('"stock_id","recorded_sale_cents","return_state"\r\n"fixture-source",2001,"full_return_recorded"\r\n');
+ await expect(page.getByText('Stock CSV downloaded locally.',{exact:true})).toBeVisible();
 });
 
 test('manager runs the phone stock report and drills into unresolved and receipt-linked evidence',async({page})=>{

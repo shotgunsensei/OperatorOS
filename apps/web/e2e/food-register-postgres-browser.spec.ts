@@ -112,6 +112,14 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
   await expect(page.getByRole('group',{name:'Menu tiles'}).getByRole('button').first()).toHaveAccessibleName(/Sweet tea.*2.00/);
   await expect(page.getByRole('button',{name:/Taco combo.*6.00/})).toBeVisible();
+  await page.getByText('Item availability',{exact:true}).click();
+  const availability=page.getByRole('region',{name:'Item availability'});
+  await availability.getByLabel('Counted units for Sweet tea').fill('0');
+  await availability.getByRole('button',{name:'Record count for Sweet tea'}).click();
+  await expect(availability.getByText('Physical count recorded. Checkout limits did not change.')).toBeVisible();
+  await expect(availability.getByText(/^Counted 0 at /)).toBeVisible();
+  await expect(page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Sweet tea/})).toBeEnabled();
+  await page.getByText('Item availability',{exact:true}).click();
   await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
   await openRegister();
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();

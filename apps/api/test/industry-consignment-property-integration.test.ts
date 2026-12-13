@@ -1284,6 +1284,49 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(unchangedReportSource.version,2);
     assert.equal(unchangedReportSource.data.saleCents,2001);
 
+    const csvFixtureStock=await stage(inventory,await checked('POST',inventory,{
+      kind:'stock_item',title:'=SUM(1,2) fixture',data:{...stockData,consignorId:frozenParty.id,sku:'CSV-FORMULA-FIXTURE'},
+    }),'on_floor');
+    const csvMarkdownPlan=await seedDue(csvFixtureStock,'CSV-EXACT-MARKDOWN',7001);
+    const csvMarkdown=await checked('POST',inventory,action(csvMarkdownPlan));
+    const activeCsvPath=inventory+'/stock-export?consignorId='+frozenParty.id+'&mode=active&from='+today+'&through='+today;
+    const activeCsv=await call('GET',activeCsvPath);
+    assert.equal(activeCsv.statusCode,200,activeCsv.body);
+    assert.match(String(activeCsv.headers['content-type']),/^text\/csv/);
+    assert.match(String(activeCsv.headers['content-disposition']),/attachment; filename="consignment-stock-active-/);
+    assert.equal(activeCsv.headers['cache-control'],'no-store');
+    assert.equal(activeCsv.headers['x-content-type-options'],'nosniff');
+    assert(activeCsv.body.includes('"active_age_days"'));
+    assert(activeCsv.body.includes('"CSV-FORMULA-FIXTURE","\'=SUM(1,2) fixture"'));
+    assert(activeCsv.body.includes(csvMarkdown.id));
+    assert(activeCsv.body.includes(batchAgreement.id));
+    assert(activeCsv.body.includes(storedCustodyTerms.id));
+    assert(activeCsv.body.includes(',7001,6025,'));
+    assert(!activeCsv.body.includes('PARTIAL-ORIGINAL-BASKET'));
+    assert(!activeCsv.body.includes(cutoff.id));
+    const soldCsvPath=inventory+'/stock-export?consignorId='+cutoff.id+'&mode=sold&from='+today+'&through='+today;
+    const soldCsv=await call('GET',soldCsvPath);
+    assert.equal(soldCsv.statusCode,200,soldCsv.body);
+    assert(soldCsv.body.includes('"recorded_sale_cents"'));
+    assert(soldCsv.body.includes(untaxedReturnBasket.id));
+    assert(soldCsv.body.includes(savedLineReturn.id));
+    assert(soldCsv.body.includes('"full_return_recorded",9500'));
+    assert(soldCsv.body.includes('"unsettled_sale"'));
+    assert(!soldCsv.body.includes('PARTIAL-ORIGINAL-BASKET'));
+    assert(!soldCsv.body.includes('PARTIAL-REFUND-LINE-01'));
+    assert(!soldCsv.body.includes('CSV-FORMULA-FIXTURE'));
+    assert.equal((await call('GET',activeCsvPath,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',activeCsvPath,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',activeCsvPath,undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',activeCsvPath+'&redirect=elsewhere')).statusCode,400);
+    assert.equal((await call('GET',activeCsvPath.replace('mode=active','mode=settlement'))).statusCode,400);
+    const exactEmpty=await call('GET',activeCsvPath.replace('from='+today+'&through='+today,'from='+yesterday+'&through='+yesterday));
+    assert.equal(exactEmpty.statusCode,200,exactEmpty.body);
+    assert.equal(exactEmpty.body.trim().split('\r\n').length,1);
+    const afterCsv=(await checked('GET',inventory)).records as IndustryRow[];
+    assert.deepEqual(afterCsv.find(row=>row.id===untaxedReturnBasket.id),untaxedReturnBasket);
+    assert.deepEqual(afterCsv.find(row=>row.id===statement.id),statement);
+
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{

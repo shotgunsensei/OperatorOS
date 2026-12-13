@@ -59,8 +59,10 @@ export async function readActiveRegisterMenu(tenant: string, actor: string, mana
         AND m.effective_at <= statement_timestamp() ORDER BY m.effective_at DESC LIMIT 1
     )
     SELECT ${columns},COALESCE((
-      SELECT json_agg(json_build_object('itemId',item->>'id','soldOut',state.sold_out,'revision',state.revision)
-        ORDER BY item->>'id')
+      SELECT json_agg(jsonb_build_object('itemId',item->>'id','soldOut',state.sold_out,'revision',state.revision) ||
+        CASE WHEN state.menu_id=m.id AND state.counted_units IS NOT NULL THEN
+          jsonb_build_object('countedUnits',state.counted_units,'countedAt',state.recorded_at)
+        ELSE '{}'::jsonb END ORDER BY item->>'id')
       FROM jsonb_array_elements(m.definition->'items') AS item
       CROSS JOIN LATERAL (${latestAvailability(sql`m.tenant_id`,sql`m.station_id`,sql`item->>'id'`)}) state
     ),'[]'::json) AS availability FROM active m`);

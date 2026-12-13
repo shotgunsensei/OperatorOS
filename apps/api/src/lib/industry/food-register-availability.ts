@@ -4,7 +4,7 @@ import { databasePool, db } from '../../db.js';
 import { stationHasOfflineHold } from './food-register-offline-hold.js';
 
 export type Availability = {itemId:string;soldOut:boolean;revision:number};
-type Command = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string};
+type Command = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string;countedUnits?:number};
 type Code = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_AVAILABILITY_NOT_FOUND' | 'REGISTER_AVAILABILITY_MENU_CHANGED' |
   'REGISTER_AVAILABILITY_CHANGED' | 'REGISTER_AVAILABILITY_COMMAND_CONFLICT';
 export class RegisterAvailabilityError extends Error {
@@ -33,6 +33,20 @@ export async function ensureFoodRegisterAvailability(pool:Pick<Pool,'query'>=dat
   `);
 }
 
+// Ordered add-only release step. The prior availability step stays unchanged.
+export async function ensureFoodRegisterPhysicalCount(pool:Pick<Pool,'query'>=databasePool){
+  await pool.query(`ALTER TABLE food_register_availability ADD COLUMN IF NOT EXISTS counted_units integer
+    CONSTRAINT food_register_availability_counted_units_ck CHECK (counted_units BETWEEN 0 AND 10000)`);
+}
+export async function verifyFoodRegisterPhysicalCount(pool:Pick<Pool,'query'>=databasePool){
+  const result=await pool.query<{present:boolean}>(`SELECT EXISTS(
+    SELECT 1 FROM pg_attribute a JOIN pg_constraint c ON c.conrelid=a.attrelid AND a.attnum=ANY(c.conkey)
+    WHERE a.attrelid=to_regclass('food_register_availability') AND a.attname='counted_units'
+      AND a.atttypid='integer'::regtype AND NOT a.attisdropped
+      AND c.conname='food_register_availability_counted_units_ck' AND c.contype='c' AND c.convalidated) AS present`);
+  if(!result.rows[0]?.present)throw new Error('Database release verification failed: missing known physical count scope');
+}
+
 export async function verifyFoodRegisterAvailability(pool:Pick<Pool,'query'>=databasePool) {
   const result=await pool.query<{present:boolean}>(`
     SELECT NOT EXISTS (
@@ -51,7 +65,7 @@ export async function verifyFoodRegisterAvailability(pool:Pick<Pool,'query'>=dat
 // A per-item indexed lookup, bounded by the active menu or the submitted ticket.
 // The overlay persists across revisions of the same stable item, without changing the menu definition.
 export const latestAvailability=(tenant:SQL,station:SQL,item:SQL)=>sql`
-  SELECT a.sold_out,a.revision FROM food_register_availability a
+  SELECT a.sold_out,a.revision,a.counted_units,a.menu_id,a.recorded_at FROM food_register_availability a
   WHERE a.tenant_id=${tenant} AND a.station_id=${station} AND a.item_id=${item}
   ORDER BY a.revision DESC LIMIT 1`;
 
@@ -70,7 +84,8 @@ export async function setRegisterAvailability(
     const prior=(await tx.execute<Availability & {matches:boolean}>(sql`
       SELECT item_id AS "itemId",sold_out AS "soldOut",revision,
         (actor_id=${actor} AND menu_id=${command.expectedMenuId} AND item_id=${item}
-          AND revision=${command.revision+1} AND sold_out=${command.soldOut}) AS matches
+          AND revision=${command.revision+1} AND sold_out=${command.soldOut}
+          AND counted_units IS NOT DISTINCT FROM ${command.countedUnits??null}::integer) AS matches
       FROM food_register_availability WHERE tenant_id=${tenant} AND station_id=${station}
         AND command_id=${command.commandId}::uuid`)).rows[0];
     if (prior) {
@@ -90,11 +105,13 @@ export async function setRegisterAvailability(
 
     const current=(await tx.execute<{sold_out:boolean;revision:number}>(
       latestAvailability(sql`${tenant}`,sql`${station}`,sql`${item}`))).rows[0];
-    if ((current?.revision??0)!==command.revision || (current?.sold_out??false)===command.soldOut)
+    const unchanged=(current?.sold_out??false)===command.soldOut;
+    // Evidence records a physical observation without combining a separate sold-out/restock action.
+    if ((current?.revision??0)!==command.revision || unchanged!==(command.countedUnits!==undefined))
       throw new RegisterAvailabilityError('REGISTER_AVAILABILITY_CHANGED');
     const result=await tx.execute<Availability>(sql`INSERT INTO food_register_availability
-      (tenant_id,station_id,item_id,revision,menu_id,command_id,actor_id,sold_out)
-      VALUES (${tenant},${station},${item},${command.revision+1},${menu.id},${command.commandId}::uuid,${actor},${command.soldOut})
+      (tenant_id,station_id,item_id,revision,menu_id,command_id,actor_id,sold_out,counted_units)
+      VALUES (${tenant},${station},${item},${command.revision+1},${menu.id},${command.commandId}::uuid,${actor},${command.soldOut},${command.countedUnits??null})
       RETURNING item_id AS "itemId",sold_out AS "soldOut",revision`);
     return result.rows[0];
   });

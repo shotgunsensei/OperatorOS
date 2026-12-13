@@ -20,7 +20,8 @@ const drawerPath = stationPath.extend({ drawerId: identifier });
 const menuPath = stationPath.extend({ menuId: identifier });
 const availabilityPath=stationPath.extend({itemId:z.string().regex(/^[A-Za-z0-9_-]{1,48}$/)});
 const availabilityBody=z.object({expectedMenuId:identifier,soldOut:z.boolean(),
-  revision:z.number().int().min(0).max(2147483646),commandId:identifier}).strict();
+  revision:z.number().int().min(0).max(2147483646),commandId:identifier,
+  countedUnits:z.number().int().min(0).max(10000).optional()}).strict();
 const availabilityFailures={
   REGISTER_DRAWER_OFFLINE_PENDING:[409,'Reconcile offline cash before changing item availability.'],
   REGISTER_AVAILABILITY_NOT_FOUND:[404,'This register item is not available.'],

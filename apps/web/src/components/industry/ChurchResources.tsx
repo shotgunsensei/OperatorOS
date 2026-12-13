@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
 import type { IndustryCreate, IndustryPatch } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
-import { churchReservationNextDate } from '@operatoros/sdk/church-resource-window';
+import { churchEffectiveResourceOutage,churchReservationNextDate,churchResourceOutageOverlaps,churchResourceWindow } from '@operatoros/sdk/church-resource-window';
 
 const grid={display:'grid',gap:space.sm};
 const pane={...cardStyle,padding:space.lg,overflowWrap:'anywhere' as const};
@@ -19,19 +19,24 @@ type Props={
   update:(record:IndustryRecord,change:IndustryPatch)=>Promise<unknown>;
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<void>;
 };
-type Decision={id:string;status:'retired'|'cancelled'|'completed'};
+type Decision={id:string;status:'retired'|'cancelled'|'completed'|'released'};
 
 export default function ChurchResources({records,today,canWrite,canManage,disabled,create,update,run}:Props) {
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
   const [requestResource,setRequestResource]=useState('');
   const [showResourceForm,setShowResourceForm]=useState(false);
+  const [showOutageForm,setShowOutageForm]=useState(false);
   const [decision,setDecision]=useState<Decision|null>(null);
   const resources=records.filter(record=>record.kind==='church_resource').sort((a,b)=>a.title.localeCompare(b.title));
   const available=resources.filter(record=>record.status==='active');
   const campuses=records.filter(record=>record.kind==='church_campus'&&record.status==='active');
   const resourceClock=available.find(record=>record.id===requestResource)?.data.campusTimeZone;
   const nextDate=churchReservationNextDate(date);
+  const outages=records.filter(row=>row.kind==='church_resource_outage');
+  const displayedOutages=outages.filter(row=>val(row,'startDate')<=date&&val(row,'endDate')>=date&&(!filter||row.data.resourceId===filter));
+  const reasonLabel:Record<string,string>={maintenance:'Maintenance','safety-review':'Safety review','equipment-fault':'Equipment fault'};
+  const campusResources=available.filter(row=>row.data.campusTimeZone);
   const reservations=records.filter(record=>record.kind==='resource_reservation'&&val(record,'date')<=date&&
     (val(record,'resetDate')||val(record,'date'))>=date&&!(date!==val(record,'date')&&val(record,'resetDate')===date&&val(record,'resetEnd')==='00:00')&&
     (!filter||record.data.resourceId===filter)).sort((a,b)=>val(a,'setupStart').localeCompare(val(b,'setupStart'))||a.id.localeCompare(b.id));
@@ -54,10 +59,26 @@ export default function ChurchResources({records,today,canWrite,canManage,disabl
       data:{resourceId:String(fields.get('resourceId')),date,setupStart:String(fields.get('setupStart')),
         useStart:String(fields.get('useStart')),useEnd:String(fields.get('useEnd')),resetEnd:String(fields.get('resetEnd')),...dates}}),()=>{form.reset();setRequestResource('');});
   }
+  function recordOutage(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form=event.currentTarget,fields=new FormData(form);
+    const data=Object.fromEntries(['resourceId','startDate','startTime','endDate','endTime','reason'].map(key=>[key,String(fields.get(key))]));
+    void run(()=>create({kind:'church_resource_outage',status:'active',title:'Temporary resource outage',data}),()=>{
+      setDate(data.startDate);form.reset();setShowOutageForm(false);
+    });
+  }
+  function interrupts(reservation:IndustryRecord,resource:IndustryRecord|undefined) {
+    if(typeof resource?.data.campusTimeZone!=='string')return false;
+    try {
+      const window=churchResourceWindow(reservation.data,resource.data.campusTimeZone);
+      return outages.filter(row=>row.data.resourceId===resource.id).some(row=>
+        churchResourceOutageOverlaps(churchEffectiveResourceOutage(row.data),window));
+    }catch{return false;}
+  }
   function release(record:IndustryRecord,status:Decision['status'],label:string) {
     const asks=decision?.id===record.id&&decision.status===status;
     return asks ? <div style={row}>
-      <strong>{status==='retired'?'Retire this resource?':'Release this reservation?'}</strong>
+      <strong>{status==='retired'?'Retire this resource?':status==='released'?'End the outage now without rewriting its original schedule?':'Release this reservation?'}</strong>
       <button type="button" style={buttonStyles.primary} disabled={disabled}
         onClick={()=>void run(()=>update(record,{status}),()=>setDecision(null))}>Confirm {label.toLowerCase()}</button>
       <button type="button" style={buttonStyles.secondary} onClick={()=>setDecision(null)}>Keep unchanged</button>
@@ -76,15 +97,32 @@ export default function ChurchResources({records,today,canWrite,canManage,disabl
           {resources.map(record=><option key={record.id} value={record.id}>{optionName(record)}</option>)}
         </select></label>
       </div>
+      {displayedOutages.length>0&&<section aria-label="Temporary resource outages">
+        <h4>Temporary resource outages</h4>
+        <ul>{displayedOutages.map(outage=>{
+          const resource=resources.find(row=>row.id===outage.data.resourceId);
+          const ended=outage.status==='released'||Number(outage.data.endEpoch)<=Date.now();
+          return <li key={outage.id} style={{marginBlock:space.md}}>
+            <strong>{resource?optionName(resource):'Resource not listed'} · {reasonLabel[val(outage,'reason')]??'Outage'}</strong>
+            <p>{val(outage,'startDate')} {val(outage,'startTime')} to {val(outage,'endDate')} {val(outage,'endTime')} · {String(resource?.data.campusTimeZone??'')}</p>
+            <p>{outage.status==='released'?'Released early; original dates retained':ended?'Elapsed; original dates retained':'Blocks new requests and approvals during this window'}</p>
+            {Number(outage.data.conflictsAtCreate)>0&&<p>At creation, {String(outage.data.conflictsAtCreate)} existing approved booking(s) overlapped. They were not cancelled.</p>}
+            {canWrite&&canManage&&!ended&&release(outage,'released','End outage now')}
+          </li>;
+        })}</ul>
+      </section>}
       {reservations.length===0 ? <p>No reservations for this date and resource filter.</p> : <ul>
         {reservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
           return <li key={record.id} style={{marginBlock:space.md}}>
             <strong>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
             <p>Booking window: {val(record,'date')} {val(record,'setupStart')} to {val(record,'resetDate')||val(record,'date')} {val(record,'resetEnd')} · In use: {val(record,'useDate')||val(record,'date')} {val(record,'useStart')} to {val(record,'useEndDate')||val(record,'date')} {val(record,'useEnd')} {resource?.data.campusTimeZone?' · '+String(resource.data.campusTimeZone):''}</p>
+            {interrupts(record,resource)&&<p>{record.status==='approved'
+              ?'Approved booking intersects an outage. It stays approved until a manager explicitly changes it.'
+              :'This booking window intersects an outage; approval is blocked.'}</p>}
             {canWrite&&canManage&&<div style={row}>
               {record.status==='requested'&&<>
-                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'}
+                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||interrupts(record,resource)}
                   onClick={()=>void run(()=>update(record,{status:'approved'}))}>Approve {record.title}</button>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}
                   onClick={()=>void run(()=>update(record,{status:'rejected'}))}>Reject {record.title}</button>
@@ -121,6 +159,23 @@ export default function ChurchResources({records,today,canWrite,canManage,disabl
     </form>}
     <section aria-label="Resource inventory" style={pane}>
       <h3>Resource inventory</h3>
+      {canWrite&&canManage&&campusResources.length>0&&<>
+        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={()=>setShowOutageForm(value=>!value)}>
+          {showOutageForm?'Close outage form':'Schedule temporary outage'}</button>
+        {showOutageForm&&<form aria-label="Schedule exact resource outage" style={{...grid,marginBlock:space.md}} onSubmit={recordOutage}>
+          <p>The campus-local window blocks requests/approvals, not existing approvals. Release early to end it prospectively. Maximum seven elapsed days.</p>
+          <label>Campus room or equipment <select name="resourceId" required defaultValue=""><option value="">Choose campus resource</option>
+            {campusResources.map(row=><option key={row.id} value={row.id}>{optionName(row)} · {String(row.data.campusTimeZone)}</option>)}
+          </select></label>
+          <label>Outage category <select name="reason"><option value="maintenance">Maintenance</option>
+            <option value="safety-review">Safety review</option><option value="equipment-fault">Equipment fault</option></select></label>
+          <label>Outage start date <input name="startDate" type="date" required defaultValue={date}/></label>
+          <label>Outage start time <input name="startTime" type="time" required/></label>
+          <label>Outage end date <input name="endDate" type="date" required defaultValue={date}/></label>
+          <label>Outage end time <input name="endTime" type="time" required/></label>
+          <button type="submit" style={buttonStyles.primary} disabled={disabled}>Record temporary outage</button>
+        </form>}
+      </>}
       {resources.length===0&&<p>No rooms or equipment have been added.</p>}
       {resources.length>0&&<ul>{resources.map(record=><li key={record.id} style={{marginBlock:space.sm}}>
         <strong>{optionName(record)}</strong> · {val(record,'category')} · {val(record,'location')} · {record.status}{record.data.campusTimeZone?' · '+String(record.data.campusTimeZone):' · Legacy local clock'}

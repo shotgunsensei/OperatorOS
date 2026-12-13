@@ -3314,8 +3314,8 @@ export interface FoodRegisterItem {
 export interface FoodRegisterMenuDefinition {
   label:string; favoriteItemIds:string[]; taxBasisPoints:number; items:FoodRegisterItem[]; effectiveAt:string|null;
 }
-export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number};
-export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string};
+export type FoodRegisterItemAvailability = {itemId:string;soldOut:boolean;revision:number;countedUnits?:number;countedAt?:string};
+export type FoodRegisterAvailabilityCommand = {expectedMenuId:string;soldOut:boolean;revision:number;commandId:string;countedUnits?:number};
 export interface FoodRegisterMenu {
   id:string; effectiveAt:string; definition:FoodRegisterMenuDefinition; availability:FoodRegisterItemAvailability[];
 }

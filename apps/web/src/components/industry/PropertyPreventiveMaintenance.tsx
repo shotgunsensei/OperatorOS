@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 const root='/api/modules/hoa-property-management/preventive-maintenance';
@@ -34,6 +35,8 @@ export default function PropertyPreventiveMaintenance({tenantId}:{tenantId:strin
 }
 function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
+  const [exceptionsEnabled,setExceptionsEnabled]=useState(false);
+  const [exceptionPlan,setExceptionPlan]=useState<string|null>(null);
   const [history,setHistory]=useState<{planId:string;checks:Check[]}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -59,6 +62,14 @@ function Desk({tenantId}:{tenantId:string}){
     if(!signal.aborted)setQueue(data);
   }),[run,tenantId]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;unresolved.current=null;};},[refresh]);
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    void request<{enabled:boolean}>(tenantId,'/missed-exceptions/access',controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setExceptionsEnabled(value.enabled===true);})
+      .catch(()=>{ /* Default-off keeps the existing inspection workflow untouched. */ });
+    return ()=>controller.abort();
+  },[tenantId]);
 
   function save(draft:Pending){
     unresolved.current=draft;
@@ -144,6 +155,11 @@ function Desk({tenantId}:{tenantId:string}){
           <time dateTime={check.dueOn}>{check.dueOn}</time>: {check.observation}
         </li>)}</ul>}
       </section>}
+      {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
+        <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}
+          onClick={()=>setExceptionPlan(id=>id===plan.id?null:plan.id)}>Review missed inspections</button>
+        {exceptionPlan===plan.id&&<PropertyPreventiveExceptions tenantId={tenantId} planId={plan.id}/>}
+      </div>}
       {(plan.timing==='overdue'||plan.timing==='due')&&<form key={plan.nextDue} style={field} onSubmit={event=>complete(event,plan)}>
         <label style={field}>Inspection observation<textarea name="observation" minLength={8} maxLength={1500} rows={3}
           required disabled={busy||Boolean(retry)}/></label>

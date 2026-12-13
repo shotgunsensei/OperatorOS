@@ -9,7 +9,7 @@ import { ensureFoodRegisterTables } from '../src/lib/industry/food-register-db-i
 import { ensureFoodRegisterStations, verifyFoodRegisterStations } from '../src/lib/industry/food-register-station-db-init.js';
 import { ensureFoodRegisterMenus } from '../src/lib/industry/food-register-menu-db-init.js';
 import { ensureFoodRegisterOrders } from '../src/lib/industry/food-register-order-db-init.js';
-import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from '../src/lib/industry/food-register-availability.js';
+import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability,ensureFoodRegisterPhysicalCount,verifyFoodRegisterPhysicalCount } from '../src/lib/industry/food-register-availability.js';
 import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from '../src/lib/industry/food-register-kitchen-actions.js';
 import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from '../src/lib/industry/food-register-kitchen-access.js';
 import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from '../src/lib/industry/food-register-kitchen-db-init.js';
@@ -103,6 +103,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await verifyFoodRegisterKitchenRecovery();
   await ensureFoodRegisterAvailability();
   await verifyFoodRegisterAvailability();
+  await ensureFoodRegisterPhysicalCount();
+  await ensureFoodRegisterPhysicalCount();
+  await verifyFoodRegisterPhysicalCount();
   const { ensureFoodRegisterOffline, verifyFoodRegisterOffline } = await import('../src/lib/industry/food-register-offline.js');
   await ensureFoodRegisterOffline();
   await verifyFoodRegisterOffline();
@@ -392,6 +395,25 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(available,{itemId:'taco',soldOut:false,revision:2});
     assert.deepEqual(check(await call('PUT',availability,manager,winning),200),soldState);
     assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[available]);
+    await(async()=>{
+      const countPath=spot+'/availability/hot-taco';
+      const count={expectedMenuId:next,revision:0,soldOut:false,countedUnits:0,commandId:randomUUID()};
+      check(await call('PUT',countPath,cashier,count),403);
+      check(await call('PUT',countPath,outsider,count,outsider.currentTenantId),404);
+      check(await call('PUT',countPath,manager,{...count,countedUnits:0.5}),400);
+      check(await call('PUT',countPath,manager,{...count,soldOut:true}),409);
+      const commands=[count,{...count,countedUnits:2,commandId:randomUUID()}];
+      const race=await Promise.all(commands.map(body=>call('PUT',countPath,manager,body)));
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,409]);
+      const winner=commands[race[0].statusCode===200?0:1];
+      const snapshot=check(await call('GET',menus+'active',cashier),200).availability.find((r:{itemId:string})=>r.itemId==='hot-taco');
+      assert.equal(snapshot.countedUnits,winner.countedUnits);
+      assert.equal(snapshot.soldOut,false);assert.ok(Number.isFinite(Date.parse(snapshot.countedAt)));
+      assert.equal(check(await call('PUT',countPath,manager,winner),200).revision,1);
+      assert.equal(check(await call('PUT',countPath,manager,{...winner,countedUnits:3}),409).code,'REGISTER_AVAILABILITY_COMMAND_CONFLICT');
+      assert.deepEqual(check(await call('GET',second+'/menus/active',cashier),200).availability,[]);
+      assert.deepEqual(check(await call('GET',orderPath,cashier),200),order);
+    })();
     const stock=spot+'/stock', beansId=randomUUID(), coldId=randomUUID(), foreignId='00000000-0000-4000-8000-000000000002';
     const beans=stock+'/ingredients/'+beansId, coldIngredient=stock+'/ingredients/'+coldId;
     const ingredient={name:'Prepared beans',unit:'g',lowStockAt:500};

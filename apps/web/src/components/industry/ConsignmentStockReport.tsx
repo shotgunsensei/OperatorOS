@@ -2,6 +2,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import type {IndustryRecord} from './useIndustryRecords';
+import ConsignmentInventoryCsv from './ConsignmentInventoryCsv';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -16,7 +18,7 @@ type StockReport={
   lines:Line[];sellThrough:{sold:number;intake:number}|null;
 };
 const outcomeOptions=['All sources','Current aging','Intake cohort','Unresolved'] as const;
-export default function ConsignmentStockReport({tenantId}:{tenantId:string}){
+export default function ConsignmentStockReport({tenantId,consignors}:{tenantId:string;consignors:IndustryRecord[]}){
   const [report,setReport]=useState<StockReport|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -61,6 +63,7 @@ export default function ConsignmentStockReport({tenantId}:{tenantId:string}){
       <label>Intake cohort through (UTC) <input type="date" name="through" defaultValue={today} max={today} required/></label>
       <button style={buttonStyles.primary} disabled={busy}>Run stock report</button>
     </form>
+    <ConsignmentInventoryCsv key={tenantId} tenantId={tenantId} consignors={consignors}/>
     {busy&&<p role="status">Reading current stock records.</p>}
     {error&&<p role="alert">{error}</p>}
     {report&&<>

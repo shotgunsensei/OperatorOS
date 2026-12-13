@@ -237,8 +237,9 @@ test('hard-delete: removes only the authorized tenant’s register and stop revi
   await ensureFoodRegisterKitchenStaff();
   const { ensureFoodRegisterKitchenActions } = await import('../src/lib/industry/food-register-kitchen-actions.js');
   await ensureFoodRegisterKitchenActions();
-  const { ensureFoodRegisterAvailability } = await import('../src/lib/industry/food-register-availability.js');
+  const { ensureFoodRegisterAvailability,ensureFoodRegisterPhysicalCount } = await import('../src/lib/industry/food-register-availability.js');
   await ensureFoodRegisterAvailability();
+  await ensureFoodRegisterPhysicalCount();
   const { ensureFoodRegisterOffline } = await import('../src/lib/industry/food-register-offline.js');
   await ensureFoodRegisterOffline();
   const { ensureFoodRegisterOfflineCash } = await import('../src/lib/industry/food-register-offline-cash.js');

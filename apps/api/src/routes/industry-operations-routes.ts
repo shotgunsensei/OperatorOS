@@ -37,6 +37,7 @@ import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContr
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
@@ -237,6 +238,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
+  registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);

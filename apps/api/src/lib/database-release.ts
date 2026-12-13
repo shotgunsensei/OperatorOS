@@ -103,7 +103,8 @@ import { ensureSharedAiBudgetTables, verifySharedAiBudgetTables } from './shared
 import { ensureOutCallResourceTables, verifyOutCallResourceTables } from './outcall-resource-db-init.js';
 import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './industry/food-register-offline-cash.js';
 import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
-import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from './industry/food-register-availability.js';
+import { applyPropertyPreventiveExceptionsSchema,verifyPropertyPreventiveExceptionsSchema } from './industry/property-preventive-exceptions.js';
+import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability,ensureFoodRegisterPhysicalCount,verifyFoodRegisterPhysicalCount } from './industry/food-register-availability.js';
 import { ensureFoodRegisterPickupDisplay, verifyFoodRegisterPickupDisplay } from './industry/food-register-pickup-schema.js';
 import { ensureFoodRegisterSaleUsage, verifyFoodRegisterSaleUsage } from './industry/food-register-sale-usage-schema.js';
 import { ensureFoodRegisterStock, verifyFoodRegisterStock } from './industry/food-register-stock-schema.js';
@@ -242,6 +243,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_stock_reorder_worksheets: ensureFoodStockReorder,
   food_shift_discrepancy_reviews: ensureFoodShiftDiscrepancy,
   hoa_private_vendor_offer_events: () => applyPropertyVendorOfferSchema(databasePool),
+  food_register_physical_count_observations: ensureFoodRegisterPhysicalCount,
+  hoa_private_preventive_exceptions: () => applyPropertyPreventiveExceptionsSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -873,6 +876,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodStockReorder();
   await verifyFoodShiftDiscrepancy();
   await verifyPropertyVendorOfferSchema(databasePool);
+  await verifyFoodRegisterPhysicalCount();
+  await verifyPropertyPreventiveExceptionsSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

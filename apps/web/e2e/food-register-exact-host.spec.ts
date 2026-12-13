@@ -436,7 +436,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(managerDesk.getByText('Cash refund recorded: $0.50. This did not send money.')).toBeVisible();
   await managerDesk.getByRole('button',{name:'View cash refunds'}).click();
   await expect(managerDesk.getByText('Synthetic customer accommodation',{exact:false})).toBeVisible();
-  await expect(managerDesk.getByText('Total $2.00',{exact:true})).toBeVisible();
+  await expect(managerDesk.getByText('Original total $2.00',{exact:true})).toBeVisible();
+  await managerDesk.getByRole('button',{name:'Find original receipt'}).click();
+  const cashSnapshot=managerDesk.getByRole('status',{name:'Cash refund status at lookup'});
+  await expect(cashSnapshot.getByText('Partial cash refund recorded: $0.50',{exact:true})).toBeVisible();
+  await expect(cashSnapshot.getByText('Recorded cash after refunds: $1.50',{exact:true})).toBeVisible();
+  await expect(cashSnapshot).not.toContainText('Synthetic customer accommodation');
   const costDesk=managerDesk.getByRole('region',{name:'Purchase evidence and recipe estimate'});
   await costDesk.getByRole('button',{name:'Load recipe estimate'}).click();
   await expect(costDesk.getByText(/Estimate withheld until every used ingredient/)).toBeVisible();

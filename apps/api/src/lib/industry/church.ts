@@ -140,7 +140,30 @@ const churchReservation=(input:unknown)=>{
   return data;
 };
 
+const outageEpoch:Field={max:13,check:value=>value===''||/^\d{13}$/.test(value)};
+const outageFields=record({resourceId:id,startDate:day,startTime:reservationTime,endDate:day,endTime:reservationTime,
+  reason:{max:15,required:true,check:value=>['maintenance','safety-review','equipment-fault'].includes(value)},
+  startEpoch:outageEpoch,endEpoch:outageEpoch,releasedEpoch:outageEpoch,
+  conflictsAtCreate:{max:4,check:value=>value===''||/^(?:0|[1-9]\d{0,3})$/.test(value)}});
+const resourceOutage=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return outageFields({startEpoch:'',endEpoch:'',releasedEpoch:'',conflictsAtCreate:'',...input});
+};
+
 export const churchContract = {
+  church_resource_outage: {
+    parse:resourceOutage,initial:'active',managerWriteOnly:true,parent:{kind:'church_resource',field:'resourceId'},
+    transitions:{active:['released'],released:[]},
+    validateState(next,current) {
+      if(String(next.data.startDate)+'T'+String(next.data.startTime)>=String(next.data.endDate)+'T'+String(next.data.endTime))
+        throw new Error('The outage end must be after the start.');
+      if(!current&&(next.data.startEpoch||next.data.endEpoch||next.data.releasedEpoch||next.data.conflictsAtCreate))
+        throw new Error('Outage time evidence is calculated by the campus clock.');
+      if(current&&(current.status!=='active'||next.status!=='released'||
+        Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('The original outage evidence is immutable. Release it early instead of editing its schedule.');
+    },
+  },
   church_no_show_case: {
     parse:record({serviceId:id,serviceVersion:recordVersion,coverageId:id,coverageVersion:recordVersion,
       absentVolunteerId:id,reason:{max:15,required:true,check:value=>value==='not-arrived'||value==='unable-to-serve'},

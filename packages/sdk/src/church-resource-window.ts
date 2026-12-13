@@ -34,3 +34,28 @@ export function churchResourceWindow(data:Data,timeZone?:string):ReservationWind
 export function churchResourceWindowsOverlap(a:ReservationWindow,b:ReservationWindow) {
   return a.setup<b.reset&&b.setup<a.reset;
 }
+
+export type ResourceOutageWindow={start:number;end:number};
+export function churchResourceOutageWindow(data:Data,timeZone:string):ResourceOutageWindow {
+  const startDate=String(data.startDate??''),endDate=String(data.endDate??'');
+  const startTime=String(data.startTime??''),endTime=String(data.endTime??'');
+  if(!churchReservationNextDate(startDate)||!churchReservationNextDate(endDate)||
+    !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime)||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime))
+    throw new Error('Choose valid local dates and times for the outage.');
+  const starts=churchCivilInstants(startDate,startTime,timeZone),ends=churchCivilInstants(endDate,endTime,timeZone);
+  if(starts.length!==1||ends.length!==1)
+    throw new Error('An outage endpoint uses a missing or repeated campus-local time. Choose an unambiguous time.');
+  if(ends[0]<=starts[0]||ends[0]-starts[0]>7*86_400_000)
+    throw new Error('The temporary outage must end after its start and last at most seven elapsed days.');
+  return {start:starts[0],end:ends[0]};
+}
+export function churchEffectiveResourceOutage(data:Data):ResourceOutageWindow {
+  const start=Number(data.startEpoch),end=Number(data.endEpoch),release=data.releasedEpoch?Number(data.releasedEpoch):end;
+  if(!/^\d{13}$/.test(String(data.startEpoch))||!/^\d{13}$/.test(String(data.endEpoch))||
+    (data.releasedEpoch&&!/^\d{13}$/.test(String(data.releasedEpoch)))||end<=start||end-start>7*86_400_000)
+    throw new Error('Stored outage timing requires review.');
+  return {start,end:Math.min(end,release)};
+}
+export function churchResourceOutageOverlaps(outage:ResourceOutageWindow,booking:ReservationWindow) {
+  return outage.end>outage.start&&outage.start<booking.reset&&booking.setup<outage.end;
+}

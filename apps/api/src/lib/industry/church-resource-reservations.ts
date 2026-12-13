@@ -2,6 +2,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
 import type { ChurchState } from './church-scheduling-policy.js';
+import { enforceChurchOutageAgainstReservation,enforceChurchResourceOutage } from './church-resource-unavailability.js';
 import { churchResourceWindow,churchResourceWindowsOverlap } from '@operatoros/sdk/church-resource-window';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -21,6 +22,7 @@ const scope=(tenantId:string,kind:string)=>[
 export async function enforceChurchResourceReservation(input:Input) {
   const {tx,tenantId,slug,kind,next,current,canManage,badState,notFound,managerRequired}=input;
   if(slug!=='church-ops')return;
+  if(kind==='church_resource_outage')return enforceChurchResourceOutage({tx,tenantId,next,current,badState,notFound});
   if(kind==='church_resource') {
     if(!current) {
       if(next.data.campusId) {
@@ -64,6 +66,7 @@ export async function enforceChurchResourceReservation(input:Input) {
   let nextWindow;
   try{nextWindow=churchResourceWindow(next.data,zone);}
   catch(e){throw badState(e instanceof Error?e.message:'The reservation window could not be verified.');}
+  await enforceChurchOutageAgainstReservation({tx,tenantId,resourceId,booking:nextWindow,badState});
   if(next.status==='approved') {
     const candidates=await tx.select({data:items.data}).from(items).where(and(
       ...scope(tenantId,'resource_reservation'),eq(items.status,'approved'),current?ne(items.id,current.id):undefined,
