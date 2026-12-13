@@ -1,6 +1,6 @@
 'use client';
 
-import {useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentDiscrepancyReview from './ConsignmentDiscrepancyReview';
 import {matchConsignmentTag} from './consignment-label';
@@ -8,6 +8,8 @@ import {type IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 type Observation='seen'|'missing';
 type Selection={item:IndustryRecord;observation?:Observation};
+const countLimit=12;
+const recordedBin=(item:IndustryRecord)=>typeof item.data.binCode==='string'?item.data.binCode.trim():'';
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 function savedLines(value:unknown):Array<{id:string;sku:string;title:string;version:number;observation:Observation}> {
   if(typeof value!=='string')return [];
@@ -16,8 +18,13 @@ function savedLines(value:unknown):Array<{id:string;sku:string;title:string;vers
 export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}) {
   const stock=ops.records.filter(item=>item.kind==='stock_item');
   const eligible=stock.filter(item=>item.status==='on_floor');
+  const bins=[...new Set(eligible.map(recordedBin).filter(Boolean))].sort();
+  const [bin,setBin]=useState('all');
+  const visible=eligible.filter(item=>bin==='all'||(bin==='unassigned'?!recordedBin(item):'bin:'+recordedBin(item)===bin));
   const [selected,setSelected]=useState<Selection[]>([]);
   const [begun,setBegun]=useState(false);
+  const scanner=useRef<HTMLInputElement>(null);
+  useEffect(()=>{if(begun)scanner.current?.focus();},[begun]);
   const [sku,setSku]=useState('');
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
@@ -63,17 +70,33 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
     {error&&<p role="alert">{error}</p>}
     {!begun?<fieldset>
       <legend>Expected on-floor items</legend>
-      {!eligible.length&&<p>No on-floor items are available for a count.</p>}
-      {eligible.map(item=><label key={item.id} style={{display:'block'}}>
+      <label style={{display:'grid',gap:space.xs,maxWidth:'100%'}}>Filter expected items by bin
+        <select value={bin} style={{minHeight:44,minWidth:0,maxWidth:'100%'}} onChange={event=>setBin(event.target.value)}>
+          <option value="all">All loaded bins</option>
+          {bins.map(code=><option key={code} value={'bin:'+code}>{code}</option>)}
+          <option value="unassigned">No bin recorded</option>
+          {bin.startsWith('bin:')&&!bins.includes(bin.slice(4))&&<option value={bin}>{bin.slice(4)} (no longer loaded)</option>}
+        </select>
+      </label>
+      <p aria-live="polite">{selected.length} of {countLimit} selected across all bins</p>
+      {!eligible.length?<p>No on-floor items are available for a count.</p>:!visible.length&&<p>No loaded on-floor items match this bin.</p>}
+      {visible.map(item=><label key={item.id} style={{display:'block'}}>
         <input type="checkbox" checked={selected.some(row=>row.item.id===item.id)}
-          disabled={!canEdit||selected.length>=12&&!selected.some(row=>row.item.id===item.id)}
-          onChange={event=>{const mark=event.target.checked;setSelected(rows=>mark?[...rows,{item}]:rows.filter(row=>row.item.id!==item.id));}}/>
+          disabled={!canEdit||selected.length>=countLimit&&!selected.some(row=>row.item.id===item.id)}
+          onChange={event=>{
+            const mark=event.target.checked;
+            setSelected(rows=>{
+              if(!mark)return rows.filter(row=>row.item.id!==item.id);
+              if(rows.length>=countLimit||rows.some(row=>row.item.id===item.id))return rows;
+              return [...rows,{item}];
+            });
+          }}/>
         {String(item.data.sku)} · {item.title}
       </label>)}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!selected.length} onClick={()=>{setBegun(true);setNotice('');}}>Begin selected count</button>
     </fieldset>:<>
       <form onSubmit={scan}>
-        <label>Scan exact count tag <input maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}
+        <label>Scan exact count tag <input ref={scanner} maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}
         <button style={buttonStyles.secondary} disabled={!canEdit}>Count exact tag</button>
       </form>
       <ul>{selected.map(entry=><li key={entry.item.id}>

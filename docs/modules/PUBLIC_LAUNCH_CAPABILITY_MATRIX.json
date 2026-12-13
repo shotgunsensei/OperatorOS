@@ -35127,7 +35127,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 69,
+      "line": 85,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35135,7 +35135,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 73,
+      "line": 96,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35143,7 +35143,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 77,
+      "line": 100,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35151,7 +35151,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 81,
+      "line": 104,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35159,7 +35159,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 92,
+      "line": 115,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35167,7 +35167,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCycleCount.tsx",
-      "line": 93,
+      "line": 116,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
