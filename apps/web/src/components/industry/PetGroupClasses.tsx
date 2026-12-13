@@ -17,7 +17,7 @@ const css={
   help:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expired',deferred:'Deferred · clearance pending'};
+const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expiry recorded',deferred:'Deferred · clearance pending'};
 const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(row.data.offerExpiresAt))>now;
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
@@ -147,11 +147,17 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
-            <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. No message is sent here.</p>
+            <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. The hold ends at the offer deadline; recording expiry closes its history without making a reservation. No message is sent here.</p>
             {waiting.map(row=>{
               const live=liveOffer(row,now);
+              const expiry=typeof row.data.offerExpiresAt==='string'?Date.parse(row.data.offerExpiresAt):NaN;
+              const elapsed=row.status==='offered'&&Number.isFinite(expiry)&&expiry<=now;
               return <div key={row.id} style={css.row}>
-                <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {row.status==='offered'&&!live?'Expired':waitlistLabel[row.status]}</span>
+                <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {row.status==='offered'&&!live?(elapsed?'Offer elapsed · not booked':'Offer expiry unverified'):waitlistLabel[row.status]}</span>
+                {row.status==='offered'&&Number.isFinite(expiry)&&<small style={css.help}>Offer deadline: <time dateTime={String(row.data.offerExpiresAt)}>{new Date(expiry).toISOString().slice(0,19).replace('T',' ')} UTC</time></small>}
+                {elapsed&&store.canManage&&canWrite&&session.status==='open'&&
+                  <button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
+                    onClick={()=>change(row,'expired')}>Record offer expiry</button>}
                 {canWrite&&session.status==='open'&&<>
                   {row.status==='queued'&&queued[0]?.id===row.id&&available>0&&holds.length===0&&
                     <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'offered')}>Offer seat</button>}
