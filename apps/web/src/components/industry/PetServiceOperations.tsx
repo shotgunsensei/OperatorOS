@@ -366,7 +366,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
     <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
     <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
-    <PetVisitTimeReview store={store} defaultDay={day}/>
+    <PetVisitTimeReview store={store} defaultDay={day} canWrite={canWrite}/>
     <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
     <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
     <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>

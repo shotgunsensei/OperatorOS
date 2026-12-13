@@ -2,6 +2,7 @@
 
 import {useMemo,useState,type CSSProperties} from 'react';
 import {cardStyle,semantic} from '@/lib/design-tokens';
+import {PetObservedTimeExport} from './PetObservedTimeExport';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 type Row=IndustryRecord;
@@ -66,12 +67,14 @@ function elapsed(ms:number){
   const whole=Math.floor(ms/1000),seconds=whole%60,minutes=Math.floor(whole/60)%60,hours=Math.floor(whole/3600);
   return hours+'h '+minutes+'m '+seconds+'s';
 }
-export function PetVisitTimeReview({store,defaultDay}:{store:Store;defaultDay:string}){
+export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defaultDay:string;canWrite:boolean}){
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [worker,setWorker]=useState('');
   const evidence=useMemo(()=>store.canManage?analyzePetVisitTime(store.records):[],[store.canManage,store.records]);
   if(!store.canManage)return null;
-  const workers=[...new Map(evidence.filter(item=>item.worker).map(item=>[item.worker,item.visit.data.staff])).entries()];
+  const qualifications=store.records.filter(row=>row.kind==='worker_qualification'&&typeof row.data.workerId==='string');
+  const workers=[...new Map([...qualifications.map(row=>[String(row.data.workerId),row.title] as const),
+    ...evidence.filter(item=>item.worker).map(item=>[item.worker,String(item.visit.data.staff)] as const)]).entries()];
   const visible=evidence.filter(item=>String(item.visit.data.date)>=from&&String(item.visit.data.date)<=through&&(!worker||item.worker===worker));
   const review=visible.filter(item=>Boolean(item.issue));
   const verified=visible.filter(item=>!item.issue);
@@ -86,6 +89,7 @@ export function PetVisitTimeReview({store,defaultDay}:{store:Store;defaultDay:st
       <label style={styles.label}>Review worker<select value={worker} onChange={event=>setWorker(event.target.value)} style={styles.input}>
         <option value="">All assigned workers</option>{workers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     </div>
+    <PetObservedTimeExport key={[from,through,worker].join(':')} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
     {from>through&&<p role="alert">Select a review through date on or after the start date.</p>}
     <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
     <section aria-label="Visit evidence needing review">

@@ -1,4 +1,5 @@
 import {test,expect, type Page} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 
@@ -67,7 +68,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='request_slot_review'){
        const request=rows.find(row=>row.id===body.data.requestId)!;
@@ -76,6 +77,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        Object.assign(saved.data,{visitVersion:request.data.visitVersion,checkedAt:'2027-06-10T12:00:00.000Z',
          results:JSON.stringify([{time:body.data.firstTime,verdict:'blocked',blocked:['room_blocked'],unknown:[]},
          {time:body.data.secondTime,verdict:'recorded_checks_passed',blocked:[],unknown:[]}])});
+     }
+     if(body.kind==='visit_time_export_review'){
+       expect(body.data.reviewIntentId).toMatch(/^[a-f0-9-]{36}$/);
+       Object.assign(saved.data,{state:'recorded',unplaced:0,reviewedAt:'2027-06-10T12:00:00.000Z',
+         snapshotJson:JSON.stringify([[body.data.from,1,1801250,1]])});
      }
      if(body.kind==='staff_request_intake'){
        const visit=rows.find(row=>row.id===body.data.visitId)!;
@@ -1472,4 +1478,37 @@ test('Pet manager checks two candidate times against a verified pending request 
   expect(await review.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await expect(review).toHaveCount(0);
+});
+
+
+test('Pet manager saves and downloads minimal verified-time evidence on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('house','household','Synthetic Household','active',{handoff:'Private household'}),
+    row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+    row('qual','worker_qualification','Worker in manager roster','qualified',{workerId:'worker-a',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const report=page.getByLabel('Private assigned visit time');
+  await report.getByText('Assigned visit time review',{exact:true}).click();
+  await report.getByLabel('Review from').fill('2027-06-10');
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await report.getByLabel('Review worker').selectOption('worker-a');
+  const exportDesk=report.getByRole('region',{name:'Operational visit-time export'});
+  await exportDesk.getByRole('button',{name:'Save time evidence snapshot'}).click();
+  const saved=exportDesk.getByRole('article',{name:'Saved operational time snapshot'});
+  await expect(saved.getByText(/30 whole observed minute.*1250 ms.*1 excluded/)).toBeVisible();
+  await expect(saved.getByText(/Later source changes will not update/)).toBeVisible();
+  const downloadPromise=page.waitForEvent('download');
+  await saved.getByRole('button',{name:'Download verified-time CSV'}).click();
+  const download=await downloadPromise;
+  expect(download.suggestedFilename()).toBe('pet-visit-time-2027-06-10-to-2027-06-10.csv');
+  const filename=await download.path();
+  expect(await readFile(filename!, 'utf8')).toBe('service_date,verified_visits,whole_observed_minutes,remaining_observed_milliseconds,excluded_visits\r\n2027-06-10,1,30,1250,1\r\n');
+  expect(await exportDesk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  expect(writes).toEqual(['POST']);
+  await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
+  await expect(exportDesk).toHaveCount(0);
 });
