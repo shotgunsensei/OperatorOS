@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { databasePool, db } from '../../db.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import {activateCountedOfflinePolicy,hasStationCountedOfflinePolicy} from './food-register-counted-offline-policy.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { latestAvailability } from './food-register-availability.js';
 import { registerMenuDefinition } from '@operatoros/sdk/food-register-pricing';
@@ -102,6 +103,19 @@ export function disposablePilotDatabase(tenant:string) {
   } catch {return null;}
 }
 
+const countedPolicyPilot=(tenant:string)=>{
+  return process.env.OPERATOROS_FOOD_COUNTED_POLICY_PROOF==='1'?disposablePilotDatabase(tenant):null;
+};
+// Internal prototype only: no HTTP activation and neither flag nor schema is installed by the release.
+export async function activateCountedOfflinePolicyProof(
+  scope:{tenant:string;actor:string;station:string},input:{id:string;menu:string;item:string;revision:number}
+){
+  const database=countedPolicyPilot(scope.tenant);
+  const shape=z.object({id:uuid,menu:uuid,item:z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/),revision:z.number().int().min(1).max(2147483646)}).strict();
+  if(!database||!shape.safeParse(input).success)return 'unavailable';
+  return activateCountedOfflinePolicy(scope,input,database);
+}
+
 // Read-only capability for the authenticated on-shift cashier. Never use
 // this snapshot as permission to take cash; enrollment checks again under lock.
 export async function readOfflineDrawerSetup(s:Scope) {
@@ -185,6 +199,8 @@ export async function enrollOfflineDrawer(s:Scope,input:unknown) {
     const completed=await tx.execute(sql`SELECT 1 FROM food_register_offline_grants
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND reconciled_at IS NOT NULL LIMIT 1`);
     if(completed.rows.length)throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_ALREADY_USED');
+    if(countedPolicyPilot(s.tenant)&&await hasStationCountedOfflinePolicy(tx,s.tenant,drawer.stationId))
+      throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
     const pending=await tx.execute(sql`SELECT 1 FROM food_register_orders
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`);
     if(pending.rows.length)throw new RegisterOfflineError('REGISTER_DRAWER_ORDERS_PENDING');

@@ -1091,7 +1091,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(recorded.movementNetCents,lastMovement.statusCode === 201 ? 1000 : 0);
     assert.equal(recorded.expectedCents,4500+recorded.appliedCashCents+recorded.movementNetCents);
     assert.equal(recorded.varianceCents,4500-recorded.expectedCents);
-    const { enrollOfflineDrawer, offlineEnrollmentMessage } =
+    const { enrollOfflineDrawer, offlineEnrollmentMessage,activateCountedOfflinePolicyProof } =
       await import('../src/lib/industry/food-register-offline.js');
 
     const offlineDrawer=check(await open(cashier,randomUUID(),2500),201).id;
@@ -1105,6 +1105,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const request=enrollment(randomUUID());
     await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_OFFLINE_UNAVAILABLE'});
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
+    const {ensureFoodRegisterCountedOfflinePolicy}=await import('../src/lib/industry/food-register-counted-offline-policy.js');
+    await ensureFoodRegisterCountedOfflinePolicy();
+    const policyScope={tenant:t,actor:manager.id,station:s};
+    const activeAvailability=check(await call('GET',menus+'active',manager),200).availability as {itemId:string;revision:number}[];
+    const priorCount=activeAvailability.find(entry=>entry.itemId==='hot-taco')?.revision??0;
+    check(await call('PUT',spot+'/availability/hot-taco',manager,{expectedMenuId:next,revision:priorCount,
+      soldOut:false,countedUnits:3,commandId:randomUUID()}),200);
+    const policy={id:randomUUID(),menu:next,item:'hot-taco',revision:priorCount+1};
+    assert.equal(await activateCountedOfflinePolicyProof(policyScope,policy),'unavailable');
+    process.env.OPERATOROS_FOOD_COUNTED_POLICY_PROOF='1';
     try {
       await assert.rejects(enrollOfflineDrawer({...offlineScope,tenant:outsider.currentTenantId},request),{code:'REGISTER_OFFLINE_UNAVAILABLE'});
       const invalidSignature=Buffer.alloc(64).toString('base64url');
@@ -1159,6 +1169,18 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         {amountCents:20,expectedVersion:3,reason:'Offline drawer fixture'}),409);
       assert.equal(forbiddenDiscount.code,'REGISTER_DISCOUNT_OFFLINE_PENDING');
       assert.deepEqual(check(await call('PUT',enrollPath,cashier,request),200),grant);
+      assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
+      assert.equal(await activateCountedOfflinePolicyProof(policyScope,policy),'offline-pending');
+      await db.transaction(async tx=>{
+        // Represent a real expired-but-unreconciled fixture without rewriting past business history after this test.
+        await tx.execute(sql`UPDATE food_register_offline_grants SET created_at=statement_timestamp()-interval '2 days',
+          expires_at=statement_timestamp()-interval '1 day' WHERE tenant_id=${t} AND drawer_id=${offlineDrawer}
+          AND id=${request.grantId}::uuid`);
+      });
+      assert.equal(await activateCountedOfflinePolicyProof(policyScope,policy),'offline-pending');
+      await db.execute(sql`UPDATE food_register_offline_grants SET expires_at=${grant.expiresAt}::timestamptz,
+        created_at=${grant.expiresAt}::timestamptz-interval '45 minutes' WHERE tenant_id=${t}
+        AND drawer_id=${offlineDrawer} AND id=${request.grantId}::uuid`);
       assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
       assert.equal(grant.menuId,next);
       assert.equal(grant.stationId,s);
@@ -1296,6 +1318,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.notEqual(nextDrawer,offlineDrawer);
       const nextGrant=enrollment(randomUUID(),{...offlineScope,drawer:nextDrawer},otherDevice);
       const nextUrl='/drawers/'+nextDrawer;
+      assert.equal(await activateCountedOfflinePolicyProof({...policyScope,actor:cashier.id},policy),'unavailable');
+      assert.equal(await activateCountedOfflinePolicyProof({...policyScope,tenant:outsider.currentTenantId},policy),'unavailable');
+      assert.equal(await activateCountedOfflinePolicyProof(policyScope,{...policy,revision:policy.revision+1}),'unknown-count');
+      const policyRace=await Promise.all([activateCountedOfflinePolicyProof(policyScope,policy),activateCountedOfflinePolicyProof(policyScope,policy)]);
+      assert.deepEqual([...policyRace].sort(),['activated','replay']);
+      assert.equal(check(await call('PUT',nextUrl+'/offline/enrollment',cashier,nextGrant),404).code,'REGISTER_OFFLINE_UNAVAILABLE');
+      assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
+      assert.deepEqual((await db.execute(sql`SELECT id FROM food_register_offline_grants WHERE tenant_id=${t}
+        AND station_id=${s} AND drawer_id=${nextDrawer}`)).rows,[]);
+      // Remove only the disposable candidate so the original next-drawer signed workflow remains tested.
+      await db.execute(sql`DELETE FROM food_register_counted_offline_policy WHERE tenant_id=${t} AND station_id=${s}`);
       assert.equal(check(await call('PUT',nextUrl+'/offline/enrollment',cashier,nextGrant),200).grantId,nextGrant.grantId);
       const empty={grantId:nextGrant.grantId,menuId:next,complete:true as const,sales:[]};
       const emptySignature=sign('sha256',offlineCashMessage({...offlineScope,drawer:nextDrawer},empty),
@@ -1303,7 +1336,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('PUT',nextUrl+'/offline/cash',cashier,{...empty,signature:emptySignature}),200).sales,[]);
       assert.equal(check(await call('PUT',nextUrl+'/close',cashier,{countedCents:500}),201).varianceCents,0);
 
-    } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
+    } finally {
+      delete process.env.OPERATOROS_FOOD_COUNTED_POLICY_PROOF;
+      delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
+    }
 
     const capacityStop=randomUUID(), capacityDate='2090-10-19', capacityStation=s;
     await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
