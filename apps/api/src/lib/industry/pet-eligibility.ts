@@ -1,4 +1,5 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { petIntakeCleared } from './pet-intake.js';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
 
@@ -38,6 +39,7 @@ export async function petEligibleOnDate(tx:Tx,tenantId:string,petId:string,visit
   const effective=sql`(${rows.data}->>'effectiveFrom')`;
   const [review] = await tx.select({data:rows.data}).from(rows).where(scope)
     .orderBy(sql`(${effective} <= ${visitDate}) desc`,sql`${effective} desc`,sql`(${rows.data}->>'decision' = 'hold') desc`).limit(1);
-  return !review || (String(review.data.effectiveFrom)<=visitDate && review.data.decision==='cleared' &&
-    typeof review.data.validThrough==='string' && review.data.validThrough>=visitDate);
+  return (!review || (String(review.data.effectiveFrom)<=visitDate && review.data.decision==='cleared' &&
+    typeof review.data.validThrough==='string' && review.data.validThrough>=visitDate)) &&
+    await petIntakeCleared(tx,tenantId,petId);
 }

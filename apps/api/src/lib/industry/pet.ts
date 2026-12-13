@@ -33,6 +33,49 @@ function duration(value: unknown) {
 }
 
 export const petContract = {
+  waiver_edition: {
+    managerOnly:true, initial:'published', transitions:{published:[]},
+    parse(raw:unknown):Data {
+      const r=exact(raw,['revision','terms']);
+      if(typeof r.revision!=='number'||!Number.isSafeInteger(r.revision)||r.revision<1)throw new Error('PET_WAIVER_REVISION_INVALID');
+      return {revision:r.revision,terms:string(r.terms,6000)};
+    },
+    validateState(_next:unknown,current?:unknown){
+      if(current)throw new Error('Published waiver editions cannot be changed.');
+    },
+  },
+  household_intake: {
+    managerOnly:true, initial:'pending', transitions:{pending:['acknowledged','voided'],acknowledged:[],voided:[]},
+    parent:{kind:'household',field:'householdId'},
+    parse(raw:unknown):Data {
+      const fields=['householdId','waiverId','petIds','service','contactName','contactPhone','privateNote'];
+      const receipt=['acknowledger','ackSource','ackReference','ackActorId','ackAt'];
+      const has=(keys:string[])=>!!raw&&typeof raw==='object'&&keys.some(k=>Object.hasOwn(raw,k));
+      const r=exact(raw,[...fields,...(has(receipt.slice(0,3))?receipt.slice(0,3):[]),...(has(receipt.slice(3))?receipt.slice(3):[])]);
+      if(typeof r.petIds!=='string'||r.petIds.length>470)throw new Error('PET_INTAKE_PETS_INVALID');
+      const pets:unknown=JSON.parse(r.petIds);
+      if(!Array.isArray(pets)||!pets.length||pets.length>12)throw new Error('PET_INTAKE_PETS_INVALID');
+      const petIds=pets.map(id).map(v=>v.toLowerCase()).sort();
+      if(new Set(petIds).size!==petIds.length)throw new Error('PET_INTAKE_PETS_INVALID');
+      if(r.service!=='training'&&r.service!=='classes'&&r.service!=='in_home')throw new Error('PET_INTAKE_SERVICE_INVALID');
+      const contactPhone=string(r.contactPhone,32);
+      if(!/^[+0-9() .-]+$/.test(contactPhone)||contactPhone.replace(/[^0-9]/g,'').length<7)throw new Error('PET_INTAKE_CONTACT_INVALID');
+      const data:Data={householdId:id(r.householdId),waiverId:id(r.waiverId),petIds:JSON.stringify(petIds),service:r.service,
+        contactName:string(r.contactName,100),contactPhone,privateNote:string(r.privateNote,500,false)};
+      if(has(receipt.slice(0,3))){
+        if(r.ackSource!=='in_person'&&r.ackSource!=='written_record')throw new Error('PET_INTAKE_ACK_SOURCE_INVALID');
+        Object.assign(data,{acknowledger:string(r.acknowledger,100),ackSource:r.ackSource,ackReference:string(r.ackReference,240)});
+      }
+      if(has(receipt.slice(3)))Object.assign(data,{ackActorId:id(r.ackActorId),ackAt:string(r.ackAt,32)});
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='pending'||!['acknowledged','voided'].includes(next.status)))throw new Error('Recorded intake cannot be edited.');
+      if(current&&['householdId','waiverId','petIds','service','contactName','contactPhone','privateNote'].some(key=>current.data[key]!==next.data[key]))
+        throw new Error('Original intake details cannot be changed.');
+      if((next.status==='acknowledged')!==Boolean(next.data.acknowledger))throw new Error('Record acknowledgement only when confirming intake.');
+    },
+  },
   visit_package: {
     managerWriteOnly: true, initial: 'issued', transitions: { issued: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
