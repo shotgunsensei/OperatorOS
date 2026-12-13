@@ -10,11 +10,16 @@ const fields=[
 ] as const;
 type Data=Record<string,unknown>;
 export type CareObservations={careWater:string;careActivity:string;careCondition:string};
+export function validCareObservations(value:unknown):value is CareObservations{
+  if(!value||typeof value!=='object'||Object.keys(value).length!==3)return false;
+  const choices=value as CareObservations;
+  return fields.every(({id,options})=>typeof choices[id]==='string'&&Object.hasOwn(options,choices[id]));
+}
 export function readCareObservations(form:FormData):CareObservations|null{
   if(!form.has('includeCareChecklist'))return null;
   const values={careWater:String(form.get('careWater')??''),careActivity:String(form.get('careActivity')??''),
     careCondition:String(form.get('careCondition')??'')};
-  return fields.every(({id,options})=>Object.hasOwn(options,values[id]))?values:null;
+  return validCareObservations(values)?values:null;
 }
 export function careChecklistText(data:Data){
   if(typeof data.careRecordedAt!=='string')return '';
