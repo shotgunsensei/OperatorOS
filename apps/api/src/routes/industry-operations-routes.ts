@@ -14,6 +14,8 @@ import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-atten
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
+import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -182,6 +184,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
+  await registerChurchSmallGroupRoutes(app);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -224,6 +227,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchReadiness({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:readinessManagerRequired});
           await enforceChurchAdultAttendance({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),

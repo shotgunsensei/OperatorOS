@@ -12,6 +12,7 @@ import ChurchReadiness from './ChurchReadiness';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { ChurchFreeEventCoordinator } from './ChurchFreeEvents';
+import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -133,6 +134,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
