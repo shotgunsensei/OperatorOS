@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
@@ -133,6 +133,11 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
   const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
   const lookupEpoch=useRef(0);
+  const [closedReceipt,setClosedReceipt]=useState(false);
+  const [shiftReceipts,setShiftReceipts]=useState<{drawer:string;rows:FoodRegisterDrawerReceiptSummary[];nextCursor:string|null}|null>(null);
+  const originalHeading=useRef<HTMLHeadingElement>(null);
+  const focusedReceipt=found?.receipt.id;
+  useEffect(()=>{if(closedReceipt&&focusedReceipt)originalHeading.current?.focus();},[closedReceipt,focusedReceipt]);
   const [refundRead,setRefundRead]=useState<'current'|'refreshing'|'unavailable'>('current');
   const original=found?.receipt;
   const refund=found?.cashRefund;
@@ -165,6 +170,26 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     setAudit(prior=>({drawer,nextCursor:page.nextCursor,
       movements:after&&prior?.drawer===drawer?[...prior.movements,...page.movements]:page.movements}));
   });
+  const loadShiftReceipts=(drawer:string,after?:string)=>void run(async()=>{
+    if(!after)setShiftReceipts(null);
+    const page=await api.receipts(tenant,drawer,after);
+    if(page.receipts.some(entry=>entry.drawerId!==drawer||entry.stationId!==station||!/^[a-f0-9-]{36}$/i.test(entry.id)))
+      throw new Error('Could not verify the original receipts for this closed drawer.');
+    setShiftReceipts(prior=>({drawer,rows:after&&prior?.drawer===drawer?[...prior.rows,...page.receipts]:page.receipts,nextCursor:page.nextCursor}));
+  });
+  function openShiftReceipt(drawer:string,entry:FoodRegisterDrawerReceiptSummary){
+    if(historyRequest.current||entry.drawerId!==drawer||entry.stationId!==station)return;
+    const epoch=++lookupEpoch.current;
+    setFound(null);setClosedReceipt(false);setRefundRead('current');
+    void run(async()=>{
+      const result=await api.stationReceipt(tenant,station,'receiptId',entry.id);
+      if(lookupEpoch.current!==epoch)return;
+      if(result.receipt.id!==entry.id||result.receipt.drawerId!==drawer||result.receipt.orderId!==entry.orderId||
+        result.receipt.totalCents!==entry.totalCents||result.receipt.issuedAt!==entry.issuedAt)
+        throw new Error('The receipt does not match this closed drawer. Reload its receipt list.');
+      setClosedReceipt(true);setFound(result);
+    });
+  }
   const refreshRefundStatus=(receiptId:string)=>{
     const selected=found?.receipt;
     if(!selected||selected.id!==receiptId)return;
@@ -184,7 +209,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     if(historyRequest.current)return;
     const epoch=++lookupEpoch.current;
     const form=new FormData(event.currentTarget);
-    setFound(null);
+    setFound(null);setClosedReceipt(false);
     setRefundRead('current');
     const ref=text(form,'reference').trim();
     const kind=text(form,'kind')==='orderId'?'orderId':'receiptId';
@@ -200,8 +225,9 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <label>Receipt or order ID<input name="reference" style={input} required maxLength={36} autoComplete="off"/></label>
         <button style={button} disabled={busy}>Find original receipt</button>
       </form>
-      {original&&<article style={{overflowWrap:'anywhere'}}>
-        <p>Original receipt {original.id}</p><p>Original total {usd(original.totalCents)}</p>
+      {original&&<article aria-label="Original receipt details" style={{overflowWrap:'anywhere'}}>
+        <h4 tabIndex={-1} ref={originalHeading}>Original receipt {original.id}</h4><p>Original total {usd(original.totalCents)}</p>
+        {closedReceipt&&<p>Read-only original from this closed shift. No cash or receipt records are changed.</p>}
         <div aria-label="Cash refund status at lookup" role="status">
           {refundRead==='refreshing'?<p>Checking current cash refund status…</p>:refundRead==='unavailable'?<>
             <p>Refund status could not be refreshed. The original receipt and any recorded refund are unchanged.</p>
@@ -214,10 +240,10 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         </div>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
         <FoodTruckReceiptPrint key={original.id} receipt={original}/>
-        {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
+        {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
-        {canManage&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
-        <FoodTruckCashRefunds key={station+':'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} manager={canManage} onRecorded={refreshRefundStatus}/>
+        {canManage&&!closedReceipt&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
+        <FoodTruckCashRefunds key={station+':'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id} manager={canManage&&!closedReceipt} onRecorded={refreshRefundStatus}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
       {history?.shifts.length===0&&<p>No closed shifts found.</p>}
@@ -229,6 +255,20 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId}/>
         <FoodTruckVoidReviews tenant={tenant} station={station} drawer={shift.drawerId}/>
+        <button style={button} disabled={busy} aria-expanded={shiftReceipts?.drawer===shift.drawerId}
+          onClick={()=>shiftReceipts?.drawer===shift.drawerId?setShiftReceipts(null):loadShiftReceipts(shift.drawerId)}>
+          {shiftReceipts?.drawer===shift.drawerId?'Hide original receipts':'View original receipts'}
+        </button>
+        {shiftReceipts?.drawer===shift.drawerId&&<section aria-label="Original receipts for this closed shift" style={{overflowWrap:'anywhere'}}>
+          <h4>Original receipts for this closed shift</h4>
+          {shiftReceipts.rows.length===0&&<p>No original receipts were recorded for this shift.</p>}
+          <ul>{shiftReceipts.rows.map(entry=><li key={entry.id}><button type="button" style={button} disabled={busy}
+            onClick={()=>openShiftReceipt(shift.drawerId,entry)}>Receipt {entry.id.slice(-6).toUpperCase()} · {usd(entry.totalCents)} ·{' '}
+            <time dateTime={entry.issuedAt}>{new Date(entry.issuedAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</time>
+          </button></li>)}</ul>
+          {shiftReceipts.nextCursor&&<button type="button" style={button} disabled={busy}
+            onClick={()=>loadShiftReceipts(shift.drawerId,shiftReceipts.nextCursor??undefined)}>Load older receipts from this shift</button>}
+        </section>}
         <button style={button} disabled={busy} onClick={()=>downloadClose(shift.drawerId)}>Download drawer close CSV</button>
         {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
           onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>

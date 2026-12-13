@@ -1304,6 +1304,16 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('PUT',reviewPath,manager,command),200),firstAudit);
     })();
     const historyResult = { shifts:[{ ...closed, openedAt:session.openedAt }], nextCursor:null };
+    for(const authorized of [cashier,manager]){
+      const matched=check(await call('GET',receipts+'?orderId='+orderId,authorized),200).receipts;
+      assert.equal(matched.length,1);
+      assert.deepEqual([matched[0].id,matched[0].drawerId,matched[0].stationId,matched[0].totalCents],
+        [receipt.id,d,s,receipt.totalCents]);
+      assert.deepEqual(check(await call('GET',spot+'/receipt-lookup?receiptId='+receipt.id+'&cashRefund=1',authorized),200).receipt,receipt);
+    }
+    check(await call('GET',receipts,coworker),404);
+    check(await call('GET',second+'/receipt-lookup?receiptId='+receipt.id+'&cashRefund=1',manager),404);
+    check(await call('GET',receipts,outsider,undefined,outsider.currentTenantId),404);
     assert.deepEqual(check(await call('GET',history,cashier),200),historyResult);
     assert.deepEqual(check(await call('GET',history,manager),200),historyResult);
     assert.deepEqual(check(await call('GET',history+'?after='+d,cashier),200),{shifts:[],nextCursor:null});

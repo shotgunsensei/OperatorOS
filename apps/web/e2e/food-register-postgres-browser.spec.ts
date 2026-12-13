@@ -54,7 +54,7 @@ test.afterAll(async()=>{
 test('signed-in phone recovers the actual persisted receipt after a dropped final cash response',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   await context.addCookies([{name:fixture.cookieName,value:fixture.session,url:origin,httpOnly:true,secure:true,sameSite:'Lax'}]);
-  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='';
+  let cashAttempts=0,closeAttempts=0,dropped=false,finalKey='',receiptId='',shiftLookupAttempts=0;
   await page.route('**/*',async route=>{
     const request=route.request(), url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -63,6 +63,13 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
       <body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>`});
     if(!url.pathname.startsWith('/api/modules/food-truck-ops/'))return route.abort();
     const response=await route.fetch({url:fixture.url+url.pathname.replace(/^\/api\//,'/v1/')+url.search,maxRedirects:0});
+    if(url.pathname.endsWith('/receipt-lookup')&&url.searchParams.get('receiptId')===receiptId){
+      shiftLookupAttempts++;
+      if(shiftLookupAttempts===1){
+        const wire=await response.json();
+        return route.fulfill({response,json:{...wire,receipt:{...wire.receipt,drawerId:'synthetic-mismatch'}}});
+      }
+    }
     if(url.pathname.endsWith('/cash')) {
       cashAttempts++;
       const command=request.postDataJSON() as {operationId:string;expectedVersion:number};
@@ -279,9 +286,21 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(audit.getByText('Safe drop · $20.00',{exact:true})).toBeVisible();
   await expect(audit.getByText('Moved to safe',{exact:true})).toBeVisible();
   await expect(audit.getByText(/^By .+ · /)).toBeVisible();
-  await history.getByLabel('Receipt or order ID').fill(receiptId);
-  await history.getByRole('button',{name:'Find original receipt'}).click();
-  await expect(history.getByText('Original receipt '+receiptId,{exact:true})).toBeVisible();
+  await expect(history.getByLabel('Receipt or order ID')).toBeEmpty();
+  await history.getByRole('button',{name:'View original receipts',exact:true}).click();
+  const shiftReceipts=history.getByRole('region',{name:'Original receipts for this closed shift'});
+  await expect(shiftReceipts.getByRole('button')).toHaveCount(1);
+  const copiedRef='Receipt '+receiptId.slice(-6).toUpperCase()+' · $5.67';
+  const jump=shiftReceipts.getByRole('button',{name:copiedRef,exact:false});
+  const selectedOriginal=history.getByRole('article',{name:'Original receipt details'});
+  await jump.click();
+  await expect(history.getByRole('alert').filter({hasText:'The receipt does not match this closed drawer.'})).toBeVisible();
+  await expect(selectedOriginal).toHaveCount(0);
+  await jump.click();
+  await expect(selectedOriginal.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
+  await expect(selectedOriginal.getByText('Read-only original from this closed shift. No cash or receipt records are changed.')).toBeVisible();
+  await expect(selectedOriginal.getByRole('button',{name:/Record cash refund|Confirm cash refund/})).toHaveCount(0);
+  await expect(history.getByLabel('Receipt or order ID')).toBeEmpty();
   const refundAtLookup=history.getByRole('status',{name:'Cash refund status at lookup'});
   await expect(refundAtLookup.getByText('No cash refund recorded at lookup.')).toBeVisible();
   await expect(history.getByRole('button',{name:'Download original receipt'})).toBeVisible();
