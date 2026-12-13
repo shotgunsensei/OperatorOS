@@ -1,0 +1,9 @@
+# Dormant CS-17 synthetic native-return entitlement proof
+
+This increment is limited to the private disposable store-credit draft. It is not an app route, actual issuance, buyer account, redemption, payment or provider workflow.
+
+The native Consignment line-return receipt proves an already recorded outside return and exact item amount; it does **not** identify the refund medium or a buyer. A native receipt by itself must never authorize a second disbursement. The optional test registrar is default-off; it requires an explicit disposable tenant and independently injected, fake verified source that says the exact native refund reference and amount were **already observed as synthetic credit in lieu of funds** and no refund funds moved. The fixture request cannot assert or override that proof.
+
+The resulting nonredeemable record is a one-time observation tied to a real native untaxed original receipt, exact return/stock/receipt versions, stock pointer and cents. Original return and stock remain immutable. Receipt- or amount-mismatch, unknown source, money movement, tenant/cashier denial, and already-used original return/reference fail closed. Exactly identical manager retry obtains the original observation. No customer identifiers, balance or instrument are created. There is no API to redeem, transfer or consume anything. The fixture module holds its own observation and activity audit; it never writes the Consignment commercial ledger.
+
+Before any actual issuance or redemption, require a real approved retail identity, explicitly modeled refund disposition and independently verified source excluding money movement (or accurately representing reversal clearances), defined store-credit rules and a liability ledger independent of consignors, a complete atomic consumption design, authenticated authority, evidence reconciliation, and approval to enable. This dormant fixture must not be merged into or advertised from the integrated release.
