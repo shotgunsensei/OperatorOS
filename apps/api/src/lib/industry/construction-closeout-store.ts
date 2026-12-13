@@ -238,3 +238,17 @@ export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expe
       originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false}};
   });
 }
+
+/** Use the caller's exact job transaction under the Permit lock. No manifest text, title or raw reference is returned. */
+export async function getHomeownerStageDocumentCandidates(tx:Tx,s:Scope){
+  const last=await verifiedLatest(tx,s);
+  if(last?.format!=='operatoros-permit-closeout-v2')return null;
+  try{
+    const proposal=preview(s,new Date(),await records(tx,s),last);
+    if(compareCloseout(last,proposal).state!=='matches')return null;
+    const saved=JSON.parse(last.manifest) as Proposal['packet'];
+    const choices=saved.entries.filter(e=>e.kind==='turnover_signoff'||(e.kind==='inspection_evidence'&&e.fileContent==='no_original_file'));
+    if(choices.length>40)return null;
+    return {id:last.id,digest:last.digest,entries:choices.map(e=>({id:e.id,kind:e.kind,sourceVersion:e.source.version,sha256:e.entrySha256}))};
+  }catch(e){if(e instanceof ConstructionCloseoutError&&e.code==='NOT_READY')return null;throw e;}
+}

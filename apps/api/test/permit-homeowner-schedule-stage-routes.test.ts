@@ -85,6 +85,33 @@ test('signed manager stages private homeowner wording while stale and foreign so
       entries:[{...body.entries[0],expectedVersion:revised.version}]}),201).draft;
     assert.equal(next.display[0].plannedThrough,'2026-12-21');assert.notEqual(next.id,saved.id);
     expectStatus(await call(owner,'GET',route+'/owner'),404);
+    const started=expectStatus(await call(owner,'PATCH','/industry-operations/'+task.id,{expectedVersion:revised.version,status:'in_progress'}),200);
+    const complete=expectStatus(await call(owner,'PATCH','/industry-operations/'+task.id,{expectedVersion:started.version,status:'complete',
+      data:{completed:'2026-12-21',completionNote:'Synthetic work complete.',proofRef:'PRIVATE CREW REF'}}),200);
+    const turnover=expectStatus(await add('closeout','Private closeout document title',{projectId:project.id,due:'2026-12-22',signedBy:'',note:'PRIVATE DOCUMENT REF'}),201);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+turnover.id,{expectedVersion:turnover.version,status:'signed',
+      data:{signedBy:'PRIVATE RECORDER'}}),200);
+    const packetRoute='/projects/'+project.id+'/closeout-packets';
+    const review=expectStatus(await call(owner,'GET',packetRoute+'/review'),200);
+    const packet=expectStatus(await call(owner,'POST',packetRoute,{expectedVersion:review.expectedVersion,expectedSourceSha256:review.sourceSha256,
+      expectedPreviousSha256:review.expectedPreviousSha256,requestId:randomUUID()}),201).packet;
+    const candidates=await call(owner,'GET',route);
+    const docSource=expectStatus(candidates,200).documentCandidates;
+    assert.equal(docSource.id,packet.id);assert.equal(docSource.digest,packet.digest);
+    assert.equal(docSource.entries.length,1);assert.equal(docSource.entries[0].id,turnover.id);
+    assert.doesNotMatch(candidates.body,/PRIVATE DOCUMENT REF|PRIVATE CREW REF|PRIVATE RECORDER|Private closeout document title/);
+    const d=docSource.entries[0],selection={id:d.id,sourceVersion:d.sourceVersion,sha256:d.sha256,label:'Final work review'};
+    const ready={...body,requestId:randomUUID(),previousDraftId:next.id,entries:[{...body.entries[0],expectedVersion:complete.version}],
+      documents:{packetId:packet.id,packetSha256:packet.digest,selections:[selection]}};
+    expectStatus(await call(owner,'POST',route,{...ready,documents:{...ready.documents,packetId:randomUUID()}}),409);
+    expectStatus(await call(owner,'POST',route,{...ready,documents:{...ready.documents,selections:[{...selection,sourceVersion:d.sourceVersion+1}]}}),409);
+    const combined=expectStatus(await call(owner,'POST',route,ready),201).draft;
+    assert.deepEqual(combined.documents,[{label:'Final work review',availability:'reference_only'}]);
+    assert.equal(combined.released,false);
+    assert.equal(expectStatus(await call(owner,'GET',route),200).current.id,combined.id);
+    expectStatus(await add('closeout','Separate requirement changes reviewed facts',{projectId:project.id,due:'2026-12-22',signedBy:'',note:''}),201);
+    const withheld=expectStatus(await call(owner,'GET',route),200);
+    assert.equal(withheld.status,'historical');assert.equal(withheld.current,null);assert.equal(withheld.documentCandidates,null);
     }finally{
     await app.close();
     if(membership){
