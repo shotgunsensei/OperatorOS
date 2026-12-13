@@ -1,4 +1,5 @@
 'use client';
+import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
 import { useState, type FormEvent } from 'react';
@@ -154,6 +155,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>

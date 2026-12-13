@@ -1,3 +1,4 @@
+import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
 import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
@@ -237,6 +238,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  await registerChurchRosterDuplicateReviewRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
