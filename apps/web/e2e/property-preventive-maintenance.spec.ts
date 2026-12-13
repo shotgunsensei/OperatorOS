@@ -70,7 +70,7 @@ test('manager records due inspection, recovers a lost completion response, and s
     return {status:404};
   });
   await openFixture(page);
-  await expect(page.getByLabel('Property unit',{exact:true})).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'Property unit',exact:true})).toBeVisible();
   await expect(page.getByText('Overdue',{exact:true})).toBeVisible();
   await page.getByLabel('Inspection observation',{exact:true}).fill(observation);
   await page.getByRole('button',{name:'Record inspection for 2026-12-12',exact:true}).click();
