@@ -189,6 +189,16 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
       {time:'13:15',verdict:'blocked',blocked:['schedule_conflict']},
       {time:'14:00',verdict:'unknown',unknown:expect.arrayContaining(['named_worker_only','unmanaged_location'])},
     ]);
+    await alternative.getByLabel('First candidate time',{exact:true}).fill('15:00');
+    await alternative.getByLabel('Second candidate time (optional)',{exact:true}).fill('');
+    await alternative.getByRole('button',{name:'Record slot check',exact:true}).click();
+    await expect(alternative.getByRole('article',{name:'15:00 candidate',exact:true})).toContainText('Unknown');
+    await expect(alternative.getByRole('article',{name:'13:15 candidate',exact:true})).toHaveCount(0);
+    const reviews=(await current()).filter(row=>row.kind==='request_slot_review')
+      .sort((left,right)=>String(left.data.checkedAt).localeCompare(String(right.data.checkedAt)));
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1].data).toMatchObject({firstTime:'15:00',secondTime:null,visitVersion:scheduled.version});
+    expect(String(reviews[1].data.checkedAt)>String(reviews[0].data.checkedAt)).toBe(true);
     expect((await current()).find(row=>row.id===scheduled.id)).toMatchObject({status:'booked',version:scheduled.version});
     await requestCard.getByRole('combobox',{name:/Review outcome/}).selectOption('follow_up_reviewed');
     await requestCard.getByRole('button',{name:'Record review outcome',exact:true}).click();

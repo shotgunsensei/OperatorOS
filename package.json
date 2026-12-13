@@ -62,6 +62,7 @@
     "tradeflowkit:visual:normalize": "node scripts/phase23/normalize-tradeflowkit-colors.mjs --write",
     "verify:pulsedesk:source": "node scripts/pulsedesk-source-ledger.mjs",
     "verify:techdeck:source": "node scripts/techdeck-source-ledger.mjs",
+    "verify:industry-scope": "node scripts/parity/verify-industry-acceptance.mjs",
     "verify:public-launch": "node scripts/public-launch-capability-matrix.mjs && node scripts/tradeflowkit-phase16-ledger.mjs && node scripts/techdeck-source-ledger.mjs && node scripts/pulsedesk-source-ledger.mjs",
     "parity:write": "node scripts/phase20-product-truth.mjs --write",
     "verify:parity": "node scripts/phase22-shared-equivalent-contract.mjs && node scripts/parity/verify-parity.mjs",

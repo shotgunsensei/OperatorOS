@@ -38773,7 +38773,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetRequestSlotReview.tsx",
-      "line": 63,
+      "line": 71,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

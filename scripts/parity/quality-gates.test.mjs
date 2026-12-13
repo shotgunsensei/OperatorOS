@@ -422,24 +422,3 @@ test('six industry workflow databases remain required by the release gate', () =
   for (const path of required) assert.ok(runner.indexOf("'" + path + "'") > verifyAt, path);
   assert.match(runner, /requiredTestExitCode\(result.status, summary\)/u);
 });
-
-test('industry acceptance ledger retains each approved feature and reports its actual evidence status', () => {
-  const ledger = readFileSync(join(REPOSITORY_ROOT, 'docs/INDUSTRY_COMPETITOR_ACCEPTANCE.md'), 'utf8');
-  const labels = ['Verified draft', 'Partial', 'Not evidenced', 'Provider/pilot gate'];
-  const groups = [
-    ['FT', 'Food Truck Ops', 17], ['CS', 'Consignment', 18], ['CH', 'Church Ops', 18],
-    ['PW', 'Permit & Warranty', 18], ['HOA', 'HOA & Small Property', 19], ['PET', 'Pet Service Business Manager', 18],
-  ];
-  const lines = ledger.split(/\r?\n/u);
-  for (const [prefix, title, count] of groups) {
-    const details = lines.filter(line => line.startsWith('| ' + prefix + '-'));
-    const totals = labels.map(label => details.filter(line => line.split('|')[3]?.trim().startsWith('**' + label + '**')).length);
-    assert.equal(details.length, count, title);
-    assert.equal(totals.reduce((sum, value) => sum + value, 0), count, title);
-    assert.deepEqual(details.map(line => line.split('|')[1].trim()),
-      Array.from({ length: count }, (_, i) => prefix + '-' + String(i + 1).padStart(2, '0')), title);
-    const summary = lines.find(line => line.startsWith('| ' + title + ' |'));
-    assert.ok(summary, title);
-    assert.deepEqual(summary.split('|').slice(2, -1).map(value => Number(value.trim())), [...totals, count], title);
-  }
-});
