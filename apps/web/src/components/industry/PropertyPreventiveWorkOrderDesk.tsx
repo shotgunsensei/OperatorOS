@@ -1,13 +1,14 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
-type Row={dueOn:string;workOrderId:string;workState?:string};
+export type PreventiveNativeOrder={workOrderId:string;unitId:string};
+type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string};
 type Review={status:string;sourceDigest:string|null;receipt:Row|null;workState:string|null;canCreate:boolean};
 type Archive={receipts:Row[];more:boolean};
 const labels:Record<string,string>={eligible:'Exact occurrence is due','unit-unavailable':'Managed unit no longer available',
  'occurrence-changed':'The schedule moved to another occurrence','not-due':'This occurrence is not due yet',
  'internal-review-hold':'A future internal review hold is still active'};
-export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn}:{tenantId:string;planId:string;dueOn:string}){
+export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,onOpenOrder}:{tenantId:string;planId:string;dueOn:string;onOpenOrder?:(order:PreventiveNativeOrder)=>void}){
  const root='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId);
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
  const [review,setReview]=useState<Review|null>(null),[archive,setArchive]=useState<Archive|null>(null);
@@ -36,6 +37,22 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn}:
   }finally{if(!c.signal.aborted)setBusy(false);}
  }
  useEffect(()=>{void run();return()=>active.current?.abort();},[tenantId,planId,dueOn]);
+ async function openExact(row:Row){
+  if(!onOpenOrder||busy)return;
+  active.current?.abort();const c=new AbortController();active.current=c;setBusy(true);setNotice('');setError('');
+  try{
+   const fresh=await request<Review>(c.signal,'/occurrences/'+encodeURIComponent(row.dueOn));
+   if(c.signal.aborted)return;
+   const receipt=fresh.receipt;
+   if(!receipt||receipt.workOrderId!==row.workOrderId||receipt.unitId!==row.unitId||
+      receipt.sourceDigest!==row.sourceDigest||receipt.dueOn!==row.dueOn||
+      !fresh.workState||fresh.workState==='work-order-unavailable')throw 404;
+   onOpenOrder({workOrderId:receipt.workOrderId,unitId:receipt.unitId});
+  }catch{
+   if(!c.signal.aborted){setReview(null);setArchive(null);setError('This exact native work order is no longer available. Refresh the preventive plan.');}
+  }finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ const mayOpen=(state:string|null|undefined)=>Boolean(onOpenOrder&&state&&state!=='work-order-unavailable');
  function confirm(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
   if(review?.canCreate&&review.sourceDigest&&new FormData(event.currentTarget).get('confirmed')==='on')void run(review.sourceDigest);
@@ -50,9 +67,13 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn}:
    <label><input type="checkbox" name="confirmed" required/> I verified this exact current scheduled occurrence.</label>
    <div><button type="submit" disabled={busy}>Record one internal work order</button></div>
   </form>}
-  {review?.receipt&&<p>Current receipt: {review.receipt.workOrderId}. Native work state: {review.workState}.</p>}
+  {review?.receipt&&<div><p>Current receipt: {review.receipt.workOrderId}. Native work state: {review.workState}.</p>
+    {mayOpen(review.workState)&&<button type="button" disabled={busy} onClick={()=>void openExact(review.receipt!)}>Open linked work order</button>}
+  </div>}
   {!!archive?.receipts.length&&<details><summary>Work order receipt history</summary><ul>
-   {archive.receipts.map(row=><li key={row.workOrderId}>{row.dueOn}: {row.workOrderId} ({row.workState})</li>)}
+   {archive.receipts.map(row=><li key={row.workOrderId}>{row.dueOn}: {row.workOrderId} ({row.workState})
+    {mayOpen(row.workState)&&row.workOrderId!==review?.receipt?.workOrderId&&<button type="button" disabled={busy}
+      onClick={()=>void openExact(row)}>Open linked work order for {row.dueOn}</button>}</li>)}
   </ul>{archive.more&&<p>Showing the most recent 100 receipts.</p>}</details>}
  </section>;
 }

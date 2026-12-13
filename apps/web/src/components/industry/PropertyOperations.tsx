@@ -3,6 +3,7 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
+import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyHandoff from './PropertyHandoff';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -20,7 +21,7 @@ function localDay(d:Date) {
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 }
 
-export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
+export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{tenantId:string;canWrite:boolean;preventiveOrder?:PreventiveNativeOrder|null}) {
   const ops=useIndustryRecords('hoa-property-management',tenantId,canWrite);
   const [mode,setMode]=useState<Mode>('Work orders');
   const [filter,setFilter]=useState('all');
@@ -28,6 +29,21 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
   const [selected,setSelected]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected,mode]);
   const [formError,setFormError]=useState('');
+  const [handoffError,setHandoffError]=useState(false);
+  const [acceptedFocus,setAcceptedFocus]=useState('');
+  const [handoffHandled,setHandoffHandled]=useState(false);
+  useEffect(()=>{
+    if(!preventiveOrder||handoffHandled||ops.loading||ops.error)return;
+    setHandoffHandled(true);
+    const exact=ops.canManage&&ops.records.find(row=>row.kind==='maintenance'&&row.tenantId===tenantId&&
+      row.id===preventiveOrder.workOrderId&&row.data.unitId===preventiveOrder.unitId);
+    if(!exact){setHandoffError(true);return;}
+    if(exact.status==='accepted'){setMode('Accepted history');setAcceptedFocus(exact.id);}
+    else{setMode('Work orders');setFilter('all');setUnitFilter('all');setSelected(exact.id);}
+  },[preventiveOrder,ops.loading,ops.error,ops.records,ops.canManage,handoffHandled,tenantId]);
+  useEffect(()=>{
+    if(acceptedFocus&&mode==='Accepted history')document.getElementById('property-accepted-work-'+acceptedFocus)?.focus();
+  },[acceptedFocus,mode]);
   const units=ops.records.filter(r=>r.kind==='unit');
   const requests=ops.records.filter(r=>r.kind==='maintenance');
   const today=localDay(new Date());
@@ -73,6 +89,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
     <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
+    {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
     {ops.error&&<p role="alert">{ops.error}</p>}
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
@@ -194,7 +211,7 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
     </div>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
-      {history.map(r=><article key={r.id} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span></article>)}
+      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span></article>)}
     </section>}
   </section>;
 }

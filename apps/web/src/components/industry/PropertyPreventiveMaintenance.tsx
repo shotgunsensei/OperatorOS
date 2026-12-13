@@ -1,6 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
-import PropertyPreventiveWorkOrderDesk from './PropertyPreventiveWorkOrderDesk';
+import PropertyPreventiveWorkOrderDesk,{type PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -31,10 +31,11 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
 }
 
 /** Mount only after the server confirms an unfenced HOA routing manager. */
-export default function PropertyPreventiveMaintenance({tenantId}:{tenantId:string}){
-  return <Desk key={tenantId} tenantId={tenantId}/>;
+type Props={tenantId:string;onOpenOrder?:(order:PreventiveNativeOrder)=>void};
+export default function PropertyPreventiveMaintenance(props:Props){
+  return <Desk key={props.tenantId} {...props}/>;
 }
-function Desk({tenantId}:{tenantId:string}){
+function Desk({tenantId,onOpenOrder}:Props){
   const [queue,setQueue]=useState<Queue|null>(null);
   const [exceptionsEnabled,setExceptionsEnabled]=useState(false);
   const [orderPlan,setOrderPlan]=useState<string|null>(null);
@@ -160,7 +161,7 @@ function Desk({tenantId}:{tenantId:string}){
       {queue?.workOrderPilotAvailable===true&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
           onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
-        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue}/>}
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue} onOpenOrder={onOpenOrder}/>}
       </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}
