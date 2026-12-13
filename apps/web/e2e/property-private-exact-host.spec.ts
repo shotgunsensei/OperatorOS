@@ -76,6 +76,26 @@ test('HOA exact-host resident uses private receipts without opening the general 
     const grant=await requestJson(page,tenant,privateRoute+'/residency/'+unit.body.id+'/'+resident.id,'PUT',{active:true});
     expect(grant.status,JSON.stringify(grant.body)).toBe(200);
 
+    const unitClock='/api/modules/'+slug+'/managed-unit-time-zones';
+    const clockEnabled=process.env.OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED==='1';
+    if(clockEnabled){
+      await page.goto(app+'/app/apps/'+slug);
+      await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
+      const ownership=page.getByRole('region',{name:'Private property ownership desk'});
+      await ownership.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.body.id);
+      await ownership.getByRole('button',{name:'Scheduling time zone for this unit',exact:true}).click();
+      const zone=ownership.getByRole('region',{name:'Managed unit scheduling time zone',exact:true});
+      await expect(zone.getByText('No scheduling time zone declared.',{exact:true})).toBeVisible();
+      await zone.getByLabel('Property IANA time zone', {exact:true}).fill('America/New_York');
+      await zone.getByRole('checkbox',{name:'I confirmed this exact unit uses this time zone.'}).check();
+      await zone.getByRole('button',{name:'Record time zone declaration',exact:true}).click();
+      await expect(zone.getByText('Current zone: America/New_York (version 1)',{exact:true})).toBeVisible();
+      const snapshot=await requestJson(page,tenant,unitClock+'/'+unit.body.id);
+      expect(snapshot).toMatchObject({status:200,cache:'no-store',body:{current:{zone:'America/New_York',version:1}}});
+      expect(JSON.stringify(snapshot.body)).not.toMatch(/address|vendor|booking|actor_key/);
+    }else{
+      expect((await requestJson(page,tenant,unitClock+'/access')).status).toBe(404);
+    }
     const residentPage=await residentContext.newPage();
     await login(residentPage,rootUrl,residentEmail,password);
     await residentPage.goto(app+'/app/apps/'+slug);
@@ -98,6 +118,11 @@ test('HOA exact-host resident uses private receipts without opening the general 
     await expect(residentPage.getByText(note,{exact:true})).toHaveCount(1);
     const denied=await requestJson(residentPage,tenant,operational);
     expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
+    if(clockEnabled){
+      expect((await requestJson(residentPage,tenant,unitClock+'/access')).status).toBe(403);
+      expect((await requestJson(residentPage,tenant,unitClock+'/'+unit.body.id)).status).toBe(403);
+      await expect(residentPage.getByText('Managed unit scheduling time zone',{exact:true})).toHaveCount(0);
+    }
     expect(await residentPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   } finally {
     await residentContext.close();

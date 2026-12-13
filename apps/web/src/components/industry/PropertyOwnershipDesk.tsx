@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyUnitTimeZoneEntry from './PropertyUnitTimeZoneEntry';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -130,6 +131,7 @@ function Desk({tenantId}:{tenantId:string}){
         disabled={busy||Boolean(retry)} onChange={event=>{setRequestDay(event.target.value);setSnapshot(null);setReceipt(null);}}/></label>
       <button disabled={busy||Boolean(retry)} style={buttonStyles.secondary}>Load ownership timeline</button>
     </form>}
+    {unitId&&directory?.units.some(unit=>unit.id===unitId)&&<PropertyUnitTimeZoneEntry tenantId={tenantId} unitId={unitId}/>}
     {receipt&&<section aria-label="Transfer receipt" style={card} role="status">
       <h3 style={{margin:0}}>Transfer recorded</h3>
       <span>{name(receipt.ownerAccountId)} · Effective <time dateTime={receipt.effectiveOn}>{receipt.effectiveOn}</time></span>

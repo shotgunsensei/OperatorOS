@@ -10,6 +10,7 @@ import { mountPropertyAdvisoryPollIfEnabled } from '../lib/industry/property-adv
 import { mountPropertyBudgetPlanIfEnabled } from '../lib/industry/property-budget-plan-integration.js';
 import { mountPropertyHistoricalVendorRefIfEnabled } from '../lib/industry/property-vendor-historical-ref-integration.js';
 import { mountPropertyPreventiveExceptionsIfEnabled } from '../lib/industry/property-preventive-exceptions-integration.js';
+import { mountPropertyManagedUnitTimeZonesIfEnabled } from '../lib/industry/property-time-zone-integration.js';
 import { mountPropertyVendorOffersIfEnabled } from '../lib/industry/property-vendor-offers-integration.js';
 import { mountPropertyMaintenanceHandoffIfEnabled } from '../lib/industry/property-maintenance-handoff-integration.js';
 import { mountPropertyArcConditionIfEnabled } from '../lib/industry/property-arc-condition-integration.js';
@@ -669,6 +670,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   await mountPropertyArcConditionIfEnabled(app,environment);
   await mountPropertyMaintenanceHandoffIfEnabled(app,environment);
   await mountPropertyVendorOffersIfEnabled(app,environment);
+  await mountPropertyManagedUnitTimeZonesIfEnabled(app,environment);
   await mountPropertyPreventiveExceptionsIfEnabled(app,environment);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
