@@ -1,6 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentPhysicalHandback from './ConsignmentPhysicalHandback';
 import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -11,8 +12,8 @@ const date=(value:unknown)=>{
   const parsed=new Date(value+'T00:00:00Z');
   return Number.isFinite(+parsed)&&parsed.toISOString().slice(0,10)===value?value:null;
 };
-function QueueAction({item,reviews,ops,canEdit,today,maxDate,onOpen}:{
-  item:IndustryRecord;reviews:IndustryRecord[];ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;maxDate:string;
+function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen}:{
+  tenantId:string;item:IndustryRecord;reviews:IndustryRecord[];ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;maxDate:string;
   onOpen:(id:string)=>void;
 }){
   const [error,setError]=useState(''),[success,setSuccess]=useState('');
@@ -39,6 +40,7 @@ function QueueAction({item,reviews,ops,canEdit,today,maxDate,onOpen}:{
     <p>Original pickup deadline: {due??'Evidence missing'} UTC</p>
     <p>Recorded notice: {notice??'Evidence missing'} UTC · {String(item.data.noticeReference??'No reference')}</p>
     {complete&&<p>Actual handoff: {String(item.data.handoffOn??'Evidence missing')} UTC · {String(item.data.handoffReference??'No reference')}</p>}
+    {item.status==='picked_up'&&<ConsignmentPhysicalHandback key={item.id} tenantId={tenantId} stockId={item.id} canEdit={canEdit}/>}
     {latest&&!complete&&<p>Next internal check: {String(latest.data.nextCheckOn)} UTC · {outcome[String(latest.data.outcome)]}</p>}
     <button type="button" style={buttonStyles.secondary} onClick={()=>onOpen(item.id)}>Open original custody record</button>
     {!complete&&valid&&<form aria-label={'Review pickup '+String(item.data.sku)} style={panel} onSubmit={save}>
@@ -81,7 +83,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
       <option value="active">Outstanding pickups</option><option value="completed">Recorded handoffs</option>
     </select></label>
     {!queue.length&&<p>No custody records in this view.</p>}
-    {queue.slice(page*25,(page+1)*25).map(item=><QueueAction key={item.id}
+    {queue.slice(page*25,(page+1)*25).map(item=><QueueAction key={item.id} tenantId={tenantId}
       item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={onOpen}
       reviews={reviews.filter(row=>row.data.stockId===item.id).sort((a,b)=>Number(b.data.reviewNumber)-Number(a.data.reviewNumber))}/>)}
     <div>
