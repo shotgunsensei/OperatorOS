@@ -10,7 +10,7 @@ import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
-import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
+import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
@@ -391,6 +391,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </details>}
             {selected.status==='planned'&&slot.data.volunteerId&&needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)&&
               <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='confirmed'&&
+              <ChurchRoleBrief key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot} tenantId={tenantId} disabled={disabled||!!error}/>}
             {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
               create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}

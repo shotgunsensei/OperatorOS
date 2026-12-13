@@ -52,16 +52,68 @@ export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId
     <Link href="/church-volunteer">My Church assignments</Link>
   </details>;
 }
+
+const stepLabels={
+  'check-in':'Check in with the service coordinator',
+  'check-equipment':'Check assigned equipment before use',
+  'review-cues':'Review the service cues before setup',
+  'reset-station':'Reset your station before you leave',
+} as const;
+type Step=keyof typeof stepLabels;
+type Brief={briefId:string|null;basis:string|null;steps:Step[]};
+export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
+  const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
+  const [working,setWorking]=useState(false),[message,setMessage]=useState('');
+  const busy=useRef(false);
+  const reload=async ()=>{
+    const result=await request<Brief>(tenantId,'/brief-admin/'+encodeURIComponent(slot.id));
+    setReview(result);setSteps(result.steps);setAdult(false);
+  };
+  async function run(action:()=>Promise<void>){
+    if(disabled||busy.current)return;
+    busy.current=true;setWorking(true);setMessage('');
+    try{await action();}catch(e){setReview(null);setMessage(e instanceof Error?e.message:'The role brief could not be confirmed.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  async function change(action:'publish'|'withdraw'){
+    if(!review)return;
+    if(action==='publish'&&(!steps.length||review.briefId||!adult))return;
+    if(action==='withdraw'&&!review.briefId)return;
+    const result=await request<{published:boolean}>(tenantId,'/brief',{action,coverageId:slot.id,coverageVersion:slot.version,
+      serviceVersion:service.version,...(action==='publish'?{steps,basis:review.basis,adultRoleAttested:true}:{briefId:review.briefId})});
+    await reload();
+    setMessage(result.published?'Role brief published privately. Nothing was sent.':'Role brief withdrawn. The previous record was kept.');
+  }
+  return <details>
+    <summary>Private role brief</summary>
+    <p>Share a short operational checklist only with the adult volunteer who signed their own current acceptance. Older acceptances may need to be refreshed. No message is sent.</p>
+    <button type="button" disabled={working||disabled} onClick={()=>void run(reload)}>Load role brief</button>
+    {review&&<fieldset disabled={working||disabled||!!review.briefId}>
+      <legend>Operational steps</legend>
+      {(Object.entries(stepLabels) as [Step,string][]).map(([step,label])=><label key={step} style={{display:'block'}}>
+        <input type="checkbox" checked={steps.includes(step)} onChange={e=>setSteps(e.target.checked?[...steps,step]:steps.filter(value=>value!==step))}/>{label}
+      </label>)}
+      {!review.briefId&&<label style={{display:'block'}}><input type="checkbox" checked={adult}
+        onChange={e=>setAdult(e.target.checked)}/>I verified this is an adult volunteer assignment</label>}
+    </fieldset>}
+    {review&&(review.briefId?
+      <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
+      <button type="button" disabled={working||disabled||!steps.length||!adult} onClick={()=>void run(()=>change('publish'))}>Publish checked steps</button>)}
+    <p role="status">{message}</p>
+  </details>;
+}
+
 export default function ChurchVolunteerSelf() {
   const [assignments,setAssignments]=useState<Assignment[]|null>(null);
   const [scope,setScope]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
   const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
+  const [brief,setBrief]=useState<{id:string;steps:Step[]}|null>(null);
   const busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
+      setBrief(null);setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -74,7 +126,7 @@ export default function ChurchVolunteerSelf() {
     finally{busy.current=false;setWorking(false);}
   }
   async function reload() {
-    setAssignments(null);
+    setBrief(null);setAssignments(null);
     const tenant=getActiveTenantId();
     if(!tenant)throw new Error('Sign in and select your organization first.');
     setScope(tenant);
@@ -101,7 +153,18 @@ export default function ChurchVolunteerSelf() {
     window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
     setResult('Calendar file downloaded. It is a local copy and will not update automatically.');
   }
+  async function openBrief(row:Assignment) {
+    setBrief(null);
+    try {
+      const data=await request<{steps:Step[]}>(scope,'/brief/'+encodeURIComponent(row.coverageId));
+      setBrief({id:row.coverageId,steps:data.steps});
+    } catch(e) {
+      if(e instanceof Failure&&e.status===404)throw new Error('No current role brief is available for this assignment.');
+      throw e;
+    }
+  }
   async function send() {
+    setBrief(null);
     if(!pending)return;
     try {
       const receipt=await request<{receiptId:string;response:Response}>(scope,'/respond',pending);
@@ -129,6 +192,12 @@ export default function ChurchVolunteerSelf() {
       })}>Review acceptance</button>}
       {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
         onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
+      {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
+        onClick={()=>void run(()=>openBrief(row))}>Open my role brief</button>}
+      {brief?.id===row.coverageId&&<section aria-label="Current role brief">
+        <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>
+        <button type="button" onClick={()=>setBrief(null)}>Close role brief</button>
+      </section>}
       <button type="button" disabled={working||!!pending} onClick={()=>setPending({
         coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'decline',requestId:crypto.randomUUID(),
       })}>Review decline</button>
