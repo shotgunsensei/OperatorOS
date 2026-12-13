@@ -38,7 +38,14 @@ async function login(page:Page,root:string,email:string,password:string){
   expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
   await page.getByTestId('input-email').fill(email);
   await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
+  const [submitted]=await Promise.all([
+    page.waitForResponse(response=>response.request().method()==='POST'
+      &&response.url()==='https://auth.operatoros.net/api/auth/login',{timeout:15_000}),
+    page.getByTestId('button-login').click(),
+  ]);
+  expect(submitted.status(),submitted.status()===429
+    ?'Exact-host login returned 429; this disposable shard exhausted the shared sign-in budget.'
+    :'Exact-host sign-in must return HTTP 200 before S256 redirect.').toBe(200);
   await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
   await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>
     cookie.name==='operatoros_session'&&cookie.domain==='app.operatoros.net'&&cookie.secure&&cookie.httpOnly&&cookie.sameSite==='Lax')).toBe(true);
