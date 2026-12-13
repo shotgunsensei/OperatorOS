@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { and, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+
+type Actor=Awaited<ReturnType<typeof createTestUser>>;
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations';
+test('Newcomer consent and exact reference intake isolate an internal owner and keep opt-out irreversible',async()=>{
+  await ensureSchemaReady();
+  process.env.SESSION_SECRET ||= 'church-newcomer-disposable-only';
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=(await import('fastify')).default();
+  const actors:Actor[]=[];
+  const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
+  let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  try {
+    const owner=await actor(),assignee=await actor(),other=await actor(),outsider=await actor();
+    const tenant=owner.currentTenantId;
+    const module=fixture=await createTestModule(slug);
+    await db.insert(tenantUsers).values([assignee,other].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
+      tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
+    })));
+    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:owner.id,moduleId:module.id,accessLevel:'manager'});
+    const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
+      userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
+    }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
+    await app.register((await import('@fastify/cookie')).default);
+    await registerIndustryOperationsRoutes(app);
+    await app.ready();
+    const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
+      app.inject({method:'POST',url:base,headers:headers(user),payload:{kind,title,data,...(status?{status}:{})}});
+    const patch=(record:{id:string;version:number},status:string,user=owner,data?:Record<string,unknown>)=>
+      app.inject({method:'PATCH',url:base+'/'+record.id,headers:headers(user),payload:{status,expectedVersion:record.version,...(data?{data}:{})}});
+    const list=(user=owner)=>app.inject({method:'GET',url:base,headers:headers(user)});
+    function check(r:{statusCode:number;body:string;json:()=>any},status:number) {
+      assert.equal(r.statusCode,status,r.body);return r.json();
+    }
+    const self=base+'/newcomer-followups';
+    const api=(user:Actor,path='',payload?:Record<string,unknown>)=>app.inject({
+      method:payload?'POST':'GET',url:self+path,headers:headers(user),...(payload?{payload}:{})});
+    const details={reference:'VC-A1B2C3',alias:'Synthetic',visitDate:'2027-12-05',ownerUserId:assignee.id,due:'2027-12-06',contact:'not-recorded'};
+    const intake=(data:Record<string,unknown>=details,user=owner)=>post('church_newcomer_intake','Newcomer internal intake',data,user);
+    check(await intake(details,assignee),403);
+    check(await intake({...details,ownerUserId:outsider.id}),404);
+    check(await intake({...details,contact:'allowed'}),400);
+    check(await intake({...details,phone:'not accepted'}),400);
+    const race=await Promise.all([intake(),intake({...details,reference:' vc-a1b2c3 '})]);
+    assert.deepEqual(race.map(result=>result.statusCode).sort(),[201,409]);
+    const stored=race.find(result=>result.statusCode===201)!.json();
+    const second=check(await intake({...details,reference:'VC-D4E5F6',ownerUserId:other.id}),201);
+    check(await list(assignee),403);
+    assert.deepEqual(check(await api(assignee),200).tasks.map((r:{id:string})=>r.id),[stored.id]);
+    assert.deepEqual(check(await api(other),200).tasks.map((r:{id:string})=>r.id),[second.id]);
+    assert.equal(check(await api(assignee),200).tasks[0].alias,'Synthetic');
+    const no=check(await patch(stored,'assigned',owner,{contact:'opted-out'}),200);
+    assert.equal(check(await api(assignee),200).tasks[0].alias,null);
+    check(await patch(no,'assigned',owner,{contact:'not-recorded'}),409);
+    check(await api(other,'/'+stored.id+'/action',{action:'acknowledge',expectedVersion:no.version}),404);
+    check(await api(outsider,'/'+stored.id+'/action',{action:'acknowledge',expectedVersion:no.version}),404);
+    check(await api(assignee,'/'+stored.id+'/action',{action:'acknowledge',expectedVersion:stored.version}),409);
+    check(await api(assignee,'/'+stored.id+'/action',{action:'complete',expectedVersion:no.version}),409);
+    const ack=check(await api(assignee,'/'+stored.id+'/action',{action:'acknowledge',expectedVersion:no.version}),200).task;
+    const complete=check(await api(assignee,'/'+stored.id+'/action',{action:'complete',expectedVersion:ack.version}),200).task;
+    assert.equal(complete.status,'completed');
+    assert.equal(complete.contact,'opted-out');
+    assert.equal(complete.alias,null);
+    assert.ok(complete.acknowledgedAt);
+    assert.ok(complete.completedAt);
+  } finally {
+    await app.close();
+    const ids=actors.map(user=>user.currentTenantId);
+    if(ids.length) {
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      if(fixture) {
+        await db.delete(tenantUserModuleAccess).where(and(inArray(tenantUserModuleAccess.tenantId,ids),inArray(tenantUserModuleAccess.moduleId,[fixture.id])));
+        await db.delete(tenantModules).where(and(inArray(tenantModules.tenantId,ids),inArray(tenantModules.moduleId,[fixture.id])));
+      }
+    }
+    for(const user of actors.reverse())await cleanupUser(user.id);
+    if(fixture)await cleanupModule(fixture.id);
+  }
+});

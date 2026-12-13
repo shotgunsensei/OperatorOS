@@ -78,7 +78,28 @@ const followup=(input:unknown)=>{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
   return followupFields({acknowledgedAt:'',completedAt:'',...input});
 };
+const newcomerStamp:Field={max:24,check:value=>value===''||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)};
+const newcomerFields=record({reference:{max:23,required:true,check:value=>/^VC-[A-Z0-9]{6,20}$/.test(value)},
+  alias:{max:40,check:value=>value===''||/^[\p{L}][\p{L}\p{M} .'’-]{0,39}$/u.test(value)},
+  visitDate:day,ownerUserId:id,due:day,contact:{max:12,required:true,check:value=>value==='not-recorded'||value==='opted-out'},
+  acknowledgedAt:newcomerStamp,completedAt:newcomerStamp});
+const newcomer=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=input as Record<string,unknown>;
+  if(typeof data.reference!=='string')throw new Error('INDUSTRY_FIELDS_INVALID');
+  return newcomerFields({acknowledgedAt:'',completedAt:'',...data,reference:data.reference.trim().toUpperCase()});
+};
 export const churchContract = {
+  church_newcomer_intake: {
+    parse:newcomer,initial:'assigned',managerOnly:true,transitions:{assigned:[]},
+    validateState(next,current){
+      if(String(next.data.due)<String(next.data.visitDate))throw new Error('The internal follow-up due date cannot precede the intake date.');
+      if(!current&&(next.data.acknowledgedAt||next.data.completedAt))throw new Error('Only the exact owner can add follow-up action evidence.');
+      if(current&&(next.status!==current.status||current.data.contact!=='not-recorded'||next.data.contact!=='opted-out'||
+        Object.keys(next.data).some(key=>key!=='contact'&&next.data[key]!==current.data[key])))
+        throw new Error('Archived intake evidence is locked. Managers may record an explicit one-way opt-out.');
+    },
+  },
   church_service_followup: {
     parse:followup,
     initial:'assigned',managerOnly:true,parent:{kind:'service',field:'serviceId'},transitions:{assigned:[]},
