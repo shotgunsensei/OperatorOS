@@ -33,6 +33,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      name:'Morgan',role:'member',status:'active',createdAt:'2026-12-01T00:00:00.000Z',currentTenantId:'tenant-sample'}}});
    if(!u.pathname.includes('/industry-operations'))return r.abort();
    expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
+   if(u.pathname.endsWith('/eligibility-desk')){
+     const start=u.searchParams.get('start')??'', reviewed=rows.find(row=>row.kind==='eligibility_desk_receipt');
+     expect(u.searchParams.get('days')).toBe('7');
+     return r.fulfill({json:{start,through:start,complete:true,items:[{visitId:'sample-booking',visitVersion:2,pet:'Synthetic Moss',
+       date:start,localTime:'10:00',code:'expiring_after_visit',validThrough:start,proof:'a'.repeat(64),
+       reviewed:reviewed?{disposition:reviewed.data.disposition,recordedAt:'2027-04-09T12:00:00Z'}:null}]}});
+   }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
    if(u.pathname.endsWith('/worker-lookup')){
@@ -42,7 +49,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
@@ -1278,4 +1285,23 @@ test('Pet same-day drop-in is a compact manager attendance form at phone size',a
   await future.getByRole('button',{name:'Show class roster'}).click();
   await expect(future.getByRole('form',{name:'Record same-day class drop-in'})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+
+test('Pet eligibility queue records review without changing sample booking on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const rows:Row[]=[];
+  await openFixture(page,'pet',rows,{userId:'manager',manager:true});
+  const desk=page.getByRole('region',{name:'Private service eligibility queue'});
+  await desk.getByLabel('Review from').fill('2027-04-09');
+  await desk.getByRole('button',{name:'Scan booked visits'}).click();
+  const entry=desk.getByRole('article',{name:'Synthetic Moss eligibility'});
+  await expect(entry.getByText(/Review expires on the visit date/)).toBeVisible();
+  await entry.getByLabel('Manager disposition').selectOption('monitor_expiry');
+  await entry.getByRole('button',{name:'Record review'}).click();
+  await expect(entry.getByRole('status')).toContainText('Monitor expiry');
+  await expect(entry.getByText(/Review expires on the visit date/)).toBeVisible();
+  expect(rows.map(row=>[row.kind,row.data])).toEqual([['eligibility_desk_receipt',
+    {visitId:'sample-booking',visitVersion:2,proof:'a'.repeat(64),disposition:'monitor_expiry'}]]);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });

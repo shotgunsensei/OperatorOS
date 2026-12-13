@@ -3,6 +3,7 @@
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import {PetEligibilityDesk} from './PetEligibilityDesk';
 import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
@@ -334,6 +335,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetHomeworkHandoff store={store} ready={ready} canWrite={canWrite}/>
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
+    <PetEligibilityDesk key={tenantId} store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready}/>
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>

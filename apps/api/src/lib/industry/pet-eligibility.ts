@@ -33,12 +33,17 @@ export async function assertPetEligibleOnDate(tx:Tx,tenantId:string,petId:string
   }
 }
 
-export async function petEligibleOnDate(tx:Tx,tenantId:string,petId:string,visitDate:string) {
+export async function currentPetEligibilityReview(tx:Tx,tenantId:string,petId:string,visitDate:string) {
   const scope=and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'pet-service-manager'),isNull(rows.deletedAt),
     eq(rows.itemType,'industry_v1:eligibility_review'),sql`${rows.data}->>'petId'=${petId}`);
   const effective=sql`(${rows.data}->>'effectiveFrom')`;
-  const [review] = await tx.select({data:rows.data}).from(rows).where(scope)
+  const [review] = await tx.select({id:rows.id,version:rows.version,data:rows.data}).from(rows).where(scope)
     .orderBy(sql`(${effective} <= ${visitDate}) desc`,sql`${effective} desc`,sql`(${rows.data}->>'decision' = 'hold') desc`).limit(1);
+  return review;
+}
+
+export async function petEligibleOnDate(tx:Tx,tenantId:string,petId:string,visitDate:string) {
+  const review=await currentPetEligibilityReview(tx,tenantId,petId,visitDate);
   return (!review || (String(review.data.effectiveFrom)<=visitDate && review.data.decision==='cleared' &&
     typeof review.data.validThrough==='string' && review.data.validThrough>=visitDate)) &&
     await petIntakeCleared(tx,tenantId,petId);

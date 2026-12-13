@@ -1,3 +1,4 @@
+import {enforcePetEligibilityDesk,listPetEligibilityDesk,validPetDeskDate} from '../lib/industry/pet-eligibility-desk.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -118,6 +119,8 @@ async function enforce(
       throw badState('Add prep items and mark every item ready before moving the event forward.');
     }
   }
+  if(slug==='pet-service-manager'&&kind==='eligibility_desk_receipt')
+    await enforcePetEligibilityDesk(tx,tenantId,actorId,next.data,current,badState,notFound);
   if(slug==='pet-service-manager'&&kind==='service_booking')
     await enforcePetVisitSchedule({tx,tenantId,next,current,badState});
   if (slug === 'church-ops' && kind === 'coverage') {
@@ -157,6 +160,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      app.get(path + '/eligibility-desk', {preHandler:readGuards}, async (request,reply) => {
+        reply.header('Cache-Control','private, no-store');
+        if(!hasManagerAccess(request))return reply.code(404).send({error:'Review queue not found.'});
+        const selected=z.object({start:z.string().refine(validPetDeskDate),days:z.enum(['1','7','30']).default('7')}).strict().safeParse(request.query);
+        if(!selected.success)return reply.code(400).send({error:'Choose a valid review start date.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        return db.transaction(tx=>listPetEligibilityDesk(tx,tenantId,selected.data.start,Number(selected.data.days)),
+          {isolationLevel:'repeatable read',accessMode:'read only'});
+      });
       app.post(path + '/worker-lookup', {preHandler: writeGuards,bodyLimit:1024}, async (request,reply) => {
         reply.header('Cache-Control','no-store');
         if (!hasManagerAccess(request)) return reply.code(404).send({error:'Worker not found.'});

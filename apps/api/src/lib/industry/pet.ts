@@ -614,6 +614,16 @@ export const petContract = {
       }
     },
   },
+  eligibility_desk_receipt: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['visitId','visitVersion','proof','disposition']);
+      if(typeof r.visitVersion!=='number'||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1||
+         typeof r.proof!=='string'||!/^[0-9a-f]{64}$/.test(r.proof)||
+         (r.disposition!=='follow_up_required'&&r.disposition!=='monitor_expiry'))throw new Error('PET_ELIGIBILITY_RECEIPT_INVALID');
+      return {visitId:id(r.visitId),visitVersion:r.visitVersion,proof:r.proof,disposition:r.disposition};
+    },
+  },
   eligibility_review: {
     managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
