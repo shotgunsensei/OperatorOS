@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
-import { projectSource, turnoverPacket, downloadFieldReport, termIncludes } from './field-service-reports';
+import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
 
 const panel = { ...cardStyle, padding: space.lg };
@@ -34,6 +34,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
   const claims = records.filter(item => item.kind === 'warranty' && item.data.projectId === selected?.id);
   const history = selected ? projectSource(selected, records) : undefined;
+  const corrections = outstandingInspectionCorrections(history?.attempts ?? []);
   const projectNames = new Map(projects.map(project => [project.id, project.title]));
   const permitProjects = new Map(records.filter(item => item.kind === 'permit').map(item => [item.id, String(item.data.projectId ?? '')]));
   const now = new Date();
@@ -170,14 +171,30 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </form>}
         </section>
         <section style={panel}>
-          <h3>Inspection calendar & results</h3>
+          <h3>Inspection calendar &amp; results</h3>
+          <aside aria-label="Open inspection corrections" style={{ marginBlock: space.md }}>
+            <h4>Open inspection corrections ({corrections.length})</h4>
+            {corrections.length ? <ul>{corrections.map(attempt => {
+              const inspection = inspections.find(item => item.id === attempt.data.inspectionId);
+              const due = String(attempt.data.correctionDue);
+              return <li key={attempt.id}>
+                <button type="button" style={buttonStyles.secondary} onClick={() => {
+                  if (!inspection) return;
+                  setSelectedPermit(String(inspection.data.permitId));
+                  setJump({id:inspection.id});
+                }}>{inspection?.title ?? attempt.title}</button>
+                <p>{due < today ? 'Overdue' : due === today ? 'Due today' : 'Due'} {due} · {String(attempt.data.findings)}</p>
+              </li>;
+            })}</ul> : <p>No open corrections from recorded attempts.</p>}
+            <small>As recorded in the latest completed visit for each inspection.</small>
+          </aside>
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
-            <details className={bench.history}>
+            <details className={bench.history} open={jump?.id === item.id || undefined}>
               <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
               <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>
               <ol>{history?.attempts.filter(a => a.data.inspectionId === item.id).map(a => <li key={a.id}>

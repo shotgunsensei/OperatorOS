@@ -44,6 +44,20 @@ export function churchReadiness(service: Row, records: Row[], instant: string): 
   ].join('\n');
 }
 
+const byAttempt = (a: Row,b: Row) => val(a,'occurred').localeCompare(val(b,'occurred')) ||
+  a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id);
+
+/** An older failed attempt cannot reopen a correction after a later pass. */
+export function outstandingInspectionCorrections(attempts: readonly Row[]) {
+  const last = new Map<string,Row>();
+  for (const attempt of [...attempts].sort(byAttempt)) {
+    const inspection=val(attempt,'inspectionId');
+    if (attempt.kind==='inspection_attempt' && inspection) last.set(attempt.tenantId+':'+inspection,attempt);
+  }
+  return [...last.values()].filter(attempt=>val(attempt,'outcome')==='corrections_required')
+    .sort((a,b)=>val(a,'correctionDue').localeCompare(val(b,'correctionDue')) || order(a,b));
+}
+
 export function projectSource(project: Row, records: Row[]) {
   const same = records.filter(r => r.tenantId === project.tenantId);
   const children = (kind: string, key: string, ids: Set<string>) => same.filter(r => r.kind === kind && ids.has(val(r,key))).sort(order);
@@ -52,7 +66,7 @@ export function projectSource(project: Row, records: Row[]) {
   const permits = children('permit','projectId',projectId);
   const inspections = children('inspection','permitId',idsOf(permits));
   const evidence = children('inspection_evidence','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'observed').localeCompare(val(b,'observed')) || order(a,b));
-  const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'occurred').localeCompare(val(b,'occurred')) || order(a,b));
+  const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort(byAttempt);
   return { permits, inspections, evidence, attempts, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
 }
 

@@ -48,3 +48,16 @@ test('turnover includes only the selected project and tenant’s attempt timelin
   assert.match(packet,/second attempt.*passed/);
   assert.doesNotMatch(packet,/sentinel/);
 });
+
+test('correction queue uses latest immutable visit and tenant-qualified inspection identity',async()=>{
+  const {outstandingInspectionCorrections}=await import('../../web/src/components/industry/field-service-reports.js');
+  const row=(id:string,tenantId:string,occurred:string,outcome:string,correctionDue:string,updatedAt='2026-12-20T12:00:00Z')=>({
+    id,tenantId,kind:'inspection_attempt',title:id,status:'recorded',version:1,updatedAt,data:{inspectionId:'same-id',occurred,outcome,correctionDue},
+  });
+  const earlier=row('a','first','2026-12-10','corrections_required','2026-12-18','2026-12-20T14:00:00Z');
+  const passed=row('b','first','2026-12-20','passed','','2026-12-20T13:00:00Z');
+  const laterSameDay=row('c','first','2026-12-20','corrections_required','2026-12-22','2026-12-20T15:00:00Z');
+  const neighbor=row('d','second','2026-12-12','corrections_required','2026-12-19');
+  assert.deepEqual(outstandingInspectionCorrections([passed,neighbor,earlier]).map(r=>r.id),['d']);
+  assert.deepEqual(outstandingInspectionCorrections([passed,neighbor,earlier,laterSameDay]).map(r=>r.id),['d','c']);
+});
