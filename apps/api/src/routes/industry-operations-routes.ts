@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -191,6 +191,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentStockReport(app,hasManagerAccess);
+  registerConsignmentRollForward(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -321,7 +322,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
               if(latest&&latest.closingCents!==totals.openingCents)
                 throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
-              const sourceDigest=createHash('sha256').update(JSON.stringify({tenantId,consignorId:data.consignorId,month,events})).digest('hex');
+              const sourceDigest=consignmentPeriodSourceDigest(tenantId,String(data.consignorId),month,events);
               Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
             } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
