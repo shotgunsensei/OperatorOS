@@ -36,6 +36,7 @@ function Review({row,store,current}:{row:IndustryRecord;store:Store;current:bool
   </form>;
 }
 export function PetStaffRequestIntake({store,canWrite}:{store:Store;canWrite:boolean}){
+  const [expanded,setExpanded]=useState(false);
   const [opening,setOpening]=useState(false);
   const [kind,setKind]=useState('alternate_time');
   const [selected,setSelected]=useState('');
@@ -61,7 +62,8 @@ export function PetStaffRequestIntake({store,canWrite}:{store:Store;canWrite:boo
       setOpening(false);setSelected('');
     }catch{/* Workspace reports the rejection; keep the form values. */}
   }
-  return <details aria-label="Staff-recorded Pet requests" style={css.panel}>
+  return <details aria-label="Staff-recorded Pet requests" style={css.panel} open={expanded}
+    onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Staff-recorded visit requests</summary>
     <p style={css.quiet}>Record an already verified request for an existing booked visit. This is internal staff intake, not an owner sign-in, new booking, message, or billing change.</p>
     {canWrite&&available.length>0&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>setOpening(!opening)}

@@ -39,6 +39,8 @@ const label=(value:string)=>Object.hasOwn(paths,value)?paths[value as keyof type
 
 export function PetRequestSlotReview({request,store,current,canWrite}:{request:IndustryRecord;store:Store;current:boolean;canWrite:boolean}){
   const [intent,setIntent]=useState<{id:string;first:string;second:string}|null>(null);
+  const [selected,setSelected]=useState<{reviewId:string;time:string}|null>(null);
+  const [applied,setApplied]=useState('');
   const receipts=store.records.filter(row=>row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
   const dated=receipts.flatMap(row=>{
     const value=row.data.checkedAt;
@@ -49,6 +51,22 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
   });
   const newest=dated.reduce((best,{checked})=>Math.max(best,checked),Number.NEGATIVE_INFINITY);
   const latest=dated.filter(({checked})=>checked===newest).sort((a,b)=>a.row.id.localeCompare(b.row.id));
+  const booking=store.records.find(row=>row.kind==='service_booking'&&row.id===request.data.visitId&&
+    row.version===request.data.visitVersion&&row.status==='booked');
+  const appliedHistory=store.records.filter(row=>row.kind==='request_slot_apply_receipt'&&row.data.requestId===request.id);
+  const eligible=canWrite&&current&&request.status==='pending'&&typeof booking?.data.workerQualificationId==='string'&&typeof booking.data.roomId==='string'&&dated.length===receipts.length&&latest.length===1;
+  function canApply(row:IndustryRecord){
+    return eligible&&row.data.requestVersion===request.version&&row.data.visitVersion===booking?.version&&typeof row.data.checkedDate==='string';
+  }
+  async function apply(row:IndustryRecord,time:string){
+    if(!booking||!canApply(row)||selected?.reviewId!==row.id||selected.time!==time)return;
+    try{
+      await store.update(booking,{data:{date:String(row.data.checkedDate),startTime:time,
+        applyRequestReviewId:row.id,applyRequestReviewVersion:row.version}});
+      setSelected(null);setApplied('The existing appointment was moved internally. No notice was sent.');
+      store.reload();
+    }catch{/* The shared workspace explains conflict; don't report a move. */}
+  }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const f=new FormData(event.currentTarget), first=String(f.get('first')??''),second=String(f.get('second')??'');
@@ -63,7 +81,7 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
   }
   return <section aria-label="Check requested timing alternatives" style={css.panel}>
     <strong>Check candidate times</strong>
-    <p style={css.quiet}>Checks recorded constraints on {request.data.preferredDate} in the requested {request.data.preferredWindow} window. It does not reserve or confirm a time.</p>
+    <p style={css.quiet}>Checks recorded constraints on {request.data.preferredDate} in the requested {request.data.preferredWindow} window. Checking does not reserve or confirm a time. Applying is a separate manager action.</p>
     {current&&request.status==='pending'&&canWrite&&<form aria-label="Review candidate times" onSubmit={event=>void run(event)} style={css.cols}>
       <label style={css.label}>First candidate time<input name="first" type="time" required style={css.input}/></label>
       <label style={css.label}>Second candidate time (optional)<input name="second" type="time" style={css.input}/></label>
@@ -73,11 +91,23 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
     {(!current||request.status!=='pending')&&<p style={css.quiet}>The request is no longer current and pending. Previous checks are historical only.</p>}
     {dated.length<receipts.length&&<p role="status">Some saved checks are missing a verified time. Recheck before acting.</p>}
     {latest.length>1&&<p role="status">{latest.length} checks share the most recent recorded time; their order is unknown.</p>}
+    {applied&&<p role="status">{applied}</p>}
+    {appliedHistory.map(row=><p key={row.id} role="status">Internal move recorded: {row.data.originalDate} at {row.data.originalTime}
+      {' → '}{row.data.newDate} at {row.data.newTime}. The original request and timing review are retained.</p>)}
     {latest.slice(0,2).map(({row})=><div key={row.id} aria-label="Latest recorded slot check">
       <p>Prior check saved {String(row.data.checkedAt)} · exact booking version {row.data.visitVersion}. Recheck before acting.</p>
       {results(row.data.results).map(item=><article key={item.time} style={css.panel} aria-label={item.time+' candidate'}>
         <strong>{item.time} · {item.verdict==='blocked'?'Blocked':item.verdict==='unknown'?'Unknown':'Recorded checks passed'}</strong>
         {[...item.blocked,...item.unknown].map(code=><p style={css.quiet} key={code}>{label(code)}</p>)}
+        {canApply(row)&&item.verdict==='recorded_checks_passed'&&<>
+          {selected?.reviewId!==row.id||selected.time!==item.time?<div><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected({reviewId:row.id,time:item.time})}
+            disabled={store.loading||store.working||store.refreshRequired}>Select this timing option</button></div>:
+            <div><p>Move the existing appointment to {row.data.checkedDate} at {item.time}? The scheduler checks the worker, room and package again. This does not confirm client acceptance or send a message.</p>
+              <button type="button" style={buttonStyles.primary} disabled={store.loading||store.working||store.refreshRequired}
+                onClick={()=>void apply(row,item.time)}>Apply internal appointment move</button>{' '}
+              <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Keep existing appointment</button></div>}
+        </>}
+
       </article>)}
     </div>)}
   </section>;

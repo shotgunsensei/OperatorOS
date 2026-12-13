@@ -390,6 +390,10 @@ export const petContract = {
         throw new Error('Record a new reviewed period to change the dates or the note.');
     },
   },
+  request_slot_apply_receipt: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parse():Data{throw new Error('PET_SLOT_APPLY_RECEIPT_INTERNAL');},
+  },
   request_slot_review: {
     managerOnly:true,initial:'recorded',transitions:{recorded:[]},parent:{kind:'staff_request_intake',field:'requestId'},
     parse(raw:unknown):Data{
@@ -742,6 +746,8 @@ export const petContract = {
       const snapshots=['goalLabelSnapshot','targetPercentSnapshot','minimumTrialsSnapshot'];
       const present=(fields:string[])=>raw!==null&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
       const occurrence=['visitSeriesId','seriesOriginalDate'];
+      const command=['applyRequestReviewId','applyRequestReviewVersion'];
+      const applySlot=present(command);
       const hasOccurrence=present(occurrence);
       const observed=visitClock.filter(field=>present([field]));
       const hasCare=present([...careFields]),hasCareReceipt=present([...careReceipt]);
@@ -757,7 +763,7 @@ export const petContract = {
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
       const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[]), ...(hasServiceType?['serviceType']:[]), ...(hasCare?careFields:[]), ...(hasCareReceipt?careReceipt:[]), ...observed,...(hasOccurrence?occurrence:[])]);
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[]), ...(hasServiceType?['serviceType']:[]), ...(hasCare?careFields:[]), ...(hasCareReceipt?careReceipt:[]), ...observed,...(hasOccurrence?occurrence:[]),...(applySlot?command:[])]);
       if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
       if(hasMeasure&&(typeof r.observedAttempts!=='number'||!Number.isInteger(r.observedAttempts)||r.observedAttempts<1||r.observedAttempts>100||
         typeof r.observedSuccesses!=='number'||!Number.isInteger(r.observedSuccesses)||r.observedSuccesses<0||
@@ -781,7 +787,9 @@ export const petContract = {
         observedSuccesses:r.observedSuccesses as number,shareProgress:r.shareProgress as boolean}:{};
       const goal:Data=hasSnapshot?{goalLabelSnapshot:string(r.goalLabelSnapshot,100),targetPercentSnapshot:r.targetPercentSnapshot as number,
         minimumTrialsSnapshot:r.minimumTrialsSnapshot as number}:{};
-      return { ...(hasOccurrence?{visitSeriesId:id(r.visitSeriesId),seriesOriginalDate:date(r.seriesOriginalDate)}:{}), ...(hasServiceType?{serviceType:visitService(r.serviceType)}:{}), ...clocks, ...care, ...material, ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
+      if(applySlot&&(typeof r.applyRequestReviewVersion!=='number'||!Number.isSafeInteger(r.applyRequestReviewVersion)||r.applyRequestReviewVersion<1))
+        throw new Error('PET_SLOT_APPLY_REVIEW_VERSION_INVALID');
+      return { ...(applySlot?{applyRequestReviewId:id(r.applyRequestReviewId),applyRequestReviewVersion:r.applyRequestReviewVersion as number}:{}), ...(hasOccurrence?{visitSeriesId:id(r.visitSeriesId),seriesOriginalDate:date(r.seriesOriginalDate)}:{}), ...(hasServiceType?{serviceType:visitService(r.serviceType)}:{}), ...clocks, ...care, ...material, ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;

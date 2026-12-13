@@ -693,6 +693,37 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const batchAgreement=await checked('POST',inventory,{kind:'consignor_agreement',title:'Batch intake written split',data:{
       consignorId:frozenParty.id,effectiveOn:today,consignorShareBps:6025,
     }});
+    const exception={kind:'intake_split_exception',title:'Reviewed one-item split exception',data:{
+      consignorId:frozenParty.id,agreementId:batchAgreement.id,agreementVersion:batchAgreement.version,baseShareBps:6025,
+      exceptionShareBps:5750,sku:'EXCEPTION-TAG-01',itemTitle:'Synthetic exception item',askingCents:2501,
+      reference:'SYNTH-EXCEPTION-RCP',reason:'Reviewed the special one-item intake terms.',verified:true,
+    }};
+    assert.equal((await call('POST',inventory,exception,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,exception,outsider)).statusCode,404);
+    for(const altered of [{agreementVersion:batchAgreement.version+1},{baseShareBps:6000},{agreementId:legacyWithoutTerms.id}]){
+      assert.equal((await call('POST',inventory,{...exception,data:{...exception.data,...altered}})).statusCode,409);
+    }
+    const exceptionRace=await Promise.all([call('POST',inventory,exception),call('POST',inventory,exception)]);
+    assert.deepEqual(exceptionRace.map(r=>r.statusCode).sort(),[200,201],exceptionRace.map(r=>r.body).join(' '));
+    const exceptionReceipt=exceptionRace[0].json();
+    assert.equal(exceptionReceipt.id,exceptionRace[1].json().id);
+    const sampleStock=(await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===exceptionReceipt.data.stockId);
+    assert.equal(sampleStock.status,'received');
+    assert.equal(sampleStock.data.intakeSplitExceptionId,exceptionReceipt.id);
+    assert.equal(sampleStock.data.consignorShareBps,5750);
+    assert.equal(sampleStock.data.custodyTermsId,storedCustodyTerms.id);
+    assert.equal(sampleStock.data.saleCents,null);
+    assert.equal(sampleStock.data.settlementReference,null);
+    assert.equal((await call('POST',inventory,{...exception,data:{...exception.data,reference:'SYNTH-EXCEPTION-DUP'}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{kind:'stock_item',title:'Ordinary duplicate',data:{
+      ...stockData,consignorId:frozenParty.id,sku:'exception-tag-01',consignorShareBps:6025,
+    }})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+sampleStock.id,{expectedVersion:sampleStock.version,data:{intakeSplitExceptionId:legacyWithoutTerms.id}})).statusCode,400);
+    assert.equal((await call('PATCH',inventory+'/'+sampleStock.id,{expectedVersion:sampleStock.version,data:{sku:'OTHER'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+exceptionReceipt.id,{expectedVersion:exceptionReceipt.version,title:'Do not rewrite'})).statusCode,409);
+    const floorException=await stage(inventory,sampleStock,'on_floor');
+    assert.equal(floorException.data.consignorShareBps,5750);
+    assert.equal(floorException.data.intakeSplitExceptionId,exceptionReceipt.id);
     const batchItem=(sku:string)=>({title:'Synthetic intake '+sku.toUpperCase(),sku,askingCents:2001,condition:'excellent',category:'Home'});
     const batchRequest=(reference:string,items:ReturnType<typeof batchItem>[],consignorShareBps=6025)=>({
       kind:'batch_intake',title:'Reviewed batch fixture',data:{consignorId:frozenParty.id,reference,consignorShareBps,

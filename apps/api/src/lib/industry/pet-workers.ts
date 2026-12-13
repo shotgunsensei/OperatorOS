@@ -1,3 +1,4 @@
+import {enforcePetSlotApply} from './pet-apply-request-slot.js';
 import {enforcePetObservedTimeExport} from './pet-observed-time-export.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
@@ -41,7 +42,9 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
       sql`${items.data}->>'workerId'=${next.data.workerId}`)).limit(1);
     if(prior)throw badState('Revoke the existing qualification before recording its replacement.');
   }
+  if(kind==='request_slot_apply_receipt')throw notFound(); // Only the native booked→booked path generates this audit.
   if (kind!=='service_booking')return;
+  await enforcePetSlotApply({tx,tenantId,next,current,manager,actorId,badState,notFound});
   const prior=current?.data.workerQualificationId ?? null;
   const chosen=next.data.workerQualificationId ?? null;
   if(prior && !chosen)throw badState('Choose a different qualified worker rather than removing assignment.');
