@@ -1,3 +1,4 @@
+import {petCoverageEvidence} from './pet-worker-coverage.js';
 import {enforcePetRequestSlotReview} from './pet-request-slot-review.js';
 import {enforcePetStaffRequestIntake} from './pet-staff-request-intake.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
@@ -26,6 +27,7 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
     return;
   }
   if(kind!=='visit_dispatch')return;
+  if(current&&Object.hasOwn(next.data,'coverageProof'))throw badState('Dispatch evidence is recorded only when opening an incident.');
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
   const serverOwned=['originalQualificationId','originalWorkerId','originalStaff','originalBookingVersion',
@@ -43,6 +45,14 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
   if(booking.status!=='booked'||typeof booking.data.workerQualificationId!=='string')
     throw badState('Dispatch requires an assigned visit that has not checked in.');
   if(!current){
+    if(next.data.incident==='coverage_gap'){
+      const proof=next.data.coverageProof;
+      delete next.data.coverageProof;
+      const found=await petCoverageEvidence(tx,tenantId,booking);
+      if(typeof proof!=='string'||found?.proof!==proof)
+        throw badState('This recorded coverage issue changed. Check the exact current booking and assignment again.');
+      next.data.incidentNote='Recorded qualification or worker availability requires a manager coverage decision.';
+    }
     const [open]=await tx.select({id:items.id}).from(items).where(and(scope('visit_dispatch'),eq(items.status,'open'),
       sql`${items.data}->>'visitId'=${visitId}`)).limit(1);
     if(open)throw badState('This visit already has an open dispatch incident.');

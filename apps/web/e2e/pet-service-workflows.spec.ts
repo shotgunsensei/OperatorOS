@@ -1717,3 +1717,46 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   expect(commands).toHaveLength(2);
   expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
+
+test('Pet manager scans verified shift coverage exceptions and opens one exact native dispatch incident on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-12',proof='a'.repeat(64);
+  const records=[
+    row('worker','worker_qualification','Synthetic qualification','revoked',{workerId:'synthetic-worker',effectiveFrom:date,validThrough:date}),
+    row('covered-check','service_booking','Private scheduled visit','booked',{date,startTime:'10:00',duration:30,
+      petId:'pet',staff:'Private worker',location:'Private address',workerQualificationId:'worker'}),
+    row('named-check','service_booking','Legacy scheduled visit','booked',{date,startTime:'11:00',duration:30,
+      petId:'pet',staff:'Private named worker',location:'Private address'}),
+  ];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  let reads=0;
+  await page.route('**/industry-operations/worker-coverage*',async route=>{
+    const req=route.request(),url=new URL(req.url());reads++;
+    expect(req.method()).toBe('GET');
+    expect(Object.fromEntries(url.searchParams)).toEqual({date});
+    return route.fulfill({json:{state:'checked',date,checked:2,evidence:[
+      {visitId:'covered-check',visitVersion:1,date,time:'10:00',status:'booked',code:'qualification_revoked',proof,dispatch:'ready'},
+      {visitId:'named-check',visitVersion:1,date,time:'11:00',status:'booked',code:'named_only',proof:null,dispatch:'unavailable'},
+    ]}});
+  });
+  const writes:unknown[]=[];
+  page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))writes.push(req.postDataJSON());});
+  const queue=page.getByLabel('Worker coverage exceptions',{exact:true});
+  await queue.getByText('Worker coverage exceptions',{exact:true}).click();
+  await queue.getByLabel('Coverage date').fill(date);
+  await queue.getByRole('button',{name:'Check worker coverage'}).click();
+  const known=queue.getByRole('article',{name:'Coverage exception at 10:00'});
+  const unknown=queue.getByRole('article',{name:'Coverage exception at 11:00'});
+  await expect(known).toContainText('qualification was revoked');
+  await expect(unknown).toContainText('not a verified account assignment');
+  await expect(unknown.getByRole('button')).toHaveCount(0);
+  await expect(queue).not.toContainText(/Private worker|Private address/);
+  expect(writes).toHaveLength(0);
+  await known.getByRole('button',{name:'Open coverage incident'}).click();
+  await expect(queue.getByRole('status')).toHaveText('Dispatch incident opened. The appointment and its assigned worker were not changed.');
+  expect(reads).toBe(1);
+  expect(writes).toEqual([{kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',data:{
+    visitId:'covered-check',incident:'coverage_gap',incidentNote:'Verified coverage review',coverageProof:proof}}]);
+  expect(records.find(row=>row.id==='covered-check')).toMatchObject({status:'booked',version:1});
+  expect(await queue.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
