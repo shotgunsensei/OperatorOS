@@ -194,6 +194,26 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await reviewerPage.getByRole('button',{name:'Confirm internal review',exact:true}).click();
     await expect(reviewerPage.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
     await expect(reviewerPage.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Architectural review',exact:true}).click();
+    await page.getByRole('button',{name:'Create request draft',exact:true}).click();
+    await page.getByRole('combobox',{name:'Exact property unit',exact:true}).selectOption(unit.body.id);
+    await page.getByRole('textbox',{name:'Request title',exact:true}).fill('Synthetic porch review');
+    await page.getByRole('textbox',{name:'Packet summary',exact:true}).fill('Synthetic request for a small porch repair.');
+    await page.getByRole('button',{name:'Save frozen request version',exact:true}).click();
+    await page.getByRole('combobox',{name:'Designated reviewer',exact:true}).selectOption(reviewer.id);
+    await page.getByRole('button',{name:'Assign reviewer',exact:true}).click();
+    await expect(page.getByText('Reviewer assigned privately.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Record internal decision',exact:true})).toHaveCount(0);
+    await reviewerPage.getByRole('button',{name:'Architectural review',exact:true}).click();
+    await reviewerPage.getByRole('combobox',{name:'Open request',exact:true}).selectOption({label:'Synthetic porch review · Assigned'});
+    await reviewerPage.getByRole('combobox',{name:'Internal outcome',exact:true}).selectOption('recommended');
+    await reviewerPage.getByRole('textbox',{name:'Decision reason',exact:true}).fill('The synthetic proposal meets the internal review criteria.');
+    await reviewerPage.getByRole('checkbox',{name:/I reviewed this exact version/}).check();
+    await reviewerPage.getByRole('button',{name:'Record internal decision',exact:true}).click();
+    await expect(reviewerPage.getByText(/Decision receipt: [a-f0-9]{64}/)).toBeVisible();
+    expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/architectural-review')).toMatchObject({status:403});
+    await expect(vendorPage.getByRole('button',{name:'Architectural review',exact:true})).toHaveCount(0);
+
     const vendorDeniedCloseout=await requestJson(vendorPage,tenant,closeoutRoute);
     expect(vendorDeniedCloseout).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Vendor closeout review',exact:true})).toHaveCount(0);

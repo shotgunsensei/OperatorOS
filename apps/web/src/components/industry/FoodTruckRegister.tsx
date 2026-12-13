@@ -6,6 +6,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
   type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit } from '@/lib/auth';
 
+import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
@@ -138,6 +139,15 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     const page=await api.closedShifts(tenant,station,after);
     setHistory(prior=>({shifts:after?[...(prior?.shifts??[]),...page.shifts]:page.shifts,nextCursor:page.nextCursor}));
   });
+  const downloadClose=(drawer:string)=>void run(async()=>{
+    const row=await api.closedShiftExport(tenant,station,drawer);
+    const csv=foodShiftCsv(row,station,drawer);
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');
+    link.href=url;link.download='drawer-close-'+drawer+'.csv';
+    document.body.appendChild(link);
+    try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60_000);}
+  });
   const loadAudit=(drawer:string,after?:string)=>void run(async()=>{
     if(!after)setAudit(null);
     const page=await api.closedShiftMovements(tenant,station,drawer,after);
@@ -175,6 +185,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <p>Counted {usd(shift.countedCents)} · Expected {usd(shift.expectedCents)} · {shift.varianceCents===0?'Balanced':
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
+        <button style={button} disabled={busy} onClick={()=>downloadClose(shift.drawerId)}>Download drawer close CSV</button>
         {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
           onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>
           {audit?.drawer===shift.drawerId?'Hide cash movement audit':'View cash movement audit'}

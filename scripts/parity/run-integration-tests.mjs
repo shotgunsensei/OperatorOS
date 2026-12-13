@@ -72,10 +72,13 @@ if (code === 0) {
     'test/church-adult-attendance-integration.test.ts',
     'test/church-communication-integration.test.ts',
     'test/church-free-events-integration.test.ts',
+    'test/church-small-groups-integration.test.ts',
+    'test/consignment-roll-forward.test.ts',
     'test/permit-punch-list-routes.test.ts',
     'test/permit-crew-dispatch-routes.test.ts',
     'test/disposable/property-board-minutes-http.test.ts',
     'test/disposable/property-vendor-closeout-http.test.ts',
+    'test/disposable/property-arc-http.test.ts',
     'test/industry-food-pet-workflows.test.ts',
     'test/platform-tenant-hard-delete.test.ts',
   ], { env: applyEnv });

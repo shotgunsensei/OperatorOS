@@ -5,7 +5,7 @@ import { registerFoodRegisterDiscountRoutes } from './food-register-discount-rou
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
 import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
-import { listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
+import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase } from '../lib/industry/food-register-postgres.js';
@@ -208,6 +208,13 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     }
     try { return await listClosedRegisterShifts(registerReadScope(request,''),path.data.stationId,query.data.after); }
     catch (error) { return closeFailure(request,reply,error); }
+  });
+  app.get(station + '/history/:drawerId/close-export', read,async(request,reply)=>{
+    const path=stationSchema.extend({drawerId:id}).safeParse(request.params);
+    if(!path.success||!querySchema.safeParse(request.query).success)
+      return reply.code(400).send({code:'REGISTER_INVALID_HISTORY',error:'Check the station or history reference.'});
+    try{return await readClosedRegisterShift(registerReadScope(request,path.data.drawerId),path.data.stationId);}
+    catch(error){return closeFailure(request,reply,error);}
   });
   app.get(receiptListPath, read, async (request, reply) => {
     const path = drawerSchema.safeParse(request.params), query = receiptQuery.safeParse(request.query);

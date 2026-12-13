@@ -67,6 +67,30 @@ const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(
 const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
 const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
 export const churchContract = {
+  church_small_group: {
+    parse:record({leaderUserId:id}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current?.status==='retired')throw new Error('Retired groups are locked.');
+      if(current&&next.data.leaderUserId!==current.data.leaderUserId)
+        throw new Error('Use a separate coordinator review before reassigning a group leader.');
+    },
+  },
+  church_small_group_member: {
+    parse:record({groupId:id,volunteerId:id}),initial:'assigned',managerOnly:true,
+    transitions:{assigned:['removed'],removed:[]},parent:{kind:'church_small_group',field:'groupId'},
+    validateState(next,current) {
+      if(current&&(current.status==='removed'||next.status!=='removed'||
+        next.data.groupId!==current.data.groupId||next.data.volunteerId!==current.data.volunteerId))
+        throw new Error('Group membership changes must remove the exact existing assignment.');
+    },
+  },
+  church_group_meeting: {
+    parse:record({groupId:id,date:day,time:reservationTime}),initial:'planned',managerOnly:true,
+    parent:{kind:'church_small_group',field:'groupId'},transitions:{planned:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('Use the scoped leader workspace to close this meeting. Dated meeting records are locked.');
+    },
+  },
   church_free_event: {
     parse:record({date:day,time:reservationTime,location:required(120),capacity:eventCapacity}),
     initial:'draft',managerOnly:true,transitions:{draft:['open','closed'],open:['closed'],closed:[]},

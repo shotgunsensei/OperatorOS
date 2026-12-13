@@ -3492,6 +3492,9 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
     foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
+  closedShiftExport:(tenant:string,station:string,drawer:string)=>
+    foodRegisterFetch<import('./food-shift-export').FoodShiftExport>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/close-export'),
   closedShifts:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
   stationReceipt:(tenant:string,station:string,kind:'receiptId'|'orderId',reference:string)=>

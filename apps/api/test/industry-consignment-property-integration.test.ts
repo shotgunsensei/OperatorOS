@@ -430,6 +430,50 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(follow.data.adjustmentCents,-245);
     assert.equal(follow.data.adjustmentCount,1);
     assert.equal(follow.data.closingCents,955);
+    const payableProofPath=(id:string)=>inventory+'/payable-proof/'+id;
+    const firstProofResponse=await call('GET',payableProofPath(statement.id));
+    assert.equal(firstProofResponse.statusCode,200,firstProofResponse.body);
+    assert.equal(firstProofResponse.headers['cache-control'],'no-store');
+    const firstProof=firstProofResponse.json();
+    assert.equal(firstProof.archive.sourceDigest,statement.data.sourceDigest);
+    assert.equal(firstProof.archive.openingCents,600);
+    assert.equal(firstProof.archive.closingCents,1200);
+    assert.equal(firstProof.proof.verified,true);
+    assert.deepEqual(firstProof.proof.basis,{kind:'retained_preperiod_facts'});
+    assert.equal(firstProof.proof.totalSources,5);
+    const payableLine=(line:{kind:string;id:string},kind:string,id:string)=>line.kind===kind&&line.id===id;
+    assert.deepEqual(firstProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'paid',left.id)),{
+      id:left.id,sourceType:'stock_item',kind:'paid',on:k2,scope:'movement',signedCents:-600,
+    });
+    assert.deepEqual(firstProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'refund',inside.id)),{
+      id:inside.id,sourceType:'stock_item',kind:'refund',on:k3,scope:'movement',signedCents:-1800,
+    });
+    const followingProof=await call('GET',payableProofPath(follow.id)+'?offset=0');
+    assert.equal(followingProof.statusCode,200,followingProof.body);
+    const nextProof=followingProof.json();
+    assert.equal(nextProof.archive.openingCents,1200);
+    assert.equal(nextProof.archive.closingCents,955);
+    assert.deepEqual(nextProof.proof.basis,{kind:'prior_statement',id:statement.id});
+    assert.deepEqual(nextProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'adjustment',adjustment.id)),{
+      id:adjustment.id,sourceType:'period_adjustment',kind:'adjustment',on:relative(-2,1),scope:'movement',signedCents:-245,
+    });
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',payableProofPath(follow.id)+'?offset=1')).statusCode,400);
+    const [unprovableArchive]=await db.insert(moduleWorkflowItems).values({
+      tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:'consignment',
+      itemType:'industry_v1:period_statement',status:'closed',title:'Synthetic unsupported history',
+      data:{...statement.data,consignorId:cutoff.id,sourceDigest:'b'.repeat(64)},
+    }).returning({id:moduleWorkflowItems.id});
+    const mismatch=await call('GET',payableProofPath(unprovableArchive.id),undefined,outsider);
+    assert.equal(mismatch.statusCode,200,mismatch.body);
+    const unprovable=mismatch.json();
+    assert.equal(unprovable.archive.closingCents,1200);
+    assert.equal(unprovable.proof.verified,false);
+    assert.deepEqual(unprovable.proof.lines,[]);
+    assert.deepEqual((await call('POST',inventory,request)).json(),statement);
+
     const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
     assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
 

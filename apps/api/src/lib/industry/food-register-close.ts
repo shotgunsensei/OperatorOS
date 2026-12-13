@@ -74,6 +74,21 @@ export async function readRegisterDrawerClose(s: Scope & { manager: boolean }) {
   return serialize(result.rows[0]);
 }
 
+export async function readClosedRegisterShift(s: Scope & { manager: boolean }, station: string) {
+  const result = await db.execute<Closure & { openedAt: string | Date }>(sql`
+    SELECT ${columns},d.opened_at AS "openedAt"
+    FROM food_register_drawers d JOIN food_register_closes c ON c.tenant_id=d.tenant_id AND c.drawer_id=d.id
+    WHERE d.tenant_id=${s.tenant} AND d.station_id=${station} AND d.id=${s.drawer} AND d.closed_at IS NOT NULL
+      AND (${s.manager} OR d.cashier_id=${s.actor})
+  `);
+  const row=result.rows[0];
+  if(!row)throw new RegisterCloseError('REGISTER_DRAWER_CLOSE_NOT_FOUND');
+  const {openedAt,cashierId: _privateCashierId,...close}=row;
+  const {drawerId,closedAt,openingFloatCents,appliedCashCents,movementNetCents,refundedCashCents,expectedCents,countedCents,varianceCents}=serialize({...close,cashierId:null});
+  return {stationId:station,drawerId,openedAt:new Date(openedAt).toISOString(),closedAt,openingFloatCents,
+    appliedCashCents,movementNetCents,refundedCashCents,expectedCents,countedCents,varianceCents};
+}
+
 export async function listClosedRegisterShifts(s: Omit<Scope,'drawer'> & { manager: boolean }, station: string, after?: string) {
   type Entry = Closure & { openedAt: string | Date };
   const marker = after ?? null;

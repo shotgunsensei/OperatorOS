@@ -748,6 +748,20 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',history+'?after='+nextDrawer,manager),404);
     check(await call('GET',history,coworker),404);
     check(await call('GET',history,outsider,undefined,outsider.currentTenantId),404);
+    const exportPath=history+'/'+d+'/close-export';
+    const exported={stationId:s,drawerId:d,openedAt:session.openedAt,closedAt:closed.closedAt,
+      openingFloatCents:closed.openingFloatCents,appliedCashCents:closed.appliedCashCents,movementNetCents:closed.movementNetCents,
+      refundedCashCents:closed.refundedCashCents,expectedCents:closed.expectedCents,countedCents:closed.countedCents,varianceCents:closed.varianceCents};
+    for(const actor of [cashier,manager]){
+      const response=await call('GET',exportPath,actor);
+      assert.deepEqual(check(response,200),exported);
+      assert.match(String(response.headers['cache-control']),/no-store/);
+    }
+    check(await call('GET',exportPath,coworker),404);
+    check(await call('GET',exportPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',second+'/history/'+d+'/close-export',manager),404);
+    check(await call('GET',history+'/'+nextDrawer+'/close-export',manager),404);
+    check(await call('GET',exportPath+'?drawerId='+nextDrawer,manager),400);
     for (const [field,value] of [['receiptId',receipt.id],['orderId',orderId]]) {
       assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,cashier),200),receipt);
       assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,manager),200),receipt);

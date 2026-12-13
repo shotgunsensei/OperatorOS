@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { readFile } from 'node:fs/promises';
 
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
 const api=resolve(web,'../api');
@@ -156,6 +157,16 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   const history=page.getByRole('region',{name:'Shift history and receipt lookup'});
   await history.getByRole('button',{name:'Load closed shifts'}).click();
   await expect(history.getByText('Counted $35.50 · Expected $35.67 · Short $0.17',{exact:true})).toBeVisible();
+  const closeDownload=page.waitForEvent('download');
+  await history.getByRole('button',{name:'Download drawer close CSV'}).click();
+  const closingCsv=await closeDownload;
+  const path=await closingCsv.path();
+  const [headers,row]=String(await readFile(path,'utf8')).trim().split('\r\n').map(line=>line.split(','));
+  expect(headers).toEqual(['station_id','drawer_id','opened_at_utc','closed_at_utc','opening_float_cents',
+    'applied_cash_cents','cash_movement_net_cents','cash_refunded_cents','expected_cents','counted_cents','variance_cents']);
+  expect(row).toHaveLength(headers.length);
+  expect(closingCsv.suggestedFilename()).toBe('drawer-close-'+row[1]+'.csv');
+  expect(row.slice(4)).toEqual(['5000','567','-2000','0','3567','3550','-17']);
   await history.getByRole('button',{name:'View cash movement audit'}).click({timeout:3000});
   const audit=history.getByRole('region',{name:'Cash movement audit'});
   await expect(audit.getByText('Safe drop · $20.00',{exact:true})).toBeVisible();

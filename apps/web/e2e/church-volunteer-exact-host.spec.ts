@@ -141,6 +141,24 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
       {id:event.id,registrationStatus:'confirmed'})]));
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
+    const group=await record('church_small_group','Synthetic adult group',{leaderUserId:member.id});
+    await record('church_small_group_member','Synthetic group roster entry',{groupId:group.id,volunteerId:other.id});
+    await record('church_group_meeting','Synthetic group meeting',{groupId:group.id,date,time:'11:00'});
+    await volunteer.goto(app+'/church-small-groups');
+    await expect(volunteer).toHaveURL(app+'/church-small-groups');
+    await volunteer.getByRole('button',{name:'Load my groups',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Synthetic adult group',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Synthetic group meeting · '+date+' at 11:00',exact:true}).click();
+    await expect(volunteer.getByText('Fixture usher',{exact:true})).toBeVisible();
+    await expect(volunteer.getByText('Private unrelated roster note',{exact:true})).toHaveCount(0);
+    await volunteer.getByRole('button',{name:'Mark present',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Confirm mark',exact:true}).click();
+    await expect(volunteer.getByRole('status')).toContainText(/Receipt [\da-f-]{36}/i);
+    await volunteer.getByRole('button',{name:'Review meeting closure',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Confirm close',exact:true}).click();
+    await expect(volunteer.getByText('Meeting closed',{exact:true})).toBeVisible();
+    expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
+
     const managerView=await requestJson(page,tenant,operational);
     expect(managerView.status,JSON.stringify(managerView.body)).toBe(200);
     expect(managerView.body.records).toEqual(expect.arrayContaining([

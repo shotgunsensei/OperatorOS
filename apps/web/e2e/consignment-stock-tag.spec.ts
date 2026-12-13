@@ -50,6 +50,14 @@ async function start(page:Page,path:string,rows:Row[]){
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
   }
+  if(u.pathname.includes('/industry-operations/payable-proof/')){
+    expect(r.request().method()).toBe('GET');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(u.searchParams.get('offset')).toBe('0');
+    if(u.pathname.endsWith('/bookkeeper-good'))return r.fulfill({json:{"archive":{"id":"bookkeeper-good","month":"2026-11","consignorTitle":"Example shop","openingCents":1200,"salePayableCents":0,"recordedPaidCents":0,"recordedReturnCents":0,"adjustmentCents":-245,"closingCents":955,"sourceDigest":"3333333333333333333333333333333333333333333333333333333333333333"},"proof":{"verified":true,"reason":null,"basis":{"kind":"prior_statement","id":"prior-archive-123"},"totalSources":2,"nextOffset":null,"lines":[{"id":"synthetic-stock","kind":"sale","sourceType":"stock_item","on":"2026-10-15","scope":"opening","signedCents":1200},{"id":"synthetic-correction","kind":"adjustment","sourceType":"period_adjustment","on":"2026-11-01","scope":"movement","signedCents":-245}]}}});
+    if(u.pathname.endsWith('/bookkeeper-bad'))return r.fulfill({json:{"archive":{"id":"bookkeeper-bad","month":"2026-10","consignorTitle":"Example shop","openingCents":1200,"salePayableCents":0,"recordedPaidCents":0,"recordedReturnCents":0,"adjustmentCents":-245,"closingCents":1200,"sourceDigest":"3333333333333333333333333333333333333333333333333333333333333333"},"proof":{"verified":false,"reason":"Retained source records do not match the archived statement. The original archive was not changed.","basis":null,"totalSources":0,"nextOffset":null,"lines":[]}}});
+    return r.abort();
+  }
   if(u.pathname.endsWith('/industry-operations/stock-report')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -152,6 +160,29 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager sees archived payable cents, opens signed source lines, and never displays mismatched evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await start(page,'payable-proof',[
+  row('bookkeeper-good','period_statement','Valid archive','closed',{month:'2026-11',consignorTitle:'Example shop'}),
+  row('bookkeeper-bad','period_statement','Older archive','closed',{month:'2026-10',consignorTitle:'Example shop'}),
+ ]);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ const proof=page.getByRole('region',{name:'Payable roll-forward proof'});
+ const form=proof.getByRole('form',{name:'Review archived proof'});
+ await form.getByLabel('Archived statement').selectOption({label:'2026-11 · Example shop'});
+ await form.getByRole('button',{name:'Verify archived sources'}).click();
+ await expect(proof.getByText('Closing payable: $9.55',{exact:true})).toBeVisible();
+ const sources=proof.getByRole('region',{name:'Verified payable source lines'});
+ await expect(sources.getByText('Opening matches preceding archive prior-archive-123',{exact:true})).toBeVisible();
+ await sources.getByText('2026-11-01 · Signed correction · -$2.45',{exact:true}).click();
+ await expect(sources.getByText('Correction record synthetic-correction',{exact:true})).toBeVisible();
+ await form.getByLabel('Archived statement').selectOption({label:'2026-10 · Example shop'});
+ await form.getByRole('button',{name:'Verify archived sources'}).click();
+ await expect(proof.getByRole('alert')).toContainText('Retained source records do not match');
+ await expect(proof.getByText('Closing payable: $12.00',{exact:true})).toBeVisible();
+ await expect(sources).toHaveCount(0);
+});
 
 test('manager runs the phone stock report and drills into unresolved and receipt-linked evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});

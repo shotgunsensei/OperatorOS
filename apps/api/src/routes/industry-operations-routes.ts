@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
+import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -15,6 +15,8 @@ import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-atten
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
+import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
@@ -223,7 +225,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
+  await registerChurchSmallGroupRoutes(app);
   registerConsignmentStockReport(app,hasManagerAccess);
+  registerConsignmentRollForward(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -290,6 +294,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchReadiness({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:readinessManagerRequired});
           await enforceChurchAdultAttendance({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -378,7 +383,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
               if(latest&&latest.closingCents!==totals.openingCents)
                 throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
-              const sourceDigest=createHash('sha256').update(JSON.stringify({tenantId,consignorId:data.consignorId,month,events})).digest('hex');
+              const sourceDigest=consignmentPeriodSourceDigest(tenantId,String(data.consignorId),month,events);
               Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
             } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
