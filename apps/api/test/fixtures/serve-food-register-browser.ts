@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { SESSION_COOKIE_NAME } from '../../../../packages/auth/index.js';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import { db, databasePool } from '../../src/db.js';
+import { tenantModules } from '../../src/schema.js';
+import { signToken } from '../../src/lib/auth.js';
+import { deleteFoodRegisterTenantData } from '../../src/lib/industry/food-register-lifecycle.js';
+import { registerModuleShellRoutes } from '../../src/routes/module-shell-routes.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+await ensureSchemaReady();
+const user=await createTestUser();
+const tenant=user.currentTenantId, slug='food-truck-ops';
+const station=randomUUID(), menu=randomUUID();
+const app=Fastify();
+let moduleId:string|undefined;
+let closing:Promise<void>|undefined;
+function stop() {
+  closing??=(async()=>{
+    await app.close();
+    await db.transaction(tx=>deleteFoodRegisterTenantData(tx,tenant));
+    await cleanupUser(user.id);
+    if(moduleId)await cleanupModule(moduleId);
+    await databasePool.end();
+  })();
+  return closing;
+}
+process.on('SIGTERM',()=>void stop().catch(error=>{console.error(error);process.exitCode=1;}));
+try {
+  moduleId=(await createTestModule(slug)).id;
+  await db.insert(tenantModules).values({
+    tenantId:tenant,moduleId,status:'enabled',source:'admin',allowAllMembers:true,
+  });
+  await app.register(cookie);
+  await registerModuleShellRoutes(app);
+  const url=await app.listen({host:'127.0.0.1',port:0});
+  const session=signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,
+    sessionType:'module',tenantId:tenant,moduleId:slug});
+  const root='/v1/modules/'+slug+'/register/stations/'+station;
+  async function seed(path:string,payload:object) {
+    const result=await app.inject({method:'PUT',url:path,headers:{'x-tenant-id':tenant,
+      cookie:SESSION_COOKIE_NAME+'='+session},payload});
+    assert.equal(result.statusCode,201,result.body);
+  }
+  await seed(root,{label:'Side window',cashierId:user.id});
+  await seed(root+'/menus/'+menu,{
+    label:'Lunch menu',taxBasisPoints:800,effectiveAt:null,favoriteItemIds:['taco'],
+    items:[{id:'taco',name:'Taco combo',allergyNotes:'Contains wheat',
+      variants:[{id:'regular',name:'Regular',priceCents:500}],
+      modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
+        options:[{id:'beans',name:'Beans',cents:25}]}]}],
+  });
+  process.stdout.write('register-fixture-ready '+JSON.stringify({url,tenant,session,cookieName:SESSION_COOKIE_NAME})+'\n');
+} catch (error) {
+  await stop();
+  throw error;
+}

@@ -3,6 +3,7 @@ type Contract = {
   parse: (data: unknown) => Data;
   initial: string;
   transitions: Record<string, readonly string[]>;
+  managerWriteOnly?: boolean;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
 };
@@ -44,7 +45,39 @@ const coverage = (input: unknown) => {
   return coverageFields({ volunteerId: '', ...input });
 };
 
+const templateFields=record({
+  serviceName:{max:160,required:true,check:value=>value.length>=2},
+  time:{max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)},
+  location:required(120),weeklyDay:{max:1,check:value=>value===''||/^[0-6]$/.test(value)},
+});
+const serviceTemplate=(input:unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const parsed=templateFields({weeklyDay:'',...input});
+  if (!parsed.weeklyDay) delete parsed.weeklyDay;
+  return parsed;
+};
+
 export const churchContract = {
+  volunteer_blackout: {
+    parse: record({ volunteerId:id, from:day, through:day }),
+    initial:'blocked', managerWriteOnly:true, parent:{kind:'volunteer',field:'volunteerId'},
+    transitions:{blocked:['withdrawn'],withdrawn:[]},
+    validateState(next,current) {
+      if(current?.status==='withdrawn')throw new Error('A withdrawn date block cannot be changed.');
+      const from=Date.parse(String(next.data.from)+'T00:00:00Z');
+      const through=Date.parse(String(next.data.through)+'T00:00:00Z');
+      if(through<from)throw new Error('The last unavailable date cannot be before the first.');
+      if((through-from)/86_400_000>=366)throw new Error('Choose at most 366 unavailable dates per entry.');
+    },
+  },
+  service_template: {
+    parse: serviceTemplate,
+    initial: 'active', managerWriteOnly: true,
+    transitions: { active: ['retired'], retired: [] },
+    validateState(_next, current) {
+      if (current?.status === 'retired') throw new Error('A retired service template cannot be changed. Create a new template instead.');
+    },
+  },
   service_cue: {
     parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
     initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},

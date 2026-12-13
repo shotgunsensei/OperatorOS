@@ -107,9 +107,18 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const arrived = check(await patch(pet, moved, { status: 'arrived' }), 200);
     check(await patch(pet, arrived, { data: { startTime: '15:00' } }), 409);
     check(await patch(pet, arrived, { status: 'completed' }), 409);
-    const done = check(await patch(pet, arrived, { status: 'completed', data: { followUp: 'Review loose lead handling next time.' } }), 200);
-    assert.equal(check(await list(pet), 200).records.find((r: { id: string }) => r.id === done.id)?.data.followUp,
-      'Review loose lead handling next time.');
+    const report = { careOutcome: 'adapted', ownerSummary: 'Shorter leash practice today.' };
+    check(await patch(pet, arrived, { data: report }), 409);
+    check(await patch(pet, arrived, { status: 'completed', data: report }, other), 404);
+    const done = check(await patch(pet, arrived, { status: 'completed', data: {
+      followUp: 'Review loose lead handling next time.', ...report,
+    } }), 200);
+    check(await patch(pet, done, { data: { ownerSummary: 'Rewrite after completion.' } }), 409);
+    const savedReport = check(await list(pet), 200).records.find((r: { id: string }) => r.id === done.id)?.data;
+    assert.equal(savedReport.followUp, 'Review loose lead handling next time.');
+    assert.equal(savedReport.careOutcome, report.careOutcome);
+    assert.equal(savedReport.ownerSummary, report.ownerSummary);
+    assert.deepEqual(check(await list(pet, other), 200).records, []);
     const issue = (policy:'release'|'consume') => ({kind:'visit_package',title:'Single studio visit',data:{petId:profile.id,credits:1,noShowPolicy:policy}});
     check(await post(pet,issue('release'),staff),403);
     const pack = check(await post(pet,issue('release')),201);
@@ -141,6 +150,142 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,n,{status:'no_show'}),200);
     check(await post(pet,using('17:00',penalized.id)),409);
     assert.deepEqual(check(await list(pet, other), 200).records, []);
+    const review = (effectiveFrom:string, validThrough:string|null, decision:'cleared'|'hold'='cleared') => ({
+      kind:'eligibility_review',title:'Eligibility review',data:{petId:profile.id,effectiveFrom,validThrough,decision,reviewNote:'Manager-only synthetic reference.'},
+    });
+    check(await post(pet,review('2027-05-01','2027-05-03'),staff),403);
+    check(await post(pet,review('2027-05-01','2027-05-03'),other),404);
+    const clear = check(await post(pet,review('2027-05-01','2027-05-03')),201);
+    check(await post(pet,review('2027-05-01','2027-05-07')),409);
+    check(await patch(pet,clear,{data:{reviewNote:'Rewrite'}}),409);
+    check(await patch(pet,clear,{data:{reviewNote:'Discover'}} ,staff),404);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='eligibility_review'),false);
+    const future = (date:string,startTime='15:00')=>({...visit,data:{...visit.data,date,startTime}});
+    check(await post(pet,future('2027-04-30'),staff),409);
+    check(await post(pet,future('2027-05-04'),staff),409);
+    const allowed = check(await post(pet,future('2027-05-03'),staff),201);
+    check(await patch(pet,allowed,{data:{date:'2027-05-04'}},staff),409);
+    check(await post(pet,review('2027-05-01',null,'hold')),201);
+    check(await patch(pet,allowed,{status:'arrived'},staff),409);
+    check(await post(pet,review('2027-05-03','2027-05-03')),201);
+    check(await patch(pet,allowed,{status:'arrived'},staff),200);
+    check(await post(pet,future('2027-05-04'),staff),409);
+
+
+    const helperAccount=await createTestUser(); users.push(helperAccount);
+    await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:helperAccount.id,role:'member'});
+    const helper={...helperAccount,currentTenantId:owner.currentTenantId};
+    const candidate=(u:typeof owner,email:string)=>app.inject({method:'POST',url:endpoint(pet)+'/worker-lookup',headers:headers(u),payload:{email}});
+    check(await candidate(staff,staff.email),404);
+    check(await candidate(owner,other.email),404);
+    const worker=check(await candidate(owner,staff.email),200);
+    assert.equal(worker.id,staff.id);
+    assert.equal(worker.email,undefined);
+    const qualification=(workerId:string,title:string)=>({kind:'worker_qualification',title,
+      data:{workerId,effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}});
+    check(await post(pet,qualification(staff.id,worker.name),staff),403);
+    check(await post(pet,qualification(other.id,'Outside worker')),404);
+    const workerPass=check(await post(pet,qualification(staff.id,worker.name)),201);
+    check(await post(pet,qualification(staff.id,worker.name)),409);
+    const linked=(date:string,startTime:string,workerQualificationId=workerPass.id)=>({...visit,data:{...visit.data,
+      petId:foreignPet.id,date,startTime,staff:worker.name,workerQualificationId}});
+    check(await post(pet,linked('2027-06-04','10:00'),staff),409);
+    check(await post(pet,linked('2027-06-16','10:00')),409);
+    const assigned=check(await post(pet,linked('2027-06-04','10:00')),201);
+    check(await post(pet,linked('2027-06-04','10:15')),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===assigned.id),true);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===workerPass.id),false);
+    assert.equal(check(await list(pet,helper),200).records.some((r:{id:string})=>r.id===assigned.id),false);
+    check(await patch(pet,assigned,{status:'arrived'},helper),404);
+    check(await patch(pet,assigned,{data:{startTime:'11:00'}},staff),409);
+    check(await patch(pet,assigned,{status:'arrived'},owner),404);
+    check(await patch(pet,assigned,{data:{workerQualificationId:null}},owner),409);
+    const attended=check(await patch(pet,assigned,{status:'arrived'},staff),200);
+    const recorded=check(await patch(pet,attended,{status:'completed',data:{followUp:'No follow-up needed.'}},staff),200);
+    assert.equal(recorded.status,'completed');
+    const awaiting=check(await post(pet,linked('2027-06-04','12:00')),201);
+    check(await patch(pet,workerPass,{status:'revoked'},owner),200);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===awaiting.id),false);
+    check(await patch(pet,awaiting,{status:'arrived'},staff),409);
+    const replacement=check(await post(pet,qualification(staff.id,worker.name)),201);
+    check(await post(pet,linked('2027-06-04','12:30',replacement.id)),409);
+    const reassigned=check(await patch(pet,awaiting,{data:{workerQualificationId:replacement.id}},owner),200);
+    check(await patch(pet,reassigned,{status:'arrived'},staff),200);
+
+    const roomData={roomLabel:'Quiet Room',capacity:2,turnaroundMinutes:10};
+    const roomInput={kind:'pet_room',title:roomData.roomLabel,data:roomData};
+    check(await post(pet,roomInput,staff),403);
+    const room=check(await post(pet,roomInput),201);
+    check(await post(pet,{...roomInput,data:{...roomData,roomLabel:'quiet room'}}),409);
+    const extra=async(title:string)=>check(await post(pet,{kind:'pet_profile',title,data:{
+      householdId:house.id,species:'Dog',handling:'',
+    }}),201);
+    const [roomPet1,roomPet2,roomPet3]=await Promise.all([extra('Birch'),extra('Pine'),extra('Ash')]);
+    const inRoom=(petId:string,staffName:string,startTime:string,roomId:string|null=room.id)=>({...visit,data:{...visit.data,
+      petId,staff:staffName,startTime,location:roomData.roomLabel,roomId,date:'2027-07-08',duration:30}});
+    check(await post(pet,inRoom(roomPet1.id,'Room staff one','10:00',null),staff),409);
+    check(await post(pet,inRoom(roomPet1.id,'Room staff one','23:30'),staff),409);
+    const raceRoom=await Promise.all([post(pet,inRoom(roomPet1.id,'Room staff one','10:00'),staff),
+      post(pet,inRoom(roomPet2.id,'Room staff two','10:00'),staff),
+      post(pet,inRoom(roomPet3.id,'Room staff three','10:00'),staff)]);
+    assert.deepEqual(raceRoom.map(r=>r.statusCode).sort(),[201,201,409]);
+    const slots=raceRoom.filter(r=>r.statusCode===201).map(r=>r.json());
+    const packet=[[roomPet1,'Room staff one'],[roomPet2,'Room staff two'],[roomPet3,'Room staff three']] as const;
+    const [blockedPet,unassigned]=packet[raceRoom.findIndex(r=>r.statusCode===409)];
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'10:30'),staff),409);
+    const atBoundary=check(await post(pet,inRoom(blockedPet.id,unassigned,'10:40'),staff),201);
+    check(await patch(pet,atBoundary,{data:{startTime:'10:39'}},staff),409);
+    check(await patch(pet,room,{status:'retired'}),409);
+    check(await patch(pet,slots[0],{status:'cancelled'},staff),200);
+    const movedEarlier=check(await patch(pet,atBoundary,{data:{startTime:'10:30'}},staff),200);
+    assert.equal(movedEarlier.data.startTime,'10:30');
+    const outsiderHouse=check(await post(pet,{kind:'household',title:'Other household',data:{handoff:''}},other),201);
+    const outsiderPet=check(await post(pet,{kind:'pet_profile',title:'Other pet',data:{
+      householdId:outsiderHouse.id,species:'Dog',handling:'',
+    }},other),201);
+    check(await post(pet,inRoom(outsiderPet.id,'Outside staff','14:00'),other),404);
+    assert.equal(check(await list(pet,other),200).records.some((r:{id:string})=>r.id===room.id),false);
+    check(await patch(pet,slots[1],{status:'cancelled'},staff),200);
+    check(await patch(pet,movedEarlier,{status:'cancelled'},staff),200);
+    check(await patch(pet,room,{status:'retired'}),200);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
+
+    const group=(startTime:string, label='Beginner class')=>({kind:'group_class',title:label,data:{
+      classLabel:label,date:'2027-08-02',startTime,duration:45,capacity:2,
+    }});
+    check(await post(pet,group('10:00'),staff),403);
+    const session=check(await post(pet,group('10:00')),201);
+    const overlap=check(await post(pet,group('10:15','Adjacent class')),201);
+    const candidateSeat=(petId:string,classId=session.id)=>({kind:'class_enrollment',title:'Class reservation',data:{classId,petId}});
+    check(await post(pet,candidateSeat(outsiderPet.id),other),404);
+    check(await post(pet,candidateSeat(outsiderPet.id),staff),404);
+    check(await post(pet,candidateSeat(profile.id),staff),409); // An expired private clearance protects classes too.
+    const classRace=await Promise.all([post(pet,candidateSeat(roomPet1.id),staff),
+      post(pet,candidateSeat(roomPet2.id),staff),post(pet,candidateSeat(roomPet3.id),helper)]);
+    assert.deepEqual(classRace.map(r=>r.statusCode).sort(),[201,201,409]);
+    const classSeats=classRace.filter(r=>r.statusCode===201).map(r=>r.json());
+    const rejectedPet=[roomPet1,roomPet2,roomPet3][classRace.findIndex(r=>r.statusCode===409)];
+    const classPet=classSeats[0].data.petId;
+    check(await post(pet,candidateSeat(classPet),staff),409);
+    check(await post(pet,candidateSeat(classPet,overlap.id),staff),409);
+    const privateVisit={...visit,data:{...visit.data,petId:classPet,date:'2027-08-02',startTime:'10:15',staff:'Unrelated instructor'}};
+    check(await post(pet,privateVisit,staff),409);
+    const oppositeVisit=check(await post(pet,{...privateVisit,data:{...privateVisit.data,petId:rejectedPet.id}},staff),201);
+    check(await post(pet,candidateSeat(rejectedPet.id,overlap.id),staff),409);
+    check(await patch(pet,oppositeVisit,{status:'cancelled'},staff),200);
+    check(await patch(pet,session,{status:'completed'}),409);
+    const cancelSeat=check(await patch(pet,classSeats[0],{status:'cancelled'},staff),200);
+    check(await patch(pet,cancelSeat,{status:'attended'},staff),409);
+    const replacementSeat=check(await post(pet,candidateSeat(rejectedPet.id),staff),201);
+    const presented=await db.select().from(moduleWorkflowItems);
+    assert.equal(presented.filter(row=>row.id===replacementSeat.id).length,1);
+    check(await patch(pet,classSeats[1],{status:'attended'},staff),200);
+    check(await patch(pet,replacementSeat,{status:'no_show'},staff),200);
+    check(await post(pet,candidateSeat(classPet),staff),409); // Attendance/no-show remains in the seat ledger.
+    check(await patch(pet,session,{status:'cancelled'}),409);
+    check(await patch(pet,session,{status:'completed'},staff),403);
+    check(await patch(pet,session,{status:'completed'}),200);
+    check(await post(pet,candidateSeat(classPet),staff),409);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

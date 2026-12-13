@@ -17,25 +17,11 @@ jobs:
   verify-release:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: phase21_disposable_only
-          POSTGRES_DB: operatoros_phase21_release
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d operatoros_phase21_release"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       CI: "true"
       PARITY_DATABASE_IS_DISPOSABLE: "1"
       OPERATOROS_DETERMINISTIC_PROVIDER_MODE: "1"
-      DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:5432/operatoros_phase21_release
+      DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:55439/operatoros_phase21_release_test
       SESSION_SECRET: phase21-disposable-session-secret-only
       SSO_CODE_ENCRYPTION_SECRET: phase21-disposable-sso-encryption-secret-only
       SHARED_SECRET_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -64,6 +50,7 @@ jobs:
       NINJAMATION_URL: https://scriptops.operatoros.net
       OUTCALL_URL: https://outcall.operatoros.net
       OPERATOROS_RELEASE_COMMIT: ${{ github.sha }}
+      RELEASE_TEST_PG_CONTAINER: operatoros-release-postgres-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@v4
@@ -89,6 +76,25 @@ jobs:
 
       - name: Install the pinned browser
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
+
+      # Host networking makes the server address actually loopback. Docker's
+      # ordinary published port is loopback only on the client side, which
+      # intentionally fails the offline cash pilot's server-side check.
+      - name: Start isolated loopback PostgreSQL
+        run: |
+          docker run --rm --detach --network host --name "$RELEASE_TEST_PG_CONTAINER" \
+            --env POSTGRES_USER=postgres --env POSTGRES_PASSWORD=phase21_disposable_only \
+            --env POSTGRES_DB=operatoros_phase21_release_test \
+            postgres:16-alpine -c listen_addresses=127.0.0.1 -c port=55439
+          for attempt in $(seq 1 45); do
+            if docker exec "$RELEASE_TEST_PG_CONTAINER" pg_isready -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec --env PGPASSWORD=phase21_disposable_only "$RELEASE_TEST_PG_CONTAINER" \
+            psql -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test -AtX \
+            -c 'SELECT host(inet_server_addr())' | grep -Fx '127.0.0.1'
 
       - name: Capture the read-only migration plan
         run: |
@@ -120,3 +126,8 @@ jobs:
             apps/web/playwright-report/**
             apps/web/test-results/**
             test-results/**
+
+
+      - name: Remove the isolated PostgreSQL container
+        if: always()
+        run: docker rm -f "$RELEASE_TEST_PG_CONTAINER" >/dev/null 2>&1 || true

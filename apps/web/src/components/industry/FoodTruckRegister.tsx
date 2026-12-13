@@ -1,0 +1,534 @@
+'use client';
+
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
+  type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
+  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation } from '@/lib/auth';
+
+import FoodTruckAvailability from './FoodTruckAvailability';
+import FoodTruckMenuEditor from './FoodTruckMenuEditor';
+import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+
+const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
+const primary = { ...buttonStyles.primary, minHeight:46, whiteSpace:'normal' } satisfies CSSProperties;
+const section = { ...cardStyle, padding:'clamp(12px, 3vw, 22px)', display:'grid', gap:12, minWidth:0 } satisfies CSSProperties;
+const row = { display:'flex', alignItems:'start', gap:8, flexWrap:'wrap' } satisfies CSSProperties;
+const input = { width:'100%', minHeight:44, boxSizing:'border-box', padding:8, color:semantic.text,
+  background:semantic.bg, border:'1px solid '+semantic.border, borderRadius:6 } satisfies CSSProperties;
+const tiles = { display:'grid', gap:8, gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 130px),1fr))' } satisfies CSSProperties;
+const currency = new Intl.NumberFormat('en-US',{ style:'currency',currency:'USD' });
+const usd = (cents:number) => currency.format(cents/100);
+function cents(value:string) {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  return match ? Number(match[1])*100+Number((match[2]??'').padEnd(2,'0')) : null;
+}
+function message(error:unknown) {
+  if (error instanceof Error && error.message !== 'Failed to fetch') return error.message;
+  return error && typeof error==='object' && 'error' in error && typeof error.error==='string'
+    ? error.error : 'Could not confirm the request. Check the connection and retry.';
+}
+function code(error:unknown) {
+  return error && typeof error==='object' && 'code' in error ? error.code : null;
+}
+const text = (form:FormData,name:string) => String(form.get(name)??'');
+const dollar = (form:FormData,name:string) => cents(text(form,name));
+const key = () => globalThis.crypto.randomUUID();
+function downloadReceipt(receipt:FoodRegisterReceipt) {
+  const lines=['Original receipt '+receipt.id,'Order '+receipt.orderId,'',
+    ...receipt.quote.lines.flatMap(line=>[
+      line.quantity+' × '+line.name+(line.variantName?' · '+line.variantName:'')+'  '+usd(line.lineCents),
+      ...(line.modifiers??[]).map(m=>'  '+m.name+' '+usd(m.cents)),
+    ]),
+    'Tax '+usd(receipt.quote.taxCents),'Tip '+usd(receipt.quote.tipCents),'Total '+usd(receipt.totalCents),
+    ...receipt.tenders.map(t=>'Cash '+usd(t.receivedCents)+' | Applied '+usd(t.appliedCents)+' | Change '+usd(t.changeCents)),
+  ];
+  const url=URL.createObjectURL(new Blob([lines.join('\n')+'\n'],{type:'text/plain;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;link.download='receipt-'+receipt.id+'.txt';
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+
+export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
+  const [stations,setStations]=useState<FoodRegisterStation[]>([]);
+  const [stationId,setStationId]=useState('');
+  const [epoch,setEpoch]=useState(0);
+  const [menuEpoch,setMenuEpoch]=useState(0);
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(true);
+  useEffect(()=>{
+    const controller=new AbortController();
+    async function load() {
+      const all:FoodRegisterStation[]=[];
+      const marker=new Set<string>();
+      let after:string|undefined;
+      do {
+        const page=await api.stations(tenantId,after,controller.signal);
+        all.push(...page.stations);
+        after=page.nextCursor??undefined;
+        if(after&&marker.has(after)) throw new Error('Could not load all register stations.');
+        if(after)marker.add(after);
+      }while(after);
+      if(!controller.signal.aborted) setStations(all);
+    }
+    void load().catch(e=>{if(!controller.signal.aborted)setError(message(e));})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return()=>controller.abort();
+  },[tenantId,epoch]);
+  const station=stations.find(value=>value.id===stationId)??stations.find(value=>value.assignedToYou)??stations[0];
+  const reload=()=>{setError('');setLoading(true);setEpoch(value=>value+1);};
+  return <section style={section} aria-label="Mobile register">
+    <h2 style={{margin:0}}>Register</h2>
+    <p style={{margin:0}}>Cash only. An internet connection is required. Sales are tracked separately from the stop run sheet.</p>
+    {canWrite&&canManage&&<FoodTruckRegisterSetup tenant={tenantId} created={()=>{
+      // Leave the cashier's current shift mounted; refresh the station list without
+      // resetting the selected drawer or the draft.
+      if(station)setStationId(station.id);
+      setEpoch(value=>value+1);
+    }}/>}
+    {loading&&<p role="status">Loading stations…</p>}
+    {error&&<div><p role="alert">{error}</p><button style={button} onClick={reload}>Reload stations</button></div>}
+    {!loading&&!error&&(!station?<p>No register is assigned to you. Ask a manager to set one up.</p>:<>
+      <label>Register station<select style={input} value={station.id} onChange={e=>setStationId(e.target.value)}>
+        {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
+      </select></label>
+      {canWrite&&canManage&&<FoodTruckMenuEditor key={station.id} tenant={tenantId} station={station.id}
+        updated={()=>setMenuEpoch(n=>n+1)}/>}
+      {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
+        epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
+      <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage}/>
+      {station.assignedToYou&&canWrite
+        ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch}/>
+        :<p role="status">Only the assigned cashier can take orders on this register.</p>}
+    </>)}
+  </section>;
+}
+
+const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
+  'pay-in':'Cash added','pay-out':'Cash paid out',drop:'Safe drop',
+};
+function RegisterHistory({tenant,station,canManage}:{tenant:string;station:string;canManage:boolean}) {
+  const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
+  const [original,setOriginal]=useState<FoodRegisterReceipt|null>(null);
+  const [audit,setAudit]=useState<{drawer:string;movements:FoodRegisterMovementAudit[];nextCursor:string|null}|null>(null);
+  const historyRequest=useRef(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const run=async(task:()=>Promise<void>)=>{
+    if(historyRequest.current)return;
+    historyRequest.current=true;setBusy(true);setError('');
+    try{await task();}catch(e){setError(message(e));}
+    finally{historyRequest.current=false;setBusy(false);}
+  };
+  const load=(after?:string)=>void run(async()=>{
+    const page=await api.closedShifts(tenant,station,after);
+    setHistory(prior=>({shifts:after?[...(prior?.shifts??[]),...page.shifts]:page.shifts,nextCursor:page.nextCursor}));
+  });
+  const loadAudit=(drawer:string,after?:string)=>void run(async()=>{
+    if(!after)setAudit(null);
+    const page=await api.closedShiftMovements(tenant,station,drawer,after);
+    setAudit(prior=>({drawer,nextCursor:page.nextCursor,
+      movements:after&&prior?.drawer===drawer?[...prior.movements,...page.movements]:page.movements}));
+  });
+  const find=(event:FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    setOriginal(null);
+    const ref=text(form,'reference').trim();
+    const kind=text(form,'kind')==='orderId'?'orderId':'receiptId';
+    void run(async()=>{setOriginal(await api.stationReceipt(tenant,station,kind,ref));});
+  };
+  return <details>
+    <summary>Shift history and receipt lookup</summary>
+    <section aria-label="Shift history and receipt lookup" style={{display:'grid',gap:8,minWidth:0}}>
+      {error&&<p role="alert">{error}</p>}
+      <form onSubmit={find} style={{display:'grid',gap:8}}>
+        <label>Reference type<select name="kind" style={input}><option value="receiptId">Receipt ID</option><option value="orderId">Order ID</option></select></label>
+        <label>Receipt or order ID<input name="reference" style={input} required maxLength={36} autoComplete="off"/></label>
+        <button style={button} disabled={busy}>Find original receipt</button>
+      </form>
+      {original&&<article style={{overflowWrap:'anywhere'}}>
+        <p>Original receipt {original.id}</p><p>Total {usd(original.totalCents)}</p>
+        <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
+      </article>}
+      <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
+      {history?.shifts.length===0&&<p>No closed shifts found.</p>}
+      {history?.shifts.map(shift=><article key={shift.drawerId}>
+        <p>Closed {new Date(shift.closedAt).toLocaleString()}</p>
+        <p>Counted {usd(shift.countedCents)} · Expected {usd(shift.expectedCents)} · {shift.varianceCents===0?'Balanced':
+          (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
+        {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
+          onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>
+          {audit?.drawer===shift.drawerId?'Hide cash movement audit':'View cash movement audit'}
+        </button>}
+        {canManage&&audit?.drawer===shift.drawerId&&<section aria-label="Cash movement audit" style={{overflowWrap:'anywhere'}}>
+          <h4>Cash movement audit</h4>
+          {audit.movements.length===0&&<p>No cash movements on this shift.</p>}
+          <ul>{audit.movements.map(move=><li key={move.id}>
+            <p>{movementLabel[move.kind]} · {usd(move.amountCents)}</p>
+            <p>{move.reason}</p>
+            <p>By {move.actorName??'Former or unavailable operator'} · <time dateTime={move.movedAt}>{new Date(move.movedAt).toLocaleString()}</time></p>
+          </li>)}</ul>
+          {audit.nextCursor&&<button style={button} disabled={busy} onClick={()=>loadAudit(shift.drawerId,audit.nextCursor??undefined)}>Load more cash movements</button>}
+        </section>}
+      </article>)}
+      {history?.nextCursor&&<button style={button} disabled={busy} onClick={()=>load(history.nextCursor??undefined)}>Load older shifts</button>}
+    </section>
+  </details>;
+}
+
+function Station({tenant,station,menuEpoch}:{tenant:string;station:FoodRegisterStation;menuEpoch:number}) {
+  const [drawer,setDrawer]=useState(station.activeDrawer);
+  const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
+  const [menuState,setMenuState]=useState('Loading the current menu…');
+  const [menuRevision,setMenuRevision]=useState(0);
+  const [openError,setOpenError]=useState('');
+  const [opening,setOpening]=useState(false);
+  const openingRef=useRef<{id:string;amount:number}|null>(null);
+  const busy=useRef(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    async function refresh() {
+      try {
+        const value=await api.menu(tenant,station.id,controller.signal);
+        if(!controller.signal.aborted){setMenu(value);setMenuState('');}
+      } catch(error) {
+        if(!controller.signal.aborted) {
+          setMenuState(code(error)==='REGISTER_MENU_NOT_FOUND'
+            ?'No active menu. A manager must publish one before taking orders.':message(error));
+        }
+      } finally {
+        if(!controller.signal.aborted)timer=setTimeout(()=>void refresh(),15_000);
+      }
+    }
+    void refresh();
+    return()=>{controller.abort();clearTimeout(timer);};
+  },[tenant,station.id,menuRevision,menuEpoch]);
+  async function open(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(busy.current)return;
+    const amount=dollar(new FormData(e.currentTarget),'float');
+    if(amount===null){setOpenError('Enter opening cash in dollars, with up to two decimal places.');return;}
+    const command=openingRef.current??{id:key(),amount};
+    if(command.amount!==amount){setOpenError('Retry with the original opening amount; a drawer may already be open.');return;}
+    openingRef.current=command;busy.current=true;setOpening(true);setOpenError('');
+    try {
+      setDrawer(await api.open(tenant,station.id,command.id,command.amount));
+      openingRef.current=null;
+    } catch(err) {setOpenError(message(err));}
+    finally{busy.current=false;setOpening(false);}
+  }
+  return <>
+    {menuState&&<div><p role="status">{menuState}</p><button style={button} onClick={()=>{
+      setMenuState('Loading the current menu…');setMenuRevision(n=>n+1);
+    }}>Refresh menu</button></div>}
+    {!drawer&&<form style={{display:'grid',gap:8}} onSubmit={e=>void open(e)}>
+      <label>Opening cash<input name="float" style={input} inputMode="decimal" required placeholder="0.00"/></label>
+      <div><button style={primary} disabled={opening}>Open drawer</button></div>
+      {openError&&<p role="alert">{openError}</p>}
+    </form>}
+    {drawer&&<Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} refreshMenu={()=>setMenuRevision(value=>value+1)}/>}
+  </>;
+}
+
+type PendingCash={orderId:string;command:FoodRegisterCashCommand};
+type Recovery={command:PendingCash|null;unreadable:boolean};
+function cashStorage(tenant:string,drawer:string) {return 'operatoros:register-cash:'+tenant+':'+drawer;}
+function loadCash(tenant:string,drawer:string):Recovery {
+  try {
+    const raw=sessionStorage.getItem(cashStorage(tenant,drawer));
+    if(!raw)return {command:null,unreadable:false};
+    const data=JSON.parse(raw) as PendingCash;
+    if(typeof data?.orderId!=='string'||typeof data.command?.operationId!=='string'||
+      !Number.isSafeInteger(data.command.expectedVersion)||!Number.isSafeInteger(data.command.receivedCents)) {
+      return {command:null,unreadable:true};
+    }
+    return {command:data,unreadable:false};
+  } catch {return {command:null,unreadable:true};}
+}
+
+function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void}) {
+  const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
+  const [pendingLoaded,setPendingLoaded]=useState(false);
+  const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
+  const [cart,setCart]=useState<{line:FoodRegisterSelection;label:string}[]>([]);
+  const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
+  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string}|null>(null);
+  const [search,setSearch]=useState('');
+  const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
+  const [note,setNote]=useState('');
+  const [saveAttempt,setSaveAttempt]=useState<{id:string;order:FoodRegisterOrderInput}|null>(null);
+  const [recovery,setRecovery]=useState<Recovery>(()=>loadCash(tenant,drawer.id));
+  const [receipt,setReceipt]=useState<FoodRegisterReceipt|null>(null);
+  const [receipts,setReceipts]=useState<FoodRegisterReceiptSummary[]>([]);
+  const [cashValue,setCashValue]=useState('');
+  const [change,setChange]=useState<number|null>(null);
+  const [fault,setFault]=useState('');
+  const [notice,setNotice]=useState('');
+  const [closing,setClosing]=useState<FoodRegisterClose|null>(null);
+  const movementRef=useRef<{id:string;command:FoodRegisterMovementInput}|null>(null);
+  const [closePending,setClosePending]=useState<number|null>(null);
+  const [busy,setBusy]=useState(false);
+  const operation=useRef(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    async function load() {
+      const all:FoodRegisterOrder[]=[];
+      let after:string|undefined;
+      do {
+        const result=await api.orders(tenant,drawer.id,after,controller.signal);
+        if(result.nextCursor&&result.nextCursor===after)throw new Error('Could not finish loading held orders.');
+        all.push(...result.orders);after=result.nextCursor??undefined;
+      }while(after);
+      if(!controller.signal.aborted){setOrders(all);setPendingLoaded(true);}
+    }
+    void load().catch(e=>{if(!controller.signal.aborted)setFault(message(e));});
+    return()=>controller.abort();
+  },[tenant,drawer.id]);
+
+  async function run(task:()=>Promise<void>) {
+    if(operation.current)return;
+    operation.current=true;setBusy(true);setFault('');
+    try{await task();}catch(e){setFault(message(e));}
+    finally{operation.current=false;setBusy(false);}
+  }
+  const soldOut=new Set(menu?.availability.filter(item=>item.soldOut).map(item=>item.itemId));
+  const unavailableInCart=cart.some(entry=>soldOut.has(entry.line.itemId));
+  const outdatedDraft=!!cart.length&&menu?.id!==draftMenuId;
+  function add(item:FoodRegisterItem,line:FoodRegisterSelection) {
+    if(!menu||soldOut.has(item.id)||outdatedDraft)return;
+    setDraftMenuId(menu.id);
+    setCart(value=>[...value,{line,label:item.name}]);setChoice(null);
+  }
+  async function hold() {
+    if(!menu||!cart.length||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
+    const attempt=saveAttempt??{id:key(),order:{expectedMenuId:menu.id,channel,note,tipCents:0,lines:cart.map(x=>x.line)}};
+    await run(async()=>{
+      setSaveAttempt(attempt);
+      try {
+        const order=await api.create(tenant,drawer.id,attempt.id,attempt.order);
+        setOrders(value=>[order,...value.filter(o=>o.id!==order.id)]);
+        setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');
+      } catch(error) {
+        const reason=code(error);
+        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
+        if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_ITEM_SOLD_OUT')refreshMenu();
+        throw error;
+      }
+    });
+  }
+  async function recover(pending:PendingCash) {
+    const result=await api.cash(tenant,drawer.id,pending.orderId,pending.command);
+    if(result.receiptId) {
+      setReceipt(await api.receipt(tenant,drawer.id,result.receiptId));
+      setTicket(null);setOrders(value=>value.filter(o=>o.id!==pending.orderId));
+    } else {
+      const current=(order:FoodRegisterOrder)=>order.id===pending.orderId
+        ?{...order,version:result.version,remainingCents:result.remainingCents}:order;
+      setOrders(value=>value.map(current));
+      setTicket(value=>{
+        const resumed=value??orders.find(o=>o.id===pending.orderId);
+        return resumed?current(resumed):null;
+      });
+    }
+    setChange(result.changeCents);setCashValue('');
+    sessionStorage.removeItem(cashStorage(tenant,drawer.id));
+    setRecovery({command:null,unreadable:false});
+  }
+  async function record(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(!ticket||recovery.command||recovery.unreadable||closing||closePending!==null)return;
+    const amount=cents(cashValue);
+    if(!amount){setFault('Enter the cash received, greater than zero.');return;}
+    await run(async()=>{
+      const pending={orderId:ticket.id,command:{operationId:key(),expectedVersion:ticket.version,receivedCents:amount}};
+      // Store only the cash command, not credentials, notes or receipt data.
+      // Never send a new charge if a refresh would lose its retry reference.
+      sessionStorage.setItem(cashStorage(tenant,drawer.id),JSON.stringify(pending));
+      setRecovery({command:pending,unreadable:false});
+      await recover(pending);
+    });
+  }
+  async function move(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(closing||recovery.command||recovery.unreadable||closePending!==null)return;
+    const form=e.currentTarget, values=new FormData(form);
+    const amount=dollar(values,'movementAmount'), reason=text(values,'movementReason').trim(), kind=text(values,'kind');
+    if(!amount||!reason||!(kind==='pay-in'||kind==='pay-out'||kind==='drop')){
+      setFault('Enter a movement type, positive amount and reason.');return;
+    }
+    await run(async()=>{
+      setNotice('');
+      const command={kind,amountCents:amount,reason} satisfies FoodRegisterMovementInput;
+      const pending=movementRef.current??{id:key(),command};
+      if(JSON.stringify(pending.command)!==JSON.stringify(command)){
+        throw new Error('Retry with the original movement details; it may already be recorded.');
+      }
+      movementRef.current=pending;
+      try{await api.move(tenant,drawer.id,pending.id,pending.command);}
+      catch(error){
+        if(code(error)==='REGISTER_MOVEMENT_EXCEEDS_CASH'||code(error)==='REGISTER_INVALID_MOVEMENT')movementRef.current=null;
+        throw error;
+      }
+      movementRef.current=null;form.reset();setNotice('Cash movement recorded.');
+    });
+  }
+  async function close(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(closing||recovery.command||recovery.unreadable||movementRef.current||saveAttempt)return;
+    const amount=dollar(new FormData(e.currentTarget),'count');
+    if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
+    await run(async()=>{
+      setNotice('');
+      const count=closePending??amount;
+      if(count!==amount)throw new Error('Retry with the original count to recover the closing result.');
+      setClosePending(count);
+      try{setClosing(await api.close(tenant,drawer.id,count));setTicket(null);setClosePending(null);}
+      catch(error){if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING')setClosePending(null);throw error;}
+    });
+  }
+  async function voidTicket(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(!ticket||closing||recovery.command||recovery.unreadable)return;
+    const reason=text(new FormData(e.currentTarget),'voidReason').trim();
+    if(!reason){setFault('Enter why this ticket should be voided.');return;}
+    const {id,version}=ticket;
+    await run(async()=>{
+      await api.void(tenant,drawer.id,id,version,reason);
+      setTicket(null);setOrders(items=>items.filter(item=>item.id!==id));setNotice('Unpaid ticket voided.');
+    });
+  }
+
+  const matching=menu?.definition.items.filter(item=>item.name.toLowerCase().includes(search.trim().toLowerCase()))??[];
+  const favorites=menu?.definition.favoriteItemIds??[];
+  const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
+  const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
+  return <div style={{display:'grid',gap:12,minWidth:0}}>
+    <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
+    {notice&&<p role="status">{notice}</p>}
+    {fault&&<p role="alert">{fault}</p>}
+    {recovery.unreadable&&<p role="alert">This tab cannot verify its last cash command. Do not take another payment; check this drawer’s original receipts.</p>}
+    {recovery.command&&<div>
+      <p role="status">Cash result unconfirmed. Do not take the cash again.</p>
+      <button style={primary} disabled={busy} onClick={()=>void run(()=>recover(recovery.command!))}>Recover cash result</button>
+    </div>}
+    {receipt&&<article aria-label="Receipt" style={section}>
+      <h3 style={{margin:0}}>Original receipt</h3>
+      <p style={{overflowWrap:'anywhere'}}>Receipt {receipt.id}</p>
+      {receipt.quote.lines.map((line,i)=><div key={i}>
+        {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
+        {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}
+      </div>)}
+      <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
+      {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
+      <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
+        <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button></div>
+    </article>}
+    {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
+    {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
+      <h3 style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
+      {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
+      <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
+        <label>Cash received<input style={input} inputMode="decimal" value={cashValue} onChange={e=>setCashValue(e.target.value)} required/></label>
+        <div style={row}><button style={primary} disabled={busy}>Record cash</button>
+          <button type="button" style={button} disabled={busy} onClick={()=>{setTicket(null);setCashValue('');}}>Return to held tickets</button></div>
+      </form>
+      {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>
+        <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
+          <label>Void reason<input name="voidReason" style={input} required maxLength={240}/></label>
+          <div><button style={button} disabled={busy}>Confirm void</button></div>
+        </form>
+      </details>}
+    </section>}
+    {composing&&menu&&<div style={{display:'grid',gap:12}}>
+      <h3 style={{margin:0}}>{menu.definition.label}</h3>
+      <label>Find a menu item<input style={input} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+      {!sorted.length&&<p>No matching items.</p>}
+      <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}} disabled={busy||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
+        onClick={()=>{if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes) {
+          add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
+        }else setChoice({item,menuId:menu.id});}}>
+        {item.name}<br/>{soldOut.has(item.id)?'Sold out':usd(Math.min(...item.variants.map(v=>v.priceCents)))}
+      </button>)}</div>
+      {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id} cancel={()=>setChoice(null)} add={line=>add(choice.item,line)}/>}
+      {cart.length>0&&<section style={section} aria-label="Ticket draft">
+        <h3 style={{margin:0}}>New ticket</h3>
+        {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
+        {unavailableInCart&&!saveAttempt&&<p role="status">Remove sold-out items before holding this ticket.</p>}
+        {cart.map((entry,i)=><div key={i} style={row}><span>{entry.label}{soldOut.has(entry.line.itemId)?' · Sold out':''}</span><button style={button} disabled={busy||!!saveAttempt}
+          aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>setCart(items=>items.filter((_,n)=>n!==i))}>Remove</button></div>)}
+        <label>Order type<select style={input} value={channel} disabled={busy||!!saveAttempt}
+          onChange={e=>setChannel(e.target.value==='pickup'?'pickup':'walk-up')}><option value="walk-up">Walk-up</option><option value="pickup">Pickup</option></select></label>
+        <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
+        <div><button style={primary} disabled={busy||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button></div>
+      </section>}
+    </div>}
+    {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
+      <h3 style={{margin:0}}>Held tickets</h3>
+      {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
+      {orders.map(order=><button key={order.id} style={button} disabled={busy||!!recovery.command||recovery.unreadable}
+        onClick={()=>{setTicket(order);setCashValue('');setChange(null);setReceipt(null);}}>
+        Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}
+      </button>)}
+    </section>}
+    {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&<details><summary>Cash movements</summary>
+      <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
+        <label>Movement type<select name="kind" style={input}>
+          <option value="pay-in">Pay in</option><option value="pay-out">Pay out</option><option value="drop">Safe drop</option>
+        </select></label>
+        <label>Movement amount<input name="movementAmount" style={input} inputMode="decimal" required/></label>
+        <label>Movement reason<input name="movementReason" style={input} required maxLength={240}/></label>
+        <div><button style={button} disabled={busy}>Record cash movement</button></div>
+      </form>
+    </details>}
+    {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
+      <label>Counted cash<input name="count" style={input} inputMode="decimal" required/></label>
+      {closePending!==null&&<p role="status">Closing count unconfirmed. Retry the original amount before taking more orders.</p>}
+      <div><button style={button} disabled={busy||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt}>
+        {closePending===null?'Close drawer':'Recover closing count'}
+      </button></div>
+      {orders.length>0&&<p>Finish or void every held ticket before closing.</p>}
+    </form>}
+    {closing&&<section aria-label="Drawer reconciliation" style={section}>
+      <h3 style={{margin:0}}>Drawer closed</h3>
+      <div>Counted {usd(closing.countedCents)}</div><div>Expected {usd(closing.expectedCents)}</div>
+      <div>{closing.varianceCents===0?'Balanced':(closing.varianceCents<0?'Short ':'Over ')+usd(Math.abs(closing.varianceCents))}</div>
+    </section>}
+    <details><summary>Original receipts</summary>
+      <button style={button} disabled={busy} onClick={()=>void run(async()=>setReceipts((await api.receipts(tenant,drawer.id)).receipts))}>Find recent receipts</button>
+      {receipts.map(entry=><button key={entry.id} style={button} disabled={busy}
+        onClick={()=>void run(async()=>{setReceipt(await api.receipt(tenant,drawer.id,entry.id));setChange(null);})}>
+        Receipt {entry.id.slice(0,8)} · {usd(entry.totalCents)}
+      </button>)}
+    </details>
+  </div>;
+}
+
+function ItemChoice({item,cancel,add}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void}) {
+  const [variant,setVariant]=useState(item.variants[0].id);
+  const [selected,setSelected]=useState<string[]>([]);
+  const valid=item.modifierGroups.every(g=>{
+    const count=g.options.filter(o=>selected.includes(o.id)).length;
+    return count>=g.minimum&&count<=g.maximum;
+  });
+  return <form style={section} onSubmit={e=>{e.preventDefault();if(valid)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
+    <h3 style={{margin:0}}>{item.name}</h3>
+    {item.allergyNotes&&<p>Allergy note: {item.allergyNotes}</p>}
+    <label>Variant<select style={input} value={variant} onChange={e=>setVariant(e.target.value)}>
+      {item.variants.map(option=><option key={option.id} value={option.id}>{option.name} · {usd(option.priceCents)}</option>)}
+    </select></label>
+    {item.modifierGroups.map(g=><fieldset key={g.id} style={{minWidth:0,border:'1px solid '+semantic.border}}>
+      <legend>{g.name} ({g.minimum===g.maximum?g.maximum:g.minimum+'–'+g.maximum})</legend>
+      {g.options.map(option=><label key={option.id} style={{display:'flex',gap:8,minHeight:44,alignItems:'center'}}>
+        <input type="checkbox" checked={selected.includes(option.id)} onChange={e=>{const checked=e.target.checked;setSelected(values=>{
+          if(!checked)return values.filter(id=>id!==option.id);
+          const rest=g.maximum===1?values.filter(id=>!g.options.some(o=>o.id===id)):values;
+          return [...rest,option.id];
+        });}}/>{option.name} {option.cents>0&&'+'+usd(option.cents)}
+      </label>)}
+    </fieldset>)}
+    <div style={row}><button style={primary} disabled={!valid}>Add to ticket</button><button type="button" style={button} onClick={cancel}>Cancel</button></div>
+  </form>;
+}

@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
-import { projectSource, turnoverPacket, downloadFieldReport, termIncludes } from './field-service-reports';
+import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
 
 const panel = { ...cardStyle, padding: space.lg };
@@ -12,12 +12,13 @@ const stack = { display: 'grid', gap: space.sm };
 const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap' as const, gap: space.sm };
 const soft = { color: semantic.textMuted };
 const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
-type Tab = 'field' | 'closeout' | 'warranty';
+type Tab = 'field' | 'closeout' | 'warranty' | 'estimates';
 
 export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
-  const { records, loading, error, working, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
+  const { records, loading, error, working, canManage, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
   const [projectId, setProjectId] = useState('');
   const [tab, setTab] = useState<Tab>('field');
   const [showProject, setShowProject] = useState(false);
@@ -34,6 +35,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
   const claims = records.filter(item => item.kind === 'warranty' && item.data.projectId === selected?.id);
   const history = selected ? projectSource(selected, records) : undefined;
+  const corrections = outstandingInspectionCorrections(history?.attempts ?? []);
   const projectNames = new Map(projects.map(project => [project.id, project.title]));
   const permitProjects = new Map(records.filter(item => item.kind === 'permit').map(item => [item.id, String(item.data.projectId ?? '')]));
   const now = new Date();
@@ -126,8 +128,52 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>
       <nav aria-label="Construction workspaces" style={row}>
-        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
       </nav>
+      {tab === 'estimates' && canManage && <section style={panel} key={selected.id+'-estimates'}>
+        <h3>Job estimates</h3>
+        <p>Manager-only. Record draft scope, the presentation date, and the customer's written decision. No estimate is emailed or signed here.</p>
+        {history?.estimates.length===0 && <p>No estimates recorded for this project.</p>}
+        <div style={grid}>
+          {history?.estimates.map(q=><article key={q.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
+            <h4>{q.title} · {titleOf(q.status)}</h4>
+            <p>{String(q.data.scope)}</p>
+            <p>Labor {formatEstimate(Number(q.data.laborCents))} · Materials {formatEstimate(Number(q.data.materialCents))} · Allowance {formatEstimate(Number(q.data.allowanceCents))}</p>
+            <p><strong>{formatEstimate(estimateTotalCents(q.data))}</strong> · Valid through {String(q.data.validThrough)}</p>
+            {q.data.presentedOn && <p>Presented {String(q.data.presentedOn)}</p>}
+            {q.data.decidedOn && <p>Decision {String(q.data.decidedOn)} · {String(q.data.decisionBy)} · Reference: {String(q.data.approvalRef)}</p>}
+            {canWrite && q.status==='draft' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{status:'presented',data:{
+              ...q.data,presentedOn:value(f,'presented'),
+            }}))}>
+              <label>Date presented <input type="date" name="presented" max={String(q.data.validThrough)} required /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record presentation and lock price</button>
+            </form>}
+            {canWrite && q.status==='presented' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{
+              status:value(f,'decision'),data:{...q.data,decidedOn:value(f,'date'),decisionBy:value(f,'person'),approvalRef:value(f,'reference')},
+            }))}>
+              <label>Decision <select name="decision"><option value="accepted">Accepted</option><option value="declined">Declined</option></select></label>
+              <label>Decision date <input type="date" name="date" min={String(q.data.presentedOn)} required /></label>
+              <label>Customer decision by <input name="person" required maxLength={120} /></label>
+              <label>Written decision reference <input name="reference" required maxLength={240} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record customer decision</button>
+            </form>}
+          </article>)}
+          {canWrite && <form style={stack} onSubmit={e=>add(e,'job_estimate','draft',f=>({
+            projectId:selected.id,scope:value(f,'scope'),laborCents:estimateDollarsToCents(value(f,'labor')),
+            materialCents:estimateDollarsToCents(value(f,'materials')),allowanceCents:estimateDollarsToCents(value(f,'allowance')),
+            validThrough:value(f,'validThrough'),presentedOn:'',decidedOn:'',decisionBy:'',approvalRef:'',
+          }))}>
+            <h4>Create estimate draft</h4>
+            <label>Estimate or revision title <input name="title" required minLength={2} maxLength={160} /></label>
+            <label>Scope and exclusions <textarea name="scope" required maxLength={1400} /></label>
+            <label>Labor (USD) <input name="labor" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Materials (USD) <input name="materials" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Allowance (USD) <input name="allowance" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Valid through <input type="date" name="validThrough" required /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save estimate draft</button>
+          </form>}
+        </div>
+      </section>}
       {tab === 'field' && <div style={grid} key={selected.id + '-field'}>
         <section style={panel}>
           <h3>Permit register</h3>
@@ -170,13 +216,53 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
           </form>}
         </section>
         <section style={panel}>
-          <h3>Inspection calendar & results</h3>
+          <h3>Inspection calendar &amp; results</h3>
+          <aside aria-label="Open inspection corrections" style={{ marginBlock: space.md }}>
+            <h4>Open inspection corrections ({corrections.length})</h4>
+            {corrections.length ? <ul>{corrections.map(attempt => {
+              const inspection = inspections.find(item => item.id === attempt.data.inspectionId);
+              const due = String(attempt.data.correctionDue);
+              return <li key={attempt.id}>
+                <button type="button" style={buttonStyles.secondary} onClick={() => {
+                  if (!inspection) return;
+                  setSelectedPermit(String(inspection.data.permitId));
+                  setJump({id:inspection.id});
+                }}>{inspection?.title ?? attempt.title}</button>
+                <p>{due < today ? 'Overdue' : due === today ? 'Due today' : 'Due'} {due} · {String(attempt.data.findings)}</p>
+              </li>;
+            })}</ul> : <p>No open corrections from recorded attempts.</p>}
+            <small>As recorded in the latest completed visit for each inspection.</small>
+          </aside>
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
+            <details className={bench.history} open={jump?.id === item.id || undefined}>
+              <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
+              <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>
+              <ol>{history?.attempts.filter(a => a.data.inspectionId === item.id).map(a => <li key={a.id}>
+                <strong>{String(a.data.occurred)} · {a.title} · {a.data.outcome === 'passed' ? 'Passed' : 'Corrections needed'}</strong>
+                <p>{String(a.data.inspector)} · {String(a.data.findings)}</p>
+                {a.data.correctionDue && <p>Corrections due {String(a.data.correctionDue)}</p>}
+                {a.data.reference && <p>Authority reference: {String(a.data.reference)}</p>}
+              </li>)}</ol>
+              {canWrite && <form style={stack} onSubmit={e => add(e, 'inspection_attempt', 'recorded', f => ({
+                inspectionId: item.id, occurred: value(f, 'occurred'), inspector: value(f, 'inspector'),
+                outcome: value(f, 'outcome'), findings: value(f, 'findings'), correctionDue: value(f, 'correctionDue'),
+                reference: value(f, 'reference'),
+              }))}>
+                <label>Attempt title <input name="title" required minLength={2} maxLength={160} placeholder="First visit or reinspection" /></label>
+                <label>Visit date <input type="date" name="occurred" required /></label>
+                <label>Inspector or authority <input name="inspector" required maxLength={120} /></label>
+                <label>Recorded outcome <select name="outcome"><option value="passed">Passed</option><option value="corrections_required">Corrections needed</option></select></label>
+                <label>Findings or required corrections <textarea name="findings" required maxLength={750} /></label>
+                <label>Correction deadline (for corrections only) <input type="date" name="correctionDue" /></label>
+                <label>Authority reference <input name="reference" maxLength={240} /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record completed attempt</button>
+              </form>}
+            </details>
             <details className={bench.history}>
               <summary>Field evidence ({history?.evidence.filter(e => e.data.inspectionId === item.id).length ?? 0})</summary>
               <ul>{history?.evidence.filter(e => e.data.inspectionId === item.id).map(e => <li key={e.id}><strong>{String(e.data.observed)} · {e.title}</strong> {String(e.data.observation)}{e.data.reference && <small>Reference: {String(e.data.reference)}</small>}</li>)}</ul>
@@ -258,6 +344,35 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Contact: {String(item.data.contact)}</p>
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
             {item.data.resolution && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Last resolution:</strong> {String(item.data.resolution)}</p>}
+            <details className={bench.history}><summary>Assigned repair visits ({history?.visits.filter(v=>v.data.claimId===item.id).length ?? 0})</summary>
+              <p>Dispatch a named lead, then record arrival and repair evidence. Completing a visit does not determine coverage or close the callback.</p>
+              {history?.visits.filter(v=>v.data.claimId===item.id).map(v=><article key={v.id}>
+                <h5>{v.title} · {titleOf(v.status)}</h5>
+                <p>{String(v.data.assignee)} · Appointment {String(v.data.appointment)}</p>
+                {v.data.arrival && <p>Arrived {String(v.data.arrival)}</p>}
+                {v.data.completed && <p>Completed {String(v.data.completed)} · {String(v.data.summary)} · Evidence: {String(v.data.evidence)}</p>}
+                {canWrite && v.status==='assigned' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(v,{status:'arrived',data:{...v.data,arrival:value(f,'arrival')}}))}>
+                  <label>Arrival date <input type="date" name="arrival" min={String(v.data.appointment)} required /></label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record arrival</button>
+                </form>}
+                {canWrite && v.status==='arrived' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(v,{status:'completed',data:{
+                  ...v.data,completed:value(f,'completed'),summary:value(f,'summary'),evidence:value(f,'evidence'),
+                }}))}>
+                  <label>Completion date <input type="date" name="completed" min={String(v.data.arrival)} required /></label>
+                  <label>Repair details <textarea name="summary" required maxLength={750} /></label>
+                  <label>Repair evidence reference <input name="evidence" required maxLength={240} /></label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Complete repair visit</button>
+                </form>}
+              </article>)}
+              {canWrite && item.status!=='resolved' && <form style={stack} onSubmit={e=>add(e,'warranty_visit','assigned',f=>({
+                claimId:item.id,appointment:value(f,'appointment'),assignee:value(f,'assignee'),arrival:'',completed:'',summary:'',evidence:'',
+              }))}>
+                <label>Visit title <input name="title" required minLength={2} maxLength={160} /></label>
+                <label>Assigned technician or trade <input name="assignee" required maxLength={120} /></label>
+                <label>Appointment date <input type="date" name="appointment" required /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record assigned visit</button>
+              </form>}
+            </details>
             <details className={bench.history}><summary>Look up originating job evidence</summary>
               <p>Records from {selected.title}. Use the inspection or document reference to check the original finding; this is not a coverage decision.</p>
               <strong>Coverage windows on the reported date</strong>

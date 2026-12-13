@@ -1,0 +1,54 @@
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import type {db} from '../../db.js';
+import {moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+
+type Data=Record<string,string|number|boolean|null>;
+type Item=typeof items.$inferSelect;
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+const slug='pet-service-manager';
+const type='industry_v1:worker_qualification';
+
+export async function activePetWorker(tx: Pick<Tx,'select'>,tenantId:string,selector:{id:string}|{email:string}) {
+  const [worker]=await tx.select({id:users.id,name:users.name}).from(tenantUsers)
+    .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,tenantId),eq(users.status,'active'),
+      'id' in selector ? eq(users.id,selector.id) : sql`lower(${users.email})=${selector.email}`)).limit(1);
+  if(!worker)return undefined;
+  const access=await resolveTenantModuleAccess(worker.id,tenantId,slug);
+  return access.hasAccess&&['user','manager'].includes(access.accessLevel)?worker:undefined;
+}
+
+export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,manager,badState,notFound}: {
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;manager:boolean;
+  badState(message:string):Error;notFound():Error;
+}) {
+  if (kind==='worker_qualification' && !current) {
+    if (!await activePetWorker(tx,tenantId,{id:String(next.data.workerId)})) throw notFound();
+    const [prior]=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenantId),
+      eq(items.moduleSlug,slug),eq(items.itemType,type),eq(items.status,'qualified'),isNull(items.deletedAt),
+      sql`${items.data}->>'workerId'=${next.data.workerId}`)).limit(1);
+    if(prior)throw badState('Revoke the existing qualification before recording its replacement.');
+  }
+  if (kind!=='service_booking')return;
+  const prior=current?.data.workerQualificationId ?? null;
+  const chosen=next.data.workerQualificationId ?? null;
+  if(prior && !chosen)throw badState('Choose a different qualified worker rather than removing assignment.');
+  if(prior!==chosen && (!manager || (current && (current.status!=='booked'||next.status!=='booked'))))
+    throw badState('Only a manager can assign a qualified worker before check-in.');
+  const assigned=chosen??prior;
+  if(typeof assigned!=='string')return; // Legacy named-worker bookings retain their existing behavior.
+  const [record]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+    isNull(items.deletedAt),eq(items.itemType,type),eq(items.id,assigned))).limit(1);
+  if(!record)throw notFound();
+  if(record.data.workerId!==actorId && (!manager||['arrived','completed'].includes(next.status)))throw notFound();
+  if(!manager && (!current || next.status===current.status || !['arrived','completed'].includes(next.status)))
+    throw badState('Ask a manager to change the assigned booking.');
+  if(manager && ['cancelled','no_show'].includes(next.status))return;
+  const date=String(next.data.date);
+  const available=record.status==='qualified'&&String(record.data.effectiveFrom)<=date&&String(record.data.validThrough)>=date &&
+    await activePetWorker(tx,tenantId,{id:String(record.data.workerId)});
+  if(!available)throw badState('The assigned worker is not qualified for this visit date.');
+  if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
+  if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');
+
+}

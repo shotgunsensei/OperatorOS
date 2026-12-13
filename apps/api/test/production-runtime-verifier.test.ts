@@ -82,9 +82,9 @@ test('release identity validator requires the intended commit, database release,
     lockfileSha256: 'c'.repeat(64),
     databaseRelease: {
       contractVersion: 1,
-      releaseVersion: 69,
-      stepCount: 69,
-      lastStep: 'native_v2_catalog',
+      releaseVersion: 83,
+      stepCount: 83,
+      lastStep: 'hoa_private_case_portal',
     },
   };
   assert.deepEqual(verifier.validateReleaseIdentity(valid, commit), []);

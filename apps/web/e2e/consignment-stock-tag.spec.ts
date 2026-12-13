@@ -1,0 +1,147 @@
+import {test,expect,type Page} from '@playwright/test';
+import {createRequire} from 'node:module';import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'), req=createRequire(resolve(web,'package.json'));
+let js='',css='';
+test.beforeAll(async()=>{
+ const r=await(req('esbuild') as typeof import('esbuild')).build({
+  stdin:{resolveDir:web,loader:'tsx',contents:[
+  "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentOperations';",
+  "localStorage.setItem('activeTenantId','tenant-fixture');const App=C;createRoot(document.getElementById('root')).render(<App tenantId='tenant-fixture' canWrite={true}/>);"].join('\n')},
+  write:false,bundle:true,outfile:'daily.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+  nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}
+ });js=r.outputFiles.find(f=>f.path.endsWith('.js'))!.text;css=r.outputFiles.find(f=>f.path.endsWith('.css'))!.text;
+});
+type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
+const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
+async function start(page:Page,path:string,rows:Row[]){
+ await page.route('**/*',async r=>{
+  const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
+  if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(r.request().method()==='PATCH'&&u.pathname.endsWith('/industry-operations/stock-hold')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const current=rows.find(record=>record.id==='stock-hold')!;
+    const d=r.request().postDataJSON();
+    expect(d.expectedVersion).toBe(current.version);
+    const data={...current.data};
+    if(d.status==='held'){data.heldByMe=true;data.holdUntil=new Date(Date.now()+900_000).toISOString();}
+    else {delete data.heldByMe;delete data.holdUntil;}
+    const saved={...current,status:d.status,data,version:current.version+1};
+    rows[rows.indexOf(current)]=saved;
+    return r.fulfill({json:saved});
+  }
+  if(r.request().method()==='PATCH'&&u.pathname.endsWith('/industry-operations/stock-return')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const current=rows.find(record=>record.id==='stock-return')!;
+    const d=r.request().postDataJSON();
+    expect(d.expectedVersion).toBe(current.version);
+    expect(d.status).toBe('sale_returned');
+    expect(d.data.refundedItemCents).toBe(9501);
+    expect(d.data.returnConsignorCents).toBeUndefined();
+    const saved={...current,status:d.status,data:{...current.data,...d.data,returnConsignorCents:5724,returnShopCents:3777},version:current.version+1};
+    rows[rows.indexOf(current)]=saved;
+    return r.fulfill({json:saved});
+  }
+  if(!u.pathname.endsWith('/industry-operations'))return r.abort();
+  expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
+  if(r.request().method()==='POST'){const d=r.request().postDataJSON();const saved=row('new-'+rows.length,d.kind,d.title,d.status,d.data);rows.push(saved);return r.fulfill({status:201,json:saved});}
+  return r.abort();
+ });
+ await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+}
+
+test('manager records external refund, removes original payable, and quarantines the item',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const rows=[row('stock-return','stock_item','Reading chair return','sold',{
+   sku:'CHAIR-01',askingPriceCents:10001,consignorShareBps:6025,saleCents:9501,saleDate:today,
+ })];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Settlements',exact:true}).click();
+ await expect(page.getByText('owed across',{exact:false})).toContainText('$57.24');
+ await page.getByText('Record a full sale return',{exact:true}).click();
+ await page.getByRole('textbox',{name:'External original sale receipt or line reference'}).fill('SALE-240/01');
+ await page.getByRole('textbox',{name:'External refund receipt or line reference'}).fill('REF-900/01');
+ await page.getByLabel('External refund date').fill(today);
+ await page.getByRole('combobox',{name:'Stock disposition'}).selectOption('quarantine');
+ await page.getByRole('button',{name:'Save sale return'}).click();
+ await expect(page.getByText('owed across',{exact:false})).toContainText('$0.00');
+ await expect(page.getByText('$57.24 removed from consignor payable',{exact:false})).toBeVisible();
+ await expect(page.getByText('Sale SALE-240/01 · Refund REF-900/01',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await expect(page.getByText('Held out of stock for inspection',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Log sale',exact:true})).toHaveCount(0);
+});
+
+test('cashier holds an item, sees it is unpaid, releases it, and returns to available stock',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('stock-hold','stock_item','Held reading chair','on_floor',{sku:'CHAIR-01',askingPriceCents:4500,consignorShareBps:6000})];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Hold item for 15 minutes'}).click();
+ await expect(page.getByText(/Held by you.*No payment recorded/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Hold item for 15 minutes'})).toHaveCount(0);
+ expect(rows[0].status).toBe('held');
+ await page.getByRole('button',{name:'Release hold',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Hold item for 15 minutes'})).toBeVisible();
+ expect(rows[0].status).toBe('on_floor');
+ expect(rows[0].data.holdUntil).toBeUndefined();
+ expect(rows[0].data.consignorShareBps).toBe(6000);
+});
+
+test('manager records a dated agreement and receiving form uses its frozen split',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('consignor-test','consignor','Rowan Home','active',{reference:'RW-101'})];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Consignors',exact:true}).click();
+ await page.getByRole('combobox',{name:'Agreement consignor',exact:true}).selectOption('consignor-test');
+ const today=new Date().toISOString().slice(0,10);
+ await page.getByLabel('Effective date (UTC)').fill(today);
+ await page.getByLabel('Agreement consignor share (%)').fill('62.50');
+ await page.getByRole('button',{name:'Save agreement'}).click();
+ const history=page.getByRole('region',{name:'Consignment agreement history'});
+ await expect(history.getByText(/62\.50%/)).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await page.getByRole('combobox',{name:'Consignor',exact:true}).selectOption('consignor-test');
+ const share=page.getByLabel('Consignor share (%)',{exact:true});
+ await expect(share).toHaveValue('62.50');
+ await expect(share).toHaveAttribute('readonly','');
+ await page.getByLabel('Item name').fill('Reading chair');
+ await page.getByLabel('SKU or tag number').fill('CHAIR-01');
+ await page.getByLabel('Asking price (USD)').fill('127.50');
+ await page.getByRole('button',{name:'Receive stock'}).click();
+ await expect(page.getByText('Reading chair',{exact:true})).toBeVisible();
+ expect(rows[2].data.consignorShareBps).toBe(6250);
+ expect(rows[2].data.agreementId).toBeUndefined();
+});
+
+test('stock tag identifies the exact SKU, exports a printable label, and flags ambiguity',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('tag-a','stock_item','Jade <Vase>','on_floor',{sku:'VASE-01',askingPriceCents:1999}),
+  row('tag-b','stock_item','Tall vase','received',{sku:'VASE-010',askingPriceCents:3999}),
+  row('tag-c','stock_item','Old orange vase','sold',{sku:'DUP',askingPriceCents:2999}),
+  row('tag-d','stock_item','Second orange vase','received',{sku:'dup',askingPriceCents:2999})];
+ await start(page,'pos',rows);
+ const lookup=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await lookup.fill('vase-01');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toHaveText('One exact tag match.');
+ await expect(page.getByText('Tall vase',{exact:true})).toHaveCount(0);
+ const saved=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Download printable tag'}).click();
+ const download=await saved;
+ expect(download.suggestedFilename()).toBe('consignment-stock-tag.html');
+ const stream=await download.createReadStream();
+ const chunks:Buffer[]=[];for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+ const label=Buffer.concat(chunks).toString('utf-8');
+ expect(label).toContain('Jade &lt;Vase&gt;');
+ expect(label).toContain('aria-label="Code 39 barcode"');
+ expect(label).toContain('$19.99');
+ expect(label).not.toContain('Tall vase');
+ await lookup.fill('dUp');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toContainText('Multiple items share this tag');
+ await expect(page.getByText('Old orange vase',{exact:true})).toBeVisible();
+ await expect(page.getByText('Second orange vase',{exact:true})).toBeVisible();
+ await lookup.fill('UNKNOWN');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toHaveText('No item has this tag.');
+ await page.getByRole('button',{name:'Clear tag lookup'}).click();
+ await expect(page.getByText('Tall vase',{exact:true})).toBeVisible();
+});

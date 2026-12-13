@@ -1,6 +1,9 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
+import { enforcePetGroupClass } from './pet-group-class.js';
+import { enforcePetRoomCapacity } from './pet-room-capacity.js';
+import { enforcePetEligibility } from './pet-eligibility.js';
 
 type Data = Record<string, string | number | boolean | null>;
 type Item = typeof rows.$inferSelect;
@@ -40,6 +43,11 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
       const [prior] = await tx.select({id:rows.id}).from(rows).where(and(scope('crew_ack'), child('briefId', brief.id), eq(rows.createdByUserId,actorId))).limit(1);
       if (prior) throw badState('Your acknowledgement has already been recorded for this edition.');
     }
+  }
+  if (slug === 'pet-service-manager') {
+    await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
+    await enforcePetGroupClass({tx, tenantId, kind, next, current, badState, notFound});
+    await enforcePetRoomCapacity({tx, tenantId, kind, next, current, badState, notFound});
   }
   if (slug === 'pet-service-manager' && kind === 'service_booking' && next.data.packageId) {
     const pack = await one('visit_package', next.data.packageId);

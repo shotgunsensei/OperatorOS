@@ -60,26 +60,107 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  group_class: {
+    managerWriteOnly: true, initial: 'open', transitions: { open: ['completed','cancelled'], completed: [], cancelled: [] },
+    parse(raw: unknown): Data {
+      const r=exact(raw,['classLabel','date','startTime','duration','capacity']);
+      if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
+        throw new Error('PET_CLASS_CAPACITY_INVALID');
+      const startTime=time(r.startTime), durationMinutes=duration(r.duration);
+      const [hour,minute]=startTime.split(':').map(Number);
+      if(hour*60+minute+durationMinutes>1440)throw new Error('PET_CLASS_INTERVAL_INVALID');
+      return {classLabel:string(r.classLabel,100),date:date(r.date),startTime,duration:durationMinutes,capacity:r.capacity};
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='open'||next.status==='open'||
+        Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
+        throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
+    },
+  },
+  class_enrollment: {
+    initial:'reserved', transitions:{reserved:['attended','no_show','cancelled'],attended:[],no_show:[],cancelled:[]},
+    parent:{kind:'group_class',field:'classId'},
+    parse(raw: unknown): Data {
+      const r=exact(raw,['classId','petId']);
+      return {classId:id(r.classId),petId:id(r.petId)};
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='reserved'||next.status==='reserved'||current.data.petId!==next.data.petId))
+        throw new Error('A recorded enrollment can no longer change.');
+    },
+  },
+  pet_room: {
+    managerWriteOnly: true, initial: 'available', transitions: { available: ['retired'], retired: [] },
+    parse(raw: unknown): Data {
+      const r=exact(raw,['roomLabel','capacity','turnaroundMinutes']);
+      if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
+        throw new Error('PET_ROOM_CAPACITY_INVALID');
+      if(typeof r.turnaroundMinutes!=='number'||!Number.isInteger(r.turnaroundMinutes)||r.turnaroundMinutes<0||r.turnaroundMinutes>60)
+        throw new Error('PET_ROOM_TURNAROUND_INVALID');
+      return {roomLabel:string(r.roomLabel,100),capacity:r.capacity,turnaroundMinutes:r.turnaroundMinutes};
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='available'||next.status!=='retired'||
+        ['roomLabel','capacity','turnaroundMinutes'].some(field=>current.data[field]!==next.data[field])))
+        throw new Error('Room settings cannot be changed. Retire the room when it has no open visits.');
+    },
+  },
+  worker_qualification: {
+    managerOnly: true, initial: 'qualified', transitions: { qualified: ['revoked'], revoked: [] },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['workerId','effectiveFrom','validThrough']);
+      const effectiveFrom = date(r.effectiveFrom), validThrough = date(r.validThrough);
+      if (validThrough < effectiveFrom) throw new Error('PET_QUALIFICATION_DATES_INVALID');
+      return { workerId:id(r.workerId), effectiveFrom, validThrough };
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current && (current.status !== 'qualified' || next.status !== 'revoked' ||
+          ['workerId','effectiveFrom','validThrough'].some(field => next.data[field] !== current.data[field]))) {
+        throw new Error('Qualifications are immutable; revoke one before replacing it.');
+      }
+    },
+  },
+  eligibility_review: {
+    managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
+    parent: { kind: 'pet_profile', field: 'petId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['petId','decision','effectiveFrom','validThrough','reviewNote']);
+      if (r.decision !== 'cleared' && r.decision !== 'hold') throw new Error('PET_ELIGIBILITY_DECISION_INVALID');
+      const effectiveFrom = date(r.effectiveFrom);
+      const validThrough = r.validThrough === null ? null : date(r.validThrough);
+      if (r.decision === 'cleared' ? (!validThrough || validThrough < effectiveFrom) : validThrough !== null) {
+        throw new Error('PET_ELIGIBILITY_DATES_INVALID');
+      }
+      return { petId: id(r.petId), decision: r.decision, effectiveFrom, validThrough, reviewNote: string(r.reviewNote, 500) };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('Recorded reviews cannot be changed. Add a new review with its own effective date.');
+    },
+  },
   service_booking: {
     initial: 'booked', transitions: { booked: ['arrived', 'cancelled', 'no_show'], arrived: ['completed'], completed: [], cancelled: [], no_show: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
     validateState(next: { status: string; data: Data }, current?: { status: string; data: Data }) {
       if (current && ['completed','cancelled','no_show'].includes(current.status)) throw new Error('Recorded visits cannot be changed.');
       if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
-      if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework)) throw new Error('Follow-up belongs to the completed visit.');
+      if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework || next.data.careOutcome || next.data.ownerSummary)) throw new Error('Follow-up belongs to the completed visit.');
       if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
       if (current && (current.status === 'arrived' || next.status === 'arrived')) {
-        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location'] as const;
+        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location', 'roomId'] as const;
         if (scheduleFields.some(field => current.data[field] !== next.data[field])) {
           throw new Error('A visit can no longer be rescheduled during or after check-in. Save schedule changes before checking in.');
         }
       }
     },
     parse(raw: unknown): Data {
+      const hasRoom = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roomId');
+      const hasWorker = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'workerQualificationId');
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : [])]);
-      return { ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}) };
+      const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : [])]);
+      if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
+      return { ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;
