@@ -364,6 +364,30 @@ export const petContract = {
         throw new Error('Record a new reviewed period to change the dates or the note.');
     },
   },
+  request_slot_review: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},parent:{kind:'staff_request_intake',field:'requestId'},
+    parse(raw:unknown):Data{
+      const fields=['requestId','requestVersion','reviewIntentId','firstTime','secondTime'];
+      const optional=['visitId','visitVersion','checkedDate','checkedAt','checkedBy','results']
+        .filter(key=>raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,key));
+      const r=exact(raw,[...fields,...optional]);
+      const first=time(r.firstTime),second=r.secondTime===null?null:time(r.secondTime);
+      if(second===first||typeof r.requestVersion!=='number'||!Number.isSafeInteger(r.requestVersion)||r.requestVersion<1)
+        throw new Error('PET_REQUEST_SLOT_INVALID');
+      const data:Data={requestId:id(r.requestId),requestVersion:r.requestVersion,reviewIntentId:id(r.reviewIntentId),
+        firstTime:first,secondTime:second};
+      if(optional.includes('visitId'))data.visitId=id(r.visitId);
+      if(optional.includes('visitVersion')){
+        if(typeof r.visitVersion!=='number'||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1)throw new Error('PET_REQUEST_SLOT_INVALID');
+        data.visitVersion=r.visitVersion;
+      }
+      if(optional.includes('checkedDate'))data.checkedDate=date(r.checkedDate);
+      if(optional.includes('checkedAt'))data.checkedAt=string(r.checkedAt,32);
+      if(optional.includes('checkedBy'))data.checkedBy=id(r.checkedBy);
+      if(optional.includes('results'))data.results=string(r.results,1000);
+      return data;
+    },
+  },
   staff_request_intake: {
     managerOnly:true,initial:'pending',transitions:{pending:['follow_up_reviewed','declined','closed_stale'],
       follow_up_reviewed:[],declined:[],closed_stale:[]},parent:{kind:'service_booking',field:'visitId'},
