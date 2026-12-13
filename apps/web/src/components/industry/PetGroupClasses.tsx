@@ -170,7 +170,9 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
-              <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>
+              {store.canManage&&store.records.some(item=>item.kind==='class_makeup'&&item.status==='approved'&&item.data.enrollmentId===row.id)?
+                <small>Release this issued reservation from Group class makeups.</small>:
+                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>}
             </>}
           </div>)}
           {store.canManage&&canWrite&&session.status==='open'&&<div style={css.row}>

@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
+import ConsignmentPayoutException from './ConsignmentPayoutException';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
 import ConsignmentSettlementWitnesses,{type GoToWorksheet} from './ConsignmentSettlementWitnesses';
@@ -53,6 +54,7 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
     </form>
     {!statements.length&&<p>No archived statements yet.</p>}
     {!!statements.length&&<ConsignmentPayoutSubset key={tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentPayoutException key={tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentDocumentPreview key={tenantId} tenantId={tenantId} statements={statements}/>}
     {!!statements.length&&<ConsignmentSettlementWitnesses key={tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet}/>}
     {working&&<p role="status">Rechecking archived source evidence.</p>}

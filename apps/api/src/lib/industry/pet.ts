@@ -634,6 +634,26 @@ export const petContract = {
         throw new Error('Keep the reviewed terms. Void a draft to review a different makeup.');
     },
   },
+  class_makeup_cancel:{
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'class_makeup',field:'makeupId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['makeupId','makeupVersion','enrollmentId','enrollmentVersion','classVersion','reason','managerVerified']);
+      const numeric=(value:unknown)=>{
+        if(typeof value!=='number'||!Number.isSafeInteger(value)||value<1||value>=2147483647)
+          throw new Error('PET_MAKEUP_CANCEL_VERSION_INVALID');
+        return value;
+      };
+      if(r.managerVerified!==true)throw new Error('PET_MAKEUP_CANCEL_ATTESTATION_INVALID');
+      if(r.reason!=='pet_unavailable'&&r.reason!=='class_will_not_run'&&r.reason!=='internal_scheduling_change')
+        throw new Error('PET_MAKEUP_CANCEL_REASON_INVALID');
+      return {makeupId:id(r.makeupId),makeupVersion:numeric(r.makeupVersion),enrollmentId:id(r.enrollmentId),
+        enrollmentVersion:numeric(r.enrollmentVersion),classVersion:numeric(r.classVersion),reason:r.reason,managerVerified:true};
+    },
+    validateState(_next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current)throw new Error('Recorded makeup cancellations cannot be changed.');
+    },
+  },
   class_waitlist: {
     initial:'queued', transitions:{queued:['offered','withdrawn','deferred'],offered:['accepted','withdrawn','expired','deferred'],accepted:[],withdrawn:[],expired:[],deferred:[]},
     parent:{kind:'group_class',field:'classId'},

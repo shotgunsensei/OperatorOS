@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyPreventiveWorkOrderDesk from './PropertyPreventiveWorkOrderDesk';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -8,7 +9,7 @@ const root='/api/modules/hoa-property-management/preventive-maintenance';
 type Timing='blocked'|'overdue'|'due'|'upcoming';
 type Plan={id:string;unitId:string|null;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string;nextDue:string;timing?:Timing};
 type Check={dueOn:string;completedAt:string;observation:string};
-type Queue={plans:Plan[];units:Array<{id:string;name:string}>};
+type Queue={workOrderPilotAvailable?:true;plans:Plan[];units:Array<{id:string;name:string}>};
 type Create={unitId:string;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string};
 type Pending={kind:'create';id:string;body:Create}|{kind:'complete';id:string;dueOn:string;observation:string};
 const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
@@ -36,6 +37,7 @@ export default function PropertyPreventiveMaintenance({tenantId}:{tenantId:strin
 function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
   const [exceptionsEnabled,setExceptionsEnabled]=useState(false);
+  const [orderPlan,setOrderPlan]=useState<string|null>(null);
   const [exceptionPlan,setExceptionPlan]=useState<string|null>(null);
   const [history,setHistory]=useState<{planId:string;checks:Check[]}|null>(null);
   const [busy,setBusy]=useState(false);
@@ -155,6 +157,11 @@ function Desk({tenantId}:{tenantId:string}){
           <time dateTime={check.dueOn}>{check.dueOn}</time>: {check.observation}
         </li>)}</ul>}
       </section>}
+      {queue?.workOrderPilotAvailable===true&&<div>
+        <button type="button" style={buttonStyles.secondary} aria-expanded={orderPlan===plan.id}
+          onClick={()=>setOrderPlan(orderPlan===plan.id?null:plan.id)}>Review internal work order</button>
+        {orderPlan===plan.id&&<PropertyPreventiveWorkOrderDesk key={plan.id+':'+plan.nextDue} tenantId={tenantId} planId={plan.id} dueOn={plan.nextDue}/>}
+      </div>}
       {exceptionsEnabled&&plan.timing!=='blocked'&&<div>
         <button type="button" style={buttonStyles.secondary} aria-expanded={exceptionPlan===plan.id}
           onClick={()=>setExceptionPlan(id=>id===plan.id?null:plan.id)}>Review missed inspections</button>

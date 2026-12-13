@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyPreventiveWorkOrderMounted} from '../lib/industry/property-preventive-work-order-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -46,7 +47,11 @@ export function registerPropertyPreventiveRoutes(app:FastifyInstance,service=pro
   };
   const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
   app.get(base,read,async(request,reply)=>{
-    try{empty.parse(request.query);return await service.queue(actor(request));}
+    try{
+      empty.parse(request.query);
+      const result=await service.queue(actor(request));
+      return isPropertyPreventiveWorkOrderMounted(app)?{...result,workOrderPilotAvailable:true as const}:result;
+    }
     catch(error){return sendError(reply,request,error);}
   });
   app.get(base+'/:planId/completions',read,async(request,reply)=>{

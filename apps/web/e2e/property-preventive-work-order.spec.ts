@@ -1,0 +1,65 @@
+import { expect, test, type BrowserContext } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:48023';
+const planId=randomUUID();
+const root='/api/modules/hoa-property-management/preventive-work-orders/'+planId;
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyPreventiveWorkOrderDesk from './PropertyPreventiveWorkOrderDesk';
+      createRoot(document.getElementById('root')!).render(<PropertyPreventiveWorkOrderDesk tenantId={${JSON.stringify(tenantId)}} planId={${JSON.stringify(planId)}} dueOn="2026-02-10"/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+
+test('390px verifies due source and records one unassigned work order',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const digest='a'.repeat(64),receipt={workOrderId:randomUUID(),dueOn:'2026-02-10'};
+ let created=false;
+ await installBundle(context,({path,method,body})=>{
+  if(path==='/history')return {status:200,body:{receipts:created?[{...receipt,workState:'reported'}]:[],more:false}};
+  if(path==='/occurrences/2026-02-10'&&method==='GET')return {status:200,body:{status:'eligible',sourceDigest:digest,
+    receipt:created?receipt:null,workState:created?'reported':null,canCreate:!created}};
+  if(path==='/occurrences/2026-02-10'&&method==='PUT'){
+   expect(body).toEqual({sourceDigest:digest,internalOrderConfirmed:true});created=true;return {status:201,body:receipt};
+  }
+  return {status:404};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByRole('checkbox',{name:/I verified this exact current/}).check();
+ await page.getByRole('button',{name:'Record one internal work order'}).click();
+ await expect(page.getByRole('status')).toHaveText('Internal work order recorded. Not assigned or dispatched.');
+ await expect(page.getByText(/Native work state: reported/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Record one internal work order'})).toHaveCount(0);
+ await page.getByText('Work order receipt history',{exact:true}).click();
+ await expect(page.getByText('2026-02-10: '+receipt.workOrderId+' (reported)')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
