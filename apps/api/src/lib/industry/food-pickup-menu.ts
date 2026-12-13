@@ -62,8 +62,7 @@ const summary=(m:NonNullable<Awaited<ReturnType<typeof singleMenu>>>)=>{
   return {id:m.id,effectiveAt:iso(m.effectiveAt),items:menu.items.map(item=>({name:item.name,variants:item.variants.map(v=>v.name)}))};
 };
 
-export async function readPickupMenu(s:Scope){
-  return db.transaction(async tx=>{
+export async function readPickupMenuInTransaction(tx:Tx,s:Scope){
     const {row,available}=await menuScope(tx,s,false);
     if(!row||!available)return {status:'plan_unavailable' as const,menu:null,planRevision:row?.revision??0};
     const current=(await tx.execute<Saved>(sql`SELECT ${fields} FROM food_pickup_menu_reviews
@@ -82,7 +81,9 @@ export async function readPickupMenu(s:Scope){
     if(!menu)return {status:'no_single_menu' as const,menu:null,planRevision:row.revision};
     return {status:current?'reviewed' as const:'candidate' as const,menu:summary(menu),planRevision:row.revision,
       windowStart:iso(window.start),windowEnd:iso(window.end),reviewedAt:current?iso(current.reviewedAt):null};
-  });
+}
+export async function readPickupMenu(s:Scope){
+  return db.transaction(tx=>readPickupMenuInTransaction(tx,s));
 }
 
 export async function confirmPickupMenu(s:Scope,commandId:string,input:Review){

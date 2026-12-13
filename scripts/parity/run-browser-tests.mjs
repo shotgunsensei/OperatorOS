@@ -106,6 +106,7 @@ try {
     // Run the capture-heavy signed workflows against their own fresh disposable
     // database. Do not weaken production authentication limits or send.
     const cases = [
+      'e2e/food-pickup-allocation-exact-host.spec.ts',
       'e2e/permit-unit-price-exact-host.spec.ts',
       'e2e/pet-renewal-exact-host.spec.ts',
       'e2e/pet-migration-preview-exact-host.spec.ts',

@@ -15,6 +15,7 @@ import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
 import PropertyGovernanceBudgetEntry from './PropertyGovernanceBudgetEntry';
+import PropertyVendorHistoricalReferenceEntry from './PropertyVendorHistoricalReferenceEntry';
 import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
@@ -439,6 +440,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     </nav>}
     {access.canRoute&&canWrite&&<PropertyAdvisoryPollEntry key={'advisory:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyGovernanceBudgetEntry key={'budget:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
+    {access.canRoute&&canWrite&&<PropertyVendorHistoricalReferenceEntry key={'vendor-ref:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}

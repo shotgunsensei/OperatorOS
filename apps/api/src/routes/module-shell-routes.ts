@@ -8,6 +8,7 @@ import { registerPropertyBoardMinutesRoutes } from './property-board-minutes-rou
 import { registerPropertyPolicyRecordsRoutes } from './property-policy-records-routes.js';
 import { mountPropertyAdvisoryPollIfEnabled } from '../lib/industry/property-advisory-poll-integration.js';
 import { mountPropertyBudgetPlanIfEnabled } from '../lib/industry/property-budget-plan-integration.js';
+import { mountPropertyHistoricalVendorRefIfEnabled } from '../lib/industry/property-vendor-historical-ref-integration.js';
 import { registerPropertyBoardFollowthroughRoutes } from './property-board-followthrough-routes.js';
 import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js';
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
@@ -660,6 +661,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   registerPropertyPolicyRecordsRoutes(app);
   await mountPropertyAdvisoryPollIfEnabled(app,environment);
   await mountPropertyBudgetPlanIfEnabled(app,environment);
+  await mountPropertyHistoricalVendorRefIfEnabled(app,environment);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);

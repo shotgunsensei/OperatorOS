@@ -141,13 +141,13 @@ export async function attestConstructionCloseout(s:Scope,command:{expectedVersio
 }
 
 /** Manager guard and session revalidation are mandatory at the caller. */
-export async function readConstructionCloseout(s:Scope,packetId:string) {
-  await readOwnedProject(db,s);
-  const [packet]=await db.select().from(items).where(and(scope(s.tenantId,s.projectId),eq(items.id,packetId))).limit(1);
+export async function readConstructionCloseout(s:Scope,packetId:string,reader:Pick<Tx,'select'|'execute'>=db) {
+  await readOwnedProject(reader,s);
+  const [packet]=await reader.select().from(items).where(and(scope(s.tenantId,s.projectId),eq(items.id,packetId))).limit(1);
   if(!packet)throw missing();
   const result=fields(packet);
   if(result.format==='operatoros-permit-closeout-v2'&&result.serial>1){
-    const [older]=await db.select().from(items).where(and(scope(s.tenantId,s.projectId),sql`${serialSort}=${result.serial-1}`)).limit(1);
+    const [older]=await reader.select().from(items).where(and(scope(s.tenantId,s.projectId),sql`${serialSort}=${result.serial-1}`)).limit(1);
     if(!older||fields(older).digest!==result.previousDigest)
       throw new ConstructionCloseoutError('BAD_PACKET','The packet predecessor could not be verified.');
   }

@@ -56,7 +56,7 @@ test('Phone room request retains next-day reset occupancy and exact local phase 
   await day.fill('2027-12-05');
   const form=page.getByRole('form',{name:'Request a resource'});
   await form.getByLabel('Booking title',{exact:true}).fill('Overnight sound check');
-  await form.getByLabel('Room or equipment',{exact:true}).selectOption('room');
+  await form.getByRole('combobox',{name:'Room or equipment',exact:true}).selectOption('room');
   await form.getByLabel('Setup starts',{exact:true}).fill('22:30');
   await form.getByLabel('Use starts',{exact:true}).fill('23:00');
   await form.getByLabel('Use ends',{exact:true}).fill('00:30');

@@ -4,8 +4,10 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
 import {applyPropertyBudgetPlanSchema,verifyPropertyBudgetPlanSchema} from './industry/property-budget-plan.js';
 import { propertyAdvisoryPollReleaseHook } from './industry/property-advisory-poll-integration.js';
+import {ensureFoodPickupAllocation,verifyFoodPickupAllocation} from './industry/food-pickup-allocation-schema.js';
 import { ensureFoodPickupMenu, verifyFoodPickupMenu } from './industry/food-pickup-menu-schema.js';
 import { ensureFoodRecipeYield, verifyFoodRecipeYield } from './industry/food-recipe-yield-schema.js';
 import { ensureFoodCateringReadiness, verifyFoodCateringReadiness } from './industry/food-catering-readiness-schema.js';
@@ -226,6 +228,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_pickup_reviewed_menu: ensureFoodPickupMenu,
   hoa_private_advisory_polls: () => propertyAdvisoryPollReleaseHook(databasePool).apply(),
   hoa_private_governance_budget: () => applyPropertyBudgetPlanSchema(databasePool),
+  food_pickup_capacity_allocations: ensureFoodPickupAllocation,
+  hoa_private_vendor_historical_references: () => applyPropertyHistoricalVendorRefSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -849,6 +853,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodPickupMenu();
   await propertyAdvisoryPollReleaseHook(databasePool).verify();
   await verifyPropertyBudgetPlanSchema(databasePool);
+  await verifyFoodPickupAllocation();
+  await verifyPropertyHistoricalVendorRefSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

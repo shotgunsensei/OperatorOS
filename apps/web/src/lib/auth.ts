@@ -3379,6 +3379,12 @@ export type FoodSaleUsageEntry={receiptId:string;status:FoodSaleUsageStatus;reco
 export type FoodStopLedgerDrawer={id:string;stationLabel:string;closedAt:string;revision:number};
 export type FoodStopLedgerState='no_drawers'|'no_sales'|'refund_allocation_unknown'|'cash_unreconciled'|
   'drawer_variance'|'direct_costs_missing'|'needs_review'|'reviewed';
+export type FoodStopItemTrace={state:'receipt_limit'|'uncertain'|'refunds_unallocated'|'reviewed'|'stop_unreviewed';
+  register:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null};
+  taxCents:number|null;tipCents:number|null;receiptCount:number;unknownReceipts:number;groupCount?:number;
+  rows:{stationId:string;stationLabel:string;menuId:string;itemId:string;variantId:string;name:string;variantName:string;
+    quantity:number;receipts:number;missingPrice:number;missingCost:number;beforeTaxTipsCents:string|null;ingredientCents:string|null;
+    contributionCents:string|null}[]};
 export type FoodStopLedgerReport={
   links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
   cash:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null;beforeTaxAndTipsCents:number|null;
@@ -3431,6 +3437,13 @@ export type FoodPickupCapacity={status:'closed'|'unplanned'|'stale'|'paused'|'re
 export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'reviewed'|'candidate';
   planRevision:number;menu:{id:string;effectiveAt:string;items:{name:string;variants:string[]}[]}|null;
   windowStart?:string;windowEnd?:string;reviewedAt?:string|null};
+export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
+  ({action:'allocate';planRevision:number;slotStart:string}|{action:'release'});
+export type FoodPickupAllocation={revision:number;planRevision:number;action:'allocate'|'release';localStart:string;
+  slotStart:string;slotEnd:string;recordedAt:string};
+export type FoodPickupAllocationDesk={planRevision:number;canAllocate:boolean;choices:FoodPickupCapacitySlot[];truncated:boolean;
+  tickets:{drawerId:string;orderId:string;version:number;availableForMenu:boolean;assignedElsewhere:boolean;
+    allocation:FoodPickupAllocation|null;revision:number}[]};
 const pickupCapacityPath=(stop:string,station:string)=>'/stops/'+encodeURIComponent(stop)+'/stations/'+encodeURIComponent(station)+'/pickup-plan';
 const stockPath=(station:string)=>'/stations/'+encodeURIComponent(station)+'/stock';
 const stockCost=(station:string,drawer:string,receipt:string)=>stockPath(station)+'/drawers/'+encodeURIComponent(drawer)+
@@ -3467,6 +3480,11 @@ export const foodRegisterApi = {
   cateringInquiry:(tenant:string,id:string)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id)),
   createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),
   approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval)=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
+  pickupAllocations:(tenant:string,stop:string,station:string)=>
+    foodRegisterFetch<FoodPickupAllocationDesk>(tenant,pickupCapacityPath(stop,station)+'/allocations'),
+  recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
+    foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
+      encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
   reviewStopPickupMenu:(tenant:string,stop:string,station:string)=>
     foodRegisterFetch<FoodPickupMenuReview>(tenant,pickupCapacityPath(stop,station)+'/menu-review'),
   confirmStopPickupMenu:(tenant:string,stop:string,station:string,command:string,input:{planRevision:number;menuId:string;reviewed:true})=>
@@ -3478,6 +3496,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
+  stopItemTrace:(tenant:string,stop:string)=>
+    foodRegisterFetch<FoodStopItemTrace>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace'),
   stopLedger:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopLedgerReport>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)),
   stopLedgerCandidates:(tenant:string,stop:string,after?:string)=>

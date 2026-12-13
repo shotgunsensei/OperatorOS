@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import { readStopItemTrace } from '../lib/industry/food-stop-item-trace.js';
 import { listStopDrawerCandidates,readStopLedger,recordStopDrawer,reviewStopLedger,
   stopDrawerInput,stopReviewInput,RegisterStopLedgerError } from '../lib/industry/food-register-stop-ledger.js';
 
@@ -46,6 +47,13 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
     try{return await readStopLedger(s);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/item-trace',guards,async(request,reply)=>{
+    const path=stop.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
+    try{return await readStopItemTrace(s);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/candidates',guards,async(request,reply)=>{

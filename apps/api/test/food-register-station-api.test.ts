@@ -53,6 +53,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodPickupMenu();
   await ensureFoodPickupMenu();
   await verifyFoodPickupMenu();
+  const {ensureFoodPickupAllocation,verifyFoodPickupAllocation}=await import('../src/lib/industry/food-pickup-allocation-schema.js');
+  await ensureFoodPickupAllocation();await ensureFoodPickupAllocation();await verifyFoodPickupAllocation();
   const {ensureFoodRegisterCostEvidence,verifyFoodRegisterCostEvidence}=await import('../src/lib/industry/food-register-cost-evidence-schema.js');
   await ensureFoodRegisterCostEvidence();
   await ensureFoodRegisterCostEvidence();
@@ -1260,6 +1262,55 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE module_workflow_items SET status='cancelled',version=version+1 WHERE id=${capacityStop} AND tenant_id=${t}`);
     assert.equal(check(await call('GET',planPath,manager),200).status,'closed');
 
+    const allocationStop=randomUUID(), allocationStation=randomUUID(), allocationMenu=randomUUID(), allocationDrawer=randomUUID();
+    const allocationDate='2089-12-12',allocationSpot='/stations/'+allocationStation;
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES (${allocationStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Allocation fixture stop','planned',
+        ${JSON.stringify({date:allocationDate,startTime:'17:00',location:'Synthetic',lead:'Fixture',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+    check(await call('PUT',allocationSpot,manager,{...setup,label:'Allocation fixture station'}),201);
+    check(await call('PUT',allocationSpot+'/menus/'+allocationMenu,manager,{...definition,effectiveAt:null}),201);
+    check(await call('PUT',allocationSpot+'/drawers/'+allocationDrawer,cashier,{floatCents:1000}),201);
+    const allocationPlan='/stops/'+allocationStop+'/stations/'+allocationStation+'/pickup-plan', allocationList=allocationPlan+'/allocations';
+    const allocationInput={date:allocationDate,timezone:'UTC',stopVersion:1,baseRevision:0,paused:false,reviewed:true,
+      slots:[{start:'17:15',end:'17:30',limit:1},{start:'17:30',end:'18:00',limit:1}]};
+    check(await call('PUT',allocationPlan+'/'+randomUUID(),manager,allocationInput),201);
+    check(await call('PUT',allocationPlan+'/menu-review/'+randomUUID(),manager,{planRevision:1,menuId:allocationMenu,reviewed:true}),201);
+    const orderIds=Array.from({length:4},()=>randomUUID()), allocationOrders='/drawers/'+allocationDrawer+'/orders/';
+    for(const id of orderIds)check(await call('PUT',allocationOrders+id,cashier,{...orderInput,expectedMenuId:allocationMenu,channel:'pickup'}),201);
+    const stroll=randomUUID();
+    check(await call('PUT',allocationOrders+stroll,cashier,{...orderInput,expectedMenuId:allocationMenu,channel:'walk-up'}),201);
+    const assign=(id:string,op=randomUUID())=>allocationList+'/'+allocationDrawer+'/'+id+'/'+op;
+    const takeSlot={action:'allocate',planRevision:1,slotStart:'17:15',revision:0,orderVersion:1};
+    check(await call('PUT',assign(stroll),cashier,takeSlot),404);
+    check(await call('GET',allocationList,coworker),404);
+    check(await call('GET',allocationList,outsider,undefined,outsider.currentTenantId),404);
+    const refs=orderIds.slice(0,2).map(id=>assign(id));
+    const slotsRace=await Promise.all(refs.map(url=>call('PUT',url,cashier,takeSlot)));
+    assert.deepEqual(slotsRace.map(response=>response.statusCode).sort(),[201,409]);
+    const won=slotsRace.findIndex(response=>response.statusCode===201),lost=1-won;
+    assert.equal(slotsRace[lost].json().code,'PICKUP_ALLOCATION_FULL');
+    assert.deepEqual(check(await call('PUT',refs[won],cashier,takeSlot),200),slotsRace[won].json());
+    const takeLater={...takeSlot,slotStart:'17:30',revision:1};
+    check(await call('PUT',assign(orderIds[won]),cashier,takeLater),201);
+    check(await call('PUT',refs[lost],cashier,takeSlot),201);
+    assert.equal(check(await call('PUT',assign(orderIds[2]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
+    check(await call('PUT',allocationOrders+orderIds[lost]+'/void',cashier,{expectedVersion:1,reason:'Synthetic ticket reverted'}),201);
+    check(await call('PUT',assign(orderIds[2]),cashier,takeSlot),201);
+    const allocationHeld=check(await call('GET',allocationList,cashier),200);
+    assert.equal(allocationHeld.tickets.some((ticket:{orderId:string})=>ticket.orderId===orderIds[lost]),false);
+    assert.equal(allocationHeld.tickets.find((ticket:{orderId:string})=>ticket.orderId===orderIds[2]).allocation.localStart,'17:15');
+    const paymentAfterSlot=check(await call('GET',allocationOrders+orderIds[2],cashier),200);
+    assert.ok(paymentAfterSlot.remainingCents>0);
+    check(await call('POST',allocationOrders+orderIds[2]+'/cash',cashier,
+      {operationId:'pay-after-private-slot',expectedVersion:1,receivedCents:paymentAfterSlot.remainingCents}),200);
+    check(await call('PUT',assign(orderIds[2]),cashier,{action:'release',revision:1,orderVersion:2}),409);
+    assert.equal(check(await call('PUT',assign(orderIds[3]),cashier,takeSlot),409).code,'PICKUP_ALLOCATION_FULL');
+    check(await call('PUT',assign(orderIds[won]),cashier,{action:'release',revision:2,orderVersion:1}),201);
+    check(await call('PUT',assign(orderIds[3]),cashier,{...takeSlot,slotStart:'17:30'}),201);
+    check(await call('PUT',assign(orderIds[3]),cashier,{...takeSlot,slotStart:'17:45',revision:1}),409);
+    const slotCount=await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_allocations WHERE tenant_id=${t} AND stop_id=${allocationStop}`);
+    assert.equal(slotCount.rows[0]?.n,6);
+
     const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
     const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;
     const closedData=JSON.stringify({date:'2026-12-12',startTime:'17:00',location:'Synthetic service stop',
@@ -1285,7 +1336,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const cleanPath='/drawers/'+cleanDrawer+'/orders/'+cleanOrder;
     check(await call('PUT',cleanPath,cashier,{...orderInput,expectedMenuId:cleanMenu,tipCents:100,
       lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
-    check(await call('POST',cleanPath+'/cash',cashier,{operationId:'stop-ledger-synthetic-sale',expectedVersion:1,receivedCents:2500}),200);
+    const tracedSale=check(await call('POST',cleanPath+'/cash',cashier,{operationId:'stop-ledger-synthetic-sale',expectedVersion:1,receivedCents:2500}),200);
+    const itemTrace=stopLedger+'/item-trace';
+    check(await call('GET',itemTrace,cashier),403);
+    check(await call('GET',itemTrace,outsider,undefined,outsider.currentTenantId),404);
     const link={action:'link',revision:0,reason:'All cash for this stop'};
     const linkPath=stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID();
     check(await call('GET',stopLedger,cashier),403);
@@ -1309,15 +1363,37 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(report.cash.tipCents,100);
     assert.equal(report.cash.recipeCoveredReceipts,1);
     assert.equal(report.contributionCents,null);
+    const beforeItem=check(await call('GET',itemTrace,manager),200);
+    assert.equal(beforeItem.state,'stop_unreviewed');
+    assert.equal(beforeItem.taxCents,160);
+    assert.equal(beforeItem.tipCents,100);
+    assert.equal(beforeItem.rows[0].beforeTaxTipsCents,'2000');
+    assert.equal(beforeItem.rows[0].contributionCents,null);
     const confirm={basisDigest:report.basisDigest,allCashDrawers:true,reason:'Manager checked each till and direct cost entry'};
     const review=stopLedger+'/reviews/'+randomUUID();
     check(await call('PUT',review,manager,{...confirm,allCashDrawers:false}),400);
     assert.equal(check(await call('PUT',review,manager,confirm),201).contributionCents,1650);
     assert.equal(check(await call('PUT',review,manager,confirm),200).contributionCents,1650);
     assert.equal(check(await call('GET',stopLedger,manager),200).contributionCents,1650);
+    const missingItem=check(await call('GET',itemTrace,manager),200).rows[0];
+    assert.equal(missingItem.missingCost,1);
+    assert.equal(missingItem.ingredientCents,null);
+    assert.equal(missingItem.contributionCents,null);
+    const documentedCost=cleanStation+'/stock/drawers/'+cleanDrawer+'/receipts/'+tracedSale.receiptId+'/cost-evidence/'+ingredientForReview;
+    check(await call('PUT',documentedCost,manager,{commandId:randomUUID(),unit:'g',purchaseDate:'2000-01-01',
+      sourceRef:'SYN-STOP-COST',netCents:900,netQuantity:300}),201);
+    const withItem=check(await call('GET',itemTrace,manager),200);
+    assert.equal(withItem.state,'reviewed');
+    assert.equal(withItem.rows.length,1);
+    assert.deepEqual({menuId:withItem.rows[0].menuId,itemId:withItem.rows[0].itemId,variantId:withItem.rows[0].variantId,
+      quantity:withItem.rows[0].quantity,sales:withItem.rows[0].beforeTaxTipsCents,cost:withItem.rows[0].ingredientCents,
+      contribution:withItem.rows[0].contributionCents},{menuId:cleanMenu,itemId:'plain',variantId:'regular',quantity:1,
+      sales:'2000',cost:'150',contribution:'1850'});
+    assert.ok(!JSON.stringify(withItem).includes('SYN-STOP-COST'));
     await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');
+    assert.equal(check(await call('GET',itemTrace,manager),200).rows[0].contributionCents,null);
     check(await call('PUT',stopLedger+'/reviews/'+randomUUID(),manager,confirm),409);
     check(await call('PUT',stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID(),manager,
       {action:'unlink',revision:1,reason:'Remove allocation for fixture correction'}),201);
@@ -1328,6 +1404,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.ok(unallocated.cash.refundCents>0);
     assert.equal(unallocated.cash.beforeTaxAndTipsCents,null);
     assert.equal(unallocated.contributionCents,null);
+    const refundItemTrace=check(await call('GET',refundLedger+'/item-trace',manager),200);
+    assert.ok(refundItemTrace.register.refundCents>0);
+    assert.ok(refundItemTrace.rows.length>0);
+    assert.equal(refundItemTrace.state,'refunds_unallocated');
+    assert.ok(refundItemTrace.rows.every((row:{contributionCents:unknown})=>row.contributionCents===null));
 
     const offerDrawer=randomUUID(), offerOrder=randomUUID();
     const offerDesk='/drawers/'+offerDrawer, offerPath=offerDesk+'/orders/'+offerOrder;

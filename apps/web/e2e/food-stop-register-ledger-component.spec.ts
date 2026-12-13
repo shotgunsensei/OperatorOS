@@ -43,6 +43,7 @@ test.beforeAll(async()=>{
         }
         export const foodRegisterApi={
           stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
+          stopItemTrace:(tenant,stop)=>fetchFixture(tenant,root(stop)+'/item-trace'),
           stopLedgerCandidates:(tenant,stop,after)=>fetchFixture(tenant,root(stop)+'/candidates'+(after?'?after='+encodeURIComponent(after):'')),
           allocateStopDrawer:(tenant,stop,drawer,id,body)=>fetchFixture(tenant,root(stop)+'/drawers/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',body),
           confirmStopLedger:(tenant,stop,id,body)=>fetchFixture(tenant,root(stop)+'/reviews/'+encodeURIComponent(id),'PUT',body),
@@ -78,6 +79,14 @@ async function mount(page:Page){
     if(request.headers()['x-tenant-id']!==tenant){blocked.push(request.url());return route.abort('blockedbyclient');}
     if(request.method()==='GET'&&url.pathname===path){
       reads.push('report');return route.fulfill({json:fixture()});
+    }
+    if(request.method()==='GET'&&url.pathname===path+'/item-trace'){
+      reads.push('item-trace');
+      return route.fulfill({json:{state:reviewed?'reviewed':'stop_unreviewed',register:{grossCents:2260,refundCents:0,netAfterRefundsCents:2260},
+        taxCents:160,tipCents:100,receiptCount:1,unknownReceipts:0,groupCount:1,
+        rows:[{stationId:drawer,stationLabel:candidate.stationLabel,menuId:'synthetic-menu',itemId:'plain',variantId:'regular',
+          name:'Fixture entree',variantName:'Regular',quantity:1,receipts:1,missingPrice:0,missingCost:0,
+          beforeTaxTipsCents:'2000',ingredientCents:'150',contributionCents:reviewed?'1850':null}]}});
     }
     if(request.method()==='GET'&&url.pathname===path+'/candidates'){
       reads.push('candidates');return route.fulfill({json:{drawers:linked?[]:[candidate],nextCursor:null}});
@@ -125,6 +134,11 @@ test('390px closed drawer allocation withholds contribution until manager review
   await expect(report.getByText('1 of 1',{exact:true})).toBeVisible();
   await expect(report.getByText('Confirm the allocations and recorded direct costs before showing contribution.')).toBeVisible();
   await expect(dollars).toHaveCount(0);
+  const trace=report.getByRole('region',{name:'Per-item ingredient contribution'});
+  await trace.getByRole('button',{name:'Load item trace'}).click();
+  await expect(trace.getByText('Fixture entree · Regular',{exact:true})).toBeVisible();
+  await expect(trace.getByText('$1.50',{exact:true})).toBeVisible();
+  await expect(trace.getByText('$18.50',{exact:true})).toHaveCount(0);
   const form=report.getByRole('form',{name:'Confirm register contribution'});
   const confirm=form.getByRole('button',{name:'Confirm register contribution'});
   await form.getByLabel('Review note').fill('Checked all cash drawers and the recorded stop costs');
@@ -136,6 +150,10 @@ test('390px closed drawer allocation withholds contribution until manager review
   await expect(dollars).toBeVisible();
   await expect(report.getByText('Manager reviewed the linked cash drawers and recorded direct costs.')).toBeVisible();
   await expect(form).toHaveCount(0);
+  await trace.getByRole('button',{name:'Load item trace'}).click();
+  await expect(trace.getByText('$18.50',{exact:true})).toBeVisible();
+  await expect(trace.getByText('Original taxes, before any refunds',{exact:true})).toBeVisible();
+  await expect(trace.getByText('It is not profit.',{exact:false})).toBeVisible();
   // The comparison is an internal read/review: no publish, share, payment or
   // provider-outbound action exists, before or after the confirmation.
   await expect(report.getByRole('button',{name:/publish|send|share|pay now/i})).toHaveCount(0);
@@ -148,6 +166,6 @@ test('390px closed drawer allocation withholds contribution until manager review
     basisDigest:basis,allCashDrawers:true,reason:'Checked all cash drawers and the recorded stop costs',
   }});
   expect(boundary.blocked).toEqual([]);
-  expect(boundary.reads).toEqual(['report','candidates','report','report']);
+  expect(boundary.reads).toEqual(['report','candidates','report','item-trace','report','item-trace']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

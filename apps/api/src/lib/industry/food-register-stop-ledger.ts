@@ -191,8 +191,9 @@ async function buildReport(tx:Tx,s:Scope){
   return {links:links.map(({operationId:_,...row})=>drawerValue(row)),cash,costs,state,candidateCents,basisDigest};
 }
 
-export async function readStopLedger(s:Scope){
-  return db.transaction(async tx=>{
+export type FoodStopTraceScope=Scope;
+export type FoodStopTraceTransaction=Tx;
+export async function readStopLedgerInTransaction(tx:Tx,s:Scope){
     await authorize(tx,s,false);
     const {candidateCents,...report}=await buildReport(tx,s);
     const last=report.state==='needs_review'&&(await tx.execute<{id:string;reviewedAt:Date|string}>(sql`SELECT id,reviewed_at AS "reviewedAt"
@@ -201,7 +202,9 @@ export async function readStopLedger(s:Scope){
     return {...report,state:last?'reviewed':report.state,
       contributionCents:last?candidateCents:null,
       review:last?{id:last.id,reviewedAt:new Date(last.reviewedAt).toISOString()}:null};
-  });
+}
+export async function readStopLedger(s:Scope){
+  return db.transaction(tx=>readStopLedgerInTransaction(tx,s));
 }
 
 type Reviewed={id:string;basisDigest:string;actorId:string|null;reason:string;reviewedAt:Date|string;snapshot:{contributionCents:number}};

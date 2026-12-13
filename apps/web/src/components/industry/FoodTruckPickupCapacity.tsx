@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodPickupCapacity,type FoodPickupCapacityReview,type FoodRegisterStation} from '@/lib/auth';
+import FoodTruckPickupAllocations from './FoodTruckPickupAllocations';
 import FoodTruckPickupMenu from './FoodTruckPickupMenu';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
@@ -99,6 +100,7 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
             {slot.start}–{slot.end} · Planned limit {slot.limit}
           </li>)}</ul>}
         </>}
+        <FoodTruckPickupAllocations key={station+':alloc:'+report.revision} tenant={tenant} stop={stop} station={station}/>
         {report.status==='reviewed'&&<FoodTruckPickupMenu key={station+':'+report.revision}
           tenant={tenant} stop={stop} station={station} revision={report.revision} canManage={canManage}/>}
         {canManage&&report.status!=='closed'&&<form aria-label="Review pickup slot plan" key={epoch} style={panel} onSubmit={submit}>

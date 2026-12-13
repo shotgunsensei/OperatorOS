@@ -16,6 +16,7 @@ import { PetVisitTimeReview } from './PetVisitTimeReview';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
+import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
 import { PetGroupClasses } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, creditState,petVisitServices } from './PetPackageWallet';
@@ -333,6 +334,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
+    <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
     <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
     <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>

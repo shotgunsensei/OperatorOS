@@ -14,7 +14,7 @@ const refuse=(code:ErrorCode)=>new PickupCapacityError(code);
 const columns=sql`stop_id AS "stopId",station_id AS "stationId",revision,command_id AS "commandId",stop_version AS "stopVersion",
   to_char(local_date,'YYYY-MM-DD') AS date,timezone,paused,slots,reviewed_by AS "reviewedBy",reviewed_at AS "reviewedAt"`;
 const inScope=(s:Scope)=>sql`tenant_id=${s.tenant} AND stop_id=${s.stop} AND station_id=${s.station}`;
-async function lockScope(tx:Tx,s:Scope,write:boolean){
+async function lockScope(tx:Tx,s:Scope,write:boolean,assignedStaffWrites=false){
   await tx.execute(sql`SELECT ${write?sql`pg_advisory_xact_lock`:sql`pg_advisory_xact_lock_shared`}(
     hashtextextended(${'industry-v1:'+s.tenant+':food-truck-ops'},0))`);
   const member=(await tx.execute<{role:string;cashierId:string|null}>(sql`SELECT m.role,st.cashier_id AS "cashierId"
@@ -22,7 +22,7 @@ async function lockScope(tx:Tx,s:Scope,write:boolean){
     JOIN food_register_stations st ON st.tenant_id=m.tenant_id AND st.id=${s.station}
     WHERE m.tenant_id=${s.tenant} AND m.user_id=${s.actor} AND m.role IN ('owner','admin','member')
     FOR SHARE OF m,u,st`)).rows[0];
-  if(!member||(!s.manager&&(write||member.cashierId!==s.actor)))throw refuse('PICKUP_PLAN_NOT_FOUND');
+  if(!member||(!s.manager&&((write&&!assignedStaffWrites)||member.cashierId!==s.actor)))throw refuse('PICKUP_PLAN_NOT_FOUND');
   if(s.manager&&member.role==='member'){
     const granted=await tx.execute(sql`SELECT 1 FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
       WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
@@ -46,8 +46,8 @@ export const validatePersistedPickupCapacity=(row:Plan)=>pickupSlotPlan.parse({s
 // Share the same transaction, station assignment, and stop revision locks with related planning desks.
 export type PickupPlanningScope=Scope;
 export type PickupPlanningTransaction=Tx;
-export async function readLockedPickupCapacity(tx:Tx,s:Scope,write:boolean){
-  const stop=await lockScope(tx,s,write),row=await current(tx,s);
+export async function readLockedPickupCapacity(tx:Tx,s:Scope,write:boolean,assignedStaffWrites=false){
+  const stop=await lockScope(tx,s,write,assignedStaffWrites),row=await current(tx,s);
   return {stop,row,available:Boolean(row&&!inactive(stop)&&row.stopVersion===stop.version&&row.date===stop.date&&!row.paused)};
 }
 

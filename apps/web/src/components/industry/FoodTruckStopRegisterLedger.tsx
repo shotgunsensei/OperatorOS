@@ -2,6 +2,7 @@
 
 import { useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodStopLedgerDrawer,type FoodStopLedgerReport,type FoodStopLedgerState } from '@/lib/auth';
+import FoodTruckStopItemTrace from './FoodTruckStopItemTrace';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const button={...buttonStyles.secondary,minHeight:46} as const;
@@ -93,6 +94,7 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
           <dt>Paid receipts with recipe deductions</dt><dd>{report.cash.recipeCoveredReceipts} of {report.cash.receipts}</dd>
           <dt>Reviewed register cash contribution</dt><dd>{money(report.contributionCents)}</dd>
         </dl>
+        <FoodTruckStopItemTrace key={report.state+':'+report.basisDigest} tenant={tenant} stop={stop}/>
         <section style={panel} aria-label="Linked closed drawers">
           <h3>Linked closed drawers</h3>
           {report.links.length===0&&<p>No closed drawers assigned.</p>}

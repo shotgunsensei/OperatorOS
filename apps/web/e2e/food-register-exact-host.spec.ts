@@ -720,6 +720,56 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       expect(await put(path+'/close',{countedCents:1250})).toMatchObject({status:201,body:{varianceCents:0}});
     }finally{await context.setOffline(false); await launcher.close(); await pg.end();}
   });
+  await test.step('Private held pickup capacity cannot be overbooked from phone',async()=>{
+    const staffStation=randomUUID(),staffStop=randomUUID(),staffDrawer=randomUUID(),staffMenu=randomUUID();
+    const staffOrderA=randomUUID(),staffOrderB=randomUUID(),staffDate='2089-12-12';
+    const stationPath='/api/modules/food-truck-ops/register/stations/'+staffStation;
+    const planPath='/api/modules/food-truck-ops/register/stops/'+staffStop+'/stations/'+staffStation+'/pickup-plan';
+    const orderBase='/api/modules/food-truck-ops/register/drawers/'+staffDrawer+'/orders/';
+    const prepDb=new Client({connectionString:database.url});
+    await prepDb.connect();
+    try{
+      await prepDb.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES ($1,$2,$3,'food-truck-ops','industry_v1:service_event','Phone private allocation stop','planned',$4::jsonb)`,
+        [staffStop,actor.tenant_id,actor.id,JSON.stringify({date:staffDate,startTime:'17:00',location:'Disposable fixture',lead:'Fixture staff',
+          brief:'',ordersServed:null,closeout:''})]);
+    }finally{await prepDb.end();}
+    await write(stationPath,{label:'Phone private allocation window',cashierId:actor.id});
+    await write(stationPath+'/menus/'+staffMenu,{label:'Fixture pickup menu',effectiveAt:null,taxBasisPoints:0,favoriteItemIds:['fixture-tea'],
+      items:[{id:'fixture-tea',name:'Fixture tea',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:250}],modifierGroups:[]}]});
+    await write(stationPath+'/drawers/'+staffDrawer,{floatCents:1000});
+    for(const held of [staffOrderA,staffOrderB])await write(orderBase+held,{expectedMenuId:staffMenu,channel:'pickup',note:'Private test note',
+      tipCents:0,lines:[{itemId:'fixture-tea',variantId:'standard',quantity:1,modifierIds:[]}]});
+    await write(planPath+'/'+randomUUID(),{date:staffDate,timezone:'UTC',stopVersion:1,baseRevision:0,paused:false,reviewed:true,
+      slots:[{start:'17:15',end:'17:30',limit:1}]});
+    await write(planPath+'/menu-review/'+randomUUID(),{planRevision:1,menuId:staffMenu,reviewed:true});
+    await page.reload();
+    await page.getByRole('region',{name:'Stop schedule'}).getByRole('button',{name:/Phone private allocation stop/}).click();
+    await page.getByText('Private pickup slot plan',{exact:true}).click();
+    const heldDesk=page.getByRole('region',{name:'Private pickup slot plan',exact:true});
+    await heldDesk.getByRole('button',{name:'Load pickup stations'}).click();
+    await heldDesk.getByLabel('Pickup planning station').selectOption({label:'Phone private allocation window'});
+    await heldDesk.getByRole('button',{name:'View pickup plan',exact:true}).click();
+    const assigning=heldDesk.getByRole('region',{name:'Assign held pickup ticket'});
+    await assigning.getByRole('button',{name:'Load held pickup tickets'}).click();
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
+    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
+    await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
+    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
+    await expect(assigning.getByRole('alert')).toContainText('This slot is at its planned limit');
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
+    await assigning.getByRole('button',{name:'Release pickup slot',exact:true}).click();
+    await expect(assigning.getByText('Internal slot released.',{exact:true})).toBeVisible();
+    await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
+    await assigning.getByRole('combobox',{name:'Pickup slot',exact:true}).selectOption('17:15');
+    await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
+    await expect(assigning.getByText('Recorded slot 17:15 local · Plan revision 1',{exact:true})).toBeVisible();
+    await expect(assigning.getByText('Private test note')).toHaveCount(0);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  });
   await test.step('Manager comps one frozen line on the phone register', async()=>{
     const compStationPath='/api/modules/food-truck-ops/register/stations/'+randomUUID();
     await write(compStationPath,{label:'Phone comp test window',cashierId:actor.id});

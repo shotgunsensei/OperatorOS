@@ -309,11 +309,16 @@ export const petContract = {
     parse(raw:unknown):Data{
       const privateFields=['workerId','workerLabel','reviewCount','reviewVisits'];
       const hasReceipt=raw!==null&&typeof raw==='object'&&privateFields.some(key=>Object.hasOwn(raw,key));
-      const r=exact(raw,['qualificationId','from','through','privateReason',...(hasReceipt?privateFields:[])]);
+      const timed=raw!==null&&typeof raw==='object'&&['fromTime','throughTime'].some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['qualificationId','from','through','privateReason',...(hasReceipt?privateFields:[]),
+        ...(timed?['fromTime','throughTime']:[])]);
+
       const from=date(r.from),through=date(r.through);
       const range=(Date.parse(through)-Date.parse(from))/86400000;
       if(!Number.isInteger(range)||range<0||range>89)throw new Error('PET_TIME_OFF_RANGE_INVALID');
-      const base:Data={qualificationId:id(r.qualificationId),from,through,privateReason:string(r.privateReason,300)};
+      const hours=timed?{fromTime:time(r.fromTime),throughTime:time(r.throughTime)}:null;
+      if(hours&&(from!==through||hours.fromTime>=hours.throughTime))throw new Error('PET_TIME_OFF_INTERVAL_INVALID');
+      const base:Data={qualificationId:id(r.qualificationId),from,through,privateReason:string(r.privateReason,300),...(hours??{})};
       if(hasReceipt){
         if(typeof r.reviewCount!=='number'||!Number.isSafeInteger(r.reviewCount)||r.reviewCount<0)throw new Error('PET_TIME_OFF_REVIEW_INVALID');
         Object.assign(base,{workerId:id(r.workerId),workerLabel:string(r.workerLabel,160),
@@ -322,7 +327,8 @@ export const petContract = {
       return base;
     },
     validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
-      if(current&&(current.status===next.status||Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
+      if(current&&(current.status===next.status||current.data.fromTime!==next.data.fromTime||
+        current.data.throughTime!==next.data.throughTime||Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
         throw new Error('Record a new reviewed period to change the dates or the note.');
     },
   },
@@ -444,8 +450,41 @@ export const petContract = {
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='open'||next.status==='open'||
-        current.data.prerequisiteId!==next.data.prerequisiteId||Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
+        ['prerequisiteId','seriesId','timeZone','startsAtUtc'].some(key=>current.data[key]!==next.data[key])||Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
+    },
+  },
+  class_graduation: {
+    managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    parent:{kind:'class_series',field:'seriesId'},
+    parse(raw:unknown):Data{
+      const evidence=['seriesLabel','petLabel','attendance','attendedCount','requiredCount','goalLabel','goalStatus','goalVisitId',
+        'observedAttempts','observedSuccesses','targetPercent','minimumTrials','metRequirements'];
+      const receipt=['approvedAt','approvedBy'];
+      const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
+      const hasEvidence=present(evidence),hasReceipt=present(receipt);
+      const r=exact(raw,['seriesId','petId','goalId',...(hasEvidence?evidence:[]),...(hasReceipt?receipt:[])]);
+      const data:Data={seriesId:id(r.seriesId),petId:id(r.petId),goalId:id(r.goalId)};
+      function integer(v:unknown,max:number){
+        if(typeof v!=='number'||!Number.isInteger(v)||v<0||v>max)throw new Error('PET_GRADUATION_EVIDENCE_INVALID');
+        return v;
+      }
+      if(hasEvidence){
+        if(typeof r.metRequirements!=='boolean'||!['working','achieved','retired'].includes(String(r.goalStatus)))
+          throw new Error('PET_GRADUATION_EVIDENCE_INVALID');
+        Object.assign(data,{seriesLabel:string(r.seriesLabel,100),petLabel:string(r.petLabel,160),
+          attendance:string(r.attendance,1950),attendedCount:integer(r.attendedCount,12),requiredCount:integer(r.requiredCount,12),
+          goalLabel:string(r.goalLabel,100),goalStatus:r.goalStatus,goalVisitId:r.goalVisitId===null?null:id(r.goalVisitId),
+          observedAttempts:r.observedAttempts===null?null:integer(r.observedAttempts,100),
+          observedSuccesses:r.observedSuccesses===null?null:integer(r.observedSuccesses,100),targetPercent:integer(r.targetPercent,100),
+          minimumTrials:integer(r.minimumTrials,100),metRequirements:r.metRequirements});
+      }
+      if(hasReceipt)Object.assign(data,{approvedAt:string(r.approvedAt,32),approvedBy:id(r.approvedBy)});
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='draft'||next.status==='draft'||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('Graduation reviews cannot be edited. Void the draft before recording new evidence.');
     },
   },
   class_makeup: {
