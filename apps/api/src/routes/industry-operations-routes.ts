@@ -1,3 +1,4 @@
+import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
@@ -44,6 +45,7 @@ import { registerConstructionCloseoutRoutes } from './construction-closeout-rout
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
+import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-payout-subset.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
@@ -251,6 +253,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
+  registerConsignmentPayoutSubset(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
@@ -266,6 +269,26 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        const errors={error:'Current assigned visit recovery scope was not confirmed.'};
+        const input=z.object({visitId:idSchema,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/)
+          .transform(Number).refine(n=>n<=2147483646)}).strict().safeParse(request.query);
+        if(!input.success)return reply.code(400).send(errors);
+        const {tenantContext,user,authTokenFingerprint,authSession}=request as any;
+        if(!tenantContext?.membershipRole||!user?.id||typeof authTokenFingerprint!=='string'||
+          (authSession?.sessionType!=='platform'&&(authSession?.sessionType!=='module'||authSession.moduleId!==slug)))
+          return reply.code(404).send(errors);
+        try{
+          const proof=await db.transaction(tx=>petCareRecoveryScope(tx,{tenantId:tenantContext.tenantId,userId:user.id,
+            fingerprint:authTokenFingerprint,visitId:input.data.visitId,version:input.data.expectedVersion}),
+            {accessMode:'read only',isolationLevel:'repeatable read'});
+          return proof??reply.code(404).send(errors);
+        }catch{
+          request.log.error('Pet care restart recovery verification unavailable');
+          return reply.code(503).send(errors);
+        }
+      });
       app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Package reconciliation not found.'});

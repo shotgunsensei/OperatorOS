@@ -1259,6 +1259,24 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       return {p1,p2,close,worksheetBody,monthBody};
     }
     const payout=await makePayoutFixture('Payout seller');
+    const subPath=inventory+'/payout-subset-preview';
+    const subInput={statementId:payout.close.id,version:payout.close.version,selection:[{id:payout.p1.id,version:payout.p1.version}]};
+    assert.equal((await call('POST',subPath,subInput,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',subPath,subInput,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',subPath,subInput,outsider)).statusCode,404);
+    assert.equal((await call('POST',subPath,{...subInput,version:payout.close.version+1})).statusCode,409);
+    assert.equal((await call('POST',subPath,{...subInput,selection:[{id:payout.p1.id,version:payout.p1.version+1}]})).statusCode,409);
+    assert.equal((await call('POST',subPath,{...subInput,selection:[...subInput.selection,...subInput.selection]})).statusCode,400);
+    const firstPreview=await call('POST',subPath,subInput);
+    assert.equal(firstPreview.statusCode,200,firstPreview.body);
+    assert.equal(firstPreview.headers['cache-control'],'no-store');
+    assert.deepEqual(firstPreview.json().totals,{closingCents:1808,openCents:1808,selectedCents:603,leftCents:1205,
+      recordedAfterCents:0,reversedAfterCents:0,unreconciledCents:0,unresolvedCount:0});
+    assert.deepEqual(firstPreview.json().selectedIds,[payout.p1.id]);
+    const afterPreview=await checked('GET',inventory);
+    for(const original of [payout.close,payout.p1,payout.p2])
+      assert.deepEqual(afterPreview.records.find((r:IndustryRow)=>r.id===original.id),original);
+
     assert.equal((await call('POST',inventory,payout.worksheetBody,coworker,staff.currentTenantId)).statusCode,403);
     assert.equal((await call('POST',inventory,payout.worksheetBody,outsider)).statusCode,404);
     const worksheetRace=await Promise.all([call('POST',inventory,payout.worksheetBody),call('POST',inventory,payout.worksheetBody)]);
@@ -1285,6 +1303,12 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       assert.equal(line.data.saleCents,original.data.saleCents);
     }
     assert.deepEqual(afterBatch.records.find((r:IndustryRow)=>r.id===payout.close.id),payout.close);
+    assert.equal((await call('POST',subPath,subInput)).statusCode,409);
+    const alreadyRecorded=await call('POST',subPath,{...subInput,selection:[]});
+    assert.equal(alreadyRecorded.statusCode,200,alreadyRecorded.body);
+    assert.deepEqual(alreadyRecorded.json().totals,{closingCents:1808,openCents:0,selectedCents:0,leftCents:0,
+      recordedAfterCents:1808,reversedAfterCents:0,unreconciledCents:0,unresolvedCount:0});
+
     assert.equal((await call('PATCH',inventory+'/'+posted.id,{expectedVersion:posted.version,title:'rewrite payout'})).statusCode,409);
     const stalePayout=await makePayoutFixture('Stale payout seller');
     const staleSheet=await checked('POST',inventory,stalePayout.worksheetBody);
