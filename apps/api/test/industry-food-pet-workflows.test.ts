@@ -107,9 +107,18 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const arrived = check(await patch(pet, moved, { status: 'arrived' }), 200);
     check(await patch(pet, arrived, { data: { startTime: '15:00' } }), 409);
     check(await patch(pet, arrived, { status: 'completed' }), 409);
-    const done = check(await patch(pet, arrived, { status: 'completed', data: { followUp: 'Review loose lead handling next time.' } }), 200);
-    assert.equal(check(await list(pet), 200).records.find((r: { id: string }) => r.id === done.id)?.data.followUp,
-      'Review loose lead handling next time.');
+    const report = { careOutcome: 'adapted', ownerSummary: 'Shorter leash practice today.' };
+    check(await patch(pet, arrived, { data: report }), 409);
+    check(await patch(pet, arrived, { status: 'completed', data: report }, other), 404);
+    const done = check(await patch(pet, arrived, { status: 'completed', data: {
+      followUp: 'Review loose lead handling next time.', ...report,
+    } }), 200);
+    check(await patch(pet, done, { data: { ownerSummary: 'Rewrite after completion.' } }), 409);
+    const savedReport = check(await list(pet), 200).records.find((r: { id: string }) => r.id === done.id)?.data;
+    assert.equal(savedReport.followUp, 'Review loose lead handling next time.');
+    assert.equal(savedReport.careOutcome, report.careOutcome);
+    assert.equal(savedReport.ownerSummary, report.ownerSummary);
+    assert.deepEqual(check(await list(pet, other), 200).records, []);
     const issue = (policy:'release'|'consume') => ({kind:'visit_package',title:'Single studio visit',data:{petId:profile.id,credits:1,noShowPolicy:policy}});
     check(await post(pet,issue('release'),staff),403);
     const pack = check(await post(pet,issue('release')),201);
