@@ -1,4 +1,4 @@
-import {expect,test,type Page} from '@playwright/test';
+import {expect,test,type BrowserContext,type Page} from '@playwright/test';
 import {randomInt,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
@@ -14,8 +14,11 @@ const workspace='/app/apps/'+slug, operations='/api/modules/'+slug+'/industry-op
 const rawPort=process.env.E2E_PROXY_PORT??'443';
 const proxyPort=/^\d{1,5}$/.test(rawPort)?Number(rawPort):0;
 if(proxyPort<1||proxyPort>65535)throw new Error('Invalid isolated exact-host TLS proxy port');
-test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,viewport:{width:390,height:844},launchOptions:{
+test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,trace:'off',video:'off',viewport:{width:390,height:844},launchOptions:{
   executablePath:process.env.OPOS_TEST_CHROMIUM||undefined,
+  // The guarded cloud runner has ample /dev/shm but very little /tmp.
+  // Do not make Chromium put shared-memory allocations on the scratch disk.
+  ignoreDefaultArgs:['--disable-dev-shm-usage'],
   args:['--no-proxy-server','--disable-background-networking','--ignore-certificate-errors',
     '--host-resolver-rules=MAP operatoros.net 127.0.0.1:'+proxyPort+', MAP *.operatoros.net 127.0.0.1:'+proxyPort+', EXCLUDE localhost'],
 }});
@@ -42,11 +45,10 @@ async function login(page:Page,root:string,email:string,password:string){
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
 }
 
-test('Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report',async({page,context,browser,request})=>{
-  test.setTimeout(105_000);
+test('Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report',async({browser,request})=>{
+  test.setTimeout(135_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const browserOptions={ignoreHTTPSErrors:true,serviceWorkers:'block' as const,viewport:{width:390,height:844},acceptDownloads:true};
-  const assignedContext=await browser.newContext(browserOptions),unassignedContext=await browser.newContext(browserOptions);
   const allowed=new Set([rootUrl,app,auth]);
   const managerEmail='pet-correct-manager-'+randomUUID()+'@example.test';
   const assignedEmail='pet-correct-assigned-'+randomUUID()+'@example.test';
@@ -56,9 +58,30 @@ test('Pet exact-host assigned worker completes care and independent manager corr
   const privateLocation='Private synthetic agenda location',ownerSummary='Practiced calmly with the trainer.';
   const pg=new Client({connectionString:database.url});
   let promoted:string|undefined,connected=false;
+  type State=Awaited<ReturnType<BrowserContext['storageState']>>;
+  let live:BrowserContext|null=null;
+  const pageErrors:string[]=[];
+  async function openActor(state?:State){
+    if(live)throw new Error('Close the prior actor context before opening another');
+    live=await browser.newContext({...browserOptions,...(state?{storageState:state}:{})});
+    await live.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    const page=await live.newPage();
+    page.on('pageerror',error=>pageErrors.push(error.message));
+    return page;
+  }
+  async function actorState(){
+    if(!live)throw new Error('No signed actor context to preserve');
+    // In memory only; these cookies/local storage come from the actual PKCE login.
+    return live.storageState();
+  }
+  async function closeActor(){
+    const actor=live;live=null;
+    if(actor)await actor.close();
+  }
+  async function checkPhoneWidth(target:Page){
+    await expect.poll(()=>target.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+  }
   try{
-    for(const browserContext of [context,assignedContext,unassignedContext])await browserContext.route('**/*',route=>
-      allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
     for(const [email,name] of [[managerEmail,'Synthetic independent care manager'],[assignedEmail,workerName],[unrelatedEmail,'Synthetic unrelated Pet worker']]){
       const response=await request.post(apiUrl+'/v1/auth/register',{maxRedirects:0,headers:{
         host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
@@ -87,9 +110,10 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       VALUES($1,$2,$3,'manager'),($1,$4,$3,'user'),($1,$5,$3,'user')`,[tenant,manager.id,module.id,worker.id,unrelated.id]);
 
-    await login(page,rootUrl,managerEmail,password);
+    const managerSetup=await openActor();
+    await login(managerSetup,rootUrl,managerEmail,password);
     const create=async(kind:string,title:string,data:object)=>{
-      const row=await sameOrigin(page,tenant,operations,'POST',{kind,title,data});
+      const row=await sameOrigin(managerSetup,tenant,operations,'POST',{kind,title,data});
       expect(row.status,JSON.stringify(row.body)).toBe(201);return row.body as Row;
     };
     const date=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
@@ -100,28 +124,30 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     const booked=await create('service_booking',visitTitle,{petId:pet.id,date:serviceDate,startTime:'09:00',duration:45,
       staff:workerName,location:privateLocation,instruction:'Private synthetic appointment instructions',followUp:'',workerQualificationId:qualification.id});
 
-    const writer=await assignedContext.newPage(),outsider=await unassignedContext.newPage();
-    const pageErrors:string[]=[];
-    for(const p of [page,writer,outsider])p.on('pageerror',error=>pageErrors.push(error.message));
+    const managerState=await actorState();
+    await closeActor();
+    let writer=await openActor();
     await login(writer,rootUrl,assignedEmail,password);
-    await login(outsider,rootUrl,unrelatedEmail,password);
-    const unassignedOps=await sameOrigin(outsider,tenant,operations);
-    expect(unassignedOps.status).toBe(200);
-    expect(unassignedOps.body.capabilities.manager).toBe(false);
-    expect(unassignedOps.body.records.some((row:Row)=>row.id===booked.id)).toBe(false);
     await writer.goto(app+workspace);
     await expect(writer).toHaveURL(app+workspace);
     expect(await writer.evaluate(()=>isSecureContext)).toBe(true);
-    const workerAgenda=writer.getByRole('region',{name:'Visit agenda'});
-    await workerAgenda.getByLabel('Agenda date',{exact:true}).fill(serviceDate);
-    const workerVisit=workerAgenda.getByRole('article',{name:visitTitle,exact:true});
+    async function openVisit(p:Page,recorded=false){
+      const agenda=p.getByRole('region',{name:'Visit agenda'});
+      await agenda.getByLabel('Agenda date',{exact:true}).fill(serviceDate);
+      if(recorded)await agenda.getByRole('button',{name:'Include completed and cancelled',exact:true}).click();
+      return agenda.getByRole('article',{name:visitTitle,exact:true});
+    }
+    const workerVisit=await openVisit(writer);
     const writes:{method:string;path:string}[]=[];
-    for(const p of [writer,page])p.on('request',req=>{
-      const url=new URL(req.url());
-      if(url.pathname.startsWith(operations)&&req.method()!=='GET'){
-        expect(url.origin).toBe(app);writes.push({method:req.method(),path:url.pathname});
-      }
-    });
+    function watchWrites(p:Page){
+      p.on('request',req=>{
+        const url=new URL(req.url());
+        if(url.pathname.startsWith(operations)&&req.method()!=='GET'){
+          expect(url.origin).toBe(app);writes.push({method:req.method(),path:url.pathname});
+        }
+      });
+    }
+    watchWrites(writer);
     const visitPath=operations+'/'+booked.id;
     const nextVisitWrite=()=>writer.waitForResponse(res=>new URL(res.url()).pathname===visitPath&&res.request().method()==='PATCH');
     const [checkedIn]=await Promise.all([nextVisitWrite(),workerVisit.getByRole('button',{name:'Check in',exact:true}).click()]);
@@ -152,10 +178,20 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     const correctionPath=operations+'/completed-care-handoff/correction';
     const exact={visitId:completed.id,expectedVersion:completed.version};
     const query=correctionPath+'?'+new URLSearchParams({visitId:completed.id,expectedVersion:String(completed.version)});
+    await checkPhoneWidth(writer);
+    const workerState=await actorState();
+    await closeActor();
+    const outsider=await openActor();
+    await login(outsider,rootUrl,unrelatedEmail,password);
+    const unassignedOps=await sameOrigin(outsider,tenant,operations);
+    expect(unassignedOps.status).toBe(200);
+    expect(unassignedOps.body.capabilities.manager).toBe(false);
+    expect(unassignedOps.body.records.some((row:Row)=>row.id===booked.id)).toBe(false);
     const denied=await sameOrigin(outsider,tenant,query);
     expect(denied.status).toBe(404);
     expect(denied.cache).toContain('no-store');
     expect(Object.keys(denied.body)).toEqual(['error']);
+    await closeActor();
     async function report(p:Page){
       await p.goto(app+workspace);
       const history=p.getByText('Owner visit reports',{exact:true});
@@ -166,13 +202,19 @@ test('Pet exact-host assigned worker completes care and independent manager corr
       const path=await download.path();expect(path).not.toBeNull();
       return readFile(path!);
     }
-    const originalReport=await report(page);
+    const managerBefore=await openActor(managerState);
+    const originalReport=await report(managerBefore);
+    await closeActor();
     expect(originalReport.toString()).toContain(ownerSummary);
     expect(originalReport.toString()).toContain('Planned activity: Completed');
     expect(originalReport.toString()).not.toContain(privateFollowUp);
     expect(originalReport.toString()).not.toContain(privateLocation);
 
-    const workerCard=workerVisit.getByRole('region',{name:'Internal completed checklist correction',exact:true});
+    writer=await openActor(workerState);
+    await writer.goto(app+workspace);
+    await expect(writer).toHaveURL(app+workspace);
+    watchWrites(writer);
+    const workerCard=(await openVisit(writer,true)).getByRole('region',{name:'Internal completed checklist correction',exact:true});
     await workerCard.getByRole('button',{name:'Check checklist correction',exact:true}).click();
     const proposalForm=workerCard.getByRole('form',{name:'Propose exact checklist correction',exact:true});
     await proposalForm.getByRole('combobox',{name:/^Checklist field/}).selectOption('activity');
@@ -200,11 +242,13 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     expect(oldPending.rows).toHaveLength(1);
     expect(oldPending.rows[0].created_by_user_id).toBe(worker.id);
 
-    const managerAgenda=page.getByRole('region',{name:'Visit agenda'});
-    await managerAgenda.getByLabel('Agenda date',{exact:true}).fill(serviceDate);
-    await managerAgenda.getByRole('button',{name:'Include completed and cancelled',exact:true}).click();
-    const managerCard=managerAgenda.getByRole('article',{name:visitTitle,exact:true})
-      .getByRole('region',{name:'Internal completed checklist correction',exact:true});
+    await checkPhoneWidth(writer);
+    await closeActor();
+    const page=await openActor(managerState);
+    await page.goto(app+workspace);
+    await expect(page).toHaveURL(app+workspace);
+    watchWrites(page);
+    const managerCard=(await openVisit(page,true)).getByRole('region',{name:'Internal completed checklist correction',exact:true});
     await managerCard.getByRole('button',{name:'Check checklist correction',exact:true}).click();
     await expect(managerCard.getByText('Planned activity: Completed → Adapted',{exact:true})).toBeVisible();
     await expect(managerCard).not.toContainText(privateFollowUp);
@@ -230,9 +274,9 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     expect(writes.filter(item=>item.path===visitPath)).toEqual([{method:'PATCH',path:visitPath},{method:'PATCH',path:visitPath}]);
     expect(writes.every(item=>item.path===visitPath||item.path===correctionPath)).toBe(true);
     expect(pageErrors).toEqual([]);
-    for(const p of [writer,page])await expect.poll(()=>p.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await checkPhoneWidth(page);
   }finally{
     try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
-    finally{if(connected)await pg.end();await Promise.all([assignedContext.close(),unassignedContext.close()]);}
+    finally{try{if(connected)await pg.end();}finally{await closeActor();}}
   }
 });
