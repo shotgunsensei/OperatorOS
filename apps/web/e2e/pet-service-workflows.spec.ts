@@ -42,8 +42,16 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='homework_handoff'){
+       const visit=rows.find(item=>item.id===body.data.visitId)!;
+       const pet=rows.find(item=>item.id===visit.data.petId)!;
+       Object.assign(saved.data,{reviewRevision:rows.filter(item=>item.kind==='homework_handoff'&&item.data.visitId===visit.id).length,
+         visitVersion:visit.version,visitDate:visit.data.date,petLabel:pet.title,homeworkEditionId:visit.data.homeworkEditionId,
+         homeworkRevision:visit.data.homeworkRevisionSnapshot,homeworkLabel:visit.data.homeworkLabelSnapshot,
+         practiceInstructions:visit.data.homeworkInstructionsSnapshot,publicVideo:visit.data.homeworkVideoSnapshot});
+     }
      if(body.kind==='package_renewal'){
        const pack=rows.find(item=>item.id===body.data.packageId)!;
        Object.assign(saved.data,{petId:pack.data.petId,serviceType:pack.data.serviceType,noShowPolicy:pack.data.noShowPolicy,
@@ -143,6 +151,10 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         if(edition)Object.assign(saved.data,{homeworkLabelSnapshot:edition.data.label,homeworkRevisionSnapshot:edition.data.revision,
           homeworkInstructionsSnapshot:edition.data.instructions,homeworkVideoSnapshot:edition.data.video});
       }
+      if(saved.kind==='homework_handoff'&&body.status==='acknowledged')
+        Object.assign(saved.data,{acknowledgedBy:'manager',acknowledgedAt:'2027-12-02T12:00:00.000Z'});
+      if(saved.kind==='homework_handoff'&&body.status==='withdrawn')
+        Object.assign(saved.data,{withdrawnBy:'manager',withdrawnAt:'2027-12-02T12:15:00.000Z'});
       if(saved.kind==='package_renewal'&&body.status==='approved'){
         const issued=row('new-'+rows.length,'visit_package',String(old.data.successorLabel),'issued',{petId:old.data.petId,
           serviceType:old.data.serviceType,noShowPolicy:old.data.noShowPolicy,credits:old.data.credits,
@@ -1194,4 +1206,43 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await desk.getByLabel('Report room').selectOption('incomplete');
   await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
   await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
+});
+
+test('pet manager retains an exact practice acknowledgement without claiming owner receipt',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling details'}),
+    row('completed','service_booking','Training visit','completed',{petId:'pet',date:'2027-12-01',startTime:'10:00',
+      duration:45,staff:'Morgan',location:'Private location',followUp:'Private staff note',careOutcome:'as_planned',ownerSummary:'Owner report.',
+      homeworkEditionId:'edition-one',homeworkRevisionSnapshot:1,homeworkLabelSnapshot:'Calm doorway',
+      homeworkInstructionsSnapshot:'Take one calm step.',homeworkVideoSnapshot:'https://vimeo.com/123456'}),
+    row('edition-two','homework_edition','Calm doorway','approved',{topic:'doorway',revision:2,label:'Calm doorway',
+      instructions:'Take two calm steps.',video:'https://vimeo.com/654321'})];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Internal practice handoff desk');
+  await desk.getByText('Practice handoff acknowledgement',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Review a practice handoff'});
+  await form.getByLabel('Review completed practice visit').selectOption('completed');
+  await form.getByRole('button',{name:'Record internal review draft'}).click();
+  const review=desk.getByRole('article',{name:'Calm doorway handoff revision 1'});
+  await expect(review.getByText('Calm doorway · exact practice edition 1')).toBeVisible();
+  await expect(review.getByRole('button',{name:'Download internal acknowledgement'})).toHaveCount(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await review.getByRole('button',{name:'Acknowledge exact practice internally'}).click();
+  await expect(review.getByText('Internally acknowledged · not sent')).toBeVisible();
+  const [file]=await Promise.all([page.waitForEvent('download'),review.getByRole('button',{name:'Download internal acknowledgement'}).click()]);
+  const chunks:Buffer[]=[];
+  for await(const chunk of await file.createReadStream())chunks.push(Buffer.from(chunk));
+  expect(Buffer.concat(chunks).toString('utf8')).toBe([
+    'Internal acknowledgement of practice handoff','Not evidence of owner receipt, acceptance, or completion.',
+    'Pet: Moss','Visit date: 2027-12-01','Internal review revision: 1',
+    'Approved practice: Calm doorway (edition 1)','Manager acknowledged at: 2027-12-02T12:00:00.000Z (UTC)',
+    '','Take one calm step.','Public video reference: https://vimeo.com/123456','',
+  ].join('\n'));
+  await review.getByLabel('Withdrawal reason').selectOption('record_error');
+  await review.getByRole('button',{name:'Withdraw acknowledgement',exact:true}).click();
+  await expect(review.getByText('Acknowledgement withdrawn')).toBeVisible();
+  await expect(review.getByRole('button',{name:'Download internal acknowledgement'})).toHaveCount(0);
+  await expect(review.getByText(/Manager acknowledged at/)).toBeVisible();
+  expect(records.find(item=>item.id==='completed')?.version).toBe(1);
 });

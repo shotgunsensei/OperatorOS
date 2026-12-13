@@ -7,6 +7,7 @@ import { enforcePetReminderReview } from './pet-reminder-review.js';
 import { enforcePetVisitInvoice } from './pet-visit-invoice.js';
 import { enforcePetTrainingProgress } from './pet-training-progress.js';
 import { enforcePetRoomCapacity } from './pet-room-capacity.js';
+import { enforcePetHomeworkHandoff } from './pet-homework-handoff.js';
 import { enforcePetPrivateSeries } from './pet-private-series.js';
 import { enforcePetPackage } from './pet-package.js';
 import { enforcePetIntake } from './pet-intake.js';
@@ -62,6 +63,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
     await enforcePetVisitDispatch({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetReminderReview({tx,tenantId,kind,next,current,badState,notFound});
+    if(kind==='homework_handoff')await enforcePetHomeworkHandoff({tx,tenantId,next,current,actorId,badState,notFound});
     if(kind==='visit_invoice')await enforcePetVisitInvoice({tx,tenantId,next,current,actorId,badState,notFound});
     await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
     await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});

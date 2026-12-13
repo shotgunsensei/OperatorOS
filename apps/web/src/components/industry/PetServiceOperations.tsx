@@ -16,6 +16,7 @@ import { PetRoomUsageReport } from './PetRoomUsageReport';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
 import { PetWorkerTimeOff } from './PetWorkerTimeOff';
+import { PetHomeworkHandoff } from './PetHomeworkHandoff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetClassGraduationDesk } from './PetClassGraduationDesk';
 import { PetClassMakeupDesk } from './PetClassMakeupDesk';
@@ -330,6 +331,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
+    <PetHomeworkHandoff store={store} ready={ready} canWrite={canWrite}/>
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
