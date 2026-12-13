@@ -73,6 +73,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const { registerFoodRegisterRoutes }=await import('../src/routes/food-register-routes.js');
       await registerFoodRegisterRoutes(unarmed);
       assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
+      assert.equal(unarmed.hasRoute({method:'GET',url:base+'/drawers/:drawerId/offline/setup'}),false);
     } finally { await unarmed.close(); }
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
     try { await registerModuleShellRoutes(app); }
@@ -533,6 +534,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const invalidSignature=Buffer.alloc(64).toString('base64url');
       await assert.rejects(enrollOfflineDrawer(offlineScope,{...request,signature:invalidSignature}),{code:'REGISTER_OFFLINE_DEVICE_PROOF'});
       const url='/drawers/'+offlineDrawer, clientOrder={...orderInput,expectedMenuId:next,lines:orderInput.lines.slice(0,1)};
+      const setupPath=url+'/offline/setup';
+      assert.equal((await app.inject({method:'GET',url:base+setupPath})).statusCode,401);
+      check(await call('GET',setupPath,coworker),404);
+      check(await call('GET',setupPath,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',setupPath+'?other=true',cashier),400);
+      assert.deepEqual(check(await call('GET',setupPath,cashier),200),
+        {...offlineScope,station:s,menu:next});
       const salsaFlag=spot+'/availability/salsa';
       check(await call('PUT',salsaFlag,manager,{expectedMenuId:next,soldOut:true,revision:0,commandId:randomUUID()}),200);
       await assert.rejects(enrollOfflineDrawer({...offlineScope,actor:coworker.id},request),{code:'REGISTER_OFFLINE_DEVICE_PROOF'});
@@ -541,6 +549,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const held=url+'/orders/'+randomUUID();
       check(await call('PUT',held,cashier,clientOrder),201);
       await assert.rejects(enrollOfflineDrawer(offlineScope,request),{code:'REGISTER_DRAWER_ORDERS_PENDING'});
+      assert.equal(check(await call('GET',setupPath,cashier),409).code,'REGISTER_DRAWER_ORDERS_PENDING');
       check(await call('PUT',held+'/void',cashier,reason),201);
       const partial=url+'/orders/'+randomUUID();
       check(await call('PUT',partial,cashier,clientOrder),201);
@@ -569,6 +578,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',enrollPath,outsider,request,outsider.currentTenantId),404);
       check(await call('PUT',enrollPath,coworker,enrollment(randomUUID(),{...offlineScope,actor:coworker.id})),404);
       const grant=check(await call('PUT',enrollPath,cashier,request),200);
+      assert.equal(check(await call('GET',setupPath,cashier),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
       assert.deepEqual(check(await call('PUT',enrollPath,cashier,request),200),grant);
       assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
       assert.equal(grant.menuId,next);
@@ -644,6 +654,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       await assert.rejects(reconcileOfflineCash(offlineScope,signed({...batch,sales:[{...sale,receivedCents:sale.receivedCents+1}]})),
         {code:'REGISTER_OFFLINE_BATCH_CONFLICT'});
       assert.equal(check(await call('PUT',enrollPath,cashier,freshLauncher),409).code,'REGISTER_DRAWER_OFFLINE_ALREADY_USED');
+      assert.equal(check(await call('GET',setupPath,cashier),409).code,'REGISTER_DRAWER_OFFLINE_ALREADY_USED');
       assert.equal(check(await call('PUT',enrollPath,cashier,request),409).code,'REGISTER_OFFLINE_GRANT_CONFLICT');
       assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
       const grants=await db.execute(sql`SELECT id FROM food_register_offline_grants
@@ -652,6 +663,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const counted=2500+quoteCents*2;
       const closed=check(await call('PUT',url+'/close',cashier,{countedCents:counted}),201);
       assert.equal(closed.varianceCents,0);
+      check(await call('GET',setupPath,cashier),404);
       assert.deepEqual(check(await call('PUT',syncPath,cashier,signed()),200),posted);
       assert.deepEqual(await reconcileOfflineCash(offlineScope,signed()),posted);
       const nextDrawer=check(await open(cashier,randomUUID(),500),201).id;

@@ -8,7 +8,7 @@ import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovem
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
 import { registerCashInDatabase } from '../lib/industry/food-register-postgres.js';
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
-import { disposablePilotDatabase, enrollOfflineDrawer, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
+import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
@@ -114,6 +114,15 @@ const offlineRefusals = {
   REGISTER_DRAWER_OFFLINE_ALREADY_USED: [409, 'This drawer has already reconciled an offline session. Keep using it online or close it before opening a new drawer.'],
 } as const satisfies Record<RegisterOfflineError['code'], readonly [number, string]>;
 
+function offlineFailure(request:FastifyRequest,reply:FastifyReply,error:unknown) {
+  if(error instanceof RegisterOfflineError){
+    const [status,message]=offlineRefusals[error.code];
+    return reply.code(status).send({code:error.code,error:message});
+  }
+  request.log.error('Food Truck offline register result could not be confirmed');
+  return reply.code(503).send({code:'REGISTER_OFFLINE_RETRY',error:'Keep and retry the original request. Do not collect cash again.'});
+}
+
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess(slug)] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess] };
@@ -122,6 +131,16 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   // membership and drawer; this is not production offline checkout.
   const pilotTenant = process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
   if (pilotTenant && id.safeParse(pilotTenant).success && disposablePilotDatabase(pilotTenant)) {
+    app.get(drawerPath+'/offline/setup',write,async(request,reply)=>{
+      const path=drawerSchema.safeParse(request.params);
+      if(!path.success||!querySchema.safeParse(request.query).success)
+        return reply.code(400).send({code:'REGISTER_OFFLINE_REQUEST_INVALID',error:'Check the offline drawer request.'});
+      const authorized=scope(request,path.data.drawerId);
+      if(authorized.tenant!==pilotTenant)
+        return offlineFailure(request,reply,new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE'));
+      try{return await readOfflineDrawerSetup(authorized);}
+      catch(error){return offlineFailure(request,reply,error);}
+    });
     for (const [suffix,limit,processOffline] of [
       ['enrollment',2048,enrollOfflineDrawer],
       ['cash',131072,reconcileOfflineCash],
@@ -134,14 +153,7 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
         if (authorized.tenant!==pilotTenant)
           return reply.code(404).send({code:'REGISTER_OFFLINE_UNAVAILABLE',error:offlineRefusals.REGISTER_OFFLINE_UNAVAILABLE[1]});
         try { return await processOffline(authorized,request.body); }
-        catch (error) {
-          if (error instanceof RegisterOfflineError) {
-            const [status,message]=offlineRefusals[error.code];
-            return reply.code(status).send({code:error.code,error:message});
-          }
-          request.log.error('Food Truck offline register result could not be confirmed');
-          return reply.code(503).send({code:'REGISTER_OFFLINE_RETRY',error:'Keep and retry the original request. Do not collect cash again.'});
-        }
+        catch (error) {return offlineFailure(request,reply,error);}
       });
     }
   }

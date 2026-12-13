@@ -102,6 +102,44 @@ export function disposablePilotDatabase(tenant:string) {
   } catch {return null;}
 }
 
+// Read-only capability for the authenticated on-shift cashier. Never use
+// this snapshot as permission to take cash; enrollment checks again under lock.
+export async function readOfflineDrawerSetup(s:Scope) {
+  const expected=disposablePilotDatabase(s.tenant);
+  if(!expected)throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  const access=await resolveTenantModuleAccess(s.actor,s.tenant,'food-truck-ops');
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))
+    throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  const result=await db.execute<{station:string;menu:string|null;pending:boolean;used:boolean;unfinished:boolean}>(sql`
+    SELECT d.station_id AS station, active.id AS menu,
+      EXISTS (SELECT 1 FROM food_register_offline_grants g
+        WHERE g.tenant_id=d.tenant_id AND g.drawer_id=d.id AND g.reconciled_at IS NULL) AS pending,
+      EXISTS (SELECT 1 FROM food_register_offline_grants g
+        WHERE g.tenant_id=d.tenant_id AND g.drawer_id=d.id AND g.reconciled_at IS NOT NULL) AS used,
+      EXISTS (SELECT 1 FROM food_register_orders o WHERE o.tenant_id=d.tenant_id AND o.drawer_id=d.id
+        AND o.remaining_cents>0 AND o.voided_at IS NULL) AS unfinished
+    FROM food_register_drawers d
+    JOIN food_register_stations station ON station.tenant_id=d.tenant_id AND station.id=d.station_id
+      AND station.cashier_id=d.cashier_id
+    JOIN tenant_users member ON member.tenant_id=d.tenant_id AND member.user_id=d.cashier_id
+      AND member.role IN ('owner','admin','member')
+    JOIN users actor ON actor.id=d.cashier_id AND actor.status='active'
+    LEFT JOIN LATERAL (
+      SELECT m.id FROM food_register_menus m WHERE m.tenant_id=d.tenant_id AND m.station_id=d.station_id
+        AND m.effective_at<=statement_timestamp() ORDER BY m.effective_at DESC LIMIT 1
+    ) active ON true
+    WHERE d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.cashier_id=${s.actor} AND d.closed_at IS NULL
+      AND current_database()=${expected} AND (inet_server_addr()<<='127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet)`);
+  const drawer=result.rows[0];
+  if(!drawer)throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
+  // Report an existing hold even if today's menu has changed or expired.
+  if(drawer.pending)throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_PENDING');
+  if(drawer.used)throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_ALREADY_USED');
+  if(drawer.unfinished)throw new RegisterOfflineError('REGISTER_DRAWER_ORDERS_PENDING');
+  if(!drawer.menu)throw new RegisterOfflineError('REGISTER_OFFLINE_MENU_CHANGED');
+  return {...s,station:drawer.station,menu:drawer.menu};
+}
+
 const serialize=(row:GrantRow,definition:unknown)=>({...row,definition:registerMenuDefinition.parse(definition),
   expiresAt:new Date(row.expiresAt).toISOString()});
 
