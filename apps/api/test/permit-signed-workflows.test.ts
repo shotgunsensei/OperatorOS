@@ -76,14 +76,49 @@ test('signed-in permit and warranty commands preserve scoped immutable history',
     accepted(await patch(shown,{status:'accepted',data:{...approval,laborCents:'12556'}}),409);
     const approved=accepted(await patch(shown,{status:'accepted',data:approval}),200);
     accepted(await patch(approved,{data:{approvalRef:'overwritten'} }),409);
+    const proposedChange={estimateId:approved.id,scope:'Omit optional touch-up',costDeltaCents:'-2000',
+      scheduleDeltaDays:'-1',reason:'Finishes retained by customer'};
+    accepted(await add('change_order_plan','Direct member change order',proposedChange,member),403);
+    accepted(await add('change_order_plan','Neighbor change order',proposedChange,outsider),404);
+    const pendingQuote=accepted(await add('job_estimate','Unaccepted alternate estimate',draft),201);
+    accepted(await add('change_order_plan','Unaccepted baseline',{...proposedChange,estimateId:pendingQuote.id}),409);
+    accepted(await add('change_order_plan','Negative total',{...proposedChange,costDeltaCents:'-20555'}),409);
+    const proposal=accepted(await add('change_order_plan','Door scope adjustment',proposedChange),201);
+    const readyForReview=accepted(await patch(proposal,{status:'ready_for_review'}),200);
+    accepted(await patch(readyForReview,{status:'withdrawn'},member),404);
+    accepted(await patch(readyForReview,{status:'withdrawn'},outsider),404);
+    accepted(await patch(readyForReview,{status:'withdrawn',data:{costDeltaCents:'0'}}),409);
+    const withdrawn=accepted(await patch(readyForReview,{status:'withdrawn'}),200);
+    const crewPlan={projectId:project.id,crew:'Example carpentry crew',workArea:'West entrance',start:'2026-12-16',
+      due:'2026-12-20',blocker:'',completed:'',completionNote:'',proofRef:''};
+    accepted(await add('crew_milestone','Direct member crew plan',crewPlan,member),403);
+    accepted(await add('crew_milestone','Neighbor crew plan',crewPlan,outsider),404);
+    const milestone=accepted(await add('crew_milestone','Install west exterior door',crewPlan),201);
+    accepted(await patch(milestone,{status:'in_progress'},member),403);
+    accepted(await patch(milestone,{status:'in_progress'},outsider),404);
+    accepted(await patch(milestone,{status:'complete',data:{completed:'2026-12-21',completionNote:'Door fitted',proofRef:'SYN-CREW-01'}}),409);
+    const held=accepted(await patch(milestone,{status:'blocked',data:{blocker:'Waiting for hinges'}}),200);
+    const started=accepted(await patch(held,{status:'in_progress'}),200);
+    accepted(await patch(started,{data:{crew:'Rewritten crew'}}),409);
+    accepted(await patch(started,{status:'complete',data:{completed:'2026-12-21',completionNote:'Door fitted'}}),409);
+    const finished=accepted(await patch(started,{status:'complete',data:{
+      completed:'2026-12-21',completionNote:'Door fitted and function tested',proofRef:'SYN-CREW-01',
+    }}),200);
+    accepted(await patch(finished,{data:{proofRef:'Rewritten proof'}}),409);
     const memberRecords=accepted(await call('GET',member),200).records as Array<{id:string;kind:string}>;
     assert.ok(memberRecords.some(row=>row.id===project.id),'ordinary member is otherwise authorized in this job workspace');
-    assert.equal(memberRecords.some(row=>row.kind==='job_estimate'),false);
-    const saved=accepted(await call('GET',owner),200).records as Array<{id:string;status:string;data:Record<string,string>}>;
+    assert.equal(memberRecords.some(row=>['job_estimate','change_order_plan'].includes(row.kind)),false);
+    assert.ok(memberRecords.some(row=>row.id===finished.id),'ordinary member can read the crew milestone');
+    const saved=accepted(await call('GET',owner),200).records as Array<{id:string;status:string;version:number;data:Record<string,string>}>;
     const byId=new Map(saved.map(entry=>[entry.id,entry]));
     assert.equal(byId.get(failed.id)?.data.findings,'Repair door closer');
     assert.equal(byId.get(passed.id)?.data.outcome,'passed');
     assert.equal(byId.get(completed.id)?.data.evidence,'SYN-003');
+    assert.equal(byId.get(finished.id)?.data.blocker,'Waiting for hinges');
+    assert.equal(byId.get(finished.id)?.data.proofRef,'SYN-CREW-01');
+    assert.equal(byId.get(withdrawn.id)?.status,'withdrawn');
+    assert.equal(byId.get(withdrawn.id)?.data.costDeltaCents,'-2000');
+    assert.equal(byId.get(approved.id)?.version,approved.version);
     assert.equal(byId.get(approved.id)?.status,'accepted');
     assert.equal(byId.get(approved.id)?.data.laborCents,'12555');
     assert.equal(byId.get(approved.id)?.data.approvalRef,'SYN-QUOTE-001');

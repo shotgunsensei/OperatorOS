@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
+import { ConstructionChangeOrderPlanner } from './ConstructionChangeOrderPlanner';
 
 const panel = { ...cardStyle, padding: space.lg };
 const grid = { display: 'grid', gap: space.md, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,310px),1fr))' };
@@ -216,6 +217,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save estimate draft</button>
           </form>}
         </div>
+        <ConstructionChangeOrderPlanner project={selected} records={records} enabled={canWrite && canManage}
+          working={disabled} create={create} update={update} />
       </section>}
       {tab === 'field' && <div style={grid} key={selected.id + '-field'}>
         <section style={panel}>

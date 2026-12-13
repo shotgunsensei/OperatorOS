@@ -8,6 +8,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
+import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
@@ -120,6 +121,13 @@ async function enforce(
       ...scope(tenantId, slug), eq(items.id, link), eq(items.itemType, typeName(contract.parent.kind)),
     )).limit(1);
     if (!parent) throw notFound();
+    if (slug === 'permit-warranty' && kind === 'change_order_plan') {
+      try { checkConstructionChangeOrderBaseline(parent, next); }
+      catch (error) {
+        if (error instanceof Error) throw badState(error.message);
+        throw error;
+      }
+    }
     if (slug === 'church-ops' && ['coverage', 'service_cue'].includes(kind) && parent.status !== 'planned') {
       throw badState('Service assignments and cue items are editable only while planned.');
     }

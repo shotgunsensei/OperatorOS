@@ -1,3 +1,5 @@
+import { constructionChangeOrder } from './construction-change-order.js';
+
 type Data = Record<string, string | number | boolean | null>;
 type Contract = {
   parse: (data: unknown) => Data;
@@ -71,6 +73,7 @@ const evidence = record({
 });
 
 export const constructionContract = {
+  change_order_plan: constructionChangeOrder,
   warranty_term: {
     parse: record({projectId:id, starts:day, expires:day, provider:required(140), reference:required(240), terms:required(550)}),
     initial:'recorded', parent:{kind:'project',field:'projectId'}, transitions:{recorded:[]},
