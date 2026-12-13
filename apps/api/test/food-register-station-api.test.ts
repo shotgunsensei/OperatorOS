@@ -85,6 +85,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterPickupDisplay();
   await verifyFoodRegisterPickupDisplay();
   await ensureFoodRegisterMovements();
+  const {ensureFoodSafeDropReceipts,verifyFoodSafeDropReceipts}=await import('../src/lib/industry/food-safe-drop-receipt.js');
+  await ensureFoodSafeDropReceipts();await ensureFoodSafeDropReceipts();await verifyFoodSafeDropReceipts();
   await ensureFoodRegisterKitchenTickets();
   await ensureFoodRegisterKitchenTickets();
   await verifyFoodRegisterKitchenTickets();
@@ -969,6 +971,30 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
     const nextDrawer = check(await open(cashier,randomUUID(),4500),201).id;
     const history = spot+'/history', lookup = spot+'/receipt-lookup';
+    await(async()=>{
+      const safe=history+'/'+d+'/safe-drops';
+      const before=check(await call('GET',safe,cashier),200);
+      const movement=before.drops.find((row:{amountCents:number})=>row.amountCents===2500);
+      assert.ok(movement&&!movement.canAccept&&!movement.evidence);
+      assert.equal('actor' in movement,false);
+      const source={amountCents:2500,movedAt:movement.movedAt,sourceRef:'SYN-DROP-01',independentlyReceived:true};
+      const op=safe+'/'+movement.id+'/'+randomUUID();
+      check(await call('PUT',op,cashier,source),403);
+      check(await call('PUT',op,outsider,source,outsider.currentTenantId),404);
+      check(await call('GET',safe,coworker),404);
+      check(await call('GET',second+'/history/'+d+'/safe-drops',manager),404);
+      check(await call('GET',history+'/'+nextDrawer+'/safe-drops',manager),404);
+      check(await call('PUT',safe+'/'+moveId+'/'+randomUUID(),manager,source),404);
+      check(await call('PUT',op,manager,{...source,amountCents:2499}),409);
+      const done=await Promise.all([call('PUT',op,manager,source),call('PUT',op,manager,source)]);
+      assert.deepEqual(done.map(r=>r.statusCode).sort(),[200,201]);
+      const accepted=done[0].json();
+      assert.deepEqual(done[1].json(),accepted);
+      assert.equal(accepted.sourceRef,source.sourceRef);
+      check(await call('PUT',op,manager,{...source,sourceRef:'SYN-DROP-02'}),409);
+      assert.deepEqual(check(await call('GET',safe,cashier),200).drops.find((row:{id:string})=>row.id===movement.id).evidence,accepted);
+      assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+    })();
     await (async()=>{
       const audit=history+'/'+d+'/discrepancy',reviewPath=audit+'/'+randomUUID();
       const original=check(await call('GET',audit,manager),200);

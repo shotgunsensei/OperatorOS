@@ -194,6 +194,12 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   expect(row).toHaveLength(headers.length);
   expect(closingCsv.suggestedFilename()).toBe('drawer-close-'+row[1]+'.csv');
   expect(row.slice(4)).toEqual(['5000','567','-2000','0','3567','3550','-17']);
+  await history.getByText('Safe-drop handoff',{exact:true}).click();
+  const handoff=history.getByRole('region',{name:'Safe-drop handoff'});
+  await handoff.getByRole('button',{name:'Load recorded safe drops'}).click();
+  await expect(handoff.getByText(/^Recorded drop \$20\.00/)).toBeVisible();
+  await expect(handoff.getByText('Awaiting independent manager receipt.')).toBeVisible();
+  await expect(handoff.getByRole('button',{name:'Record independent receipt'})).toHaveCount(0);
   await history.getByRole('button',{name:'View cash movement audit'}).click({timeout:3000});
   const audit=history.getByRole('region',{name:'Cash movement audit'});
   await expect(audit.getByText('Safe drop · $20.00',{exact:true})).toBeVisible();
