@@ -1,3 +1,4 @@
+import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -157,6 +158,7 @@ async function enforce(
     if (e instanceof Error) throw badState(e.message.slice(0, 180));
     throw e;
   }
+  await enforceChurchScheduling({tx,tenantId,slug,kind,next,current,badState,notFound});
 }
 
 // Serialize domain commands inside a tenant/module, including parent/child state
