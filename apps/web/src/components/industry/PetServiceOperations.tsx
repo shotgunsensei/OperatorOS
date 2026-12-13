@@ -513,7 +513,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
-            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
+            <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>
               <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>
