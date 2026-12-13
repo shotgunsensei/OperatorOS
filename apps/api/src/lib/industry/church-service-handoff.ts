@@ -43,5 +43,16 @@ export async function archiveChurchConcludedService({tx,tenantId,actorId,slug,ki
 
   await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:'industry_v1:'+churchArchiveKind,
     title:updated.title,status:'recorded',data:{serviceId:updated.id,serviceVersion:updated.version,date:updated.data.date,time:updated.data.time,
-      closedAt:updated.updatedAt.toISOString(),cueArchiveTruncated:cues.length>1000,cues:cues.slice(0,1000)}});
+      closedAt:updated.updatedAt.toISOString(),cueArchiveTruncated:cues.length>1000,cueIndex:JSON.stringify(cues.slice(0,1000))}});
+}
+export function churchArchivedCues(data:Row['data']){
+  if(typeof data.cueIndex!=='string'||data.cueIndex.length>180_000)throw new Error('CHURCH_ARCHIVE_REVIEW_REQUIRED');
+  const parsed:unknown=JSON.parse(data.cueIndex);
+  if(!Array.isArray(parsed)||parsed.length>1000)throw new Error('CHURCH_ARCHIVE_REVIEW_REQUIRED');
+  return parsed.map((item:unknown)=>{
+    if(!item||typeof item!=='object'||!('id' in item)||!('status' in item)||!('version' in item)||!('time' in item)||
+      typeof item.id!=='string'||typeof item.status!=='string'||typeof item.version!=='number'||typeof item.time!=='string')
+      throw new Error('CHURCH_ARCHIVE_REVIEW_REQUIRED');
+    return {id:item.id,status:item.status,version:item.version,time:item.time};
+  });
 }

@@ -5,7 +5,7 @@ import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items,tenantUsers } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
-import { churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
+import {churchArchivedCues, churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/service-followups';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -39,7 +39,7 @@ function task(row:typeof items.$inferSelect) {
 }
 function projection(row:NonNullable<Awaited<ReturnType<typeof getChurchArchive>>>) {
   return {id:row.id,title:row.title,serviceVersion:row.data.serviceVersion,date:row.data.date,time:row.data.time,
-    closedAt:row.data.closedAt,cueArchiveTruncated:row.data.cueArchiveTruncated===true,cues:row.data.cues};
+    closedAt:row.data.closedAt,cueArchiveTruncated:row.data.cueArchiveTruncated===true,cues:churchArchivedCues(row.data)};
 }
 export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const access=async(request:unknown,reply:FastifyReply)=>{
