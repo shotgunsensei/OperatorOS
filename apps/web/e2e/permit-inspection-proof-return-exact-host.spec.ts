@@ -1,4 +1,4 @@
-import {expect,test,type BrowserContext,type Page,type APIRequestContext} from '@playwright/test';
+import {expect,test,type BrowserContext,type Page,type APIRequestContext,type Browser} from '@playwright/test';
 import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -17,7 +17,7 @@ const proxyPort=/^\d{1,5}$/.test(rawPort)?Number(rawPort):0;
 if(proxyPort<1||proxyPort>65535)throw new Error('Invalid isolated exact-host TLS proxy port');
 
 // Canonical hostnames resolve only to the guarded local proxy; no production traffic.
-test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,viewport:{width:390,height:844},launchOptions:{
+test.use({trace:'off',video:'off',ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,viewport:{width:390,height:844},launchOptions:{
   executablePath:process.env.OPOS_TEST_CHROMIUM||undefined,
   args:['--no-proxy-server','--disable-background-networking','--ignore-certificate-errors',
     '--host-resolver-rules=MAP operatoros.net 127.0.0.1:'+proxyPort+', MAP *.operatoros.net 127.0.0.1:'+proxyPort+', EXCLUDE localhost'],
@@ -46,7 +46,7 @@ async function register(request:APIRequestContext,apiUrl:string,email:string){
     data:{email,password,name:'Synthetic Permit service verifier'}});
   expect(response.status(),await response.text()).toBe(202);
 }
-async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip:string){
+async function constrain(context:BrowserContext,root:string,ip:string){
   const allowed=new Set([root,app,auth]);
   await context.route('**/*',route=>{
     const r=route.request(),u=new URL(r.url());
@@ -56,6 +56,8 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
     }
     return route.continue();
   });
+}
+async function login(page:Page,context:BrowserContext,root:string,actor:Actor){
   await page.goto(root+'/app');
   await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
   await page.getByTestId('input-email').fill(actor.email);
@@ -71,14 +73,40 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
 }
 
-test('signed Permit worker replaces returned exact inspection proof while authority history is preserved',async({page,context,browser,request},testInfo)=>{
+test('signed Permit worker replaces returned exact inspection proof while authority history is preserved',async({browser,request},testInfo)=>{
   test.setTimeout(150_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const suffix=randomUUID().slice(0,12);
   const emails=['permit-proof-manager-'+suffix+'@example.test','permit-proof-technician-'+suffix+'@example.test'];
   await register(request,apiUrl,emails[0]);await register(request,apiUrl,emails[1]);
-  const technicianContext=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block',viewport:{width:390,height:844}});
-  const technicianPage=await technicianContext.newPage();
+  type StorageState=NonNullable<Parameters<Browser['newContext']>[0]>['storageState'];
+  const sessions=new Map<string,StorageState>();
+  let active:BrowserContext|undefined,activeActor:string|undefined;
+  let page:Page;
+  async function openActor(actor:Actor,ip:string,onFirstSignIn?:(p:Page)=>Promise<unknown>){
+    if(active&&activeActor===actor.id)return page;
+    if(active){
+      const previous=active;
+      if(activeActor)sessions.set(activeActor,await previous.storageState());
+      active=undefined;activeActor=undefined;
+      await previous.close();
+    }
+    const saved=sessions.get(actor.id);
+    active=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:'block',viewport:{width:390,height:844},storageState:saved});
+    activeActor=actor.id;
+    await constrain(active,rootUrl,ip);
+    page=await active.newPage();
+    if(saved){
+      await page.goto(app+workspace);
+      await expect(page).toHaveURL(app+workspace);
+      await expect.poll(async()=>(await active!.cookies(app)).find(c=>c.name==='operatoros_session'))
+        .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
+    }else{
+      await login(page,active,rootUrl,actor);
+      if(onFirstSignIn)await onFirstSignIn(page);
+    }
+    return page;
+  }
   const pg=new Client({connectionString:database.url});
   await pg.connect();
   let promoted:string|undefined;
@@ -100,9 +128,10 @@ test('signed Permit worker replaces returned exact inspection proof while author
     await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,technician.id]);
     expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
       VALUES ($1,$2,$4,'manager'),($1,$3,$4,'user')`,[tenant,manager.id,technician.id,moduleId])).rowCount).toBe(2);
-    await login(page,context,rootUrl,manager,'10.83.67.'+(10+testInfo.retry));
-    await login(technicianPage,technicianContext,rootUrl,technician,'10.83.68.'+(10+testInfo.retry));
-    await send(technicianPage,tenant,'/api/tenants/'+tenant+'/switch','POST',200);
+    const useManager=()=>openActor(manager,'10.83.67.'+(10+testInfo.retry));
+    const useTechnician=()=>openActor(technician,'10.83.68.'+(10+testInfo.retry),
+      p=>send(p,tenant,'/api/tenants/'+tenant+'/switch','POST',200));
+    page=await useManager();
 
 
     const day=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
@@ -118,7 +147,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const path='/api/modules/'+slug+'/projects/'+job.id+'/inspection-corrections';
     const readiness='/api/modules/'+slug+'/projects/'+job.id+'/inspections/'+inspection.id+'/internal-readiness';
     const board=async (actorPage:Page)=>{
-      await actorPage.goto(app+workspace);
+      if(actorPage.url()!==app+workspace)await actorPage.goto(app+workspace);
       await expect(actorPage.getByRole('heading',{name:'Project Control Desk'})).toBeVisible();
       await actorPage.getByRole('combobox',{name:/^Current project/}).selectOption(job.id);
       return actorPage.getByRole('region',{name:'Assigned inspection corrections'});
@@ -139,6 +168,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
       has:actorPage.getByRole('heading',{name:'Synthetic bracket inspection',exact:true}),
     });
     async function recordAndSubmit(title:string,reference:string,expectedVersion:number){
+      const technicianPage=await useTechnician();
       const workerBoard=await board(technicianPage);
       const card=visibleInspection(technicianPage);
       const evidenceDesk=card.locator('details').filter({has:technicianPage.getByText(/^Field evidence \(/)});
@@ -165,6 +195,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     }
     const original=await recordAndSubmit('Synthetic old proof', 'SYN-PROOF-ORIGINAL',assigned.version);
     const managerRead=async ()=>{
+      await useManager();
       await board(page);
       const panel=visibleInspection(page).locator('details').filter({has:page.getByText('Internal reinspection readiness',{exact:true})});
       await panel.locator('summary').click();
@@ -202,7 +233,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     await expect(correction.getByRole('status')).toContainText('No authority record or deadline changed.');
     const rehearsed=await send<{state:string;current:null;history:{id:string}[]}>(page,tenant,readiness,'GET',200);
     expect(rehearsed).toMatchObject({state:'proof_required',current:null,history:[{id:before.id}]});
-    await send(technicianPage,tenant,workPath,'PATCH',409,{action:'submit',expectedVersion:returned.version,evidenceId:original.evidence.id});
+    await send(await useTechnician(),tenant,workPath,'PATCH',409,{action:'submit',expectedVersion:returned.version,evidenceId:original.evidence.id});
     const replaced=await recordAndSubmit('Synthetic replacement proof','SYN-PROOF-REPLACEMENT',returned.version);
     const after=await signPreview('SYN-PROOF-REPLACEMENT','Reviewed only the new exact repair reference.');
     expect(after.proofId).toBe(replaced.evidence.id);expect(after.id).not.toBe(before.id);
@@ -220,6 +251,6 @@ test('signed Permit worker replaces returned exact inspection proof while author
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   }finally{
     try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
-    finally{await pg.end();await technicianContext.close();}
+    finally{try{await active?.close();}finally{await pg.end();}}
   }
 });
