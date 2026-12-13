@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {checkConstructionChangeOrderBaseline} from './construction-change-order.js';
@@ -132,5 +132,137 @@ export async function recordConstructionCost(s:Scope,c:Input){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:saved.id,
       action:'permit_cost_'+c.action,metadata:{projectId:s.projectId,estimateId:s.estimateId,version:saved.version}});
     return {record:render(saved),replayed:false};
+  });
+}
+
+const worksheetType='construction_cost_to_complete_v1';
+type WorksheetInput={requestId:string;sourceSha256:string;previousReviewId:string|null;confirmCompleteness:true;
+  note:string;uncommittedCents:number;lines:{commitmentId:string;expectedVersion:number;remainingCents:number;receiptsReviewed:true}[]};
+type VerifiedFact={id:string;version:number;reference:string;date:string;amountCents:number;recordedBy:string;recordedAt:string};
+const validDay=(v:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;const d=new Date(v+'T00:00:00Z');
+  return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;};
+const fact=(r:Row,reference:string,amountCents:number):VerifiedFact=>({id:r.id,version:r.version,reference,
+  date:field(r,'occurredOn'),amountCents,recordedBy:r.createdByUserId,recordedAt:r.createdAt.toISOString()});
+const boundedCents=(n:unknown,allowNegative=false)=>safe(n)&&Math.abs(Number(n))<=maxCents&&(allowNegative||Number(n)>0);
+const addCents=(a:number,b:number)=>{const result=a+b;if(!Number.isSafeInteger(result)||Math.abs(result)>maxCents)
+  throw blocked('The worksheet amount is outside the supported whole-cent range.');return result;};
+function worksheetSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
+  const asOf=new Date().toISOString().slice(0,10),decidedOn=field(estimate,'decidedOn');
+  const findings:string[]=[];
+  const committed=rows.filter(r=>r.itemType===commitmentType),actual=rows.filter(r=>r.itemType===costType);
+  const approved=rows.filter(r=>r.itemType===approvalType);
+  const issues=new Set<string>();
+  if(!validDay(decidedOn)||decidedOn>asOf||!field(estimate,'approvalRef').trim())issues.add('The accepted estimate is missing its recorded date or approval reference.');
+  if(!committed.length)issues.add('Record at least one dated trade commitment before reviewing a forecast.');
+  if(committed.length>60)issues.add('More than 60 trade commitments require a separate reviewed worksheet.');
+  const eligible=(r:Row,ref:string,minimumDate:string)=>r.status==='recorded'&&Number.isSafeInteger(r.version)&&r.version>0&&
+    !!r.createdByUserId&&ref.trim().length>=2&&validDay(field(r,'occurredOn'))&&field(r,'occurredOn')<=asOf&&field(r,'occurredOn')>=minimumDate;
+  if(actual.some(r=>!committed.some(c=>c.id===r.data.commitmentId)))
+    issues.add('An internally recorded actual cost has no exact same-estimate trade commitment.');
+  let budgetCents=baselineCents;
+  const approvals:(VerifiedFact&{planId:string;planVersion:number})[]=[];
+  const references=new Set<string>();
+  const distinct=(tag:string,ref:string)=>{const key=tag+':'+normalize(ref);if(references.has(key))return false;references.add(key);return true;};
+  for(const row of approved){
+    const ref=field(row,'approvalReference');
+    if(!eligible(row,ref,decidedOn)||!boundedCents(row.data.costDeltaCents,true)||!Number.isSafeInteger(row.data.planVersion)||
+      Number(row.data.planVersion)<1||!field(row,'planId')||!distinct('approval',ref)){
+      issues.add('A written change approval has an incomplete reference, date or amount.');continue;
+    }
+    budgetCents=addCents(budgetCents,Number(row.data.costDeltaCents));
+    approvals.push({...fact(row,ref,Number(row.data.costDeltaCents)),planId:field(row,'planId'),planVersion:Number(row.data.planVersion)});
+  }
+  if(budgetCents<1)issues.add('The accepted budget plus written changes is not a positive amount.');
+  const commitments=committed.map(row=>{
+    const ref=field(row,'sourceReference'),date=field(row,'occurredOn');
+    const valid=eligible(row,ref,decidedOn)&&boundedCents(row.data.amountCents)&&distinct('commitment',ref);
+    if(!valid)issues.add('A trade commitment has an incomplete reference, out-of-order date or invalid whole-cent amount.');
+    const receipts:VerifiedFact[]=[];
+    for(const r of actual.filter(r=>r.data.commitmentId===row.id)){
+      const reference=field(r,'sourceReference');
+      if(!valid||!eligible(r,reference,date)||!boundedCents(r.data.amountCents)||!distinct('actual',reference)){
+        issues.add('A recorded actual cost has an incomplete reference, out-of-order date or invalid whole-cent amount.');continue;
+      }
+      receipts.push(fact(r,reference,Number(r.data.amountCents)));
+    }
+    const actualCents=receipts.reduce((a,r)=>addCents(a,r.amountCents),0),committedCents=valid?Number(row.data.amountCents):0;
+    return {id:row.id,title:row.title,version:row.version,reference:ref,date,recordedBy:row.createdByUserId,recordedAt:row.createdAt.toISOString(),
+      committedCents,actualCents,minimumRemainingCents:Math.max(0,committedCents-actualCents),receipts};
+  });
+  findings.push(...issues);
+  const state={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
+    estimateDecisionReference:field(estimate,'approvalRef'),asOf,baselineCents,budgetCents,approvals,commitments,findings};
+  return {...state,sha256:digest(state)};
+}
+function worksheetSnapshot(row:Row){
+  const {payload,sha256}=row.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)
+    throw blocked('A saved worksheet could not be verified.');
+  const f=JSON.parse(payload);
+  if(!f||f.projectId!==row.data.projectId||f.estimateId!==row.data.estimateId||f.reviewerId!==row.createdByUserId)
+    throw blocked('A saved worksheet could not be verified.');
+  return {id:row.id,reviewedAt:row.createdAt.toISOString(),...f};
+}
+async function worksheetRows(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,worksheetType),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`))
+    .orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+  if(rows.length>50)throw blocked('This estimate exceeds the immutable worksheet history limit.');
+  return rows;
+}
+export async function listConstructionCostToComplete(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    const history=(await worksheetRows(tx,s)).map(worksheetSnapshot);
+    const current=!source.findings.length&&history[0]?.sourceSha256===source.sha256?history[0]:null;
+    return {source,current,history,status:source.findings.length?'source_incomplete':current?'reviewed':'review_required'};
+  });
+}
+export async function reviewConstructionCostToComplete(s:Scope,input:WorksheetInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const records=await worksheetRows(tx,s),inputDigest=digest(input);
+    const retry=records.find(r=>r.data.requestId===input.requestId);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest)throw blocked('That worksheet request already recorded different details.');
+      return {review:worksheetSnapshot(retry),replayed:true};
+    }
+    if(records.length>=50)throw blocked('This estimate reached the immutable worksheet history limit.');
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    if(source.findings.length)throw blocked('Resolve missing or inconsistent cost facts before reviewing this worksheet.');
+    if(source.sha256!==input.sourceSha256||(records[0]?.id??null)!==input.previousReviewId)
+      throw blocked('Reload the worksheet. The exact due facts or the prior review changed.');
+    const reviewMap=new Map(input.lines.map(line=>[line.commitmentId,line]));
+    if(reviewMap.size!==source.commitments.length||input.lines.length!==source.commitments.length)
+      throw blocked('Review each exact trade commitment and its incurred references once.');
+    const lines=source.commitments.map(c=>{
+      const line=reviewMap.get(c.id);
+      if(!line||line.expectedVersion!==c.version||line.remainingCents<c.minimumRemainingCents)
+        throw blocked('Review the exact commitment version. Remaining cost cannot be below its unconsumed commitment.');
+      return {...c,remainingCents:line.remainingCents,receiptsReviewed:line.receiptsReviewed};
+    });
+    const actualCents=lines.reduce((total,row)=>addCents(total,row.actualCents),0);
+    const remainingTradeCents=lines.reduce((total,row)=>addCents(total,row.remainingCents),0);
+    const costToCompleteCents=addCents(remainingTradeCents,input.uncommittedCents);
+    const projectedFinalCents=addCents(actualCents,costToCompleteCents);
+    const forecast={actualCents,remainingTradeCents,uncommittedCents:input.uncommittedCents,costToCompleteCents,projectedFinalCents,
+      budgetCents:source.budgetCents,varianceCents:addCents(source.budgetCents,-projectedFinalCents)};
+    const prior=records[0]?worksheetSnapshot(records[0]):undefined;
+    if(prior?.sourceSha256===source.sha256&&prior?.note===input.note&&JSON.stringify(prior.forecast)===JSON.stringify(forecast)&&
+      prior.lines.every((previous:{id:string;remainingCents:number},i:number)=>previous.id===lines[i]?.id&&previous.remainingCents===lines[i]?.remainingCents))
+      throw blocked('An identical worksheet is already sealed.');
+    const item={...scopes(s),estimateVersion:source.estimateVersion,asOf:source.asOf,reviewerId:s.actorId,sourceSha256:source.sha256,
+      previousReviewId:input.previousReviewId,previousSha256:records[0]?.data.sha256??null,note:input.note,forecast,lines,
+      writtenApprovals:source.approvals,estimateDecisionReference:source.estimateDecisionReference,confirmedCompleteness:input.confirmCompleteness};
+    const payload=JSON.stringify(item);
+    if(Buffer.byteLength(payload,'utf8')>196608)throw blocked('The worksheet is too large to store a safe exact snapshot.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:worksheetType,title:'Reviewed cost-to-complete worksheet',
+      status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),requestId:input.requestId,inputDigest,payload,sha256:digest(item)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:worksheetType,entityId:saved.id,
+      action:'permit_cost_to_complete_reviewed',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:source.estimateVersion}});
+    return {review:worksheetSnapshot(saved),replayed:false};
   });
 }

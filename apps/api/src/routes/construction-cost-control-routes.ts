@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {ConstructionCostError,listConstructionCosts,recordConstructionCost} from '../lib/industry/construction-cost-controls.js';
+import {ConstructionCostError,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -21,6 +21,10 @@ const command=z.discriminatedUnion('action',[
     amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
   z.object({action:z.literal('record_actual'),requestId:uuid,commitmentId:uuid,amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
 ]);
+const worksheet=z.object({requestId:uuid,sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),previousReviewId:uuid.nullable(),
+  confirmCompleteness:z.literal(true),note:z.string().trim().min(4).max(750),uncommittedCents:z.number().int().min(0).max(999_999_999),
+  lines:z.array(z.object({commitmentId:uuid,expectedVersion:version,remainingCents:z.number().int().min(0).max(999_999_999),
+    receiptsReviewed:z.literal(true)}).strict()).max(60)}).strict();
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_COST_REQUEST_INVALID',error:'Check the cost ledger request.'});
 const hide=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_COST_NOT_FOUND',error:'Project, estimate, or cost record not found.'});
@@ -34,6 +38,18 @@ function scope(r:FastifyRequest,p:z.output<typeof ids>){
 }
 export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  app.get(base+'/cost-to-complete',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listConstructionCostToComplete(scope(r,p.data)));}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/cost-to-complete',{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params),body=worksheet.safeParse(r.body);
+    if(!p.success||!body.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await reviewConstructionCostToComplete(scope(r,p.data),body.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!manager(r))return hide(reply);
     const p=ids.safeParse(r.params);
