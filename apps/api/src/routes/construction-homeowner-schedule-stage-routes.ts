@@ -4,6 +4,7 @@ import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
+import {getHomeownerStageDocumentCandidates} from '../lib/industry/construction-closeout-store.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 
 const slug='permit-warranty',type='construction_homeowner_schedule_draft_v1';
@@ -11,8 +12,11 @@ const url='/v1/modules/'+slug+'/projects/:projectId/homeowner-schedule-stage';
 const uuid=z.string().uuid().transform(v=>v.toLowerCase()),version=z.number().int().positive().max(2_147_483_647);
 const path=z.object({projectId:uuid}).strict(),empty=z.object({}).strict();
 const label=z.string().trim().min(3).max(80).regex(/^[\p{L}\p{N} .,'’()&/+-]+$/u);
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const docSelection=z.object({id:uuid,sourceVersion:version,sha256:digest,label}).strict();
+const docRequest=z.object({packetId:uuid,packetSha256:digest,selections:z.array(docSelection).min(1).max(8)}).strict();
 const command=z.object({requestId:uuid,expectedProjectVersion:version,previousDraftId:uuid.nullable(),confirmed:z.literal(true),
-  entries:z.array(z.object({milestoneId:uuid,expectedVersion:version,label,selectionPrompt:label.nullable()}).strict()).min(1).max(12)}).strict();
+  entries:z.array(z.object({milestoneId:uuid,expectedVersion:version,label,selectionPrompt:label.nullable()}).strict()).min(1).max(12),documents:docRequest.optional()}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;actorId:string};
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
@@ -37,7 +41,7 @@ async function milestone(tx:Tx,s:Scope,id:string){
 type Source={id:string;version:number;state:string;start:string;due:string};
 type Display={label:string;selectionPrompt:string|null;plannedStart:string;plannedThrough:string};
 type Facts={projectId:string;projectVersion:number;actorId:string;previousDraftId:string|null;previousSha256:string|null;
-  sources:Source[];display:Display[];released:false};
+  sources:Source[];display:Display[];documents?:z.output<typeof docRequest>;released:false};
 function view(r:Row){
   const {payload,sha256}=r.data;
   if(typeof payload!=='string'||typeof sha256!=='string'||sha(payload)!==sha256)throw new StageError(409,'The stored schedule preview could not be verified.');
@@ -45,6 +49,11 @@ function view(r:Row){
   if(saved.projectId!==r.data.projectId||saved.actorId!==r.createdByUserId||saved.released!==false)
     throw new StageError(409,'The stored schedule preview could not be verified.');
   return {id:r.id,sha256,stagedAt:r.createdAt.toISOString(),...saved};
+}
+const displayDocs=(docs:Facts['documents'])=>docs?.selections.map(s=>({label:s.label,availability:'reference_only' as const}))??[];
+function docsExact(docs:NonNullable<Facts['documents']>,packet:Awaited<ReturnType<typeof getHomeownerStageDocumentCandidates>>){
+  return packet?.id===docs.packetId&&packet.digest===docs.packetSha256&&new Set(docs.selections.map(d=>d.id)).size===docs.selections.length&&
+    docs.selections.every(d=>packet.entries.some(p=>p.id===d.id&&p.sourceVersion===d.sourceVersion&&p.sha256===d.sha256));
 }
 function snapshot(r:Row):Source|null{
   const {start,due}=r.data;
@@ -72,20 +81,22 @@ export function registerConstructionHomeownerScheduleStage(app:FastifyInstance,m
           await lock(tx,s);
           const project=await job(tx,s),rows=await drafts(tx,s),head=rows[0]?view(rows[0]):null;
           if(!b){
+            const packet=await getHomeownerStageDocumentCandidates(tx,s);
             let current=!!head&&head.projectVersion===project.version;
             if(head&&current)for(const was of head.sources){
               const source=await milestone(tx,s,was.id);
               if(!source||hash(snapshot(source))!==hash(was)){current=false;break;}
             }
+            if(head?.documents&&current&&!docsExact(head.documents,packet))current=false;
             const metadata=rows.map(view).map(v=>({id:v.id,sha256:v.sha256,stagedAt:v.stagedAt}));
-            return {current:current&&head?{id:head.id,sha256:head.sha256,stagedAt:head.stagedAt,display:head.display,released:false}:null,
-              history:metadata,status:!head?'not_staged':current?'staged_internal':'historical'};
+            return {current:current&&head?{id:head.id,sha256:head.sha256,stagedAt:head.stagedAt,display:head.display,documents:displayDocs(head.documents),released:false}:null,
+              history:metadata,documentCandidates:packet,status:!head?'not_staged':current?'staged_internal':'historical'};
           }
           const c=b.data,inputSha256=hash(c);
           const prior=rows.find(row=>row.data.requestId===c.requestId);
           if(prior){
             if(prior.createdByUserId!==s.actorId||prior.data.inputSha256!==inputSha256)throw changed();
-            const v=view(prior);return {draft:{id:v.id,sha256:v.sha256,display:v.display,released:false},replayed:true};
+            const v=view(prior);return {draft:{id:v.id,sha256:v.sha256,display:v.display,documents:displayDocs(v.documents),released:false},replayed:true};
           }
           if(project.version!==c.expectedProjectVersion||(head?.id??null)!==c.previousDraftId||rows.length>=20)throw changed();
           const unique=new Set<string>(),sources:Source[]=[],display:Display[]=[];
@@ -96,17 +107,18 @@ export function registerConstructionHomeownerScheduleStage(app:FastifyInstance,m
             const dates=snapshot(source);if(!dates||dates.version!==e.expectedVersion)throw changed();
             sources.push(dates);display.push({label:e.label,selectionPrompt:e.selectionPrompt,plannedStart:dates.start,plannedThrough:dates.due});
           }
-          if(head&&hash(head.sources)===hash(sources)&&hash(head.display)===hash(display)&&head.projectVersion===project.version)
+          if(c.documents&&!docsExact(c.documents,await getHomeownerStageDocumentCandidates(tx,s)))throw changed();
+          if(head&&hash(head.documents??null)===hash(c.documents??null)&&hash(head.sources)===hash(sources)&&hash(head.display)===hash(display)&&head.projectVersion===project.version)
             throw new StageError(409,'That exact internal preview is already staged.');
           const facts:Facts={projectId:s.projectId,projectVersion:project.version,actorId:s.actorId,previousDraftId:head?.id??null,
-            previousSha256:head?.sha256??null,sources,display,released:false};
+            previousSha256:head?.sha256??null,sources,display,...(c.documents?{documents:c.documents}:{}),released:false};
           const payload=JSON.stringify(facts);
           const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,
             title:'Internal homeowner schedule preview',status:'staged',createdByUserId:s.actorId,
             data:{projectId:s.projectId,requestId:c.requestId,inputSha256,payload,sha256:sha(payload)}}).returning();
           await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:saved.id,
             action:'permit_homeowner_schedule_staged_internally',metadata:{projectId:s.projectId,projectVersion:project.version}});
-          return {draft:{id:saved.id,sha256:sha(payload),display,released:false},replayed:false};
+          return {draft:{id:saved.id,sha256:sha(payload),display,documents:displayDocs(c.documents),released:false},replayed:false};
         });
         return reply.code('replayed'in result&&!result.replayed?201:200).send(result);
       }catch(e){return e instanceof StageError?reject(reply,e.status,e.message):reject(reply,500,'The exact schedule preview could not be verified.');}

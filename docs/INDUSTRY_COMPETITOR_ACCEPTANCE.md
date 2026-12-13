@@ -12,10 +12,10 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | Food Truck Ops | 2 | 14 | 0 | 1 | 17 |
 | Consignment | 2 | 15 | 0 | 1 | 18 |
 | Church Ops | 0 | 13 | 2 | 3 | 18 |
-| Permit & Warranty | 1 | 14 | 2 | 1 | 18 |
+| Permit & Warranty | 1 | 15 | 1 | 1 | 18 |
 | HOA & Small Property | 0 | 16 | 1 | 2 | 19 |
 | Pet Service Business Manager | 1 | 13 | 0 | 4 | 18 |
-| **Total** | 6 | 85 | 5 | 12 | 108 |
+| **Total** | 6 | 86 | 4 | 12 | 108 |
 
 ## Food Truck Ops
 
@@ -98,7 +98,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | PW-07 | Immutable failure → assigned correction → reinspection history; due dates and outcome visible. | **Verified draft**. Same-inspection failure, named correction, worker-authored proof, recorded passing reinspection and independent approval were exercised in authenticated PostgreSQL and the phone action flow. |
 | PW-08 | Actual private photos/PDF uploads, annotation, offline queue, dedupe and bounded access. | **Not evidenced**. Evidence currently references text, not private upload/offline recovery. |
 | PW-09 | Location/trade punch lists with ownership, before/after proof and independent acceptance. | **Partial**. Signed worker submission and independent manager return/acceptance preserve prior proof and decisions. A return blocks closeout until fresh same-job proof is accepted. Evidence references only; offline camera/upload proof remains open. |
-| PW-10 | Scoped homeowner portal for approved files, dates, selections and change requests; hide staff-only notes and costs. | **Not evidenced**. No homeowner portal or leakage tests proven. |
+| PW-10 | Scoped homeowner portal for approved files, dates, selections and change requests; hide staff-only notes and costs. | **Partial**. Manager preparation only: the private synthetic preview pins planned dates, selections and exact allowlisted document reference labels to attested same-job sources; it withholds stale or foreign material and exposes no stored reference text, notes, costs, or file bytes. No homeowner identity, portal access, actual file delivery or change request is enabled. |
 | PW-11 | Assigned subcontractor work orders, acknowledgement and restricted job/files access. | **Partial**. Managers issue versioned instructions to a named current same-job dispatch worker. The worker acknowledges or requests clarification against the exact edition; revocation or replacement hides it while manager history stays intact. A manager can answer the exact unresolved question for the still-assigned worker, bind that answer as an immutable successor, and require a fresh acknowledgment from that worker. Prior instructions and receipts remain intact. No subcontractor portal, attachments, legal acceptance or external messages. |
 | PW-12 | Required closeout gates and signed, versioned PDF/ZIP with manifests, certificates and manuals. | **Partial**. Private reference manifest v2 rebinds offered proofs to the exact accepted same-job records and marks missing original bytes. Existing v1 bytes stay unchanged. No actual private file bundle, PDF/ZIP or external signature. The desk compares a sealed packet’s exact evidence to current prerequisites. Issuing a successor requires changed evidence and the exact predecessor digest; prior downloads remain byte-for-byte. Managers can review each same-job blocking prerequisite together and jump to its native record. The checklist inherits packet rules, does not show file bytes or private costs, and is not owner-published or an official attestation. The exact selected attested packet can be checked against current same-job sources before internal handoff. Stale, missing and superseded selections withhold the summary; only bounded current counts are shown, with no original file or external acceptance. |
 | PW-13 | Warranty coverage terms per trade or asset and clock tied to documented install/accepted handoff. | **Partial**. Manager records stated equipment warranty dates against an exact signed internal turnover edition and preserves previous dates when corrected. No automatic coverage decision, external signature or homeowner access. |

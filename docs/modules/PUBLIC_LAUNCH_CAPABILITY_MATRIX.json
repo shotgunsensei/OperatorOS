@@ -36767,22 +36767,6 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
-      "line": 19,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
-      "line": 22,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
       "line": 23,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
@@ -36791,7 +36775,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
-      "line": 56,
+      "line": 26,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
+      "line": 27,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
+      "line": 64,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36799,7 +36799,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
-      "line": 68,
+      "line": 80,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36807,7 +36807,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
-      "line": 76,
+      "line": 91,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionHomeownerScheduleStage.tsx",
+      "line": 98,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
