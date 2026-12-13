@@ -4,6 +4,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
+import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
@@ -11,6 +12,7 @@ const inquiry=z.object({id:cateringId}).strict();
 const readiness=inquiry.extend({quoteId:cateringId});
 const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).transform(Number),commandId:cateringId});
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
+const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
 const empty=z.object({}).strict();
 const page=empty.extend({after:cateringId.optional()});
 const failures={
@@ -27,6 +29,11 @@ const prepFailures={
   CATERING_PREP_QUANTITY:[409,'The shortage cannot exceed the frozen approved quantity.'],
 } as const satisfies Record<CateringReadinessError['code'],readonly [number,string]>;
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof CateringHandoffError){
+    const info={HANDOFF_NOT_FOUND:[404,'The approved line or receiving station is unavailable.'],HANDOFF_CHANGED:[409,'The line quantities or readiness changed.'],
+      HANDOFF_INDEPENDENT:[403,'A different manager must record this internal handoff.'],HANDOFF_CONFLICT:[409,'An immutable handoff already exists.']} as const;
+    const [status,message]=info[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof CateringReadinessError){
     const [status,message]=prepFailures[error.code];return reply.code(status).send({code:error.code,error:message});
   }
@@ -46,6 +53,11 @@ function scope(request:FastifyRequest){
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'CATERING_MANAGER_REQUIRED',error:'Manager access is required for private catering.'});
 export async function registerFoodCateringRoutes(app:FastifyInstance){
+  let handoffEnabled=false;
+  if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
+    try{await verifyFoodCateringPrepHandoff();handoffEnabled=true;}
+    catch{app.log.warn('Private catering internal handoff is unavailable until its schema is verified');}
+  }
   const guard={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:16384};
   app.get(root,guard,async(request,reply)=>{
@@ -66,12 +78,29 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{const out=await recordFoodCateringInquiry(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
     catch(e){return fail(request,reply,e);}
   });
+  if(handoffEnabled)app.get(handoffPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await listCateringPrepHandoffs({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(handoffEnabled)app.put(handoffPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readinessAction.safeParse(request.params),b=prepHandoffInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringPrepHandoff({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.lineNo,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);
+    }catch(e){return fail(request,reply,e);}
+  });
   app.get(prepPath,guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
     const path=readiness.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     const {id,quoteId}=path.data;
-    try{return await readCateringReadiness({...s,inquiry:id,quote:quoteId});}catch(e){return fail(request,reply,e);}
+    try{
+      const report=await readCateringReadiness({...s,inquiry:id,quote:quoteId});
+      return handoffEnabled?{...report,internalHandoffEnabled:true}:report;
+    }catch(e){return fail(request,reply,e);}
   });
   app.put(prepPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
