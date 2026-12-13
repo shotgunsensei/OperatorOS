@@ -1,10 +1,11 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyBankReferencePreview from './PropertyBankReferencePreview';
 import PropertyAgingReview from './PropertyAgingReview';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={reviewDigest:string;effectiveOn:string;cents:number};
 type Receipt={id:string;receiptHash:string;referenceToken:string;cents:number;reviewHash:string|null};
-type Desk={source:Source|null;attestation:Receipt|null;sourceCurrent:boolean;canReview:boolean;projection:'unresolved';withholding:string[];agingWorksheetAvailable?:true};
+type Desk={source:Source|null;attestation:Receipt|null;sourceCurrent:boolean;canReview:boolean;projection:'unresolved';withholding:string[];agingWorksheetAvailable?:true;bankReferencePreviewAvailable?:true};
 type Props={tenantId:string;unitId:string;reviewId:string;isCurrent:()=>boolean;onUnavailable:()=>void};
 export default function PropertyReceivableReview(props:Props){
  return <Body key={props.tenantId+'/'+props.unitId+'/'+props.reviewId} {...props}/>;
@@ -84,5 +85,7 @@ function Body({tenantId,unitId,reviewId,isCurrent,onUnavailable}:Props){
   </form>}
   {desk?.agingWorksheetAvailable===true&&desk.sourceCurrent&&desk.attestation?.reviewHash&&isCurrent()&&
    <PropertyAgingReview key={desk.attestation.reviewHash} tenantId={tenantId} unitId={unitId} reviewId={reviewId} isCurrent={isCurrent}/>}
+  {desk?.bankReferencePreviewAvailable===true&&desk.attestation&&isCurrent()&&<PropertyBankReferencePreview
+   key={desk.attestation.receiptHash} tenantId={tenantId} unitId={unitId} reviewId={reviewId} isCurrent={isCurrent}/>}
  </section>;
 }
