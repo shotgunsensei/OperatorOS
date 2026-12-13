@@ -9,7 +9,7 @@ import {signToken} from '../src/lib/auth.js';
 import {registerIndustryOperationsRoutes} from '../src/routes/industry-operations-routes.js';
 import {cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady} from './_setup.js';
 
-test('signed Pet trainer staffing reserves no seat and blocks exact overlapping schedules',async()=>{
+test('signed Pet confirms and atomically replaces class staffing without reserving seats or changing the occurrence',async()=>{
   await ensureSchemaReady();
   const app=fastify();
   const people:Awaited<ReturnType<typeof createTestUser>>[]=[];
@@ -79,6 +79,36 @@ test('signed Pet trainer staffing reserves no seat and blocks exact overlapping 
     check(await book('09:00'),201);
     check(await confirm(first),409);
     check(await confirm(second),409); // Overlaps the legitimate 09:45 visit, not the released claim.
+    const replacementClass=await classSeries('Synthetic trainer handoff','15:30');
+    const original=check(await confirm(replacementClass),201);
+    const backup=await post('worker_qualification','Backup trainer',{workerId:otherWorker.id,effectiveFrom:date,validThrough:'2027-06-30'});
+    const replace={...exact(replacementClass),action:'replace',staffingId:original.staffingId,qualificationId:backup.id,
+      qualificationVersion:backup.version,reason:'trainer_unavailable'};
+    const native=(input=replace,actor=manager)=>req('POST',endpoint,actor,input);
+    const assignBackup=()=>req('POST',ops,manager,{kind:'service_booking',title:'Synthetic backup visit',data:{petId:pet.id,date,startTime:'15:45',
+      duration:30,staff:otherWorker.name,workerQualificationId:backup.id,location:'Synthetic location',instruction:'',followUp:''}});
+    check(await native(replace,otherWorker),404);
+    check(await native({...replace,reason:'arbitrary reason'}),400);
+    check(await native({...replace,staffingId:receipt.staffingId}),409);
+    check(await native({...replace,qualificationId:worker.id,qualificationVersion:worker.version}),409);
+    const backupConflict=check(await assignBackup(),201);
+    check(await native(),409);
+    check(await native({...replace,qualificationVersion:backup.version+1}),409);
+    assert.equal(check(await req('GET',url(replacementClass)),200).staffingId,original.staffingId);
+    await patch(backupConflict,{status:'cancelled'});
+    const replacements=await Promise.all([native(),native()]);
+    assert.deepEqual(replacements.map(r=>r.statusCode).sort(),[200,201]);
+    const successor=replacements[0].json();
+    assert.equal(successor.staffingId,replacements[1].json().staffingId);
+    assert.notEqual(successor.staffingId,original.staffingId);
+    assert.equal(successor.qualificationId,backup.id);
+    check(await native({...replace,reason:'schedule_change'}),409);
+    check(await req('POST',endpoint,manager,{...exact(replacementClass),action:'release',staffingId:original.staffingId}),409);
+    const [unchangedHandoff]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,replacementClass.id));
+    assert.deepEqual(unchangedHandoff.data,replacementClass.data);
+    assert.equal(unchangedHandoff.version,replacementClass.version);
+    check(await assignBackup(),409);
+    check(await book('15:45'),201);
     const records=check(await req('GET',ops),200).records;
     assert.equal(records.some((row:any)=>row.kind==='class_enrollment'||String(row.kind).startsWith('private_class_staffing')),false);
     const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,first.id));
@@ -86,8 +116,14 @@ test('signed Pet trainer staffing reserves no seat and blocks exact overlapping 
     assert.equal(unchanged.version,first.version);
     const ledger=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenantId),
       inArray(moduleWorkflowItems.itemType,['industry_v1:private_class_staffing','industry_v1:private_class_staffing_release'])));
-    assert.equal(ledger.length,2);
-    assert.equal(ledger.find(row=>row.status==='confirmed')?.id,receipt.staffingId);
+    assert.equal(ledger.length,5);
+    const immutable=ledger.find(row=>row.id===original.staffingId)!;
+    assert.equal(immutable.status,'confirmed');
+    const releaseLink=ledger.find(row=>row.data.replacementStaffingId===successor.staffingId)!;
+    assert.equal(releaseLink.data.staffingId,original.staffingId);
+    assert.equal(releaseLink.data.replacementReason,'trainer_unavailable');
+    assert.equal(ledger.find(row=>row.id===successor.staffingId)?.data.replacesStaffingId,original.staffingId);
+    assert.equal(ledger.find(row=>row.id===receipt.staffingId)?.status,'confirmed');
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);

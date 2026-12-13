@@ -555,6 +555,23 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const downloaded=await readFile((await ackDownload.path())!,'utf8');
   expect(downloaded).toContain('This did not send money or credit.');
   expect(downloaded).not.toContain('Synthetic customer accommodation');
+  if(process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED==='1'){
+    await managerDesk.getByText('Refund category evidence',{exact:true}).click();
+    const split=managerDesk.getByRole('region',{name:'Refund category evidence'});
+    await split.getByRole('button',{name:'Load category evidence'}).click();
+    await expect(split.getByText(/Receipt category totals are unknown/)).toBeVisible();
+    const form=split.getByRole('form',{name:'Record documented refund categories'});
+    await form.getByLabel('Items refunded (dollars)').fill('0.50');
+    await form.getByLabel('Tax refunded (dollars)').fill('0');
+    await form.getByLabel('Tip refunded (dollars)').fill('0');
+    await form.getByLabel('Internal source reference').fill('SYN-PHONE-RETURN');
+    await form.getByLabel('Source date (UTC)').fill(new Date().toISOString().slice(0,10));
+    await form.getByRole('checkbox').check();
+    await form.getByRole('button',{name:'Save category evidence'}).click();
+    await expect(split.getByText(/Documented split: Items \$0\.50 · Tax \$0\.00 · Tip \$0\.00/)).toBeVisible();
+    await expect(preview.getByText('SYN-PHONE-RETURN')).toHaveCount(0);
+    await managerDesk.getByText('Refund category evidence',{exact:true}).click();
+  }else await expect(managerDesk.getByText('Refund category evidence',{exact:true})).toHaveCount(0);
   const costDesk=managerDesk.getByRole('region',{name:'Purchase evidence and recipe estimate'});
   await costDesk.getByRole('button',{name:'Load recipe estimate'}).click();
   await expect(costDesk.getByText(/Estimate withheld until every used ingredient/)).toBeVisible();

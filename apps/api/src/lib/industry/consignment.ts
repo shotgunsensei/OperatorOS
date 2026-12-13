@@ -3,6 +3,7 @@ import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignm
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
 import {parseConsignmentIntakeReview} from './consignment-intake-review.js';
 import {parseConsignmentSplitException} from './consignment-split-exception.js';
+import {parseReturnMediumReview} from './consignment-return-medium-review.js';
 import { BATCH_CONDITIONS,parseConsignmentBatchIntake } from './consignment-batch-intake.js';
 import { parseConsignmentPosUnknownResolution } from './consignment-pos-unknown-resolution.js';
 import { parseConsignmentPosAssociation } from './consignment-pos-association.js';
@@ -365,6 +366,7 @@ export const consignmentContract = {
         externalPaidOn:date(r.externalPaidOn),recordedPayoutCents:integer(r.recordedPayoutCents,1,24*dollarsLimit),externalMethod:r.externalMethod};
     },
   },
+  return_medium_review:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:(data:unknown)=>parseReturnMediumReview(data)},
   checkout_line_return:{
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
     parse(raw:unknown):Data{

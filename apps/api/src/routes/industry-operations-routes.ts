@@ -61,6 +61,7 @@ import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-ta
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import { recordReturnMediumReview } from '../lib/industry/consignment-return-medium-review.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentSplitException } from '../lib/industry/consignment-split-exception.js';
@@ -456,6 +457,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
+          if(slug==='consignment'&&input.kind==='return_medium_review')return recordReturnMediumReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
@@ -608,6 +610,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Frozen custody terms cannot be changed on an existing intake.');
+          if(slug==='consignment'&&kind==='return_medium_review')throw badState('Reviewed refund medium evidence cannot be rewritten.');
           if(slug==='consignment'&&kind==='checkout_line_return')throw badState('A recorded checkout line return cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&Object.hasOwn(input.data,'returnReceiptId'))
             throw invalid('A native return receipt cannot be set directly on a stock line.');

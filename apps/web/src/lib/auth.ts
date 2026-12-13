@@ -3364,6 +3364,7 @@ export interface FoodRegisterRefund extends FoodRegisterRefundInput {
   id:string; receiptId:string; recordedAt:string; recordedBy:string|null;
 }
 export interface FoodRegisterRefundPage {
+  splitEvidenceAvailable?:true;
   refunds:FoodRegisterRefund[]; totalRefundedCents:number; remainingRefundableCents:number; canRecord:boolean; nextCursor:string|null;
 }
 export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string }
@@ -3673,6 +3674,13 @@ export const foodRegisterApi = {
       '/history/daily-close?day='+encodeURIComponent(day),'GET',undefined,signal),
   closedShifts:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
+  refundSplitEvidence:(tenant:string,station:string,drawer:string,receipt:string,refund:string)=>
+    foodRegisterFetch<import('./food-refund-split').FoodRefundSplit>(tenant,'/stations/'+encodeURIComponent(station)+
+      '/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(refund)+'/split-evidence'),
+  recordRefundSplitEvidence:(tenant:string,station:string,drawer:string,receipt:string,refund:string,key:string,input:import('./food-refund-split').FoodRefundSplitInput)=>
+    foodRegisterFetch<NonNullable<import('./food-refund-split').FoodRefundSplit['split']>>(tenant,'/stations/'+encodeURIComponent(station)+
+      '/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(refund)+
+      '/split-evidence/'+encodeURIComponent(key),'PUT',input),
   refundAcknowledgment:(tenant:string,station:string,drawer:string,receipt:string,refund:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('./food-refund-acknowledgment').RefundAcknowledgment>(tenant,'/stations/'+encodeURIComponent(station)+
       '/drawers/'+encodeURIComponent(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(refund)+

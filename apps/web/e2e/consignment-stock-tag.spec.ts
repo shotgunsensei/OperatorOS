@@ -249,6 +249,14 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='return_medium_review'){
+      expect(d.data).toMatchObject({returnId:'phone-recorded-return',returnVersion:1,cents:2001,
+        refundReference:'PHONE-OUTSIDE-REFUND-01',medium:'external_card',priorReviewId:null,reviewed:true});
+      const saved=row('phone-medium-evidence','return_medium_review','Reviewed original refund medium','recorded',{
+        ...d.data,fundsMoved:false,creditIssued:false,recordedOn:new Date().toISOString().slice(0,10),
+      });
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='checkout_line_return'){
       expect(d.data).toMatchObject({checkoutId:'untaxed-phone-receipt',stockId:'phone-refund-item-a',expectedVersion:1,
         originalReference:'UNTAXED-PHONE-01',refundReference:'PHONE-OUTSIDE-REFUND-01',
@@ -687,6 +695,19 @@ test('manager records one untaxed original receipt line and preserves its siblin
  await receipts.getByText(/UNTAXED-PHONE-01.*\$49\.01/).click();
  await returns.getByText('RETURN-A · $20.01 outside refund · PHONE-OUTSIDE-REFUND-01',{exact:true}).click();
  await expect(returns.getByText('Consignor payable reversed: $12.01',{exact:true})).toBeVisible();
+ const evidence=returns.getByRole('form',{name:'Review original refund medium'});
+ await evidence.getByLabel('Observed refund medium').selectOption('external_card');
+ await evidence.getByLabel('Independent evidence reference').fill('SYNTH-PHONE-REFUND-PROOF');
+ await evidence.getByLabel('Evidence review note').fill('Confirmed exact original outside card refund record.');
+ await evidence.getByRole('checkbox').check();
+ await evidence.getByRole('button',{name:'Seal refund medium evidence'}).click();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await receipts.getByText(/UNTAXED-PHONE-01.*\$49\.01/).click();
+ await returns.getByText('RETURN-A · $20.01 outside refund · PHONE-OUTSIDE-REFUND-01',{exact:true}).click();
+ await expect(returns.getByText(/Outside card refund documented · SYNTH-PHONE-REFUND-PROOF/)).toBeVisible();
+ expect(rows.find(record=>record.kind==='return_medium_review')?.data.creditIssued).toBe(false);
+
  await expect(receipts.locator('span').filter({hasText:'RETURN-B · Untouched vase · $29.00'})).toBeVisible();
  expect(rows.find(record=>record.id===receipt.id)).toEqual(receipt);
  expect(rows.find(record=>record.id===other.id)).toEqual(other);

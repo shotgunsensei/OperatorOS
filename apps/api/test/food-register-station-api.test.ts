@@ -37,6 +37,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterCashRefunds();
   await ensureFoodRegisterCashRefunds();
   await verifyFoodRegisterCashRefunds();
+  const {ensureFoodCashRefundSplit,verifyFoodCashRefundSplit}=await import('../src/lib/industry/food-cash-refund-split.js');
+  await ensureFoodCashRefundSplit();await ensureFoodCashRefundSplit();await verifyFoodCashRefundSplit();
   const {ensureFoodRegisterStock,verifyFoodRegisterStock}=await import('../src/lib/industry/food-register-stock-schema.js');
   await ensureFoodRegisterStock();
   await ensureFoodRegisterStock();
@@ -171,6 +173,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
+    process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED='1';
     process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED='1';
     try { await registerModuleShellRoutes(app); }
@@ -179,6 +182,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
+      delete process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED;
       delete process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED;
     }
@@ -1039,7 +1043,31 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       'REGISTER_MOVEMENT_EXCEEDS_CASH');
     const refunds=check(await call('GET',refundPath,cashier),200);
     assert.deepEqual(refunds,{refunds:[refund],totalRefundedCents:200,remainingRefundableCents:367,canRecord:false,nextCursor:null});
-    assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,canRecord:true});
+    assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,canRecord:true,splitEvidenceAvailable:true});
+    await(async()=>{
+      const split=spot+refundPath+'/'+refund.id+'/split-evidence',command=split+'/'+randomUUID();
+      const initial=check(await call('GET',split,manager),200);
+      assert.equal(initial.split,null);assert.equal(initial.allRefundCategories,null);
+      const input={expectedRefundCents:200,itemsCents:180,taxCents:20,tipCents:0,
+        sourceDate:refund.recordedAt.slice(0,10),sourceRef:'SYN-RETURN-12',evidenceConfirmed:true};
+      assert.ok(initial.original.taxCents>=20);
+      check(await call('GET',split,cashier),403);
+      check(await call('PUT',command,outsider,input,outsider.currentTenantId),404);
+      check(await call('PUT',command.replace(spot,second),manager,input),404);
+      check(await call('PUT',command,manager,{...input,itemsCents:181}),409);
+      assert.equal(check(await call('PUT',command,manager,{...input,itemsCents:0,taxCents:200}),409).code,'REFUND_SPLIT_EXCEEDS');
+      assert.equal(check(await call('PUT',command,manager,{...input,itemsCents:179,tipCents:1}),409).code,'REFUND_SPLIT_EXCEEDS');
+      check(await call('PUT',command,manager,{...input,sourceDate:'2000-01-01'}),409);
+      const racing=await Promise.all([call('PUT',command,manager,input),call('PUT',command,manager,input)]);
+      assert.deepEqual(racing.map(r=>r.statusCode).sort(),[200,201]);
+      assert.deepEqual(racing[0].json(),racing[1].json());
+      const got=check(await call('GET',split,manager),200);
+      assert.deepEqual(got.allRefundCategories,{itemsCents:180,taxCents:20,tipCents:0});
+      assert.equal(got.split.sourceRef,input.sourceRef);
+      check(await call('PUT',command,manager,{...input,sourceRef:'SYN-RETURN-13'}),409);
+      assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+      assert.deepEqual(check(await call('GET',refundPath,cashier),200),refunds);
+    })();
     check(await call('GET',refundPath+'?after='+randomUUID(),manager),404);
     check(await call('GET',refundPath,coworker),404);
     assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
@@ -1053,7 +1081,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.match(closed.closedAt,/Z$/);
     assert.deepEqual(check(await call('PUT',refundUrl,manager,refundInput),200),refund);
     assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,refundInput),409).code,'REGISTER_DRAWER_CLOSED');
-    assert.deepEqual(check(await call('GET',refundPath,manager),200),refunds);
+    assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,splitEvidenceAvailable:true});
     assert.deepEqual(check(await call('PUT',payInPath,cashier,payIn),200),sameMove);
     assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_CLOSED');
     check(await call('PUT',closePath,cashier,{countedCents:5551}),409);

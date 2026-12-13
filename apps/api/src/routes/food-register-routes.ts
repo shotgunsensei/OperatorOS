@@ -16,6 +16,7 @@ import { RegisterSettlementError } from '../lib/industry/food-register-settlemen
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
 import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
+import {CashRefundSplitError,cashRefundSplitInput,readCashRefundSplit,recordCashRefundSplit,verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
 import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
@@ -270,6 +271,11 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   const invalidRefund=(reply:FastifyReply)=>reply.code(400).send({
     code:'REGISTER_INVALID_REFUND',error:'Check the receipt, amount and reason.',
   });
+  let refundSplitEnabled=false;
+  if(process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED==='1'){
+    try{await verifyFoodCashRefundSplit();refundSplitEnabled=true;}
+    catch{app.log.warn('Private refund split analysis unavailable until schema verification');}
+  }
   const acknowledgement="/drawers/:drawerId/receipts/:receiptId/cash-refunds/:refundId/acknowledgment";
   app.get(station+acknowledgement,read,async(request,reply)=>{
     const p=stationSchema.extend({drawerId:id,receiptId:id,refundId:id}).safeParse(request.params);
@@ -281,10 +287,43 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
       return record;
     }catch(error){return refundFailure(request,reply,error);}
   });
+  if(refundSplitEnabled){
+    const split=station+'/drawers/:drawerId/receipts/:receiptId/cash-refunds/:refundId/split-evidence';
+    const ids=stationSchema.extend({drawerId:id,receiptId:id,refundId:id});
+    const splitFailure=(request:FastifyRequest,reply:FastifyReply,error:unknown)=>{
+      if(error instanceof CashRefundSplitError){
+        const lookup={REFUND_SPLIT_NOT_FOUND:[404,'This exact refund is unavailable.'],REFUND_SPLIT_UNVERIFIED:[409,'The original cash or recorded split could not be verified.'],
+          REFUND_SPLIT_CHANGED:[409,'The source date, refund amount or split does not match the original.'],REFUND_SPLIT_EXCEEDS:[409,'A category would exceed the original paid category.'],
+          REFUND_SPLIT_CONFLICT:[409,'An immutable split or command already exists.']} as const;
+        const [status,message]=lookup[error.code];return reply.code(status).send({code:error.code,error:message});
+      }
+      return refundFailure(request,reply,error);
+    };
+    const denied=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_REFUND_MANAGER_REQUIRED',error:'Manager access is required for split evidence.'});
+    app.get(split,read,async(request,reply)=>{
+      const p=ids.safeParse(request.params);
+      if(!p.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+      const s=registerReadScope(request,p.data.drawerId);if(!s.manager)return denied(reply);
+      try{return await readCashRefundSplit({...s,station:p.data.stationId},p.data.receiptId,p.data.refundId);}
+      catch(e){return splitFailure(request,reply,e);}
+    });
+    app.put(split+'/:commandId',{...write,bodyLimit:2048},async(request,reply)=>{
+      const p=ids.extend({commandId:id}).safeParse(request.params),b=cashRefundSplitInput.safeParse(request.body);
+      if(!p.success||!b.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+      const s=registerReadScope(request,p.data.drawerId);if(!s.manager)return denied(reply);
+      try{const r=await recordCashRefundSplit({...s,station:p.data.stationId},p.data.receiptId,p.data.refundId,p.data.commandId,b.data);
+        return reply.code(r.created?201:200).send(r.value);}
+      catch(e){return splitFailure(request,reply,e);}
+    });
+  }
   app.get(refundPath,read,async(request,reply)=>{
     const path=receiptPath.safeParse(request.params),query=listQuery.safeParse(request.query);
     if(!path.success||!query.success)return invalidRefund(reply);
-    try{return await listRegisterCashRefunds(registerReadScope(request,path.data.drawerId),path.data.receiptId,query.data.after);}
+    try{
+      const s=registerReadScope(request,path.data.drawerId);
+      const list=await listRegisterCashRefunds(s,path.data.receiptId,query.data.after);
+      return refundSplitEnabled&&s.manager?{...list,splitEvidenceAvailable:true}:list;
+    }
     catch(error){return refundFailure(request,reply,error);}
   });
   const refundIdPath=receiptPath.extend({refundId:id});

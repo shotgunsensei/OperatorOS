@@ -9,9 +9,12 @@ import {assertClassTrainerSchedule,exactStaffingClass,petClassScope,petClassStaf
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const id=z.string().uuid(),version=z.number().int().min(1).max(2147483646);
+const replacementReason=z.enum(['trainer_unavailable','schedule_change','qualification_change']);
 const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('confirm'),classId:id,classVersion:version,qualificationId:id,qualificationVersion:version}).strict(),
   z.object({action:z.literal('release'),classId:id,classVersion:version,staffingId:id}).strict(),
+  z.object({action:z.literal('replace'),classId:id,classVersion:version,staffingId:id,qualificationId:id,
+    qualificationVersion:version,reason:replacementReason}).strict(),
 ]);
 const query=z.object({classId:id,classVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
 const missing={error:'Class staffing not found.'},stale={error:'Class staffing changed. Reload the exact occurrence and try again.'};
@@ -46,10 +49,22 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
       const releases=history.filter(row=>row.kind===petClassStaffingReleaseKind&&row.status==='released');
       if(claims.length+releases.length!==history.length||releases.some(row=>!claims.some(claim=>claim.id===row.data.staffingId))||
         new Set(releases.map(row=>row.data.staffingId)).size!==releases.length)return {status:409,body:stale};
+      // An atomic replacement must have both directions of its immutable link.
+      for(const release of releases){
+        const successorId=release.data.replacementStaffingId;
+        if(successorId===undefined)continue;
+        const successor=claims.find(claim=>claim.id===successorId);
+        if(!successor||successor.data.replacesStaffingId!==release.data.staffingId||
+          successor.data.replacementReason!==release.data.replacementReason||
+          !replacementReason.safeParse(release.data.replacementReason).success)return {status:409,body:stale};
+      }
+      if(claims.some(claim=>claim.data.replacesStaffingId!==undefined&&!releases.some(release=>
+        release.data.replacementStaffingId===claim.id&&release.data.staffingId===claim.data.replacesStaffingId)))
+        return {status:409,body:stale};
       const active=claims.filter(row=>!releases.some(release=>release.data.staffingId===row.id));
       if(active.length>1)return {status:409,body:stale};
       const current=active[0],out=(state:string,staffingId:string|null=null,qualificationId:string|null=null)=>({
-        ...base,state,staffingId,qualificationId,localDate:slot.date,localTime:slot.localTime,timeZone:slot.timeZone});
+        ...base,state,staffingId,qualificationId,canReplace:!!staffingId&&slot.start>Date.now(),localDate:slot.date,localTime:slot.localTime,timeZone:slot.timeZone});
       if(!write&&!current)return {status:200,body:out(slot.start<=Date.now()?'past_unconfirmed':'unconfirmed')};
       if(write&&input.action==='release'){
         if(!current){
@@ -62,10 +77,16 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
             staffingId:current.id,recordedAt:new Date().toISOString()}});
         return {status:201,body:out('unconfirmed')};
       }
+      const replacement=write&&input.action==='replace'?input:null;
+      // Exact retry is valid only while its successor is still the current claim.
+      const replay=!!replacement&&!!current&&current.data.replacesStaffingId===replacement.staffingId&&
+        current.data.qualificationId===replacement.qualificationId&&current.data.qualificationVersion===replacement.qualificationVersion&&
+        current.data.replacementReason===replacement.reason;
+      if(replacement&&!replay&&(!current||current.id!==replacement.staffingId))return {status:409,body:stale};
       const qualification=write?input.qualificationId:current?.data.qualificationId;
       const qualVersion=write?input.qualificationVersion:current?.data.qualificationVersion;
       if(!id.safeParse(qualification).success||!version.safeParse(qualVersion).success)return {status:409,body:stale};
-      if(write&&current&&(current.data.qualificationId!==qualification||current.data.qualificationVersion!==qualVersion))
+      if(write&&!replacement&&current&&(current.data.qualificationId!==qualification||current.data.qualificationVersion!==qualVersion))
         return {status:409,body:{error:'Release the current staffing before confirming a different trainer.'}};
       const [pass]=await tx.select({status:rows.status,data:rows.data,version:rows.version}).from(rows).where(and(
         petClassScope(tenantId,'industry_v1:worker_qualification'),eq(rows.id,String(qualification)))).limit(1);
@@ -76,16 +97,27 @@ export function registerPetClassStaffing(app:FastifyInstance,path:string,guards:
           typeof pass.data.effectiveFrom!=='string'||typeof pass.data.validThrough!=='string'||
           pass.data.effectiveFrom>slot.date||pass.data.validThrough<slot.date||!await activePetWorker(tx,tenantId,{id:worker}))
           throw conflict('This qualification no longer covers this class date.');
-        if(current&&current.data.workerId!==worker)throw conflict('The original trainer assignment cannot be verified.');
+        if(current&&(!replacement||replay)&&current.data.workerId!==worker)
+          throw conflict('The original trainer assignment cannot be verified.');
+        if(replacement&&!replay&&current.data.workerId===worker)
+          throw conflict('Choose a different qualified trainer for the replacement.');
         await assertPetWorkerNotAbsent(tx,tenantId,worker,slot.date,slot.localTime,slot.duration,conflict);
         await assertClassTrainerSchedule(tx,tenantId,input.classId,worker,slot,conflict);
-        if(!write||current)return {status:200,body:out('confirmed',current.id,String(qualification))};
+        if(!write||current&&(!replacement||replay))return {status:200,body:out('confirmed',current.id,String(qualification))};
         if(slot.start<=Date.now())throw conflict('A class that has already started cannot gain a new staffing confirmation.');
-        if(history.length>=39)return {status:409,body:stale};
+        // Always leave capacity for a later explicit release.
+        if(history.length>=(replacement?38:39))return {status:409,body:stale};
+        const recordedAt=new Date().toISOString();
         const [saved]=await tx.insert(rows).values({tenantId,moduleSlug:'pet-service-manager',itemType:petClassStaffingKind,status:'confirmed',
           title:'Internal class trainer staffing',createdByUserId:actorId,data:{classId:input.classId,classVersion:cls.version,
-            qualificationId:String(qualification),qualificationVersion:Number(qualVersion),workerId:worker,recordedAt:new Date().toISOString()}})
+            qualificationId:String(qualification),qualificationVersion:Number(qualVersion),workerId:worker,recordedAt,
+            ...(replacement?{replacesStaffingId:replacement.staffingId,replacementReason:replacement.reason}:{})}})
           .returning({id:rows.id});
+        if(replacement){
+          await tx.insert(rows).values({tenantId,moduleSlug:'pet-service-manager',itemType:petClassStaffingReleaseKind,status:'released',
+            title:'Internal class staffing replaced',createdByUserId:actorId,data:{classId:input.classId,classVersion:cls.version,
+              staffingId:replacement.staffingId,replacementStaffingId:saved.id,replacementReason:replacement.reason,recordedAt}});
+        }
         return {status:201,body:out('confirmed',saved.id,String(qualification))};
       }catch(error){
         if(!(error instanceof CoverageConflict))throw error;

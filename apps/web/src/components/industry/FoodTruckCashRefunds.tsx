@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { foodRegisterApi as api, type FoodRegisterRefundInput, type FoodRegisterRefundPage } from '@/lib/auth';
+import FoodTruckRefundSplit from './FoodTruckRefundSplit';
 import {formatFoodRefundAcknowledgment} from '@/lib/food-refund-acknowledgment';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
 
@@ -135,6 +136,8 @@ export default function FoodTruckCashRefunds({tenant,station,drawer,receipt,mana
       <ul>{page.refunds.map(refund=><li key={refund.id}>
         <strong>{usd(refund.amountCents)}</strong> · {refund.reason} · <time dateTime={refund.recordedAt}>{new Date(refund.recordedAt).toLocaleString()}</time>
         <button type="button" style={button} disabled={busy} onClick={()=>void prepareAcknowledgment(refund)}>Prepare acknowledgment for {usd(refund.amountCents)}</button>
+        {manager&&page.splitEvidenceAvailable===true&&refund.receiptId===receipt&&<FoodTruckRefundSplit tenant={tenant}
+          station={station} drawer={drawer} receipt={receipt} refund={refund.id} amount={refund.amountCents}/>}
       </li>)}</ul>
       {document?.scope===activeScope&&<section aria-label="Cash refund acknowledgment" style={{display:'grid',gap:8}}>
         <pre style={{margin:0,whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{document.text}</pre>

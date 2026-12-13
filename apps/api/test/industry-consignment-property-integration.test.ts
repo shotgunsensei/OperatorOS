@@ -1136,6 +1136,37 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(returnLineAudit.length,1);
     assert.equal(returnLineAudit[0].userId,staff.id);
 
+    const medium={kind:'return_medium_review',title:'Reviewed original refund medium',data:{returnId:savedLineReturn.id,
+      returnVersion:savedLineReturn.version,cents:9500,refundReference:savedLineReturn.data.refundReference,
+      medium:'unresolved',evidenceReference:'SYNTH-MEDIUM-REVIEW',reason:'Reviewed original refund source; medium not yet known.',
+      priorReviewId:null,reviewed:true}};
+    const independentMedium=(command:Payload)=>call('POST',inventory,command,independentReviewer,staff.currentTenantId);
+    assert.equal((await call('POST',inventory,medium)).statusCode,409);
+    assert.equal((await call('POST',inventory,medium,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,medium,outsider)).statusCode,404);
+    for(const mismatch of [{cents:9501},{refundReference:'UNKNOWN-REFUND'},{returnVersion:savedLineReturn.version+1}]){
+      const incorrect=await independentMedium({...medium,data:{...medium.data,...mismatch}});
+      assert.equal(incorrect.statusCode,409,incorrect.body);
+    }
+    const firstMedium=await Promise.all([independentMedium(medium),independentMedium(medium)]);
+    assert.deepEqual(firstMedium.map(r=>r.statusCode).sort(),[200,201],firstMedium.map(r=>r.body).join(' '));
+    const previousMedium=firstMedium[0].json();
+    const resolveMedium={...medium,data:{...medium.data,medium:'documented_external_store_credit',
+      priorReviewId:previousMedium.id,evidenceReference:'SYNTH-OUTSIDE-PROOF-02'}};
+    assert.equal((await independentMedium({...resolveMedium,data:{...resolveMedium.data,priorReviewId:null}})).statusCode,409);
+    const resolvedMedium=await independentMedium(resolveMedium);
+    assert.equal(resolvedMedium.statusCode,201,resolvedMedium.body);
+    assert.equal(resolvedMedium.json().data.creditIssued,false);
+    assert.equal(resolvedMedium.json().data.fundsMoved,false);
+    assert.equal((await independentMedium({...resolveMedium,data:{...resolveMedium.data,evidenceReference:'SYNTH-CANNOT-RESOLVE-TWICE'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+previousMedium.id,{expectedVersion:previousMedium.version,title:'No rewriting'},
+      independentReviewer,staff.currentTenantId)).statusCode,409);
+    const staffMediumList=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert.equal(staffMediumList.statusCode,200,staffMediumList.body);
+    assert.ok(!staffMediumList.json().records.some((row:IndustryRow)=>row.id===previousMedium.id||row.id===resolvedMedium.json().id));
+    const afterMedium=(await checked('GET',inventory)).records as IndustryRow[];
+    for(const native of [savedLineReturn,changedNativeLine,untaxedReturnBasket,statement])
+      assert.deepEqual(afterMedium.find(r=>r.id===native.id),native);
     const drawerPath=inventory+'/cash-shift';
     const drawerId='d3200000-0000-4000-8000-000000000001';
     const cashierRequest=(method:'GET'|'POST'|'PATCH',url:string,payload?:Payload)=>call(method,url,payload,coworker,staff.currentTenantId);

@@ -1001,6 +1001,7 @@
         "GET row.due",
         "GET seat.createdByUserId",
         "GET socket",
+        "GET split",
         "GET station + '/history'",
         "GET station + '/history/:drawerId/close-export'",
         "GET station + '/history/:drawerId/movements'",
@@ -1223,6 +1224,7 @@
         "PUT root+'/reviews/:reviewId'",
         "PUT root+'/stock-claims/:drawerId/:orderId/:commandId'",
         "PUT root+'/stock-plans/:commandId'",
+        "PUT split+'/:commandId'",
         "PUT voids+'/:orderId/:commandId'"
       ],
       "databaseObjects": [
@@ -8070,7 +8072,7 @@
       "type": "apiRoute",
       "key": "GET closePath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 309,
+      "line": 348,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8105,7 +8107,7 @@
       "type": "apiRoute",
       "key": "GET drawerPath+'/offline/setup'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 148,
+      "line": 149,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8350,7 +8352,7 @@
       "type": "apiRoute",
       "key": "GET movementPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 351,
+      "line": 390,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8371,14 +8373,14 @@
       "type": "apiRoute",
       "key": "GET orderListPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 176,
+      "line": 177,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET orderPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 182,
+      "line": 183,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8413,14 +8415,14 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 377,
+      "line": 378,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/pet-class-staffing-routes.ts",
-      "line": 96,
+      "line": 128,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8434,35 +8436,35 @@
       "type": "apiRoute",
       "key": "GET path + '/care-recovery-scope'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 300,
+      "line": 301,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 340,
+      "line": 341,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 358,
+      "line": 359,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 320,
+      "line": 321,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/worker-coverage'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 285,
+      "line": 286,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8504,14 +8506,14 @@
       "type": "apiRoute",
       "key": "GET receiptListPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 240,
+      "line": 241,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET receiptListPath + '/:receiptId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 246,
+      "line": 247,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8525,7 +8527,7 @@
       "type": "apiRoute",
       "key": "GET refundPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 284,
+      "line": 319,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8803,44 +8805,51 @@
     },
     {
       "type": "apiRoute",
+      "key": "GET split",
+      "source": "apps/api/src/routes/food-register-routes.ts",
+      "line": 303,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "GET station + '/history'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 225,
+      "line": 226,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/history/:drawerId/close-export'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 233,
+      "line": 234,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/history/:drawerId/movements'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 336,
+      "line": 375,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station + '/receipt-lookup'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 208,
+      "line": 209,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station+'/history/daily-close'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 214,
+      "line": 215,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET station+acknowledgement",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 274,
+      "line": 280,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9848,7 +9857,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 578,
+      "line": 580,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13782,7 +13791,7 @@
       "type": "apiRoute",
       "key": "POST orderPath + '/cash'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 385,
+      "line": 424,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13803,14 +13812,14 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 402,
+      "line": 403,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/pet-class-staffing-routes.ts",
-      "line": 104,
+      "line": 136,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13831,7 +13840,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 367,
+      "line": 368,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14552,7 +14561,7 @@
       "type": "apiRoute",
       "key": "PUT closePath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 301,
+      "line": 340,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14580,7 +14589,7 @@
       "type": "apiRoute",
       "key": "PUT drawerPath+'/offline/'+suffix",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 162,
+      "line": 163,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14629,21 +14638,21 @@
       "type": "apiRoute",
       "key": "PUT movementPath + '/:movementId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 343,
+      "line": 382,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT orderPath",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 190,
+      "line": 191,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "PUT orderPath + '/void'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 368,
+      "line": 407,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14671,7 +14680,7 @@
       "type": "apiRoute",
       "key": "PUT refundPath+'/:refundId'",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 291,
+      "line": 330,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14819,6 +14828,13 @@
       "key": "PUT root+'/stock-plans/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
       "line": 93,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "PUT split+'/:commandId'",
+      "source": "apps/api/src/routes/food-register-routes.ts",
+      "line": 310,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -17000,6 +17016,13 @@
     },
     {
       "type": "provider",
+      "key": "OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED",
+      "source": "apps/api/src/routes/food-register-routes.ts",
+      "line": 275,
+      "ownerCapabilityId": "platform-administration-runtime"
+    },
+    {
+      "type": "provider",
       "key": "OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED",
       "source": "apps/api/src/routes/food-catering-routes.ts",
       "line": 77,
@@ -17030,7 +17053,7 @@
       "type": "provider",
       "key": "OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID",
       "source": "apps/api/src/routes/food-register-routes.ts",
-      "line": 146,
+      "line": 147,
       "ownerCapabilityId": "platform-administration-runtime"
     },
     {
@@ -19498,7 +19521,7 @@
     },
     {
       "source": "apps/api/src/lib/database-release.ts",
-      "line": 843,
+      "line": 845,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20497,6 +20520,14 @@
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
+      "source": "apps/api/src/lib/industry/consignment-return-medium-review.ts",
+      "line": 14,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
       "source": "apps/api/src/lib/industry/consignment-split-exception.ts",
       "line": 11,
       "term": "throw new Error",
@@ -20514,7 +20545,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 18,
+      "line": 19,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20522,7 +20553,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 20,
+      "line": 21,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20530,7 +20561,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 24,
+      "line": 25,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20538,7 +20569,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 28,
+      "line": 29,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20546,7 +20577,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 33,
+      "line": 34,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20554,7 +20585,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 35,
+      "line": 36,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20562,7 +20593,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 62,
+      "line": 63,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20570,7 +20601,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 64,
+      "line": 65,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20578,7 +20609,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 66,
+      "line": 67,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20586,7 +20617,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 69,
+      "line": 70,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20594,15 +20625,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 106,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 108,
+      "line": 107,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20626,7 +20649,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 112,
+      "line": 111,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20634,7 +20657,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 116,
+      "line": 113,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20642,7 +20665,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 118,
+      "line": 117,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20650,7 +20673,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 133,
+      "line": 119,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20658,7 +20681,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 136,
+      "line": 134,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20666,7 +20689,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 138,
+      "line": 137,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20674,7 +20697,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 141,
+      "line": 139,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20682,7 +20705,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 143,
+      "line": 142,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20690,7 +20713,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 154,
+      "line": 144,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20698,7 +20721,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 156,
+      "line": 155,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20706,7 +20729,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 162,
+      "line": 157,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20714,7 +20737,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 164,
+      "line": 163,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20722,7 +20745,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 166,
+      "line": 165,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20730,7 +20753,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 170,
+      "line": 167,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20738,7 +20761,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 172,
+      "line": 171,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20746,7 +20769,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 174,
+      "line": 173,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20754,7 +20777,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 178,
+      "line": 175,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20762,7 +20785,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 180,
+      "line": 179,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20770,7 +20793,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 182,
+      "line": 181,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20778,7 +20801,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 185,
+      "line": 183,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20794,7 +20817,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 194,
+      "line": 187,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20802,7 +20825,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 196,
+      "line": 195,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20818,7 +20841,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 202,
+      "line": 198,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20826,7 +20849,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 204,
+      "line": 203,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20834,7 +20857,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 207,
+      "line": 205,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20842,7 +20865,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 209,
+      "line": 208,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20866,7 +20889,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 213,
+      "line": 212,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20882,7 +20905,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 217,
+      "line": 215,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20890,7 +20913,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 219,
+      "line": 218,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20898,7 +20921,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 221,
+      "line": 220,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20906,7 +20929,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 223,
+      "line": 222,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20914,7 +20937,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 226,
+      "line": 224,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20922,7 +20945,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 230,
+      "line": 227,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20930,7 +20953,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 242,
+      "line": 231,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20938,7 +20961,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 244,
+      "line": 243,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20946,7 +20969,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 248,
+      "line": 245,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20954,7 +20977,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 271,
+      "line": 249,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20962,7 +20985,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 276,
+      "line": 272,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20970,7 +20993,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 278,
+      "line": 277,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20978,7 +21001,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 282,
+      "line": 279,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20986,7 +21009,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 288,
+      "line": 283,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -20994,7 +21017,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 296,
+      "line": 289,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21002,7 +21025,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 298,
+      "line": 297,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21018,7 +21041,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 303,
+      "line": 300,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21026,7 +21049,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 306,
+      "line": 304,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21034,7 +21057,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 312,
+      "line": 307,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21042,7 +21065,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 317,
+      "line": 313,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21050,7 +21073,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 320,
+      "line": 318,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21058,7 +21081,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 326,
+      "line": 321,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21066,7 +21089,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 331,
+      "line": 327,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21074,7 +21097,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 333,
+      "line": 332,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21082,7 +21105,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 347,
+      "line": 334,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21090,7 +21113,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 363,
+      "line": 348,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21098,7 +21121,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 374,
+      "line": 364,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21106,7 +21129,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 375,
+      "line": 376,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21122,7 +21145,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 389,
+      "line": 379,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21130,7 +21153,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 390,
+      "line": 391,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21138,7 +21161,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 397,
+      "line": 392,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21146,7 +21169,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 404,
+      "line": 399,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21154,7 +21177,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 407,
+      "line": 406,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21170,7 +21193,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 412,
+      "line": 411,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21178,7 +21201,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 424,
+      "line": 414,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21194,7 +21217,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 430,
+      "line": 428,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21202,7 +21225,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 447,
+      "line": 432,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21210,7 +21233,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 462,
+      "line": 449,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21218,7 +21241,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 473,
+      "line": 464,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/consignment.ts",
+      "line": 475,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21755,6 +21786,14 @@
     {
       "source": "apps/api/src/lib/industry/construction.ts",
       "line": 197,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/food-cash-refund-split.ts",
+      "line": 44,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -26850,7 +26889,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 552,
+      "line": 554,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33546,7 +33585,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCheckoutLineReturn.tsx",
-      "line": 14,
+      "line": 15,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33554,7 +33593,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCheckoutLineReturn.tsx",
-      "line": 33,
+      "line": 34,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -33562,7 +33601,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentCheckoutLineReturn.tsx",
-      "line": 66,
+      "line": 67,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -34467,6 +34506,14 @@
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupWindow.tsx",
       "line": 89,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentReturnMediumReview.tsx",
+      "line": 43,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36690,7 +36737,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 30,
+      "line": 31,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36698,7 +36745,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 129,
+      "line": 130,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36706,7 +36753,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 137,
+      "line": 138,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36714,7 +36761,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 143,
+      "line": 146,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36722,7 +36769,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 149,
+      "line": 152,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36730,7 +36777,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 151,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36738,7 +36785,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 151,
+      "line": 154,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36746,7 +36793,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckCashRefunds.tsx",
-      "line": 153,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38481,6 +38528,38 @@
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
+      "source": "apps/web/src/components/industry/FoodTruckRefundSplit.tsx",
+      "line": 33,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckRefundSplit.tsx",
+      "line": 60,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckRefundSplit.tsx",
+      "line": 61,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckRefundSplit.tsx",
+      "line": 72,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/industry/FoodTruckRegister.tsx",
       "line": 83,
       "term": "throw new Error",
@@ -40162,7 +40241,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
-      "line": 36,
+      "line": 39,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40170,7 +40249,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
-      "line": 38,
+      "line": 41,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40178,7 +40257,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
-      "line": 47,
+      "line": 53,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40186,7 +40265,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
-      "line": 56,
+      "line": 63,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40194,7 +40273,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
-      "line": 58,
+      "line": 66,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
+      "line": 80,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetClassStaffing.tsx",
+      "line": 82,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -53386,7 +53481,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3396,
+      "line": 3397,
       "term": "unsupported",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -53394,7 +53489,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3447,
+      "line": 3448,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
