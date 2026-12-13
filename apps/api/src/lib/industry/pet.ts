@@ -229,6 +229,33 @@ export const petContract = {
       if (current) throw new Error('Issued package terms are permanent. Issue another package for additional visits.');
     },
   },
+  package_renewal: {
+    managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    parent:{kind:'visit_package',field:'packageId'},
+    parse(raw:unknown):Data{
+      const copied=['petId','serviceType','noShowPolicy','previousValidThrough'];
+      const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
+      const hasCopied=present(copied),hasReceipt=present(['successorPackageId']);
+      const r=exact(raw,['packageId','successorLabel','credits','validFrom','validThrough',...(hasCopied?copied:[]),
+        ...(hasReceipt?['successorPackageId']:[])]);
+      const validFrom=date(r.validFrom),validThrough=date(r.validThrough),days=(Date.parse(validThrough)-Date.parse(validFrom))/86400000;
+      if(days<0||days>365)throw new Error('PET_PACKAGE_RENEWAL_DATES_INVALID');
+      if(typeof r.credits!=='number'||!Number.isInteger(r.credits)||r.credits<1||r.credits>1000)
+        throw new Error('PET_CREDITS_INVALID');
+      const data:Data={packageId:id(r.packageId),successorLabel:string(r.successorLabel,120),credits:r.credits,validFrom,validThrough};
+      if(hasCopied){
+        if(r.noShowPolicy!=='release'&&r.noShowPolicy!=='consume')throw new Error('PET_NOSHOW_POLICY_INVALID');
+        Object.assign(data,{petId:id(r.petId),serviceType:visitService(r.serviceType),noShowPolicy:r.noShowPolicy,
+          previousValidThrough:date(r.previousValidThrough)});
+      }
+      if(hasReceipt)data.successorPackageId=id(r.successorPackageId);
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='draft'||next.status==='draft'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+        throw new Error('Renewal terms are immutable. Void and replace a draft to revise them.');
+    },
+  },
   package_freeze: {
     managerWriteOnly:true,initial:'draft',transitions:{draft:['active','voided'],active:['thawed'],voided:[],thawed:[]},
     parent:{kind:'visit_package',field:'packageId'},

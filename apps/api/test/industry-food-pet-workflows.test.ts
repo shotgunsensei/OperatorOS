@@ -872,6 +872,54 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     // The client-only migration preview trusts the same server-issued manager capability as other private Pet desks.
     assert.equal(check(await list(pet,owner),200).capabilities.manager,true);
     assert.equal(check(await list(pet,staff),200).capabilities.manager,false);
+    const renewalPet=await extra('Synthetic renewal pet');
+    const draftPackage=(title:string,from:string,through:string)=>({...datedWallet,title,data:{...datedWallet.data,
+      petId:renewalPet.id,credits:3,validFrom:from,validThrough:through}});
+    const originalCycle=check(await post(pet,draftPackage('Original July cycle','2027-07-01','2027-07-31')),201);
+    const renewalDraft=(from:string,through:string,packageId=originalCycle.id)=>({kind:'package_renewal',title:'Synthetic renewal',
+      data:{packageId,successorLabel:'Next dated cycle',credits:2,validFrom:from,validThrough:through}});
+    const namedCycle=renewalDraft('2027-08-01','2027-08-31');
+    check(await post(pet,namedCycle,staff),403);
+    check(await post(pet,namedCycle,other),404);
+    check(await post(pet,renewalDraft('2027-07-31','2027-08-31')),409);
+    check(await post(pet,renewalDraft('2027-08-01','2027-08-31',pack.id)),409);
+    const walletUseFor=(packageId:string,date:string,startTime:string)=>({...visit,data:{...visit.data,petId:renewalPet.id,packageId,
+      date,startTime,serviceType:'training'}});
+    const usedOriginal=check(await post(pet,walletUseFor(originalCycle.id,'2027-07-10','18:15'),staff),201);
+    const oldAttendance=check(await patch(pet,usedOriginal,{status:'no_show'},staff),200);
+    const misdated=check(await post(pet,renewalDraft('2027-08-15','2027-09-15')),201);
+    check(await post(pet,namedCycle),409);
+    check(await patch(pet,misdated,{status:'approved',data:{credits:3}}),409);
+    const competingPackage=check(await post(pet,draftPackage('Separate September package','2027-09-01','2027-09-30')),201);
+    check(await patch(pet,misdated,{status:'approved'}),409);
+    check(await patch(pet,misdated,{status:'voided'}),200);
+    const renewalCreation=await Promise.all([post(pet,namedCycle),post(pet,namedCycle)]);
+    assert.deepEqual(renewalCreation.map(r=>r.statusCode).sort(),[201,409]);
+    const cycleReview=renewalCreation.find(r=>r.statusCode===201)!.json();
+    assert.deepEqual([cycleReview.data.serviceType,cycleReview.data.noShowPolicy,cycleReview.data.previousValidThrough],
+      ['training','consume','2027-07-31']);
+    assert.equal(cycleReview.data.successorPackageId,undefined);
+    check(await patch(pet,cycleReview,{status:'approved'},staff),404);
+    check(await patch(pet,cycleReview,{status:'approved',data:{successorPackageId:competingPackage.id}}),409);
+    const approvalCycle=await Promise.all([patch(pet,cycleReview,{status:'approved'}),patch(pet,cycleReview,{status:'approved'})]);
+    assert.deepEqual(approvalCycle.map(r=>r.statusCode).sort(),[200,409]);
+    const issuedCycle=approvalCycle.find(r=>r.statusCode===200)!.json();
+    check(await post(pet,renewalDraft('2027-10-01','2027-10-31')),409);
+    const successorRecord=check(await list(pet,staff),200).records.filter((r:{kind:string;id:string})=>r.kind==='visit_package'&&r.id===issuedCycle.data.successorPackageId);
+    assert.equal(successorRecord.length,1);
+    assert.deepEqual(successorRecord[0].data,{petId:renewalPet.id,serviceType:'training',noShowPolicy:'consume',credits:2,
+      validFrom:'2027-08-01',validThrough:'2027-08-31'});
+    check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-07-31','18:10'),staff),409);
+    check(await post(pet,walletUseFor(originalCycle.id,'2027-08-01','18:10'),staff),409);
+    check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-01','18:10'),staff),201);
+    check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-31','18:10'),staff),201);
+    check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-30','18:10'),staff),409);
+    const preservedCycle=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalCycle.id));
+    const preservedAttendance=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,oldAttendance.id));
+    assert.equal(preservedCycle[0].version,originalCycle.version);
+    assert.equal(preservedCycle[0].data.credits,3);
+    assert.equal(preservedAttendance[0].version,oldAttendance.version);
+    assert.equal(preservedAttendance[0].status,'no_show');
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

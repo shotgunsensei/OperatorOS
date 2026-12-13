@@ -52,7 +52,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
   }
   if (slug === 'pet-service-manager') {
     await enforcePetIntake({tx,tenantId,kind,next,current,actorId,badState,notFound});
-    await enforcePetPackage({tx,tenantId,kind,next,current,badState,notFound});
+    await enforcePetPackage({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
     await enforcePetVisitDispatch({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetReminderReview({tx,tenantId,kind,next,current,badState,notFound});

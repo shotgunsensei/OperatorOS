@@ -42,8 +42,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='package_renewal'){
+       const pack=rows.find(item=>item.id===body.data.packageId)!;
+       Object.assign(saved.data,{petId:pack.data.petId,serviceType:pack.data.serviceType,noShowPolicy:pack.data.noShowPolicy,
+         previousValidThrough:pack.data.validThrough});
+     }
      if(body.kind==='reminder_preference')
        saved.data.preferenceRevision=rows.filter(item=>item.kind==='reminder_preference'&&item.data.householdId===body.data.householdId&&item.data.channel===body.data.channel).length;
      if(body.kind==='reminder_review'){
@@ -103,6 +108,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         const edition=rows.find(r=>r.id===body.data.homeworkEditionId&&r.kind==='homework_edition');
         if(edition)Object.assign(saved.data,{homeworkLabelSnapshot:edition.data.label,homeworkRevisionSnapshot:edition.data.revision,
           homeworkInstructionsSnapshot:edition.data.instructions,homeworkVideoSnapshot:edition.data.video});
+      }
+      if(saved.kind==='package_renewal'&&body.status==='approved'){
+        const issued=row('new-'+rows.length,'visit_package',String(old.data.successorLabel),'issued',{petId:old.data.petId,
+          serviceType:old.data.serviceType,noShowPolicy:old.data.noShowPolicy,credits:old.data.credits,
+          validFrom:old.data.validFrom,validThrough:old.data.validThrough});
+        rows.push(issued);
+        saved.data.successorPackageId=issued.id;
       }
       if(saved.kind==='visit_invoice'&&body.status==='approved')
         Object.assign(saved.data,{approvedAt:'2027-12-02T12:00:00.000Z',approvedBy:'manager'});
@@ -939,4 +951,33 @@ test('unmounted pet household projection renders only safe appointment facts at 
   await expect(projection.getByRole('link')).toHaveCount(0);
   expect(await projection.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   expect(apiCalls).toBe(0);
+});
+
+test('pet manager explicitly issues one next package cycle with no credit rollover',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('package','visit_package','July cycle','issued',{petId:'pet',credits:3,noShowPolicy:'consume',
+      serviceType:'training',validFrom:'2027-07-01',validThrough:'2027-07-31'})];
+  await openFixture(page,'pet',records);
+  const wallet=page.getByRole('region',{name:'Pet visit packages'});
+  let desk=wallet.getByLabel('Renew July cycle');
+  await desk.getByText('Review next package cycle',{exact:true}).click();
+  const draft=desk.getByRole('form',{name:'Draft renewal for July cycle'});
+  await draft.getByLabel('Next package name').fill('August cycle');
+  await draft.getByLabel('New cycle credits').fill('2');
+  await draft.getByLabel('Next cycle starts').fill('2027-08-01');
+  await draft.getByLabel('Next cycle ends').fill('2027-08-31');
+  await draft.getByRole('button',{name:'Preview next cycle'}).click();
+  const summary=desk.getByRole('article',{name:'August cycle renewal'});
+  await expect(summary.getByText(/2 new credits/)).toBeVisible();
+  await expect(summary.getByText(/No-show credit: consumed/)).toBeVisible();
+  expect(records.filter(item=>item.kind==='visit_package')).toHaveLength(1);
+  page.once('dialog',dialog=>void dialog.accept());
+  await summary.getByRole('button',{name:'Approve and issue successor'}).click();
+  await expect(wallet.getByText('August cycle',{exact:true})).toBeVisible();
+  await expect(wallet.getByText('July cycle',{exact:true})).toBeVisible();
+  expect(records.filter(item=>item.kind==='visit_package').map(item=>[item.title,item.data.credits]))
+    .toEqual([['July cycle',3],['August cycle',2]]);
+  expect(records.find(item=>item.kind==='package_renewal')?.status).toBe('approved');
 });

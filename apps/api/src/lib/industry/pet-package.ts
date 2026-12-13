@@ -1,5 +1,6 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
+import {enforcePetPackageRenewal} from './pet-package-renewal.js';
 import {moduleWorkflowItems as rows} from '../../schema.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -8,10 +9,14 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // The shared route already holds the tenant/module lock. Every usage change and
 // adjustment is validated in that transaction against the same recorded facts.
-export async function enforcePetPackage({tx,tenantId,kind,next,current,badState,notFound}:{
-  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;
+export async function enforcePetPackage({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;
   badState(message:string):Error;notFound():Error;
 }){
+  if(kind==='package_renewal'){
+    await enforcePetPackageRenewal({tx,tenantId,next,current,actorId,badState,notFound});
+    return;
+  }
   if((kind!=='service_booking'||!next.data.packageId)&&!['package_adjustment','package_freeze'].includes(kind))return;
   const scope=(type:string)=>and(eq(rows.tenantId,tenantId),eq(rows.moduleSlug,'pet-service-manager'),isNull(rows.deletedAt),
     eq(rows.itemType,'industry_v1:'+type));
