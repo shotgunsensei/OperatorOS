@@ -1,3 +1,4 @@
+import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
 import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
@@ -290,6 +291,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         catch{request.log.error('Pet worker coverage review unavailable');
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
+      registerPetClassStaffing(app,path+'/class-staffing',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{

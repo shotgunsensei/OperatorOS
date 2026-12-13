@@ -2,6 +2,7 @@
 
 import {useEffect,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadiness} from './PetClassReadiness';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -112,6 +113,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
+          {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetClassStaffing key={tenantId+':'+session.id+':'+session.version}
+            tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
             tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}/>}
 

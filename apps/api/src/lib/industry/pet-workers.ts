@@ -1,3 +1,4 @@
+import {assertNoPetClassStaffingVisitConflict} from './pet-class-staffing.js';
 import {enforcePetSlotApply} from './pet-apply-request-slot.js';
 import {enforcePetObservedTimeExport} from './pet-observed-time-export.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
@@ -69,8 +70,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   const date=String(next.data.date);
   const available=record.status==='qualified'&&String(record.data.effectiveFrom)<=date&&String(record.data.validThrough)>=date &&
     await activePetWorker(tx,tenantId,{id:String(record.data.workerId)});
-  if(available&&['booked','arrived'].includes(next.status))
+  if(available&&['booked','arrived'].includes(next.status)){
     await assertPetWorkerNotAbsent(tx,tenantId,String(record.data.workerId),date,String(next.data.startTime),Number(next.data.duration),badState);
+    await assertNoPetClassStaffingVisitConflict(tx,tenantId,String(record.data.workerId),date,String(next.data.startTime),Number(next.data.duration),badState);
+  }
   if(!available)throw badState('The assigned worker is not qualified for this visit date.');
   if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
   if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');
