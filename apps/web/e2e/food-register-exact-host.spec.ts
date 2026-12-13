@@ -501,6 +501,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(audit.getByText('Safe drop · $1.00',{exact:true})).toBeVisible();
   await expect(audit.getByText('Deposited in shift safe',{exact:true})).toBeVisible();
   await expect(audit.getByText(/^By Disposable Food Register Operator · /)).toBeVisible();
+  await history.getByText('Safe-drop handoff',{exact:true}).click();
+  const drops=history.getByRole('region',{name:'Safe-drop handoff',exact:true});
+  await drops.getByRole('button',{name:'Load recorded safe drops',exact:true}).click();
+  await expect(drops.getByText(/Recorded drop \$1\.00/)).toBeVisible();
+  await expect(drops.getByText('Awaiting independent manager receipt.',{exact:true})).toBeVisible();
+  await expect(drops.getByRole('form',{name:/Receive safe drop/})).toHaveCount(0);
+  await expect(history.getByText('Counted $10.50 · Expected $10.50 · Balanced')).toBeVisible();
   await history.getByLabel('Receipt or order ID').fill(receiptId);
   await history.getByRole('button', { name: 'Find original receipt' }).click();
   await expect(history.getByText('Original receipt '+receiptId, { exact: true })).toBeVisible();

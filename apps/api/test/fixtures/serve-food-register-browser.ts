@@ -11,9 +11,16 @@ import { registerModuleShellRoutes } from '../../src/routes/module-shell-routes.
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
 await ensureSchemaReady();
+// The generic test schema omits newer register-specific dependencies. Install
+// the canonical release into this already-guarded disposable DB before extending it.
+const {applyOperatorOSDatabaseRelease}=await import('../../src/lib/database-release.js');
+await applyOperatorOSDatabaseRelease();
 const {ensureFoodShiftDiscrepancy,verifyFoodShiftDiscrepancy}=await import('../../src/lib/industry/food-shift-discrepancy-schema.js');
 await ensureFoodShiftDiscrepancy();
 await verifyFoodShiftDiscrepancy();
+const {ensureFoodSafeDropReceipts,verifyFoodSafeDropReceipts}=await import('../../src/lib/industry/food-safe-drop-receipt.js');
+await ensureFoodSafeDropReceipts();
+await verifyFoodSafeDropReceipts();
 const {ensureFoodRegisterAvailability,ensureFoodRegisterPhysicalCount,verifyFoodRegisterPhysicalCount}=await import('../../src/lib/industry/food-register-availability.js');
 await ensureFoodRegisterAvailability();
 await ensureFoodRegisterPhysicalCount();

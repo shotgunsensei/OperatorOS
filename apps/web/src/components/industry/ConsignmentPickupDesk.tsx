@@ -1,6 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -62,7 +63,8 @@ function QueueAction({item,reviews,ops,canEdit,today,maxDate,onOpen}:{
     </details>}
   </details>;
 }
-export default function ConsignmentPickupDesk({ops,canEdit,onOpen}:{
+export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
+  tenantId:string;
   ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;onOpen:(id:string)=>void;
 }){
   const today=new Date().toISOString().slice(0,10),maxDate=new Date(Date.now()+90*86_400_000).toISOString().slice(0,10);
@@ -73,6 +75,7 @@ export default function ConsignmentPickupDesk({ops,canEdit,onOpen}:{
   const reviews=ops.records.filter(row=>row.kind==='pickup_queue_review');
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
+    <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
     <p>Original deadlines are recorded UTC dates. An overdue item does not change ownership or authorize donation. No notice is sent from this queue.</p>
     <label>Pickup queue view <select value={view} onChange={event=>{setView(event.target.value);setPage(0);}}>
       <option value="active">Outstanding pickups</option><option value="completed">Recorded handoffs</option>

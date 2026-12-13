@@ -1327,6 +1327,72 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.deepEqual(afterCsv.find(row=>row.id===untaxedReturnBasket.id),untaxedReturnBasket);
     assert.deepEqual(afterCsv.find(row=>row.id===statement.id),statement);
 
+    const upcomingDay=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
+    const datedPickup=(item:IndustryRow,pickupDueOn:string,reference:string)=>stage(inventory,item,'withdrawn',{
+      custodyCause:'consignor_request',noticeSentOn:today,noticeReference:reference,pickupDueOn,
+    });
+    const windowWithTerms=await datedPickup(frozenIntake,upcomingDay(8),'WINDOW-ORIGINAL-TERMS');
+    const windowMissingTerms=await datedPickup(legacyWithoutTerms,upcomingDay(4),'WINDOW-MISSING-TERMS');
+    const windowAlreadyDue=await datedPickup(await prepareCustody('Pickup due today excluded'),today,'WINDOW-DUE-TODAY');
+    const windowBeyond=await datedPickup(await prepareCustody('Pickup after window excluded'),upcomingDay(25),'WINDOW-LATER');
+    const reviewPickupWindowCase=(item:IndustryRow,reference:string,lastReviewId:string|null=null)=>checked('POST',inventory,{
+      kind:'pickup_queue_review',title:'Window fixture original individual review',data:{
+        stockId:item.id,expectedVersion:item.version,lastReviewId,nextCheckOn:upcomingDay(2),outcome:'verify_documents',
+        reference,reason:'Reviewed records; one pickup remains outstanding.',reviewed:true,
+      },
+    });
+    const originalWindowFollowup=await reviewPickupWindowCase(windowWithTerms,'WINDOW-ITEM-REVIEW-001');
+    const pickupWorklist=inventory+'/pickup-worklist',pickupWindowUrl=pickupWorklist+'?through='+upcomingDay(10);
+    const signedUpcoming=await call('GET',pickupWindowUrl);
+    assert.equal(signedUpcoming.statusCode,200,signedUpcoming.body);
+    assert.equal(signedUpcoming.headers['cache-control'],'no-store');
+    const upcomingList=signedUpcoming.json();
+    assert.equal(upcomingList.window.start,upcomingDay(1));
+    const exactWithTerms=upcomingList.cases.find((row:{id:string})=>row.id===windowWithTerms.id);
+    const unknownWindowTerms=upcomingList.cases.find((row:{id:string})=>row.id===windowMissingTerms.id);
+    assert.equal(exactWithTerms.stage,'withdrawn');
+    assert.equal(exactWithTerms.pickupDueOn,upcomingDay(8));
+    assert.equal(exactWithTerms.terms.id,storedCustodyTerms.id);
+    assert.equal(exactWithTerms.terms.minimumNoticeDays,7);
+    assert.equal(exactWithTerms.latest.id,originalWindowFollowup.id);
+    assert.equal(exactWithTerms.latest.outcome,'verify_documents');
+    assert.equal(unknownWindowTerms.terms,null);
+    assert.equal(unknownWindowTerms.caseState,'frozen_terms_unavailable');
+    assert(!upcomingList.cases.some((row:{id:string})=>row.id===windowAlreadyDue.id||row.id===windowBeyond.id));
+    assert.equal((await call('GET',pickupWindowUrl,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',pickupWindowUrl,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',pickupWindowUrl,undefined,outsider,staff.currentTenantId)).statusCode,404);
+    assert.deepEqual((await call('GET',pickupWindowUrl,undefined,outsider)).json().cases,[]);
+    assert.equal((await call('GET',pickupWorklist+'?through='+today)).statusCode,400);
+    const workReview={...upcomingList.window,cases:[
+      [windowWithTerms.id,windowWithTerms.version,originalWindowFollowup.id],[windowMissingTerms.id,windowMissingTerms.version,null]],
+      reference:'DATED-PICKUP-REVIEW-001',reason:'Reviewed the exact deadlines and two unresolved pickups.',reviewed:true};
+    const newerWindowFollowup=await reviewPickupWindowCase(windowWithTerms,'WINDOW-ITEM-REVIEW-002',originalWindowFollowup.id);
+    const staleWindowReceipt=await call('POST',pickupWorklist,workReview);
+    assert.equal(staleWindowReceipt.statusCode,409,staleWindowReceipt.body);
+    assert.match(staleWindowReceipt.body,/latest internal review changed/);
+    const currentWindowReview={...workReview,cases:[
+      [windowWithTerms.id,windowWithTerms.version,newerWindowFollowup.id],[windowMissingTerms.id,windowMissingTerms.version,null]]};
+    assert.equal((await call('POST',pickupWorklist,currentWindowReview,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',pickupWorklist,{...currentWindowReview,start:today})).statusCode,409);
+    const sealWindow=await Promise.all([call('POST',pickupWorklist,currentWindowReview),
+      call('POST',pickupWorklist,{...currentWindowReview,cases:[...currentWindowReview.cases].reverse()})]);
+    assert.deepEqual(sealWindow.map(res=>res.statusCode).sort(),[200,201],sealWindow.map(res=>res.body).join(' '));
+    const windowReceipt=sealWindow[0].json();
+    assert.equal(windowReceipt.id,sealWindow[1].json().id);
+    assert.equal(windowReceipt.caseCount,2);
+    assert(JSON.parse(windowReceipt.snapshot).some((caseRow:{latest?:{id:string}})=>caseRow.latest?.id===newerWindowFollowup.id));
+    assert(JSON.parse(windowReceipt.snapshot).some((caseRow:{caseState:string})=>caseRow.caseState==='frozen_terms_unavailable'));
+    assert.equal((await call('POST',pickupWorklist,{...currentWindowReview,reason:'Different evidence for the same reference.'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+windowReceipt.id,{expectedVersion:1,title:'Rewrite review'})).statusCode,404);
+    const afterWindow=(await checked('GET',inventory)).records as IndustryRow[];
+    assert.deepEqual(afterWindow.find(row=>row.id===windowWithTerms.id),windowWithTerms);
+    assert.deepEqual(afterWindow.find(row=>row.id===windowMissingTerms.id),windowMissingTerms);
+    const sealedWindowAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,windowReceipt.id),eq(activityFeed.action,'consignment_pickup_window_review_recorded')));
+    assert.equal(sealedWindowAudit.length,1);
+    assert.equal(sealedWindowAudit[0].userId,staff.id);
+
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{

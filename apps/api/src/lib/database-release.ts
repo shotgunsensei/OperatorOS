@@ -113,6 +113,7 @@ import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } 
 import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
 import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
 import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
+import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
 import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
 import { ensureFoodRegisterVoids, verifyFoodRegisterVoids } from './industry/food-register-void-db-init.js';
 import { ensureFoodRegisterCloses, verifyFoodRegisterCloses } from './industry/food-register-close-db-init.js';
@@ -245,6 +246,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_vendor_offer_events: () => applyPropertyVendorOfferSchema(databasePool),
   food_register_physical_count_observations: ensureFoodRegisterPhysicalCount,
   hoa_private_preventive_exceptions: () => applyPropertyPreventiveExceptionsSchema(databasePool),
+  food_safe_drop_receipts: ensureFoodSafeDropReceipts,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -878,6 +880,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyVendorOfferSchema(databasePool);
   await verifyFoodRegisterPhysicalCount();
   await verifyPropertyPreventiveExceptionsSchema(databasePool);
+  await verifyFoodSafeDropReceipts();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {
