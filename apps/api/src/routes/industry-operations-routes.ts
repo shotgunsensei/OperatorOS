@@ -10,6 +10,7 @@ import { constructionContract } from '../lib/industry/construction.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -222,6 +223,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if(slug==='consignment'&&input.kind==='stock_item'&&
           ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('Record a reviewed bin movement to set a stock location.');
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
         const { id: userId } = (request as any).user as { id: string };
@@ -231,6 +234,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='payout_worksheet')return createConsignmentPayoutWorksheet(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='recorded_batch_payout')return recordConsignmentBatchPayout(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -369,6 +373,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
+          if(slug==='consignment'&&kind==='bin_transfer')throw badState('A stock bin movement cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
@@ -385,6 +390,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
             &&!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record or complete a stock withdrawal.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Record a reviewed bin movement to update a stock location.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='stock_item'){
             if(isConsignmentCustodyStage(status)){
