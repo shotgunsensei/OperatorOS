@@ -7,6 +7,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
+import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -170,6 +171,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  await registerChurchRosterImportRoutes(app, hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];

@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
+import ChurchRosterImport from './ChurchRosterImport';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -120,6 +121,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     {view === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
+        <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
+          disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
           {volunteers.map(person => <li key={person.id}>
             <strong>{person.title}</strong> · {String(person.data.team)} · {person.status === 'active' ? 'Available for assignment' : 'Inactive'}
