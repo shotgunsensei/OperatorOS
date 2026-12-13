@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyBoardCloseBundleMounted} from '../lib/industry/property-board-close-bundle-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -59,14 +60,20 @@ export function registerPropertyBoardMinutesRoutes(app:FastifyInstance,service=p
     catch(error){return sendError(reply,request,error);}
   });
   app.get(base+'/:meetingId',read,async(request,reply)=>{
-    try{empty.parse(request.query);return await service.read(actor(request),meetingPath.parse(request.params).meetingId);}
+    try{
+      empty.parse(request.query);
+      const status=await service.read(actor(request),meetingPath.parse(request.params).meetingId);
+      return isPropertyBoardCloseBundleMounted(app)&&status.current.signedAt?
+        {...status,current:{...status.current,boardCloseBundleAvailable:true as const}}:status;
+    }
     catch(error){return sendError(reply,request,error);}
   });
   app.get(base+'/:meetingId/revisions/:revision',read,async(request,reply)=>{
     try{
       empty.parse(request.query);
       const {meetingId,revision}=versionPath.parse(request.params);
-      return await service.readVersion(actor(request),meetingId,revision);
+      const version=await service.readVersion(actor(request),meetingId,revision);
+      return isPropertyBoardCloseBundleMounted(app)&&version.signedAt?{...version,boardCloseBundleAvailable:true as const}:version;
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:meetingId/drafts/:draftId',write,async(request,reply)=>{

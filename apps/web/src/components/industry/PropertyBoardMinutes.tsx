@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyBoardCloseBundle from './PropertyBoardCloseBundle';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/board-minutes';
@@ -11,7 +12,7 @@ type Person={id:string;name:string};
 type Meeting={id:string;meetingOn:string;title:string};
 type Item={id:string;topic:string;minutes:string|null;decision:'none'|'recorded'|'deferred';
   action:{ownerId:string;description:string;dueOn:string}|null};
-type Version={meetingId:string;meetingOn:string;title:string;draftId:string;revision:number;items:Item[];
+type Version={boardCloseBundleAvailable?:true;meetingId:string;meetingOn:string;title:string;draftId:string;revision:number;items:Item[];
   correctionReason:string|null;supersedesRevision:number|null;digest:string;signedAt:string|null};
 type Status={current:Version;canSign:boolean;history:Array<{revision:number;signedAt:string|null;supersedesRevision:number|null}>};
 type Draft={meetingOn:string;title:string;expectedRevision:number|null;correctionReason:string|null;items:Item[]};
@@ -186,6 +187,7 @@ function Desk({tenantId}:{tenantId:string}){
       <p style={wrap}>Snapshot digest: {current.digest}</p>
       {current.supersedesRevision&&<p style={wrap}>{current.signedAt?'Supersedes':'Proposes superseding'} version {current.supersedesRevision}: {current.correctionReason}</p>}
       {readItems(current)}
+      {current.signedAt&&current.boardCloseBundleAvailable===true&&<PropertyBoardCloseBundle key={current.digest} tenantId={tenantId} meetingId={current.meetingId} revision={current.revision} digest={current.digest}/>}
       {!stale&&<button type="button" disabled={locked} style={buttonStyles.secondary} onClick={()=>revise(current)}>
         {current.signedAt?'Draft a correction':'Create next draft'}</button>}
       {!stale&&status?.canSign&&<form style={field} onSubmit={event=>sign(event,current)}>
@@ -203,6 +205,7 @@ function Desk({tenantId}:{tenantId:string}){
     {historic&&<section style={card} aria-label="Historical version">
       <h3>Version {historic.revision} ({historic.signedAt?'signed':'draft'})</h3>
       {readItems(historic)}
+      {historic.signedAt&&historic.boardCloseBundleAvailable===true&&<PropertyBoardCloseBundle key={historic.digest} tenantId={tenantId} meetingId={historic.meetingId} revision={historic.revision} digest={historic.digest}/>}
     </section>}
   </section>;
 }
