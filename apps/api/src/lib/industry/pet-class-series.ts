@@ -30,7 +30,7 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
   }
   if(current.status!=='draft'||next.status!=='published')return;
   if(canonical!==current.data.preview)throw badState('The time-zone rules changed. Cancel this draft and preview again.');
-  if(Object.keys(current.data).some(key=>current.data[key]!==data[key]))
+  if(current.data.prerequisiteId!==data.prerequisiteId||Object.keys(current.data).some(key=>current.data[key]!==data[key]))
     throw badState('Series settings cannot be edited. Cancel the draft and make a new preview.');
   const conflicts=await tx.select({data:items.data}).from(items).where(and(scope('group_class'),
     sql`${items.status}<>'cancelled'`,sql`lower(${items.data}->>'classLabel')=lower(${data.classLabel})`,
@@ -43,7 +43,7 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
     tenantId,moduleSlug:slug,itemType:'industry_v1:group_class',status:'open',
     title:String(data.classLabel),createdByUserId:actorId,
     data:{classLabel:data.classLabel,date,startTime:data.startTime,duration:data.duration,capacity:data.capacity,
-      seriesId:current.id,timeZone:zone,startsAtUtc},
+      seriesId:current.id,timeZone:zone,startsAtUtc,...(data.prerequisiteId?{prerequisiteId:data.prerequisiteId}:{})},
   }))).returning({id:items.id});
   await tx.insert(activityFeed).values(copies.map(({id})=>({tenantId,userId:actorId,action:slug+'_industry_created',
     entityType:'industry_v1:group_class',entityId:id,metadata:{moduleSlug:slug,status:'open',source:'series'}})));

@@ -680,6 +680,48 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const invoiceHistory=check(await list(pet),200).records.filter((r:{kind:string})=>r.kind==='visit_invoice');
     assert.deepEqual(invoiceHistory.map((r:{status:string})=>r.status).sort(),['approved','voided']);
     assert.equal(JSON.stringify(invoiceHistory).includes('Review loose lead handling next time.'),false);
+    const prerequisiteClass=(name:string,date:string,capacity:number,prerequisiteId?:string)=>({
+      kind:'group_class',title:name,data:{classLabel:name,date,startTime:'14:00',duration:45,capacity,
+        ...(prerequisiteId?{prerequisiteId}:{})},
+    });
+    const entryClass=check(await post(pet,prerequisiteClass('Entry skills','2027-10-01',4)),201);
+    const entrySeat=(petId:string)=>candidateSeat(petId,entryClass.id);
+    const [passedPet,passedAlternate,missedPrerequisite]=await Promise.all([extra('Entry passed'),extra('Alternate passed'),extra('Entry missed')]);
+    const [entryA,entryB,entryMissed]=await Promise.all([passedPet,passedAlternate,missedPrerequisite].map(async item=>
+      check(await post(pet,entrySeat(item.id),staff),201)));
+    check(await patch(pet,entryA,{status:'attended'},staff),200);
+    check(await patch(pet,entryB,{status:'attended'},staff),200);
+    check(await patch(pet,entryMissed,{status:'no_show'},staff),200);
+    const advancedInput=prerequisiteClass('Advanced skills','2027-10-04',1,entryClass.id);
+    check(await post(pet,advancedInput),409);
+    check(await patch(pet,entryClass,{status:'completed'}),200);
+    check(await post(pet,prerequisiteClass('Same date','2027-10-01',2,entryClass.id)),409);
+    check(await post(pet,advancedInput,other),404);
+    const advancedClass=check(await post(pet,advancedInput),201);
+    check(await post(pet,candidateSeat(missedPrerequisite.id,advancedClass.id),staff),409);
+    check(await post(pet,candidateSeat(practicePet.id,advancedClass.id),staff),409);
+    const savedSeat=check(await post(pet,candidateSeat(passedPet.id,advancedClass.id),staff),201);
+    const advancedQueue=(petId:string)=>({...queue(petId),data:{classId:advancedClass.id,petId}});
+    check(await post(pet,advancedQueue(missedPrerequisite.id),staff),409);
+    const waitingAlternate=check(await post(pet,advancedQueue(passedAlternate.id),staff),201);
+    check(await patch(pet,advancedClass,{status:'cancelled',data:{prerequisiteId:entryMissed.id}},owner),409);
+    check(await patch(pet,savedSeat,{status:'cancelled'},staff),200);
+    const alternateOffer=check(await patch(pet,waitingAlternate,{status:'offered'},staff),200);
+    const prerequisitesAccept=await Promise.all([patch(pet,alternateOffer,{status:'accepted'},staff),patch(pet,alternateOffer,{status:'accepted'},staff)]);
+    assert.deepEqual(prerequisitesAccept.map(r=>r.statusCode).sort(),[200,409]);
+    const earned=prerequisitesAccept.find(r=>r.statusCode===200)!.json();
+    const enrolledAdvanced=check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===earned.data.enrollmentId);
+    check(await patch(pet,enrolledAdvanced,{status:'attended',data:{petId:missedPrerequisite.id}},staff),409);
+    check(await patch(pet,enrolledAdvanced,{status:'attended'},staff),200);
+    const recurringPrereq=check(await post(pet,{...seriesInput,data:{...seriesInput.data,classLabel:'Advanced weekly',
+      startsOn:'2027-10-10',sessions:2,prerequisiteId:entryClass.id}}),201);
+    check(await patch(pet,recurringPrereq,{status:'published',data:{prerequisiteId:advancedClass.id}}),409);
+    check(await patch(pet,recurringPrereq,{status:'published'}),200);
+    const advancedCopies=check(await list(pet,staff),200).records.filter((r:{data:{seriesId?:string}})=>r.data.seriesId===recurringPrereq.id);
+    assert.equal(advancedCopies.length,2);
+    assert.ok(advancedCopies.every((r:{data:{prerequisiteId?:string}})=>r.data.prerequisiteId===entryClass.id));
+    check(await post(pet,candidateSeat(missedPrerequisite.id,advancedCopies[0].id),staff),409);
+    check(await post(pet,candidateSeat(passedPet.id,advancedCopies[0].id),staff),201);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

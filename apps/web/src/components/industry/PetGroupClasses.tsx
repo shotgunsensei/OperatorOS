@@ -36,6 +36,7 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
     const f=new FormData(event.currentTarget),classLabel=text(f,'label');
     try {
       const session=await store.create({kind:'group_class',title:classLabel,status:'open',data:{
+        ...(text(f,'prerequisite')?{prerequisiteId:text(f,'prerequisite')}:{}),
         classLabel,date:text(f,'date'),startTime:text(f,'start'),duration:Number(text(f,'duration')),capacity:Number(text(f,'capacity')),
       }});
       setAdding(false);setSelected(session.id);
@@ -68,6 +69,10 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
         <label style={css.field}>Class date<input style={css.input} name="date" type="date" required/></label>
         <label style={css.field}>Local class time<input style={css.input} name="start" type="time" required/></label>
         <label style={css.field}>Class minutes<input style={css.input} name="duration" type="number" required defaultValue={45} min={5} max={480}/></label>
+        <label style={css.field}>Required prior class<select name="prerequisite" style={css.input} defaultValue="">
+          <option value="">No prerequisite</option>{sessions.filter(row=>row.status==='completed').map(row=>
+            <option key={row.id} value={row.id}>{row.data.classLabel} · {row.data.date}</option>)}
+        </select></label>
         <label style={css.field}>Seat limit<input style={css.input} name="capacity" type="number" required defaultValue={6} min={1} max={20}/></label>
       </div>
       <div><button style={buttonStyles.primary} disabled={!ready}>Open class roster</button></div>
@@ -81,16 +86,21 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
       const queued=waiting.filter(row=>row.status==='queued');
       const holds=waiting.filter(row=>liveOffer(row,now));
       const waitMode=queued.length>0||holds.length>0;
-      const options=pets.filter(pet=>!roster.some(row=>row.data.petId===pet.id&&row.status!=='cancelled'));
+      const prerequisite=sessions.find(row=>row.id===session.data.prerequisiteId);
+      const options=pets.filter(pet=>(!session.data.prerequisiteId||
+        seats.some(seat=>seat.data.classId===session.data.prerequisiteId&&seat.data.petId===pet.id&&seat.status==='attended'))&&
+        !roster.some(row=>row.data.petId===pet.id&&row.status!=='cancelled'));
       const waitCandidates=options.filter(pet=>!waiting.some(row=>row.data.petId===pet.id&&(row.status==='queued'||liveOffer(row,now))));
       const available=Math.max(0,Number(session.data.capacity)-used-holds.length);
       const name=String(session.data.classLabel);
       return <article key={session.id} style={css.panel} aria-label={name}>
         <div style={css.row}><strong>{name}</strong><span>{session.status==='open'?'Open':session.status==='completed'?'Completed':'Cancelled'}</span></div>
         <p style={css.help}>{session.data.date} at {session.data.startTime}{session.data.timeZone?' '+session.data.timeZone:''} · {session.data.duration} min · {available} seat(s) available</p>
+        {session.data.prerequisiteId&&<p style={css.help}>Required attendance: {prerequisite?.data.classLabel??'Earlier class'}{prerequisite?.data.date?' · '+prerequisite.data.date:''}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
+          {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
           {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
             <label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
               <option value="" disabled>Choose a pet</option>{options.map(pet=><option value={pet.id} key={pet.id}>{pet.title}</option>)}
