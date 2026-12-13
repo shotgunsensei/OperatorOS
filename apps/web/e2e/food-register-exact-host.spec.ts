@@ -152,6 +152,21 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(prepBrief.getByText('$45.36')).toHaveCount(0);
   await expect(cater.getByText(/Quote subtotal \$45\.36 before tax or fees/)).toBeVisible();
   await expect(cater.getByRole('form',{name:'Approve catering quote'})).toHaveCount(0);
+  if(process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED==='1'){
+    await cater.getByText('Internal catering cost worksheet',{exact:true}).click();
+    const cost=cater.getByRole('region',{name:'Internal catering cost worksheet'});
+    await cost.getByRole('button',{name:'Load cost estimates'}).click();
+    const costLine=cost.getByRole('form',{name:'Plan estimated costs for Iced tea carafes'});
+    await costLine.getByLabel('Estimated labor (dollars)').fill('2.01');
+    await costLine.getByLabel('Internal source reference').fill('SYN-PHONE-COST');
+    await costLine.getByLabel('Source date (UTC)').fill('2025-01-01');
+    await costLine.getByRole('checkbox').check();
+    await costLine.getByRole('button',{name:'Save line estimate'}).click();
+    await expect(costLine.getByText(/Estimate revision 1 · SYN-PHONE-COST/)).toBeVisible();
+    await expect(cost.getByText('Totals unavailable until labor and materials are known for every line.')).toBeVisible();
+    await expect(prepBrief.getByText('SYN-PHONE-COST')).toHaveCount(0);
+    await cater.getByText('Internal catering cost worksheet',{exact:true}).click();
+  }else await expect(cater.getByText('Internal catering cost worksheet',{exact:true})).toHaveCount(0);
   const prepReadiness=prepBrief.getByRole('region',{name:'Manager prep readiness'});
   await prepReadiness.getByRole('button',{name:'Load prep readiness'}).click();
   const coldReadiness=prepReadiness.getByRole('article',{name:'Iced tea carafes prep readiness'});
