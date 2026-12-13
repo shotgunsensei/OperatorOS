@@ -901,6 +901,21 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       }
       return route.continue();
     });
+    const nextPrep=activeQueue.getByRole('button',{name:'Go to next prep ticket',exact:true});
+    const firstRead=staffPage.waitForResponse(res=>{
+      const url=new URL(res.url());
+      return res.request().method()==='GET'&&url.pathname===station+'/kitchen/cold'&&url.searchParams.get('state')==='active'&&
+        !url.searchParams.has('drawerId')&&!url.searchParams.has('orderId');
+    });
+    await nextPrep.focus();
+    await staffPage.keyboard.press('Enter');
+    const fresh=await firstRead;
+    expect(fresh.status()).toBe(200);
+    const first=(await fresh.json()).tickets[0] as {orderId:string;lines:{name:string}[]};
+    expect(first.lines.some(row=>row.name==='Iced tea')).toBeTruthy();
+    const nextHeading=activeQueue.getByRole('heading',{name:'Ticket '+first.orderId.slice(-6).toUpperCase()});
+    await expect(nextHeading).toBeFocused();
+    expect(writes).toHaveLength(0);
     await ticket.getByRole('button',{name:'Mark ready'}).click();
     await expect(activeQueue.getByRole('alert').filter({hasText:'Retry the original action'})).toBeVisible();
     await activeQueue.getByRole('button',{name:'Retry ticket action'}).click();
@@ -909,6 +924,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect(writes[0]).toEqual(writes[1]);
     await expect(ticket).toHaveCount(0);
     await activeQueue.getByRole('button',{name:'Ready tickets'}).click();
+    await expect(nextPrep).toHaveCount(0);
     await expect(ticket).toHaveCount(1);
     await expect(ticket.locator('time').first()).toHaveAttribute('datetime',queued!);
     await ticket.getByRole('button',{name:'Recall to prep'}).click();
@@ -923,7 +939,12 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await editorForm.getByRole('button',{name:'Save assignment'}).click();
     await expect(editorForm.getByText('Prep staff removed.')).toBeVisible();
     await expect(staffPage.getByRole('alert').filter({hasText:'This prep lane is not available.'})).toBeVisible();
+    const denied=staffPage.waitForResponse(res=>res.request().method()==='GET'&&new URL(res.url()).pathname===station+'/kitchen/cold');
+    await nextPrep.click();
+    expect((await denied).status()).toBe(404);
+    await expect(activeQueue.getByRole('heading',{name:/^Ticket /})).toHaveCount(0);
     await expect(staffPage.getByText('Iced tea',{exact:false})).toHaveCount(0);
+    expect(writes).toHaveLength(3);
   }finally{await staffContext.close();}
   if(pilotTenant) await test.step('signed pilot cash survives a lost response through the compiled same-origin gateway',async()=>{
     const drawer=randomUUID();

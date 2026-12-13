@@ -9,6 +9,7 @@ const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 
 const button={...buttonStyles.secondary,minHeight:46} satisfies CSSProperties;
 const input={boxSizing:'border-box',width:'100%',minHeight:46,border:'1px solid '+semantic.border,
   borderRadius:6,padding:8,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const exactIdentity=(ticket:FoodKitchenTicket)=>[ticket.drawerId,ticket.orderId,ticket.revision].join(':');
 const team=(lane:FoodKitchenLane['lane'])=>lane==='hot'?'Hot prep':'Cold prep';
 const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
 const errorCode=(error:unknown)=>error&&typeof error==='object'&&'code' in error?error.code:null;
@@ -59,15 +60,36 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const [actionError,setActionError]=useState('');
   const [status,setStatus]=useState('');
   const writing=useRef(false);
+  const generation=useRef(0);
+  const focusRequest=useRef<number|null>(null);
+  const firstHeading=useRef<HTMLHeadingElement|null>(null);
+  const [focusTarget,setFocusTarget]=useState<string|null>(null);
+  const first=view?.tickets[0];
+  const firstKey=first?exactIdentity(first):null;
+  useEffect(()=>{
+    if(focusTarget===null)return;
+    if(focusTarget===firstKey&&state==='active'&&!after)firstHeading.current?.focus();
+    setFocusTarget(null);
+  },[focusTarget,firstKey,state,after]);
   useEffect(()=>{
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     const poll=async()=>{
       try {
         const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal);
-        if(!controller.signal.aborted){setView(response);setError('');}
+        if(!controller.signal.aborted&&generation.current===refresh){
+          setView(response);setError('');
+          if(focusRequest.current===refresh){
+            focusRequest.current=null;
+            const next=response.tickets[0];
+            setFocusTarget(next&&state==='active'&&!after?exactIdentity(next):null);
+          }
+        }
       }catch(e){
-        if(!controller.signal.aborted){setView(null);setError(responseText(e,'Could not refresh this prep queue.'));}
+        if(!controller.signal.aborted&&generation.current===refresh){
+          if(focusRequest.current===refresh)focusRequest.current=null;
+          setFocusTarget(null);setView(null);setError(responseText(e,'Could not refresh this prep queue.'));
+        }
       }finally{
         if(!controller.signal.aborted)timer=setTimeout(()=>void poll(),5000);
       }
@@ -75,7 +97,11 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     void poll();
     return ()=>{controller.abort();clearTimeout(timer);};
   },[tenant,active.stationId,active.lane,state,after,refresh]);
-  const go=(cursor:FoodKitchenCursor|null)=>{setView(null);setError('');setAfter(cursor);setRefresh(v=>v+1);};
+  const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false)=>{
+    const next=++generation.current;
+    focusRequest.current=focusNext?next:null;
+    setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
+  };
   const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action']){
     if(writing.current)return;
@@ -108,6 +134,8 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
       <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
+    {state==='active'&&<button type="button" style={button} disabled={!!pending||busy}
+      onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
     {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void act()}>Retry ticket action</button>}
@@ -116,8 +144,8 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
     {view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
-    {view?.tickets.map(ticket=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
-      <strong>Ticket {ticket.orderId.slice(-6).toUpperCase()}</strong>
+    {view?.tickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
+      <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticket.orderId.slice(-6).toUpperCase()}</h4>
       {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
@@ -127,7 +155,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
       {canManage&&state==='active'&&<FoodTruckKitchenExpedite tenant={tenant} active={active} ticket={ticket}
-        refresh={()=>{setAfter(null);setRefresh(v=>v+1);}}/>}
+        refresh={()=>go(null,false,true)}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
         <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
         <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>

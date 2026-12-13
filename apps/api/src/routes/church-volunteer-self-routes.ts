@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { registerChurchVolunteerSubstitutionOfferRoutes } from './church-volunteer-substitution-offer-routes.js';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
@@ -57,6 +58,7 @@ async function linkedRoster(tx:Tx,actor:Actor) {
 
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   await registerChurchSelfAvailabilityRoutes(app);
+  await registerChurchVolunteerSubstitutionOfferRoutes(app,hasManagerAccess);
   const noCache=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const sameModule=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};

@@ -74,10 +74,12 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor){
   // Wait for the destination and open the genuine signed shell before any API call.
   await expect(page).toHaveURL(app+'/');
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-  const nav=page.getByTestId('nav-my-apps');
-  if(!(await nav.isVisible()))await page.getByTestId('button-open-sidebar').click();
-  await nav.click();
-  await expect(page.getByTestId('page-my-apps')).toBeVisible();
+  // The exact app root is canonical here. Verify the real signed actor via
+  // the browser's no-cache same-origin read instead of racing the optional UI
+  // sidebar; the dedicated launchpad proof owns that interaction.
+  await page.waitForLoadState('domcontentloaded');
+  const identity=await send<{user:{id:string;email:string}}>(page,actor.tenant,'/api/auth/me','GET',200);
+  expect(identity.user).toMatchObject({id:actor.id,email:actor.email});
   const settled=new URL(page.url());
   expect(settled.origin).toBe(app);
   expect(settled.pathname).not.toBe('/sso');
@@ -178,7 +180,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const visibleInspection=(actorPage:Page)=>actorPage.locator('article').filter({
       has:actorPage.getByRole('heading',{name:'Synthetic bracket inspection',exact:true}),
     });
-    async function recordAndSubmit(title:string,reference:string,expectedVersion:number){
+    async function recordAndSubmit(title:string,reference:string,expectedVersion:number,loseResponse=false){
       const technicianPage=await useTechnician();
       const workerBoard=await board(technicianPage);
       const card=visibleInspection(technicianPage);
@@ -196,6 +198,37 @@ test('signed Permit worker replaces returned exact inspection proof while author
       expect(file.status(),await file.text()).toBe(201);
       const evidence=(await file.json()) as Native;
       await workerBoard.getByLabel('Your recorded repair reference').selectOption(evidence.id);
+      if(loseResponse){
+        let saved:Native|undefined;
+        let writes=0;
+        const intercept=app+workPath;
+        const cdp=await technicianPage.context().newCDPSession(technicianPage);
+        let captureError:unknown;
+        cdp.on('Fetch.requestPaused',async({requestId,request,responseStatusCode})=>{
+          if(request.method!=='PATCH'||request.url!==intercept){
+            await cdp.send('Fetch.continueRequest',{requestId}).catch(error=>{captureError=error;});
+            return;
+          }
+          writes++;
+          try{
+            expect(JSON.parse(request.postData??'{}')).toEqual({action:'submit',expectedVersion,evidenceId:evidence.id});
+            expect(responseStatusCode).toBe(200);
+            const response=await cdp.send('Fetch.getResponseBody',{requestId});
+            saved=(JSON.parse(response.base64Encoded?Buffer.from(response.body,'base64').toString():response.body) as {record:Native}).record;
+          }catch(error){captureError=error;}
+          finally{await cdp.send('Fetch.failRequest',{requestId,errorReason:'ConnectionReset'}).catch(error=>{captureError=error;});}
+        });
+        await cdp.send('Fetch.enable',{patterns:[{urlPattern:intercept,requestStage:'Response'}]});
+        try{
+          await workerBoard.getByRole('button',{name:'Submit repair proof'}).click();
+          await expect(workerBoard.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
+          await expect(workerBoard.getByRole('alert')).toHaveCount(0);
+          if(captureError)throw captureError;
+          expect(writes).toBe(1);
+          if(!saved)throw new Error('The real API did not save the original submission');
+          return {evidence,submitted:saved};
+        }finally{await cdp.send('Fetch.disable');await cdp.detach();}
+      }
       const [submittedRsp]=await Promise.all([
         technicianPage.waitForResponse(res=>new URL(res.url()).pathname===workPath&&res.request().method()==='PATCH'),
         workerBoard.getByRole('button',{name:'Submit repair proof'}).click(),
@@ -204,7 +237,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
       expect(submittedRsp.request().postDataJSON()).toEqual({action:'submit',expectedVersion,evidenceId:evidence.id});
       return {evidence,submitted:(await submittedRsp.json() as {record:Native}).record};
     }
-    const original=await recordAndSubmit('Synthetic old proof', 'SYN-PROOF-ORIGINAL',assigned.version);
+    const original=await recordAndSubmit('Synthetic old proof', 'SYN-PROOF-ORIGINAL',assigned.version,true);
     const managerRead=async ()=>{
       await useManager();
       await board(page);
