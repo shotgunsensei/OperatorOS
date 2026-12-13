@@ -158,6 +158,27 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     expectStatus(await call(owner,'PATCH',followPath,{...accept,expectedVersion:handedBack.version}),409);
     const handoff={...reopen,requestId:randomUUID(),reason:'Reviewed the exact handback and assigned a different qualified technician.',
       expectedVersion:handedBack.version,assigneeId:staff.id};
+    const holdPath=followPath+'/handback-review';
+    const hold={requestId:randomUUID(),action:'hold',expectedClaimVersion:reopenedClaim.version,expectedVisitVersion:handedBack.version,
+      previousReviewId:null,reviewOn:String(handedBack.data.handbackAt).slice(0,10),reason:'Wait for an exact replacement component before dispatch.'};
+    expectStatus(await call(unassigned,'POST',holdPath,hold),403);
+    expectStatus(await call(other,'POST',holdPath,hold),404);
+    expectStatus(await call(owner,'POST',holdPath,{...hold,expectedClaimVersion:reopenedClaim.version+1}),409);
+    const reviewing=await Promise.all([call(owner,'POST',holdPath,hold),call(owner,'POST',holdPath,hold)]);
+    assert.deepEqual(reviewing.map(r=>r.statusCode).sort(),[200,201]);
+    const recorded=reviewing[0].json().review;
+    assert.equal(recorded.id,reviewing[1].json().review.id);
+    const held=expectStatus(await call(owner,'GET',scope),200).visits.find((r:{id:string})=>r.id===handedBack.id);
+    assert.equal(held.canReopen,false);
+    assert.equal(held.holdReview.id,recorded.id);
+    assert.equal(held.version,handedBack.version);
+    assert.equal(expectStatus(await call(unassigned,'GET',scope),200).visits[0].holdReview,null);
+    expectStatus(await call(owner,'POST',followPath+'/reopen',handoff),409);
+    const {reviewOn,...releaseFields}=hold;
+    const release={...releaseFields,requestId:randomUUID(),action:'release',previousReviewId:recorded.id,reason:'The exact replacement component was confirmed.'};
+    expectStatus(await call(owner,'POST',holdPath,{...release,previousReviewId:null}),409);
+    const released=expectStatus(await call(owner,'POST',holdPath,release),201).review;
+    assert.equal(released.action,'release');
     const successor=expectStatus(await call(owner,'POST',followPath+'/reopen',handoff),201).visit;
     assert.equal(successor.data.reopensVisitId,handedBack.id);
     const history=expectStatus(await call(owner,'GET',scope),200).visits.find((r:{id:string})=>r.id===handedBack.id);

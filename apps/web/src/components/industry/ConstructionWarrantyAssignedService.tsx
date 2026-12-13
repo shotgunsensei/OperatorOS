@@ -5,7 +5,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReopen:boolean};
+type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -68,7 +69,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     })();
     return()=>c.abort();
   },[tenantId,base,job,canManage,canWrite]);
-  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number>,success:string,target?:HTMLFormElement,onSaved?:()=>void){
+  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number|null>,success:string,target?:HTMLFormElement,onSaved?:()=>void){
     if(saving.current||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
@@ -123,6 +124,14 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     const target=e.currentTarget,f=new FormData(target);
     void save('/'+visit.id,'PATCH',()=>({action:'hand_back',expectedVersion:visit.version,
       reasonCode:text(f,'reasonCode'),detail:text(f,'detail')}),'Visit handed back for manager review. No repair was accepted.',target);
+  }
+  function hold(e:FormEvent<HTMLFormElement>,visit:Visit,action:'hold'|'release'){
+    e.preventDefault();
+    if(claimVersion===undefined)return;
+    const target=e.currentTarget,f=new FormData(target);
+    void save('/'+visit.id+'/handback-review','POST',()=>({action,expectedVisitVersion:visit.version,expectedClaimVersion:claimVersion,
+      previousReviewId:visit.holdReview?.id??null,reason:text(f,'holdReason'),...(action==='hold'?{reviewOn:text(f,'reviewOn')}:{})}),
+      action==='hold'?'Internal hold recorded. Nothing was scheduled or sent.':'Internal hold released. Review a new visit separately.',target);
   }
   function accept(e:FormEvent<HTMLFormElement>,visit:Visit){
     e.preventDefault();
@@ -181,6 +190,24 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label><input type="checkbox" required/> I reviewed this repair and want to close the internal callback.</label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve from accepted repair</button>
           </form></details>}
+        {visit.holdReview&&<p><strong>{visit.holdReview.action==='hold'?'Manager hold · review on '+visit.holdReview.reviewOn:'Manager hold released'}</strong>
+          {' · '}{visit.holdReview.reason}</p>}
+        {!!visit.holdHistory?.length&&<details><summary>Manager hold history</summary><ol>{visit.holdHistory.map(h=><li key={h.id}>
+          {h.action==='hold'?'Held until reviewed · '+h.reviewOn:'Released'} · {h.reason} · {stamp(h.createdAt)}
+        </li>)}</ol></details>}
+        {canWrite&&canManage&&visit.canReviewHold&&visit.id===visits[0]?.id&&claimVersion!==undefined&&
+          ['reported','scheduled'].includes(claimStatus??'')&&<details><summary>Review handed-back visit</summary>
+            <p>Keep this visit on hold while you resolve the recorded blocker. The review date does not schedule a visit, notify anyone, or change coverage.</p>
+            <form style={formStyle} onSubmit={e=>hold(e,visit,'hold')}>
+              <label>Internal review date <input name="reviewOn" type="date" min={new Date().toISOString().slice(0,10)} required/></label>
+              <label>Hold reason <textarea name="holdReason" minLength={6} maxLength={400} required/></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={working}>Record internal hold</button>
+            </form>
+            {visit.holdReview?.action==='hold'&&<form style={formStyle} onSubmit={e=>hold(e,visit,'release')}>
+              <label>Release reason <textarea name="holdReason" minLength={6} maxLength={400} required/></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={working}>Release internal hold</button>
+            </form>}
+          </details>}
         {canWrite&&canReopen&&team.length>0&&<details><summary>Reopen this service visit</summary>{dispatch(visit)}</details>}
       </article>;
     })}
