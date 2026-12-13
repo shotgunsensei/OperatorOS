@@ -5,7 +5,12 @@ import {assertPermitEvidenceStaging,listStagedPermitEvidence,PERMIT_EVIDENCE_MAX
   putStagedPermitEvidence,readStagedPermitEvidence,removeStagedPermitEvidence} from '../lib/industry/construction-evidence-staging.js';
 
 const slug='permit-warranty';
-const base='/v1/modules/'+slug+'/projects/:projectId/corrections/:correctionId/staged-evidence';
+const basePath='/v1/modules/'+slug+'/projects/:projectId/corrections/:correctionId/';
+type TestBackend={
+  list:typeof listStagedPermitEvidence;put:typeof putStagedPermitEvidence;
+  read:typeof readStagedPermitEvidence;remove:typeof removeStagedPermitEvidence;
+};
+const sharedStage:TestBackend={list:listStagedPermitEvidence,put:putStagedPermitEvidence,read:readStagedPermitEvidence,remove:removeStagedPermitEvidence};
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const scopePath=z.object({projectId:uuid,correctionId:uuid}).strict();
 const filePath=scopePath.extend({id:uuid});
@@ -23,8 +28,10 @@ function failure(reply:FastifyReply,error:unknown){
 }
 
 /** Registered by a disposable signed test only, intentionally not registered by the app. */
-export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean,dedicated?:TestBackend){
   assertPermitEvidenceStaging();
+  const backend=dedicated??sharedStage;
+  const base=basePath+(dedicated?'dedicated-evidence-test':'staged-evidence');
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   const scope=(r:FastifyRequest,p:z.output<typeof scopePath>)=>{
     const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
@@ -32,19 +39,19 @@ export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,ma
   };
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=scopePath.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
-    try{return reply.send({files:await listStagedPermitEvidence(scope(r,p.data))});}
+    try{return reply.send({files:await backend.list(scope(r,p.data))});}
     catch(e){return failure(reply,e);}
   });
   app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:maxBody},async(r,reply)=>{
     const p=scopePath.safeParse(r.params),f=upload.safeParse(r.body);
     if(!p.success||!f.success||!query.safeParse(r.query).success)return invalid(reply);
-    try{const result=await putStagedPermitEvidence(scope(r,p.data),f.data);return reply.code(result.replayed?200:202).send(result);}
+    try{const result=await backend.put(scope(r,p.data),f.data);return reply.code(result.replayed?200:dedicated?201:202).send(result);}
     catch(e){return failure(reply,e);}
   });
   app.get(base+'/:id/content',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     const p=filePath.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
     try{
-      const {id,...parent}=p.data,file=await readStagedPermitEvidence(scope(r,parent),id);
+      const {id,...parent}=p.data,file=await backend.read(scope(r,parent),id);
       const safeName=encodeURIComponent(file.fileName).replace(/['()*]/g,x=>'%'+x.charCodeAt(0).toString(16).toUpperCase());
       return reply.type(file.mime).header('Content-Length',String(file.bytes.length)).header('X-Content-Type-Options','nosniff')
         .header('Content-Security-Policy',"default-src 'none'; sandbox").header('Content-Disposition',`attachment; filename*=UTF-8''${safeName}`)
@@ -54,7 +61,7 @@ export function registerConstructionEvidenceStagingRoutes(app:FastifyInstance,ma
   app.delete(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
     const p=filePath.safeParse(r.params),f=remove.safeParse(r.body);
     if(!p.success||!f.success||!query.safeParse(r.query).success)return invalid(reply);
-    try{const {id,...parent}=p.data;return reply.send(await removeStagedPermitEvidence(scope(r,parent),id,f.data.expectedVersion));}
+    try{const {id,...parent}=p.data;return reply.send(await backend.remove(scope(r,parent),id,f.data.expectedVersion));}
     catch(e){return failure(reply,e);}
   });
 }

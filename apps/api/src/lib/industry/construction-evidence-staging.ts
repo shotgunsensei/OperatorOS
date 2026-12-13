@@ -15,7 +15,7 @@ const maxFiles=12;
 const formats={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'} as const;
 export type PermitEvidenceMime=keyof typeof formats;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-type Basic={tenantId:string;projectId:string;correctionId:string;actorId:string;manager:boolean};
+export type PermitEvidenceScope={tenantId:string;projectId:string;correctionId:string;actorId:string;manager:boolean};
 type StageRow={id:string;original_name:string;detected_mime_type:PermitEvidenceMime;size_bytes:string|number;sha256:string;
   scan_status:string;version:number;created_at:Date|string;created_by_user_id:string};
 export class PermitEvidenceStageError extends Error{
@@ -38,7 +38,7 @@ export function assertPermitEvidenceStaging(){
       !!url.search||!!url.hash||!/(?:^|[_-])(?:test|phase21|ci|disposable)(?:[_-]|$)/i.test(dbName))throw missing();
   }catch{throw missing();}
 }
-const lock=(tx:Tx,s:Basic)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+const lock=(tx:Tx,s:PermitEvidenceScope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
 function display(row:StageRow){
   const {id,original_name,detected_mime_type,size_bytes,sha256,scan_status,version}=row;
   return {id,fileName:original_name,mime:detected_mime_type,sizeBytes:Number(size_bytes),sha256,scanStatus:scan_status,version};
@@ -67,7 +67,7 @@ export function decodePermitEvidence(input:{fileName:string;mime:PermitEvidenceM
   if(!hasEnding)throw invalid('The PDF or image is incomplete or has trailing data.');
   return {fileName:name,mime:input.mime,bytes,sha256:digested(bytes)};
 }
-async function correction(tx:Tx,s:Basic,write=false){
+export async function authorizeStagedPermitCorrection(tx:Tx,s:PermitEvidenceScope,write=false){
   const project=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
     eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId),isNull(items.deletedAt))).limit(1);
   if(!project.length)throw missing();
@@ -80,14 +80,14 @@ async function correction(tx:Tx,s:Basic,write=false){
   if(!module)throw missing();
   return module.id;
 }
-async function audit(tx:Tx,s:Basic,id:string,action:string){
+async function audit(tx:Tx,s:PermitEvidenceScope,id:string,action:string){
   await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:objectType,entityId:id,
     action:'permit_evidence_staging_'+action,metadata:{projectId:s.projectId,correctionId:s.correctionId}});
 }
-export async function listStagedPermitEvidence(s:Basic){
+export async function listStagedPermitEvidence(s:PermitEvidenceScope){
   assertPermitEvidenceStaging();
   return db.transaction(async tx=>{
-    const moduleId=await correction(tx,s);
+    const moduleId=await authorizeStagedPermitCorrection(tx,s);
     const rows=await tx.execute<StageRow>(sql`
       SELECT id,original_name,detected_mime_type,size_bytes,sha256,scan_status,version,created_at,created_by_user_id
       FROM shared_attachments WHERE tenant_id=${s.tenantId} AND module_id=${moduleId}
@@ -96,11 +96,11 @@ export async function listStagedPermitEvidence(s:Basic){
     return rows.rows.map(display);
   });
 }
-export async function putStagedPermitEvidence(s:Basic,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string}){
+export async function putStagedPermitEvidence(s:PermitEvidenceScope,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string}){
   assertPermitEvidenceStaging();
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const moduleId=await correction(tx,s,true);
+    const moduleId=await authorizeStagedPermitCorrection(tx,s,true);
     if(!getAttachmentServiceStatus().scanner.configured)
       throw new PermitEvidenceStageError(503,'Private evidence upload requires a configured file safety check.');
     const file=decodePermitEvidence(input);
@@ -127,11 +127,11 @@ export async function putStagedPermitEvidence(s:Basic,input:{fileName:string;mim
     return {file:display(attachment),replayed:false};
   });
 }
-export async function readStagedPermitEvidence(s:Basic,id:string){
+export async function readStagedPermitEvidence(s:PermitEvidenceScope,id:string){
   assertPermitEvidenceStaging();
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const moduleId=await correction(tx,s);
+    const moduleId=await authorizeStagedPermitCorrection(tx,s);
     const rows=await tx.execute<Pick<StageRow,'id'|'scan_status'|'sha256'|'size_bytes'>>(sql`
       SELECT id,scan_status,sha256,size_bytes FROM shared_attachments
       WHERE id=${id} AND tenant_id=${s.tenantId} AND module_id=${moduleId}
@@ -147,12 +147,12 @@ export async function readStagedPermitEvidence(s:Basic,id:string){
     return {bytes:file.content,mime:String(file.metadata.detected_mime_type),fileName:String(file.metadata.original_name),sha256:retained.sha256};
   });
 }
-export async function removeStagedPermitEvidence(s:Basic,id:string,expectedVersion:number){
+export async function removeStagedPermitEvidence(s:PermitEvidenceScope,id:string,expectedVersion:number){
   assertPermitEvidenceStaging();
   if(!s.manager)throw new PermitEvidenceStageError(403,'Only a manager may remove stored test evidence.');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    const moduleId=await correction(tx,s);
+    const moduleId=await authorizeStagedPermitCorrection(tx,s);
     const result=await softDeleteAttachment({attachmentId:id,tenantId:s.tenantId,moduleId,objectType,objectId:s.correctionId,
       version:expectedVersion,deletedByUserId:s.actorId,retentionUntil:new Date()},tx);
     if(!result)throw missing();
