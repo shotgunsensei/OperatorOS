@@ -169,6 +169,7 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(options.statusCode,200,options.body);
     assert.deepEqual(options.json().sources,[{id:refId,date:'2025-08-03',cents:10789,receipt:result[0].json().verificationHash}]);
     assert.equal(options.json().assessment.receipt,witness.json().reviewHash);
+    assert.equal(options.json().coverage,'ready-to-record');
     assert.deepEqual(options.json().packets,[]);
     assert.equal((await make('GET',exactChoices,vendor)).statusCode,403);
     assert.equal((await make('GET',exactChoices,outsider,undefined,outsider.currentTenantId)).statusCode,404);
@@ -197,6 +198,9 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     const others=await make('GET',exactChoices,reviewer);
     assert.equal(others.statusCode,200,others.body);
     assert.equal(others.json().packets[0].id,packetId);
+    assert.equal(others.json().coverage,'already-in-packets');
+    assert.equal(others.json().packets[0].reviewState,'ready-for-review');
+    assert.equal((await make('GET',exactChoices,manager)).json().packets[0].reviewState,'independent-manager-needed');
     assert.equal((await make('GET',packetPath,reviewer)).json().canReview,true);
     assert.equal((await make('GET',packetPath,manager)).json().canReview,false);
     const approval={proposalHash:expected.proposalHash,independentScopeConfirmed:true};
@@ -205,7 +209,20 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(verified.statusCode,200,verified.body);
     assert.match(verified.json().reviewHash,/^[a-f0-9]{64}$/);
     assert.deepEqual((await make('PUT',packetPath+'/review',reviewer,approval)).json(),verified.json());
-    assert.equal((await make('GET',packetPath,manager)).json().sourceCurrent,true);
+    const ready=await make('GET',packetPath,manager);
+    assert.equal(ready.json().sourceCurrent,true);
+    assert.equal(ready.json().vendorSourceId,refId);
+    const exactOriginal=await call('GET','/'+refId,manager);
+    assert.equal(exactOriginal.statusCode,200,exactOriginal.body);
+    assert.equal(exactOriginal.json().reference.verificationHash,ready.json().evidence.vendor.receipt);
+    assert.equal((await make('GET',exactChoices,manager)).json().packets[0].reviewState,'reviewed');
+    assert.equal((await operate(work,jobId+'/revoke',manager,{})).statusCode,200);
+    const held=await make('GET',exactChoices,manager);
+    assert.equal(held.json().coverage,'no-current-verified-vendor');
+    assert.equal(held.json().packets[0].reviewState,'source-changed');
+    assert.equal((await make('GET',packetPath,manager)).json().vendorSourceId,null);
+    await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,resident.id]);
+    assert.equal((await make('GET',packetPath,resident)).statusCode,403);
     const transferred=await operate(ownership,unit.id+'/transfers/'+randomUUID(),manager,
       {ownerAccountId:reviewer.id,effectiveOn:'2025-07-01',expectedPriorId:previousOwner,sourceConfirmed:true});
     assert.equal(transferred.statusCode,201,transferred.body);
@@ -213,6 +230,8 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(archived.statusCode,200,archived.body);
     assert.equal(archived.json().sourceCurrent,false);
     assert.equal(archived.json().reviewHash,verified.json().reviewHash);
+    assert.equal(archived.json().vendorSourceId,null);
+    assert.equal((await make('GET',packetPath,resident)).statusCode,403);
     assert.equal((await make('GET',packetPath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
   } finally {
     await app?.close();
