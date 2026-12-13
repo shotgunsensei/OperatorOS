@@ -2,6 +2,7 @@
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+import ConsignmentReturnQuarantine from './ConsignmentReturnQuarantine';
 import ConsignmentReturnMediumReview from './ConsignmentReturnMediumReview';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
@@ -74,6 +75,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
       <p>Consignor payable reversed: {usd.format(Number(item.data.consignorShareReversalCents)/100)}</p>
       <p>{String(item.data.reason)}</p>
       <ConsignmentReturnMediumReview item={item} ops={ops} canEdit={canEdit}/>
+      {item.data.disposition==='quarantine'&&<ConsignmentReturnQuarantine tenantId={item.tenantId} returnId={item.id} canEdit={canEdit}/>}
     </details>)}
   </section>;
 }
