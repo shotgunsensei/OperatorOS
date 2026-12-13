@@ -17,6 +17,7 @@ import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
+import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
 import FoodTruckPickupDisplayPilot from './FoodTruckPickupDisplayPilot';
@@ -107,7 +108,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
       {canWrite&&canManage&&<FoodTruckMenuEditor key={station.id} tenant={tenantId} station={station.id}
-        updated={()=>setMenuEpoch(n=>n+1)}/>}
+        quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckStock key={tenantId+station.id} tenant={tenantId} station={station.id}/>}
@@ -530,7 +531,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     });
   }
 
-  const matching=menu?.definition.items.filter(item=>item.name.toLowerCase().includes(search.trim().toLowerCase()))??[];
+  const term=search.trim().toLowerCase();
+  const matching=menu?.definition.items.filter(item=>item.name.toLowerCase().includes(term)||
+    (item.quickPickBadge&&quickPickName(item.quickPickBadge).toLowerCase()===term))??[];
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
@@ -582,11 +585,15 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
       <h3 style={{margin:0}}>{menu.definition.label}</h3>
       <label>Find a menu item<input style={input} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
       {!sorted.length&&<p>No matching items.</p>}
-      <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}} disabled={busy||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
+      <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
+        aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
+          soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
+        disabled={busy||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
         onClick={()=>{if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes) {
           add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
         }else setChoice({item,menuId:menu.id});}}>
-        {item.name}<br/>{soldOut.has(item.id)?'Sold out':usd(Math.min(...item.variants.map(v=>v.priceCents)))}
+        {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
+        {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
       {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id} cancel={()=>setChoice(null)} add={line=>add(choice.item,line)}/>}
       {cart.length>0&&<section style={section} aria-label="Ticket draft">

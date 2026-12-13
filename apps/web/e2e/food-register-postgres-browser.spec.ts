@@ -100,18 +100,59 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   const editor=page.getByRole('form',{name:'Station menu editor'});
   await editor.getByLabel('Menu name').fill('Afternoon menu');
   await editor.getByLabel('Variant price').fill('6.00');
+  await editor.getByLabel('Marker style').selectOption('letter');
+  await editor.getByLabel('Marker letter').selectOption('T');
   await editor.getByRole('button',{name:'Add menu item'}).click();
   await editor.getByText('Item 2',{exact:true}).click();
   const second=editor.locator('details').filter({has:page.getByText('Item 2',{exact:true})});
   await second.getByLabel('Variant price').fill('2.00');
   await second.getByLabel('Pin as favorite').check();
+  await second.getByLabel('Marker style').selectOption('number');
+  await second.getByLabel('Marker number').selectOption('7');
   await second.getByLabel('Item name').fill('Sweet tea');
+  await editor.getByRole('button',{name:'Add menu item'}).click();
+  await editor.getByText('Item 3',{exact:true}).click();
+  const third=editor.locator('details').filter({has:page.getByText('Item 3',{exact:true})});
+  await third.getByLabel('Variant price').fill('1.00');
+  await third.getByLabel('Marker style').selectOption('icon');
+  await third.getByLabel('Marker icon').selectOption('meal');
+  await third.getByLabel('Item name').fill('Plain biscuit');
   await editor.getByRole('button',{name:'Move Sweet tea earlier'}).click();
+  const draftItem=(name:string)=>editor.locator('details').filter({has:page.locator('summary').filter({hasText:name})});
+  await expect(draftItem('Taco combo').getByLabel('Marker letter')).toHaveValue('T');
+  await expect(draftItem('Sweet tea').getByLabel('Marker number')).toHaveValue('7');
+  await expect(draftItem('Plain biscuit').getByLabel('Marker icon')).toHaveValue('meal');
+  type MenuItem={name:string;quickPickBadge?:{kind:string;value:string|number}};
+  type MenuVersion={id:string;stationId:string;definition:{items:MenuItem[]}};
+  const marks=(items:MenuItem[])=>Object.fromEntries(items.map(row=>[row.name,row.quickPickBadge]));
+  const expectedMarks={'Taco combo':{kind:'letter',value:'T'},'Sweet tea':{kind:'number',value:7},
+    'Plain biscuit':{kind:'icon',value:'meal'}};
+  const published=page.waitForResponse(res=>res.request().method()==='PUT'&&
+    /\/register\/stations\/[^/]+\/menus\/[^/]+$/.test(new URL(res.url()).pathname));
   await editor.getByRole('button',{name:'Publish menu'}).click();
+  const publishResponse=await published;
+  expect(publishResponse.status()).toBe(201);
+  expect(marks((publishResponse.request().postDataJSON() as {items:MenuItem[]}).items)).toEqual(expectedMarks);
+  const saved=await publishResponse.json() as MenuVersion;
+  expect(marks(saved.definition.items)).toEqual(expectedMarks);
+  const readActive=()=>page.evaluate(async({tenant,station})=>{
+    const res=await fetch('/api/modules/food-truck-ops/register/stations/'+encodeURIComponent(station)+'/menus/active',
+      {credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenant}});
+    return {status:res.status,value:await res.json() as MenuVersion};
+  },{tenant:fixture.tenant,station:saved.stationId});
+  const liveRead=await readActive();
+  expect(liveRead.status).toBe(200);expect(liveRead.value.id).toBe(saved.id);
+  expect(marks(liveRead.value.definition.items)).toEqual(expectedMarks);
   await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
   await expect(page.getByRole('group',{name:'Menu tiles'}).getByRole('button').first()).toHaveAccessibleName(/Sweet tea.*2.00/);
-  await expect(page.getByRole('button',{name:/Taco combo.*6.00/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/Taco combo.*6.00/}).locator('[data-quick-pick-mark="T"]')).toBeVisible();
+  await expect(page.getByRole('button',{name:/Sweet tea.*2.00/}).locator('[data-quick-pick-mark="7"]')).toBeVisible();
+  await expect(page.getByRole('button',{name:/Meal.*Plain biscuit.*1.00/}).locator('[data-quick-pick-mark="Meal"] svg')).toBeVisible();
+  await page.getByRole('searchbox',{name:'Find a menu item'}).fill('7');
+  await expect(page.getByRole('button',{name:/Taco combo.*6.00/})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/Sweet tea.*2.00/})).toBeVisible();
+  await page.getByRole('searchbox',{name:'Find a menu item'}).clear();
   await page.getByText('Item availability',{exact:true}).click();
   const availability=page.getByRole('region',{name:'Item availability'});
   await availability.getByLabel('Counted units for Sweet tea').fill('0');
@@ -123,6 +164,17 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
   await openRegister();
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
+  const afterReload=await readActive();
+  expect(afterReload.status).toBe(200);expect(afterReload.value.id).toBe(saved.id);
+  expect(marks(afterReload.value.definition.items)).toEqual(expectedMarks);
+  await expect(page.getByRole('button',{name:/Quick pick T.*Taco combo.*6.00/})).toBeVisible();
+  await page.getByRole('button',{name:'Edit station menu'}).click();
+  // Multi-item details reopen collapsed; let the browser expose the saved controls.
+  for(const [item,label,value] of [['Taco combo','Marker letter','T'],['Sweet tea','Marker number','7'],['Plain biscuit','Marker icon','meal']]){
+    const box=draftItem(item);
+    await box.locator('summary').click();
+    await expect(box.getByLabel(label)).toHaveValue(value);
+  }
   await page.getByRole('button',{name:/Resume.*5.67/}).click();
   await page.getByLabel('Cash received').fill('2.00');
   await page.getByRole('button',{name:'Record cash'}).click();
@@ -144,7 +196,10 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByLabel('Movement reason').fill('Moved to safe');
   await page.getByRole('button',{name:'Record cash movement'}).click();
   await expect(page.getByText('Cash movement recorded.')).toBeVisible();
-  await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Sweet tea/}).click();
+  const simpleTile=page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Sweet tea.*2.00/});
+  await expect(simpleTile.locator('[data-quick-pick-mark="7"]')).toBeVisible();
+  await simpleTile.click();
+  await expect(page.getByRole('region',{name:'Ticket draft'}).getByText('Sweet tea',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Hold ticket'}).click();
   await page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea/}).click();
   await page.getByText('Void unpaid ticket',{exact:true}).click();

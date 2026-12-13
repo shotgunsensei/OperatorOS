@@ -3,14 +3,14 @@
 // Scope is intentionally smaller than Workspace. Only immutable, public
 // files are fetched, without cookies; never capture an authenticated
 // response, a page under /app, a query-bearing URL, or an API.
-const VERSION = '3';
+const VERSION = '4';
 const ROOT = new URL('/food-register-offline/', self.location.origin);
 const CACHE = 'operatoros-food-register-offline-shell-v' + VERSION;
 const pins = new Map([
-  [new URL('index.html', ROOT).href, ['text/html', 1154, '8ea0eb39eca0ba2f9e14a2b5388c611f3979c0ac05d12d793ea99535f28add6a']],
+  [new URL('index.html', ROOT).href, ['text/html', 1154, '3d7b6a659b75a3171a84147b41f6445919bd3daab7fea032bf9d38513b07c27d']],
   [new URL('register.css', ROOT).href, ['text/css', 1443, 'f619104b0839e7904bf4b5957c0f3ebc15fe86d060cefada21073cf5d2c285bb']],
   [new URL('register.js', ROOT).href, ['javascript', 2629, '5ce457d096d1d4430675cb8a8e56936ce254d39d479ffba7115628de5a384db6']],
-  [new URL('pilot.js', ROOT).href, ['javascript', 476049, '32e764e57d0883184a87acd494ed7df52f673bd4d0d617687a01149fc4913b9e']],
+  [new URL('pilot.js', ROOT).href, ['javascript', 476558, 'faef47651c21b986326e9e140ccb576d966c74ee290db7b35604e32e6cbdb2d6']],
 ]);
 const index = new URL('index.html',ROOT).href;
 const exactScope = () => self.registration.scope === ROOT.href;

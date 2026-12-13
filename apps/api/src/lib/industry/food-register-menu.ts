@@ -11,7 +11,7 @@ type Menu = {
   effectiveAt: string | Date; publishedAt: string | Date;
 };
 type Refusal = 'REGISTER_MENU_NOT_FOUND' | 'REGISTER_MENU_CONFLICT' |
-  'REGISTER_MENU_REVIEW_CHANGED' | 'REGISTER_MENU_BASE_CHANGED' | 'REGISTER_MENU_TIME_TAKEN' | 'REGISTER_MENU_TIME_IN_PAST' | 'REGISTER_STATION_NOT_FOUND';
+  'REGISTER_MENU_QUICK_PICK_READ_ONLY' | 'REGISTER_MENU_REVIEW_CHANGED' | 'REGISTER_MENU_BASE_CHANGED' | 'REGISTER_MENU_TIME_TAKEN' | 'REGISTER_MENU_TIME_IN_PAST' | 'REGISTER_STATION_NOT_FOUND';
 
 export class RegisterMenuError extends Error {
   constructor(readonly code: Refusal) { super(code); }
@@ -41,7 +41,8 @@ export function describeModifierChanges(base:RegisterMenuDefinition|null,draft:R
   }
   return changes;
 }
-export async function reviewRegisterMenuModifiers(s:EditionKey,definition:RegisterMenuDefinition){
+export async function reviewRegisterMenuModifiers(s:EditionKey,definition:RegisterMenuDefinition,allowQuickPickWrite=false){
+  if(!allowQuickPickWrite&&definition.items.some(item=>item.quickPickBadge))throw new RegisterMenuError('REGISTER_MENU_QUICK_PICK_READ_ONLY');
   return db.transaction(async tx=>{
     const station=await tx.execute(sql`SELECT id FROM food_register_stations WHERE tenant_id=${s.tenant} AND id=${s.station} FOR SHARE`);
     if(!station.rows.length)throw new RegisterMenuError('REGISTER_STATION_NOT_FOUND');
@@ -54,7 +55,7 @@ export async function reviewRegisterMenuModifiers(s:EditionKey,definition:Regist
   });
 }
 
-export async function publishRegisterMenu(tenant: string, actor: string, station: string, menu: string, definition: RegisterMenuDefinition, expectedBase?: string|null, reviewDigest?:string) {
+export async function publishRegisterMenu(tenant: string, actor: string, station: string, menu: string, definition: RegisterMenuDefinition, expectedBase?: string|null, reviewDigest?:string,allowQuickPickWrite=false) {
   return db.transaction(async tx => {
     const scope = await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${tenant} AND id=${station} FOR UPDATE`);
     if (!scope.rows.length) throw new RegisterMenuError('REGISTER_STATION_NOT_FOUND');
@@ -70,6 +71,9 @@ export async function publishRegisterMenu(tenant: string, actor: string, station
       if (!matches) throw new RegisterMenuError('REGISTER_MENU_CONFLICT');
       return { created: false, value: serialize(menuValue) };
     }
+    // Readers and exact recorded command replays are always compatible.
+    // New marked definitions are not persisted until a selected writer pilot exists.
+    if(!allowQuickPickWrite&&definition.items.some(item=>item.quickPickBadge))throw new RegisterMenuError('REGISTER_MENU_QUICK_PICK_READ_ONLY');
     if(expectedBase!==undefined) {
       const active=await tx.execute<Pick<Menu,'id'|'definition'>>(sql`SELECT id,definition FROM food_register_menus
         WHERE tenant_id=${tenant} AND station_id=${station} AND effective_at<=clock_timestamp()

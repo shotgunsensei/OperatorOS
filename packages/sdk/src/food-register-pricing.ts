@@ -10,9 +10,15 @@ const group = z.object({
   options: z.array(option).min(1).max(12),
 }).strict();
 const variant = z.object({ id: key, name: label, priceCents: money.min(1) }).strict();
+export const quickPickBadge=z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('number'),value:z.number().int().min(1).max(99)}).strict(),
+  z.object({kind:z.literal('letter'),value:z.string().regex(/^[A-Z]$/)}).strict(),
+  z.object({kind:z.literal('icon'),value:z.enum(['meal','drink','coffee','dessert'])}).strict(),
+]);
+export type RegisterQuickPickBadge=z.infer<typeof quickPickBadge>;
 const item = z.object({
   id: key, name: label, allergyNotes: z.string().trim().max(300),
-  prepLane: z.enum(['hot','cold']).optional(),
+  prepLane: z.enum(['hot','cold']).optional(),quickPickBadge:quickPickBadge.optional(),
   variants: z.array(variant).min(1).max(10), modifierGroups: z.array(group).max(8),
 }).strict();
 const unique = (ids: readonly string[]) => new Set(ids).size === ids.length;
@@ -30,7 +36,14 @@ export const registerMenuDefinition = z.object({
   if (!unique(menu.favoriteItemIds) || menu.favoriteItemIds.some(id => !available.has(id))) {
     invalid(['favoriteItemIds'],'Favorites must be distinct items in this menu.');
   }
+  const assignedBadges=new Set<string>();
   for (const [i,entry] of menu.items.entries()) {
+    const badge=entry.quickPickBadge;
+    if(badge&&badge.kind!=='icon'){
+      const marker=badge.kind+':'+badge.value;
+      if(assignedBadges.has(marker))invalid(['items',i,'quickPickBadge'],'Each number or letter marks one tile per edition.');
+      assignedBadges.add(marker);
+    }
     if (!unique(entry.variants.map(v => v.id))) invalid(['items',i,'variants'],'Variant IDs must be unique per item.');
     if (!unique(entry.modifierGroups.map(g => g.id)) || !unique(entry.modifierGroups.flatMap(g => g.options.map(o => o.id)))) {
       invalid(['items',i,'modifierGroups'],'Group and option IDs must be unambiguous per item.');

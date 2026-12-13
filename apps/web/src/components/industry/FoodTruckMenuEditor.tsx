@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect,useRef,useState,type CSSProperties,type FormEvent } from 'react';
-import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane,type FoodModifierReview } from '@/lib/auth';
+import { foodRegisterApi as api,type FoodRegisterItem,type FoodRegisterMenuDefinition,type FoodRegisterPrepLane,type FoodModifierReview,type FoodQuickPickBadge } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+import {foodQuickPickIcons} from './FoodTruckQuickPick';
 
 const panel={...cardStyle,padding:'clamp(10px, 3vw, 16px)',display:'grid',gap:10,minWidth:0} satisfies CSSProperties;
 const input={width:'100%',minHeight:44,boxSizing:'border-box',padding:8,color:semantic.text,
@@ -18,13 +19,13 @@ function asCents(text:string) {
 type Variant={id:string;name:string;price:string};
 type Option={id:string;name:string;price:string};
 type Group={id:string;name:string;minimum:number;maximum:number;options:Option[]};
-type Item={id:string;name:string;allergyNotes:string;prepLane?:FoodRegisterPrepLane;variants:Variant[];groups:Group[]};
+type Item={id:string;name:string;allergyNotes:string;prepLane?:FoodRegisterPrepLane;badge?:FoodQuickPickBadge;variants:Variant[];groups:Group[]};
 const newVariant=():Variant=>({id:id(),name:'Regular',price:''});
 const newOption=():Option=>({id:id(),name:'',price:'0.00'});
 const newItem=():Item=>({id:id(),name:'',allergyNotes:'',variants:[newVariant()],groups:[]});
 const newGroup=():Group=>({id:id(),name:'',minimum:0,maximum:1,options:[newOption()]});
 function draft(item:FoodRegisterItem):Item {
-  return {...item,variants:item.variants.map(v=>({id:v.id,name:v.name,price:asCurrency(v.priceCents)})),
+  return {...item,badge:item.quickPickBadge,variants:item.variants.map(v=>({id:v.id,name:v.name,price:asCurrency(v.priceCents)})),
     groups:item.modifierGroups.map(g=>({...g,options:g.options.map(o=>({id:o.id,name:o.name,price:asCurrency(o.cents)}))}))};
 }
 function message(error:unknown) {
@@ -39,8 +40,8 @@ function reorder(list:string[],target:string,delta:number) {
   return out;
 }
 
-export default function FoodTruckMenuEditor({tenant,station,updated}:{
-  tenant:string;station:string;updated:()=>void;
+export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWrites=false}:{
+  tenant:string;station:string;updated:()=>void;quickPickWrites?:boolean;
 }) {
   const [shown,setShown]=useState(false);
   const [nonce,setNonce]=useState(0);
@@ -58,6 +59,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
   const [pending,setPending]=useState<DraftCommand|null>(null);
   const [inspected,setInspected]=useState<DraftCommand|null>(null);
   const locked=useRef(false);
+  const removeMarkersRequired=!quickPickWrites&&items.some(item=>item.badge);
   useEffect(()=>{
     if(!shown)return;
     const controller=new AbortController();
@@ -82,11 +84,14 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
     const scheduled=when?new Date(when):null;
     if(scheduled&&(!Number.isFinite(scheduled.valueOf())||scheduled.valueOf()<=Date.now()))
       throw new Error('Choose a future local start time or publish now.');
+    const markers=items.flatMap(i=>i.badge&&i.badge.kind!=='icon'?[i.badge.kind+':'+i.badge.value]:[]);
+    if(new Set(markers).size!==markers.length)throw new Error('Give each numbered or lettered quick-pick tile a unique marker.');
     return {label:name.trim(),taxBasisPoints,effectiveAt:scheduled?.toISOString()??null,favoriteItemIds:favorites,
       items:items.map(item=>{
         if(!item.name.trim())throw new Error('Name every menu item.');
         return {id:item.id,name:item.name.trim(),allergyNotes:item.allergyNotes.trim(),
           ...(item.prepLane?{prepLane:item.prepLane}:{}),
+          ...(item.badge?{quickPickBadge:item.badge}:{}),
           variants:item.variants.map(v=>{
             const priceCents=asCents(v.price);
             if(!v.name.trim()||!priceCents)throw new Error('Give every variant a name and positive price.');
@@ -106,7 +111,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
   }
 
   async function publish(inspectedCommand?:DraftCommand) {
-    if(locked.current||basis===undefined||(!inspectedCommand&&inspected))return;
+    if(locked.current||basis===undefined||removeMarkersRequired||(!inspectedCommand&&inspected))return;
     locked.current=true;setBusy(true);setError('');setStatus('');
     try{
       let command=pending??inspectedCommand;
@@ -128,7 +133,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       if(command.definition.effectiveAt) setStatus('Scheduled for '+new Date(result.effectiveAt).toLocaleString()+'. The active menu is unchanged.');
       else {setBasis(result.id);setStatus('Active menu published. Existing tickets keep their original price.');updated();}
     }catch(error){
-      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST','REGISTER_MENU_REVIEW_CHANGED'].includes(String(code(error))))
+      if(['REGISTER_MENU_BASE_CHANGED','REGISTER_INVALID_MENU','REGISTER_MENU_TIME_TAKEN','REGISTER_MENU_TIME_IN_PAST','REGISTER_MENU_REVIEW_CHANGED','REGISTER_MENU_QUICK_PICK_READ_ONLY'].includes(String(code(error))))
         setPending(null);
       setError(message(error));
     }finally{locked.current=false;setBusy(false);}
@@ -139,6 +144,14 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
     <h3 style={{margin:0}}>Station menu</h3>
     {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading the active menu…</p>}
+    {removeMarkersRequired&&<div style={panel}>
+      <p role="status">Marker publishing is off. To publish other menu edits, remove the markers from this draft. The active menu and historical tickets are unchanged until you publish.</p>
+      <button type="button" style={btn} disabled={loading||busy||!!pending||!!inspected} onClick={()=>{
+        if(locked.current||pending||inspected)return;
+        setItems(current=>current.map(item=>({...item,badge:undefined})));
+        setError('');setStatus('Markers removed from this draft only. Review and publish when ready.');
+      }}>Remove quick-pick markers from draft</button>
+    </div>}
     <div><button type="button" style={btn} disabled={loading||busy||!!pending||!!inspected} onClick={()=>{
       setError('');setStatus('');setLoading(true);setBasis(undefined);setNonce(value=>value+1);
     }}>Reload active menu and discard draft</button></div>
@@ -157,6 +170,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       {items.map((item,i)=><details key={item.id} open={items.length===1||undefined} style={panel}>
         <summary>{item.name||'Item '+(i+1)}</summary>
         <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
+        {quickPickWrites&&<QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>}
         <label>Allergy notes<input style={input} maxLength={300} value={item.allergyNotes} onChange={e=>change(item.id,v=>({...v,allergyNotes:e.target.value}))}/></label>
         <label>Kitchen routing<select style={input} value={item.prepLane??''} onChange={e=>{
           const selected=e.currentTarget.value;
@@ -192,7 +206,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       </details>)}
       <div><button type="button" style={btn} disabled={items.length>=60} onClick={()=>setItems(list=>[...list,newItem()])}>Add menu item</button></div>
     </fieldset>}
-    {basis!==undefined&&!inspected&&<div><button style={btn} disabled={busy||loading}>
+    {basis!==undefined&&!inspected&&<div><button style={btn} disabled={busy||loading||removeMarkersRequired}>
       {pending?'Retry publishing menu':when?'Schedule menu':'Publish menu'}</button></div>}
     {inspected&&<section aria-label="Review exact modifier changes" style={panel}>
       <h4>Review exact modifier changes</h4>
@@ -212,6 +226,34 @@ export default function FoodTruckMenuEditor({tenant,station,updated}:{
       </button>
     </section>}
   </form>;
+}
+
+function QuickPickEditor({item,all,change}:{item:Item;all:Item[];change:(badge?:FoodQuickPickBadge)=>void}){
+  const free=(kind:'letter'|'number')=>{
+    const taken=new Set(all.filter(other=>other.id!==item.id&&other.badge?.kind===kind).map(other=>other.badge!.value));
+    return (kind==='number'?Array.from({length:99},(_,i)=>i+1):'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')).find(value=>!taken.has(value));
+  };
+  return <fieldset style={{...panel,margin:0}}>
+    <legend>Quick-pick tile</legend>
+    <label>Marker style<select style={input} value={item.badge?.kind??''} onChange={e=>{
+      const style=e.currentTarget.value;
+      if(style==='number')change({kind:'number',value:Number(free('number')??1)});
+      else if(style==='letter')change({kind:'letter',value:String(free('letter')??'A')});
+      else if(style==='icon')change({kind:'icon',value:'meal'});
+      else change();
+    }}><option value="">Name and price only</option><option value="number">Number</option>
+      <option value="letter">Letter</option><option value="icon">Food or drink icon</option></select></label>
+    {item.badge?.kind==='number'&&<label>Marker number<select style={input} value={item.badge.value}
+      onChange={e=>change({kind:'number',value:Number(e.currentTarget.value)})}>{Array.from({length:99},(_,i)=>i+1).map(value=>
+        <option key={value} value={value}>{value}</option>)}</select></label>}
+    {item.badge?.kind==='letter'&&<label>Marker letter<select style={input} value={item.badge.value}
+      onChange={e=>change({kind:'letter',value:e.currentTarget.value})}>{'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(value=>
+        <option key={value} value={value}>{value}</option>)}</select></label>}
+    {item.badge?.kind==='icon'&&<label>Marker icon<select style={input} value={item.badge.value}
+      onChange={e=>{const value=e.currentTarget.value;if(Object.hasOwn(foodQuickPickIcons,value))
+        change({kind:'icon',value:value as keyof typeof foodQuickPickIcons});}}>{Object.entries(foodQuickPickIcons).map(([value,x])=>
+        <option key={value} value={value}>{x.label}</option>)}</select></label>}
+  </fieldset>;
 }
 
 function GroupEditor({group,update,remove}:{group:Group;update:(value:Group)=>void;remove:()=>void}) {

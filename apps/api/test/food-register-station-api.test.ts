@@ -171,6 +171,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     } finally { await unarmed.close(); }
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
+    process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
     process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED='1';
@@ -180,6 +181,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     finally {
       delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
+      delete process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
       delete process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED;
@@ -371,6 +373,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const outsideDesk='/stations/'+randomUUID();
     check(await call('PUT',outsideDesk,outsider,{...setup,label:'Non-pilot register',cashierId:outsider.id},outside),201);
     const otherStation=check(await call('GET','/stations',outsider,undefined,outside),200).stations[0];
+    assert.equal('quickPickWritesAvailable' in otherStation,false);
+    assert.equal(check(await call('GET','/stations',manager),200).stations[0].quickPickWritesAvailable,true);
+    const deniedBadge={label:'Synthetic unselected workspace',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['test-item'],
+      items:[{id:'test-item',name:'Synthetic item',allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:100}],
+        modifierGroups:[],quickPickBadge:{kind:'number',value:7}}]};
+    assert.equal(check(await call('PUT',outsideDesk+'/menus/'+randomUUID(),outsider,deniedBadge,outside),409).code,
+      'REGISTER_MENU_QUICK_PICK_READ_ONLY');
     assert.ok(otherStation.assignedToYou);
     assert.equal('pickupDisplayAvailable' in otherStation,false);
     assert.equal(check(await call('GET',outsideDesk+'/pickup-display/board?unknown=1',outsider,undefined,outside),404).code,'REGISTER_PICKUP_NOT_FOUND');
@@ -478,12 +487,44 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);
     const next = randomUUID();
     check(await call('PUT',menus+next+'?base=none',manager,{...definition,taxBasisPoints:850}),409);
-    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold'},salsa,{...taco,id:'hot-taco'}] };
+    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold',quickPickBadge:{kind:'number',value:7}},
+      {...salsa,quickPickBadge:{kind:'letter',value:'T'}},{...taco,id:'hot-taco',quickPickBadge:{kind:'icon',value:'meal'}}] };
+    check(await call('PUT',menus+randomUUID(),cashier,changedDefinition),403);
+    check(await call('PUT',menus+randomUUID(),manager,{...changedDefinition,items:[changedDefinition.items[0],
+      {...salsa,quickPickBadge:{kind:'number',value:7}}],favoriteItemIds:['taco']}),400);
+    check(await call('PUT',menus+randomUUID(),manager,{...changedDefinition,items:[{...taco,quickPickBadge:{kind:'icon',value:'external-svg'}},salsa]}),400);
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),201);
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),200);
     const stale = check(await call('PUT',menus+randomUUID()+'?base='+v1,manager,definition),409);
     assert.equal(stale.code,'REGISTER_MENU_BASE_CHANGED');
-    assert.equal(check(await call('GET',menus+'active',cashier),200).id,next);
+    const styled=check(await call('GET',menus+'active',cashier),200);
+    assert.equal(styled.id,next);
+    assert.deepEqual(styled.definition.items.map((x:{quickPickBadge:unknown})=>x.quickPickBadge),
+      [{kind:'number',value:7},{kind:'letter',value:'T'},{kind:'icon',value:'meal'}]);
+    assert.ok(check(await call('GET',second+'/menus/active',cashier),200).definition.items.every((x:Record<string,unknown>)=>!('quickPickBadge'in x)));
+    const writer=await import('../src/lib/industry/food-register-menu.js');
+    const normalized=writer.registerMenuDefinition.parse(changedDefinition);
+    const disabledReplay=await writer.publishRegisterMenu(t,manager.id,s,next,normalized,undefined,undefined,false);
+    assert.equal(disabledReplay.created,false);
+    await assert.rejects(writer.publishRegisterMenu(t,manager.id,s,randomUUID(),normalized,undefined,undefined,false),
+      {code:'REGISTER_MENU_QUICK_PICK_READ_ONLY'});
+    assert.deepEqual((await writer.readActiveRegisterMenu(t,cashier.id,false,s)).definition.items.map(item=>item.quickPickBadge),
+      [{kind:'number',value:7},{kind:'letter',value:'T'},{kind:'icon',value:'meal'}]);
+    const clearStation=randomUUID(),markedEdition=randomUUID(),clearedEdition=randomUUID();
+    check(await call('PUT','/stations/'+clearStation,manager,{...setup,label:'Synthetic disabled markers edit station'}),201);
+    assert.equal((await writer.publishRegisterMenu(t,manager.id,clearStation,markedEdition,normalized,null,undefined,true)).created,true);
+    const stripped=writer.registerMenuDefinition.parse({...normalized,label:'Synthetic ordinary menu price correction',
+      items:normalized.items.map(({quickPickBadge:_,...item})=>({...item,
+        variants:item.variants.map(variant=>({...variant,priceCents:variant.priceCents+1}))}))});
+    await assert.rejects(writer.publishRegisterMenu(t,manager.id,clearStation,clearedEdition,{...normalized,label:stripped.label},
+      markedEdition,undefined,false),{code:'REGISTER_MENU_QUICK_PICK_READ_ONLY'});
+    assert.equal((await writer.readActiveRegisterMenu(t,cashier.id,false,clearStation)).id,markedEdition);
+    assert.equal((await writer.publishRegisterMenu(t,manager.id,clearStation,clearedEdition,stripped,markedEdition,undefined,false)).created,true);
+    const cleared=await writer.readActiveRegisterMenu(t,cashier.id,false,clearStation);
+    assert.equal(cleared.id,clearedEdition);assert.ok(cleared.definition.items.every(item=>!item.quickPickBadge));
+    assert.deepEqual((await db.execute(sql`SELECT definition FROM food_register_menus
+      WHERE tenant_id=${t} AND station_id=${clearStation} AND id=${markedEdition}`)).rows,[{definition:normalized}]);
+    assert.deepEqual(check(await call('GET',orderPath,cashier),200),order);
     await(async()=>{
       const reviewedStation='/stations/'+randomUUID();
       check(await call('PUT',reviewedStation,manager,{label:'Synthetic modifier review window',cashierId:cashier.id}),201);

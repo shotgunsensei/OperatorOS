@@ -10,7 +10,7 @@ type Grant=Parameters<Journal['confirm']>[0];
 type Receipt=Parameters<Journal['confirmReceipt']>[0];
 const path=offlineRegisterLauncherPath;
 const worker='/food-register-offline/sw.js';
-const version='3';
+const version='4';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function isLauncher() {
