@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {isPropertyAgingReviewMounted} from '../lib/industry/property-aging-review-capability.js';
 import {isPropertyBankReferencePreviewMounted} from '../lib/industry/property-bank-reference-preview-capability.js';
+import {isPropertyPeriodEvidenceMounted} from '../lib/industry/property-period-evidence-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -54,7 +55,8 @@ export function registerPropertyReceivableReviewRoutes(app:FastifyInstance,enabl
    const result=await service.read(actor(request),reviewId,unitId);
    return {...result,
      ...(isPropertyAgingReviewMounted(app)&&result.sourceCurrent&&result.attestation?.reviewHash?{agingWorksheetAvailable:true as const}:{}),
-     ...(isPropertyBankReferencePreviewMounted(app)&&result.attestation?{bankReferencePreviewAvailable:true as const}:{})};
+     ...(isPropertyBankReferencePreviewMounted(app)&&result.attestation?{bankReferencePreviewAvailable:true as const}:{}),
+     ...(isPropertyPeriodEvidenceMounted(app)&&result.sourceCurrent&&result.attestation?.reviewHash?{periodEvidenceAvailable:true as const}:{})};
   }
   catch(error){return sendError(reply,request,error);}
  });
