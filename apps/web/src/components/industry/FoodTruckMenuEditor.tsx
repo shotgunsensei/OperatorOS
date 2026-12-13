@@ -91,6 +91,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
         if(!item.name.trim())throw new Error('Name every menu item.');
         return {id:item.id,name:item.name.trim(),allergyNotes:item.allergyNotes.trim(),
           ...(item.prepLane?{prepLane:item.prepLane}:{}),
+          ...(item.badge?{quickPickBadge:item.badge}:{}),
           variants:item.variants.map(v=>{
             const priceCents=asCents(v.price);
             if(!v.name.trim()||!priceCents)throw new Error('Give every variant a name and positive price.');

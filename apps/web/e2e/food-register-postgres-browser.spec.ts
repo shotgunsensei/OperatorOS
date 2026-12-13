@@ -118,7 +118,31 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await third.getByLabel('Marker icon').selectOption('meal');
   await third.getByLabel('Item name').fill('Plain biscuit');
   await editor.getByRole('button',{name:'Move Sweet tea earlier'}).click();
+  const draftItem=(name:string)=>editor.locator('details').filter({has:page.locator('summary').filter({hasText:name})});
+  await expect(draftItem('Taco combo').getByLabel('Marker letter')).toHaveValue('T');
+  await expect(draftItem('Sweet tea').getByLabel('Marker number')).toHaveValue('7');
+  await expect(draftItem('Plain biscuit').getByLabel('Marker icon')).toHaveValue('meal');
+  type MenuItem={name:string;quickPickBadge?:{kind:string;value:string|number}};
+  type MenuVersion={id:string;stationId:string;definition:{items:MenuItem[]}};
+  const marks=(items:MenuItem[])=>Object.fromEntries(items.map(row=>[row.name,row.quickPickBadge]));
+  const expectedMarks={'Taco combo':{kind:'letter',value:'T'},'Sweet tea':{kind:'number',value:7},
+    'Plain biscuit':{kind:'icon',value:'meal'}};
+  const published=page.waitForResponse(res=>res.request().method()==='PUT'&&
+    /\/register\/stations\/[^/]+\/menus\/[^/]+$/.test(new URL(res.url()).pathname));
   await editor.getByRole('button',{name:'Publish menu'}).click();
+  const publishResponse=await published;
+  expect(publishResponse.status()).toBe(201);
+  expect(marks((publishResponse.request().postDataJSON() as {items:MenuItem[]}).items)).toEqual(expectedMarks);
+  const saved=await publishResponse.json() as MenuVersion;
+  expect(marks(saved.definition.items)).toEqual(expectedMarks);
+  const readActive=()=>page.evaluate(async({tenant,station})=>{
+    const res=await fetch('/api/modules/food-truck-ops/register/stations/'+encodeURIComponent(station)+'/menus/active',
+      {credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenant}});
+    return {status:res.status,value:await res.json() as MenuVersion};
+  },{tenant:fixture.tenant,station:saved.stationId});
+  const liveRead=await readActive();
+  expect(liveRead.status).toBe(200);expect(liveRead.value.id).toBe(saved.id);
+  expect(marks(liveRead.value.definition.items)).toEqual(expectedMarks);
   await expect(editor.getByText('Active menu published. Existing tickets keep their original price.')).toBeVisible();
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
   await expect(page.getByRole('group',{name:'Menu tiles'}).getByRole('button').first()).toHaveAccessibleName(/Sweet tea.*2.00/);
@@ -140,6 +164,17 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
   await openRegister();
   await expect(page.getByRole('heading',{name:'Afternoon menu'})).toBeVisible();
+  const afterReload=await readActive();
+  expect(afterReload.status).toBe(200);expect(afterReload.value.id).toBe(saved.id);
+  expect(marks(afterReload.value.definition.items)).toEqual(expectedMarks);
+  await expect(page.getByRole('button',{name:/Quick pick T.*Taco combo.*6.00/})).toBeVisible();
+  await page.getByRole('button',{name:'Edit station menu'}).click();
+  // Multi-item details reopen collapsed; let the browser expose the saved controls.
+  for(const [item,label,value] of [['Taco combo','Marker letter','T'],['Sweet tea','Marker number','7'],['Plain biscuit','Marker icon','meal']]){
+    const box=draftItem(item);
+    await box.locator('summary').click();
+    await expect(box.getByLabel(label)).toHaveValue(value);
+  }
   await page.getByRole('button',{name:/Resume.*5.67/}).click();
   await page.getByLabel('Cash received').fill('2.00');
   await page.getByRole('button',{name:'Record cash'}).click();
