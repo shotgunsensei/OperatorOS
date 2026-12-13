@@ -4,6 +4,7 @@ import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
 import { useIndustryRecords } from './useIndustryRecords';
+import { consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
 const panel:CSSProperties = {...cardStyle, padding:space.md, display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -28,6 +29,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [tab,setTab]=useState<Tab>('Inventory');
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
+  const [scan,setScan]=useState('');
+  const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
@@ -40,7 +43,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const filterSettlement=(r:typeof stock[number])=>!settlementConsignor||r.data.consignorId===settlementConsignor;
   const visibleOutstanding=unsettled.filter(filterSettlement);
   const visibleHistory=settled.filter(filterSettlement);
-  const visibleStock=stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
+  const exactScan=matchConsignmentTag(stock,scannedSku);
+  const visibleStock=scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
     [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
     const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
@@ -50,6 +54,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   };
   const selectedItem=stock.find(r=>r.id===selected);
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
+  function downloadStockTag(record:typeof stock[number]) {
+    if(!canWrite||ops.refreshRequired||record.tenantId!==tenantId||!['received','on_floor'].includes(record.status))return;
+    const html=consignmentLabelDocument(record.title,String(record.data.sku),money(Number(record.data.askingPriceCents)));
+    const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+    const link=document.createElement('a'); link.href=url; link.download='consignment-stock-tag.html';
+    document.body.append(link);
+    try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  }
   function downloadStatement() {
     if (!ops.canManage||ops.refreshRequired||!statementOwner) return;
     const line=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim()||'Not recorded';
@@ -101,9 +113,15 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
-        <label style={field}>Search inventory<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, or consignor"/></label>
-        <label style={field}>Show stage<select value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-        {!visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
+        <form style={row} onSubmit={event=>{event.preventDefault();setSelected(null);setScannedSku(scan.trim());}}>
+          <label style={field}>Scan or enter a tag<input value={scan} onChange={event=>setScan(event.target.value)} required maxLength={48}/></label>
+          <button type="submit" style={buttonStyles.secondary}>Find exact tag</button>
+          {scannedSku&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setScan('');setScannedSku('');}}>Clear tag lookup</button>}
+        </form>
+        {scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. Verify the item before recording a change.'}</p>}
+        <label style={field}>Search inventory<input disabled={Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, or consignor"/></label>
+        <label style={field}>Show stage<select disabled={Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        {!scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
         <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>
@@ -113,6 +131,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
               {record.status==='on_floor' && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
+              <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>
             </div>}
           </li>)}
         </ul>

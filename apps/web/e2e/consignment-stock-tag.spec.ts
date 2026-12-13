@@ -1,0 +1,59 @@
+import {test,expect,type Page} from '@playwright/test';
+import {createRequire} from 'node:module';import {dirname,resolve} from 'node:path';
+const web=resolve(import.meta.dirname,'..'), req=createRequire(resolve(web,'package.json'));
+let js='',css='';
+test.beforeAll(async()=>{
+ const r=await(req('esbuild') as typeof import('esbuild')).build({
+  stdin:{resolveDir:web,loader:'tsx',contents:[
+  "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentOperations';",
+  "localStorage.setItem('activeTenantId','tenant-fixture');const App=C;createRoot(document.getElementById('root')).render(<App tenantId='tenant-fixture' canWrite={true}/>);"].join('\n')},
+  write:false,bundle:true,outfile:'daily.js',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+  nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}
+ });js=r.outputFiles.find(f=>f.path.endsWith('.js'))!.text;css=r.outputFiles.find(f=>f.path.endsWith('.css'))!.text;
+});
+type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
+const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
+async function start(page:Page,path:string,rows:Row[]){
+ await page.route('**/*',async r=>{
+  const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
+  if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(!u.pathname.endsWith('/industry-operations'))return r.abort();
+  expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
+  if(r.request().method()==='POST'){const d=r.request().postDataJSON();const saved=row('new-'+rows.length,d.kind,d.title,d.status,d.data);rows.push(saved);return r.fulfill({status:201,json:saved});}
+  return r.abort();
+ });
+ await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+}
+
+test('stock tag identifies the exact SKU, exports a printable label, and flags ambiguity',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('tag-a','stock_item','Jade <Vase>','on_floor',{sku:'VASE-01',askingPriceCents:1999}),
+  row('tag-b','stock_item','Tall vase','received',{sku:'VASE-010',askingPriceCents:3999}),
+  row('tag-c','stock_item','Old orange vase','sold',{sku:'DUP',askingPriceCents:2999}),
+  row('tag-d','stock_item','Second orange vase','received',{sku:'dup',askingPriceCents:2999})];
+ await start(page,'pos',rows);
+ const lookup=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await lookup.fill('vase-01');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toHaveText('One exact tag match.');
+ await expect(page.getByText('Tall vase',{exact:true})).toHaveCount(0);
+ const saved=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Download printable tag'}).click();
+ const download=await saved;
+ expect(download.suggestedFilename()).toBe('consignment-stock-tag.html');
+ const stream=await download.createReadStream();
+ const chunks:Buffer[]=[];for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+ const label=Buffer.concat(chunks).toString('utf-8');
+ expect(label).toContain('Jade &lt;Vase&gt;');
+ expect(label).toContain('aria-label="Code 39 barcode"');
+ expect(label).toContain('$19.99');
+ expect(label).not.toContain('Tall vase');
+ await lookup.fill('dUp');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toContainText('Multiple items share this tag');
+ await expect(page.getByText('Old orange vase',{exact:true})).toBeVisible();
+ await expect(page.getByText('Second orange vase',{exact:true})).toBeVisible();
+ await lookup.fill('UNKNOWN');await lookup.press('Enter');
+ await expect(page.getByRole('status')).toHaveText('No item has this tag.');
+ await page.getByRole('button',{name:'Clear tag lookup'}).click();
+ await expect(page.getByText('Tall vase',{exact:true})).toBeVisible();
+});
