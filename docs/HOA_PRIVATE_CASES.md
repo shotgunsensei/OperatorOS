@@ -19,3 +19,6 @@ Disposable PostgreSQL test (an isolated loopback database whose name contains a 
 ```bash
 PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL='postgresql://test@127.0.0.1:55439/hoa_test' HOA_CASE_DISPOSABLE_PG_URL='postgresql://test@127.0.0.1:55439/hoa_test' node --import tsx --test apps/api/test/disposable/property-cases-postgres.test.ts apps/api/test/disposable/property-cases-http.test.ts
 ```
+
+## Browser fixture
+The focused Playwright fixture `apps/web/e2e/property-private-cases.spec.ts` bundles the real resident portal client at a loopback origin, feeds bounded synthetic responses, and verifies the UI's unscoped refusal, exactly repeated request reference after a lost response, and removal of board-only evidence after a server refusal. The separate disposable Fastify/PostgreSQL suites verify the actual authenticated backend. This fixture does not mount an exact-host production portal or prove the full deployed flow.
