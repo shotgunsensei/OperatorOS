@@ -4,6 +4,7 @@ import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
+import PosExceptionDisposition from './PosExceptionDisposition';
 import PosUnknownResolution from './PosUnknownResolution';
 import PosHeaderMapping from './PosHeaderMapping';
 import type {PosHeaderMap} from './pos-header-mapping';
@@ -36,6 +37,7 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
       {rows.slice(page*20,page*20+20).map(line=><li key={line.line} style={box}>
         <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
+        {['invalid','conflict','duplicate'].includes(line.flag)&&<PosExceptionDisposition tenantId={source.tenantId} sourceId={source.id} row={line.line} canEdit={canEdit}/>}
         {line.reason==='missing_sku'&&<PosUnknownResolution ops={ops} source={source} row={line.line} canEdit={canEdit}/>}
         {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
       </li>)}
