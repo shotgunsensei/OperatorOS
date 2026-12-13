@@ -25,6 +25,21 @@ test('consignment rejects incomplete sale/settlement, impossible dates, fraction
   assert.throws(()=>stock.parse({...sale,paymentMethod:'outside scope'}),/FIELDS_INVALID/);
 });
 
+test('consignor agreement revision and its intake snapshot cannot be rewritten',()=>{
+  const agreement=consignmentContract.consignor_agreement;
+  const data=agreement.parse({consignorId:'consignor-1',effectiveOn:'2026-12-14',consignorShareBps:6500});
+  assert.equal(agreement.managerWriteOnly,true);
+  assert.equal(agreement.parent.field,'consignorId');
+  assert.throws(()=>agreement.parse({...data,consignorShareBps:10001}),/FIELDS_INVALID/);
+  assert.throws(()=>agreement.parse({...data,effectiveOn:'2026-02-30'}),/DATE_INVALID/);
+  assert.throws(()=>agreement.validateState({status:'recorded',data},{status:'recorded',data}),/immutable/);
+  const pinned=stock.parse({...intake,agreementId:'agreement-1',agreementEffectiveOn:'2026-12-14'});
+  stock.validateState({status:'on_floor',data:pinned},{status:'received',data:pinned});
+  assert.throws(()=>stock.validateState({status:'received',data:{...pinned,consignorShareBps:5500}},{status:'received',data:pinned}),/frozen/);
+  assert.throws(()=>stock.validateState({status:'on_floor',data:{...pinned,agreementId:'other'}},{status:'received',data:pinned}),/frozen/);
+  assert.throws(()=>stock.validateState({status:'on_floor',data:{...intake,consignorShareBps:0}},{status:'received',data:intake}),/frozen/);
+});
+
 const jobs=propertyContract.maintenance;
 const report={unitId:'unit-1',category:'plumbing',priority:'urgent',description:'Repair basement water supply',dueDate:'2026-12-05',assignee:null,scheduledDate:null,resolution:null,reviewNote:null};
 const assigned={...report,assignee:'Holt Plumbing'};

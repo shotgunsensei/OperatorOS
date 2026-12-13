@@ -26,6 +26,32 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
 
+test('manager records a dated agreement and receiving form uses its frozen split',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('consignor-test','consignor','Rowan Home','active',{reference:'RW-101'})];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Consignors',exact:true}).click();
+ await page.getByRole('combobox',{name:'Agreement consignor',exact:true}).selectOption('consignor-test');
+ const today=new Date().toISOString().slice(0,10);
+ await page.getByLabel('Effective date (UTC)').fill(today);
+ await page.getByLabel('Agreement consignor share (%)').fill('62.50');
+ await page.getByRole('button',{name:'Save agreement'}).click();
+ const history=page.getByRole('region',{name:'Consignment agreement history'});
+ await expect(history.getByText(/62\.50%/)).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await page.getByRole('combobox',{name:'Consignor',exact:true}).selectOption('consignor-test');
+ const share=page.getByLabel('Consignor share (%)',{exact:true});
+ await expect(share).toHaveValue('62.50');
+ await expect(share).toHaveAttribute('readonly','');
+ await page.getByLabel('Item name').fill('Reading chair');
+ await page.getByLabel('SKU or tag number').fill('CHAIR-01');
+ await page.getByLabel('Asking price (USD)').fill('127.50');
+ await page.getByRole('button',{name:'Receive stock'}).click();
+ await expect(page.getByText('Reading chair',{exact:true})).toBeVisible();
+ expect(rows[2].data.consignorShareBps).toBe(6250);
+ expect(rows[2].data.agreementId).toBeUndefined();
+});
+
 test('stock tag identifies the exact SKU, exports a printable label, and flags ambiguity',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[row('tag-a','stock_item','Jade <Vase>','on_floor',{sku:'VASE-01',askingPriceCents:1999}),

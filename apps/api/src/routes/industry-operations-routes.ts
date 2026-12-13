@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
@@ -203,6 +203,30 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
+            // Uses the same per-tenant/module transaction lock as intake and
+            // updates, so agreement activation and intake cannot race.
+            const today=new Date().toISOString().slice(0,10);
+            const agreementScope=[...scope(tenantId,slug),eq(items.itemType,typeName('consignor_agreement')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`];
+            if(input.kind==='consignor_agreement') {
+              if(String(data.effectiveOn)<today)throw invalid('Choose today or a later UTC date.');
+              const [sameDay]=await tx.select({id:items.id}).from(items).where(and(...agreementScope,
+                sql`${items.data} ->> 'effectiveOn' = ${data.effectiveOn}`)).limit(1);
+              if(sameDay)throw badState('An agreement is already recorded for this consignor and date.');
+            } else {
+              if(Object.hasOwn(data,'agreementId'))throw invalid('The workspace resolves agreement terms at intake.');
+              const [active]=await tx.select({id:items.id,data:items.data}).from(items)
+                .where(and(...agreementScope,sql`${items.data} ->> 'effectiveOn' <= ${today}`))
+                .orderBy(desc(sql`${items.data} ->> 'effectiveOn'`),asc(items.id)).limit(1);
+              if(active) {
+                if(active.data.consignorShareBps!==data.consignorShareBps)
+                  throw badState('The current agreement split has changed. Refresh the records before receiving stock.');
+                data.agreementId=active.id;
+                data.agreementEffectiveOn=String(active.data.effectiveOn);
+              }
+            }
+          }
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),

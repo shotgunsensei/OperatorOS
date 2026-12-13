@@ -33,9 +33,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
+  const [intakeConsignor,setIntakeConsignor]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   const [formError,setFormError]=useState('');
   const consignors=ops.records.filter(r=>r.kind==='consignor');
+  const agreements=ops.records.filter(record=>record.kind==='consignor_agreement');
+  const shopDate=new Date().toISOString().slice(0,10);
+  const intakeAgreement=agreements.filter(record=>record.data.consignorId===intakeConsignor&&String(record.data.effectiveOn)<=shopDate)
+    .sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)))[0];
   const stock=ops.records.filter(r=>r.kind==='stock_item');
   const unsettled=stock.filter(r=>r.status==='sold');
   const settled=stock.filter(r=>r.status==='settled');
@@ -127,6 +132,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <strong>{record.title}</strong>
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
+            <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>
             {canWrite && ['received','on_floor'].includes(record.status) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
               {record.status==='on_floor' && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
@@ -148,14 +154,17 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           </form>}
           <div style={row}><button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
         </section>}
-        {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}))}>
+        {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}).then(saved=>{setIntakeConsignor('');return saved;}))}>
           <h2 style={{margin:0}}>Receive an item</h2>
-          <label style={field}>Consignor<select name="consignor" required defaultValue=""><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
+          <label style={field}>Consignor<select name="consignor" required value={intakeConsignor} onChange={event=>setIntakeConsignor(event.target.value)}><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
           {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Consignors')}>Add your first consignor</button>}
           <label style={field}>Item name<input name="name" required minLength={2} maxLength={160}/></label>
           <label style={field}>SKU or tag number<input name="sku" required maxLength={48}/></label>
           <label style={field}>Asking price (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?"/></label>
-          <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/></label>
+          {intakeAgreement ? <>
+            <label style={field}>Consignor share (%)<input name="split" readOnly value={(Number(intakeAgreement.data.consignorShareBps)/100).toFixed(2)}/></label>
+            <small>Agreement effective {String(intakeAgreement.data.effectiveOn)} (UTC). This split stays with the item.</small>
+          </> : <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/><small>No active agreement. The manual split will be frozen at intake.</small></label>}
           <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Receive stock</button>
         </form>}
       </div>
@@ -173,6 +182,25 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
+      {ops.canManage&&canWrite&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
+        kind:'consignor_agreement',title:'Consignor agreement '+text(form,'start'),status:'recorded',
+        data:{consignorId:text(form,'party'),effectiveOn:text(form,'start'),consignorShareBps:amount(text(form,'share'),10_000,0)},
+      }))}>
+        <h2 style={{margin:0}}>Record a consignor agreement</h2>
+        <label style={field}>Agreement consignor<select name="party" required defaultValue=""><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+        <label style={field}>Effective date (UTC)<input name="start" type="date" min={shopDate} required/></label>
+        <label style={field}>Agreement consignor share (%)<input name="share" required inputMode="decimal" maxLength={6} placeholder="60.00"/></label>
+        <small>Starts at midnight UTC. To change an agreement, record a later date. Earlier inventory keeps its original split.</small>
+        <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Save agreement</button>
+      </form>}
+      <section style={panel} aria-label="Consignment agreement history">
+        <h2 style={{margin:0}}>Agreement history</h2>
+        {agreements.length===0&&<p>No written split revisions are recorded.</p>}
+        {agreements.slice().sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn))).map(agreement=><div key={agreement.id}>
+          <strong>{consignors.find(c=>c.id===agreement.data.consignorId)?.title??'Consignor'}</strong>
+          <span> · {(Number(agreement.data.consignorShareBps)/100).toFixed(2)}% · {String(agreement.data.effectiveOn)} UTC</span>
+        </div>)}
+      </section>
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
       <div style={panel}>

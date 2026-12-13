@@ -87,6 +87,35 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const viewerWrite=await call('POST',inventory,{kind:'consignor',title:'Do not save',data:{reference:'VIEWER'}},viewer,staff.currentTenantId);
     assert.equal(viewerWrite.statusCode,403,viewerWrite.body);
 
+    const now=new Date(), today=now.toISOString().slice(0,10);
+    const tomorrow=new Date(now.getTime()+86_400_000).toISOString().slice(0,10);
+    const yesterday=new Date(now.getTime()-86_400_000).toISOString().slice(0,10);
+    const revision={kind:'consignor_agreement',title:'Shop agreement',data:{
+      consignorId:consignor.id,effectiveOn:today,consignorShareBps:6_500,
+    }};
+    assert.equal((await call('POST',inventory,revision,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,revision,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,{...revision,data:{...revision.data,effectiveOn:yesterday}})).statusCode,400);
+    const races=await Promise.all([call('POST',inventory,revision),call('POST',inventory,revision)]);
+    assert.deepEqual(races.map(r=>r.statusCode).sort(),[201,409]);
+    const current=races.find(r=>r.statusCode===201)!.json();
+    const future=await checked('POST',inventory,{...revision,data:{...revision.data,effectiveOn:tomorrow,consignorShareBps:7_000}});
+    assert.notEqual(future.id,current.id);
+    assert.equal((await call('PATCH',inventory+'/'+current.id,{expectedVersion:current.version,data:{consignorShareBps:2_500}})).statusCode,409);
+    const stockNew={kind:'stock_item',title:'Frozen split lamp',data:{...stockData,sku:'ST-15',consignorShareBps:6_500}};
+    assert.equal((await call('POST',inventory,{...stockNew,data:{...stockNew.data,consignorShareBps:7_000}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...stockNew,data:{...stockNew.data,agreementId:future.id,agreementEffectiveOn:tomorrow}})).statusCode,400);
+    const frozen=await checked('POST',inventory,stockNew);
+    assert.equal(frozen.data.agreementId,current.id);
+    assert.equal(frozen.data.agreementEffectiveOn,today);
+    const old=await checked('GET',inventory);
+    assert.equal(old.records.find((r:IndustryRow)=>r.id===saved.id).data.consignorShareBps,6_025);
+    assert.equal((await call('PATCH',inventory+'/'+frozen.id,{expectedVersion:frozen.version,data:{consignorShareBps:7_000}})).statusCode,409);
+    const nextFloor=await stage(inventory,frozen,'on_floor');
+    const nextSold=await stage(inventory,nextFloor,'sold',{saleDate:today,saleCents:9_011});
+    assert.equal(nextSold.data.agreementId,current.id);
+    assert.equal(nextSold.data.consignorShareBps,6_500);
+
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
     assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));

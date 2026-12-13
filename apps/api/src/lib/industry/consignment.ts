@@ -25,7 +25,9 @@ function date(value: Data[string]) {
 const dollarsLimit = 99_999_999;
 
 function parseStock(raw:unknown):Data {
-  const row = strict(raw, ['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate','settledDate','settlementReference']);
+  const keys=['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate','settledDate','settlementReference'];
+  const hasAgreement=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'agreementId');
+  const row=strict(raw,hasAgreement?[...keys,'agreementId','agreementEffectiveOn']:keys);
   return {
     consignorId: textField(row.consignorId, 36),
     sku: textField(row.sku, 48),
@@ -35,6 +37,7 @@ function parseStock(raw:unknown):Data {
     saleDate: row.saleDate === null ? null : date(row.saleDate),
     settledDate: row.settledDate === null ? null : date(row.settledDate),
     settlementReference: row.settlementReference === null ? null : textField(row.settlementReference, 90),
+    ...(hasAgreement?{agreementId:textField(row.agreementId,36),agreementEffectiveOn:date(row.agreementEffectiveOn)}:{}),
   };
 }
 
@@ -46,6 +49,8 @@ function validateStock(next: Stage, current?:Stage) {
     if (typeof data.settledDate !== 'string' || typeof data.saleDate !== 'string' || data.settledDate < data.saleDate || !data.settlementReference) throw new Error('Use a settlement date on or after the sale and include an external receipt reference.');
   } else if (data.settledDate !== null || data.settlementReference !== null) throw new Error('Settlement fields are only available when recording a settlement.');
   if (!current) return;
+  if (['consignorShareBps','agreementId','agreementEffectiveOn'].some(key=>current.data[key]!==data[key]))
+    throw new Error('The consignor split and its agreement are frozen at intake.');
   const immutable = current.status === 'settled' ? Object.keys(data)
     : current.status === 'sold' ? ['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate'] : ['consignorId'];
   if (immutable.some(key => current.data[key] !== data[key])) throw new Error('Recorded sale facts and the original consignor cannot be changed.');
@@ -73,6 +78,17 @@ export const consignmentContract = {
     },
     initial: 'active',
     transitions: {active: []},
+  },
+  consignor_agreement: {
+    parse(raw:unknown):Data {
+      const row=strict(raw,['consignorId','effectiveOn','consignorShareBps']);
+      return {consignorId:textField(row.consignorId,36),effectiveOn:date(row.effectiveOn),consignorShareBps:integer(row.consignorShareBps,0,10_000)};
+    },
+    initial:'recorded',managerWriteOnly:true,transitions:{recorded:[]},
+    parent:{kind:'consignor',field:'consignorId'},
+    validateState(_next:Stage,current?:Stage) {
+      if(current)throw new Error('Agreements are immutable. Record a later effective date to change a split.');
+    },
   },
   stock_item: {
     parse: parseStock,
