@@ -11,5 +11,5 @@ Integration gates:
 Disposable PostgreSQL test (an isolated loopback database whose name contains a test/disposable token is required; no production URL):
 
 ```bash
-PARITY_DATABASE_IS_DISPOSABLE=1 HOA_CASE_DISPOSABLE_PG_URL='postgresql://test@127.0.0.1:55439/hoa_test' node --import tsx --test apps/api/test/disposable/property-cases-postgres.test.ts
+PARITY_DATABASE_IS_DISPOSABLE=1 DATABASE_URL='postgresql://test@127.0.0.1:55439/hoa_test' HOA_CASE_DISPOSABLE_PG_URL='postgresql://test@127.0.0.1:55439/hoa_test' node --import tsx --test apps/api/test/disposable/property-cases-postgres.test.ts apps/api/test/disposable/property-cases-http.test.ts
 ```

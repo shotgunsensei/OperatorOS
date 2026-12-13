@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { databasePool, db } from '../src/db.js';
-import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
-import { applyPropertyCasesSchema } from '../src/lib/industry/property-cases-db.js';
-import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/private-cases';
@@ -50,8 +50,8 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     }).returning();
     const Fastify=(await import('fastify')).default;
     const cookie=(await import('@fastify/cookie')).default;
-    const {signToken}=await import('../src/lib/auth.js');
-    const {registerPropertyCaseRoutes}=await import('../src/routes/property-case-routes.js');
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerPropertyCaseRoutes}=await import('../../src/routes/property-case-routes.js');
     app=Fastify();
     await app.register(cookie);
     registerPropertyCaseRoutes(app);
