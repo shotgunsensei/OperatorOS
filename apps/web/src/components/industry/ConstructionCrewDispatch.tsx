@@ -7,7 +7,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Milestone=DependencyMilestone;
-type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;dependencyBlocked?:boolean};
+type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;canReportBlocker?:boolean;canRecover?:boolean;dependencyBlocked?:boolean};
 type Team={id:string;name:string};
 type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;
   overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
@@ -17,6 +17,7 @@ const windowStatus={
   no_recorded_overlap:'No overlap found in recorded internal work',
   unknown:'Conflict status unknown: some recorded sources could not be verified',
 };
+const blockLabels={access_unavailable:'Access unavailable',materials_required:'Materials needed',unsafe_to_continue:'Unsafe to continue',prior_work_incomplete:'Prior work incomplete'};
 const milestoneStatus:Record<string,string>={
   not_dispatchable:'Milestone is blocked or complete',
   occupied:'Milestone already has an active appointment',
@@ -128,18 +129,22 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
     clearPreflight(prior?.id??'new');
-    void write(prior?'/'+prior.id+'/replace':'','POST',()=>({
+    const recovering=prior?.status==='field_blocked';
+    const reviewed=prior?milestones.find(m=>m.id===prior.data.milestoneId):undefined;
+    if(recovering&&!reviewed)return;
+    void write(prior?'/'+prior.id+(recovering?'/recover':'/replace'):'','POST',()=>({
       milestoneId:prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId:field(f,'assignee'),
       startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),assignmentNote:field(f,'note'),
       ...(prior?{expectedVersion:prior.version,reason:field(f,'reason')}:{}),
-    }),prior?'Appointment replaced; prior assignment kept in history.':'Crew appointment scheduled. No notifications sent.',target);
+      ...(recovering&&reviewed?{expectedMilestoneVersion:reviewed.version}:{}),
+    }),recovering?'Follow-up assigned. The original field blocker was preserved.':prior?'Appointment replaced; prior assignment kept in history.':'Crew appointment scheduled. No notifications sent.',target);
   }
   function cancel(e:FormEvent<HTMLFormElement>,r:Appointment){
     e.preventDefault();
     const target=e.currentTarget,why=field(new FormData(target),'reason');
     void write('/'+r.id,'PATCH',()=>({action:'cancel',expectedVersion:r.version,reason:why}),'Crew appointment cancelled.',target);
   }
-  const scheduled=new Set(appointments?.filter(r=>r.canChange).map(r=>r.data.milestoneId));
+  const scheduled=new Set(appointments?.filter(r=>r.canChange||r.status==='field_blocked').map(r=>r.data.milestoneId));
   const available=milestones.filter(row=>['scheduled','in_progress'].includes(row.status)&&!scheduled.has(row.id));
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
   function slot(prior?:Appointment){
@@ -152,9 +157,9 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       <label>{prior?'New local start time':'Local start time'} <input type="datetime-local" name="start" required/></label>
       <label>{prior?'New local end time':'Local end time'} <input type="datetime-local" name="end" required/></label>
       <label>Assignment note <textarea name="note" defaultValue={String(prior?.data.assignmentNote??'')} maxLength={750}/></label>
-      {prior&&<label>Reason for rescheduling <textarea name="reason" required maxLength={750}/></label>}
-      <button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
-        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work…':'Check worker and window'}</button>
+      {prior&&<label>{prior.status==='field_blocked'?'Manager review and remediation plan':'Reason for rescheduling'} <textarea name="reason" required maxLength={750}/></label>}
+      {prior?.status!=='field_blocked'&&<button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
+        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work…':'Check worker and window'}</button>}
       {windowError?.key===key&&<p role="alert">{windowError.message}</p>}
       {review&&<section aria-label="Crew window preflight" style={panel}>
         <strong>{windowStatus[review.windowStatus]}</strong>
@@ -167,7 +172,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
         <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
       </section>}
-      <button type="submit" disabled={working} style={buttonStyles.secondary}>{prior?'Replace appointment':'Schedule crew appointment'}</button>
+      <button type="submit" disabled={working} style={buttonStyles.secondary}>{prior?.status==='field_blocked'?'Assign reviewed successor':prior?'Replace appointment':'Schedule crew appointment'}</button>
     </form>;
   }
   if(!canManage&&appointments?.length===0&&!error)return null;
@@ -182,11 +187,27 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       <p>Add an open crew milestone or reschedule an active appointment below.</p>)}
     {appointments?.map(r=>{
       const member=team.find(person=>person.id===r.data.assigneeId);
+      const m=milestones.find(row=>row.id===r.data.milestoneId);
       return <article key={r.id} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
-        <h4>{r.title} · {r.status.charAt(0).toUpperCase()+r.status.slice(1)}</h4>
+        <h4>{r.title} · {r.status==='field_blocked'?'Field blocker awaiting review':r.status.charAt(0).toUpperCase()+r.status.slice(1)}</h4>
         <p>{stamp(r.data.startsAt)} to {stamp(r.data.endsAt)}</p>
         <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
+        {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
+          {' · '}{stamp(r.data.fieldBlockedAt)}</p>}
+        {canWrite&&m&&r.canReportBlocker&&<details><summary>Report a field blocker</summary>
+          <form style={stack} onSubmit={e=>{
+            e.preventDefault();const target=e.currentTarget,f=new FormData(target);
+            void write('/'+r.id,'PATCH',()=>({action:'report_blocker',expectedVersion:r.version,expectedMilestoneVersion:m.version,
+              reasonCode:field(f,'blockCode'),reason:field(f,'blockReason')}),'Field blocker recorded. No work was marked complete.',target);
+          }}>
+            <label>Field blocker reason <select name="blockCode" required defaultValue=""><option value="" disabled>Choose a reason</option>
+              {Object.entries(blockLabels).map(([code,label])=><option key={code} value={code}>{label}</option>)}</select></label>
+            <label>What needs to change? <textarea name="blockReason" minLength={6} maxLength={300} required/></label>
+            <button type="submit" disabled={working} style={buttonStyles.secondary}>Record field blocker</button>
+          </form></details>}
+        {canWrite&&m&&['scheduled','in_progress'].includes(m.status)&&r.canRecover&&team.length>0&&<details><summary>Review blocker and plan follow-up</summary>
+          <p>The original blocker stays in history. The successor still requires worker acknowledgment.</p>{slot(r)}</details>}
         {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
         {r.data.cancellationReason&&<small>Cancelled: {String(r.data.cancellationReason)}</small>}
         {r.data.replacementReason&&<small>Replaced: {String(r.data.replacementReason)}</small>}

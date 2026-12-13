@@ -98,7 +98,7 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       startsAt:time('12:00'),endsAt:time('14:00')};
     expectStatus(await call(owner,'POST',movePath,conflict),409);
     const kept=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===winning.id);
-    assert.deepEqual(kept,accepted.canChange?accepted:{...accepted,canChange:true});
+    assert.deepEqual(kept,{...accepted,canChange:true,canReportBlocker:false});
     const revise={...conflict,requestId:randomUUID(),startsAt:time('13:00'),endsAt:time('15:00')};
     const replacement=expectStatus(await call(owner,'POST',movePath,revise),201).appointment;
     assert.notEqual(replacement.id,winning.id);
@@ -146,6 +146,33 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     const cancelled=expectStatus(await call(owner,'PATCH',a+'/'+following.id,{action:'cancel',expectedVersion:following.version,reason:'Synthetic cancellation'}),200).appointment;
     assert.equal(cancelled.status,'cancelled');
     assert.equal(cancelled.data.cancellationReason,'Synthetic cancellation');
+    const target=winningPath+'/'+replacement.id;
+    const acknowledged=expectStatus(await call(staff,'PATCH',target,{action:'acknowledge',expectedVersion:replacement.version}),200).appointment;
+    const reportBlock={action:'report_blocker',expectedVersion:acknowledged.version,expectedMilestoneVersion:replacementSource.version,
+      reasonCode:'materials_required',reason:'Synthetic replacement materials are needed.'};
+    expectStatus(await call(unassigned,'PATCH',target,reportBlock),404);
+    expectStatus(await call(owner,'PATCH',target,reportBlock),403);
+    expectStatus(await call(staff,'PATCH',target,{...reportBlock,expectedMilestoneVersion:replacementSource.version+1}),409);
+    const stopped=expectStatus(await call(staff,'PATCH',target,reportBlock),200).appointment;
+    assert.equal(stopped.status,'field_blocked');assert.equal(stopped.data.fieldBlockedBy,staff.id);
+    assert.equal(stopped.data.acknowledgedAt,acknowledged.data.acknowledgedAt);
+    assert.deepEqual(expectStatus(await call(staff,'PATCH',target,reportBlock),200).appointment,stopped);
+    expectStatus(await call(staff,'PATCH',target,{...reportBlock,reason:'This alternate reason must not replace history.'}),409);
+    const successorInput={...winningRequest,requestId:randomUUID(),assigneeId:unassigned.id,
+      expectedVersion:stopped.version,expectedMilestoneVersion:replacementSource.version,
+      startsAt:new Date(Date.now()+3600000).toISOString(),endsAt:new Date(Date.now()+7200000).toISOString(),
+      reason:'Manager verified that replacement materials are now available.'};
+    const {expectedVersion,expectedMilestoneVersion,reason,...normal}=successorInput;
+    expectStatus(await call(owner,'POST',winningPath,normal),409);
+    expectStatus(await call(owner,'POST',target+'/replace',{...normal,expectedVersion,reason}),409);
+    expectStatus(await call(staff,'POST',target+'/recover',successorInput),403);
+    expectStatus(await call(owner,'POST',target+'/recover',{...successorInput,expectedMilestoneVersion:expectedMilestoneVersion+1}),409);
+    const successor=expectStatus(await call(owner,'POST',target+'/recover',successorInput),201).appointment;
+    assert.equal(successor.status,'scheduled');assert.equal(successor.data.replacesId,stopped.id);
+    assert.equal(successor.data.recoveredFromBlocker,true);
+    assert.equal(expectStatus(await call(owner,'POST',target+'/recover',successorInput),200).appointment.id,successor.id);
+    const preserved=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===stopped.id);
+    assert.equal(preserved.data.fieldBlockReason,reportBlock.reason);assert.equal(preserved.data.replacementId,successor.id);
   }finally{
     await app.close();
     for(const membership of memberships){

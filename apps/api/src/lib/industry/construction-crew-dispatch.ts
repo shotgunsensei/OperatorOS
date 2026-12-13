@@ -10,8 +10,9 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 export type Appointment={requestId:string;milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;assignmentNote:string};
-type Replacement={id:string;expectedVersion:number;reason:string};
-type Action={action:'acknowledge';expectedVersion:number}|{action:'cancel';expectedVersion:number;reason:string};
+type Replacement={id:string;expectedVersion:number;reason:string;expectedMilestoneVersion?:number};
+export const crewFieldBlockReasons=['access_unavailable','materials_required','unsafe_to_continue','prior_work_incomplete'] as const;
+type Action={action:'report_blocker';expectedVersion:number;expectedMilestoneVersion:number;reasonCode:typeof crewFieldBlockReasons[number];reason:string}|{action:'acknowledge';expectedVersion:number}|{action:'cancel';expectedVersion:number;reason:string};
 export class DispatchError extends Error{
   constructor(readonly status:403|404|409,message:string){super(message);}
 }
@@ -24,7 +25,8 @@ const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext
 function view(r:Row,s:Scope,dependencyBlocked=false){
   const {requestId:_,inputDigest:__,...data}=r.data;
   return {id:r.id,title:r.title,status:r.status,version:r.version,data,
-    canAcknowledge:r.status==='scheduled'&&r.data.assigneeId===s.actorId&&!dependencyBlocked,dependencyBlocked,canChange:s.manager&&active(r.status)};
+    canAcknowledge:r.status==='scheduled'&&r.data.assigneeId===s.actorId&&!dependencyBlocked,dependencyBlocked,canReportBlocker:r.status==='acknowledged'&&r.data.assigneeId===s.actorId,
+    canRecover:s.manager&&r.status==='field_blocked'&&r.data.assigneeId!==s.actorId,canChange:s.manager&&active(r.status)};
 }
 async function checkProject(tx:Tx,s:Scope){
   const [p]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
@@ -57,7 +59,7 @@ export async function listCrewDispatch(s:Scope){
     if(s.manager)await checkProject(tx,s);
     const rows=await tx.select().from(items).where(and(matchDispatch(s),
       s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
-      .orderBy(sql`case when ${items.status} in ('scheduled','acknowledged') then 0 else 1 end`,sql`${items.data}->>'startsAt'`,items.id).limit(201);
+      .orderBy(sql`case when ${items.status}='field_blocked' then 0 when ${items.status} in ('scheduled','acknowledged') then 1 else 2 end`,sql`${items.data}->>'startsAt'`,items.id).limit(201);
     if(rows.length>200)throw blocked('This job exceeds the crew dispatch review limit.');
     const graph=await dependencyGraph(tx,s);
     const relevant=rows.filter(row=>row.status==='scheduled'&&graph.current.has(String(row.data.milestoneId)));
@@ -82,14 +84,24 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
     }
     const m=await milestone(tx,s,c.milestoneId);
     const old=replacing?await getAppointment(tx,s,replacing.id):undefined;
-    if(replacing&&old&&(old.version!==replacing.expectedVersion||!active(old.status)||old.data.milestoneId!==c.milestoneId))
+    if(replacing&&old&&(old.version!==replacing.expectedVersion||old.data.milestoneId!==c.milestoneId||
+      (replacing.expectedMilestoneVersion===undefined?!active(old.status):
+        old.status!=='field_blocked'||m.version!==replacing.expectedMilestoneVersion||old.data.fieldBlockedBy===s.actorId)))
       throw blocked('This appointment changed. Reload before replacing it.');
+    if(replacing?.expectedMilestoneVersion!==undefined&&Date.parse(c.startsAt)<Date.now())
+      throw blocked('Choose a future successor visit.');
+    if(replacing?.expectedMilestoneVersion!==undefined){
+      const [warranty]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,'construction_warranty_service_v1'),
+        sql`${items.status} in ('assigned','arrived','proof_submitted')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
+        sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`)).limit(1);
+      if(warranty)throw blocked('The worker already has a warranty visit during this time.');
+    }
     const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
     if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
     const [existingMilestone]=await tx.select({id:items.id}).from(items).where(and(matchDispatch(s),
-      sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'milestoneId'=${m.id}`,
+      sql`${items.status} in ('scheduled','acknowledged','field_blocked')`,sql`${items.data}->>'milestoneId'=${m.id}`,
       old?sql`${items.id}<>${old.id}`:undefined)).limit(1);
-    if(existingMilestone)throw blocked('This milestone already has an active appointment. Reschedule it instead.');
+    if(existingMilestone)throw blocked('This milestone already has an active or blocked appointment. Review that appointment instead.');
     const [overlap]=await tx.select({id:items.id}).from(items).where(and(matchTenant(s),eq(items.itemType,type),
       sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
       sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`,
@@ -97,7 +109,8 @@ export async function scheduleCrew(s:Scope,c:Appointment,replacing?:Replacement)
     if(overlap)throw blocked('That worker already has an appointment during this time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:m.title,status:'scheduled',
       createdByUserId:s.actorId,data:{...c,projectId:s.projectId,workArea:String(m.data.workArea),crew:String(m.data.crew),
-        scheduledBy:s.actorId,scheduledAt:new Date().toISOString(),replacesId:old?.id??null,inputDigest}}).returning();
+        scheduledBy:s.actorId,scheduledAt:new Date().toISOString(),replacesId:old?.id??null,recoveredFromBlocker:old?.status==='field_blocked',
+        reviewedMilestoneVersion:replacing?.expectedMilestoneVersion??null,inputDigest}}).returning();
     if(old&&replacing){
       const [replaced]=await tx.update(items).set({status:'replaced',version:old.version+1,updatedAt:new Date(),data:{...old.data,
         replacedBy:s.actorId,replacedAt:new Date().toISOString(),replacementId:saved.id,replacementReason:replacing.reason}})
@@ -114,6 +127,24 @@ export async function changeCrew(s:Scope,id:string,c:Action){
   return db.transaction(async tx=>{
     await lock(tx,s);
     const row=await getAppointment(tx,s,id);
+    if(c.action==='report_blocker'){
+      if(row.data.assigneeId!==s.actorId)throw new DispatchError(403,'Only the assigned worker can report this blocker.');
+      const m=await nativeMilestone(tx,s,String(row.data.milestoneId));
+      if(!m)throw missing();
+      if(row.status==='field_blocked'&&row.data.fieldBlockedBy===s.actorId&&row.data.fieldBlockedFromVersion===c.expectedVersion&&
+        row.data.fieldBlockedMilestoneVersion===c.expectedMilestoneVersion&&row.data.fieldBlockCode===c.reasonCode&&row.data.fieldBlockReason===c.reason)
+        return view(row,s);
+      if(row.version!==c.expectedVersion||m.version!==c.expectedMilestoneVersion||row.status!=='acknowledged'||!['scheduled','in_progress'].includes(m.status))
+        throw blocked('The acknowledged appointment or current field milestone changed. Reopen it before reporting a blocker.');
+      const at=new Date();
+      const [saved]=await tx.update(items).set({status:'field_blocked',version:row.version+1,updatedAt:at,data:{...row.data,
+        fieldBlockedBy:s.actorId,fieldBlockedAt:at.toISOString(),fieldBlockedFromVersion:row.version,fieldBlockedMilestoneVersion:m.version,
+        fieldBlockCode:c.reasonCode,fieldBlockReason:c.reason}})
+        .where(and(matchDispatch(s),eq(items.id,id),eq(items.version,row.version))).returning();
+      if(!saved)throw blocked('The exact appointment changed.');
+      await audit(tx,s,saved,'field_blocked');
+      return view(saved,s);
+    }
     if(row.version!==c.expectedVersion)throw blocked('This appointment changed. Reload before retrying.');
     if(c.action==='acknowledge'&&row.data.assigneeId!==s.actorId)throw new DispatchError(403,'Only the assigned worker can acknowledge this appointment.');
     if(!active(row.status)||(c.action==='acknowledge'&&row.status!=='scheduled'))throw blocked('This appointment is no longer at that stage.');
