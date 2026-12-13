@@ -129,6 +129,17 @@ export function propertyAssessmentReviewService(pool:Pick<Pool,'connect'>){
         return {created:false,review:view(raced)};
       });
     },
+    options(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const units=await db.query<{id:string;name:string}>(`
+          SELECT id,concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management'
+            AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL
+          ORDER BY name,id LIMIT 250
+        `,[actor.tenantId]);
+        return {units:units.rows};
+      });
+    },
     read(actor:PropertyActor,reviewId:string){
       return managed(actor,async db=>{
         const row=await load(db,actor.tenantId,reviewId);

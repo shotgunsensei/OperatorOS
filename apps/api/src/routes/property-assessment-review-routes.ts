@@ -45,6 +45,10 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
   };
   const write={...read,bodyLimit:12288,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base+'/routing-options',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.options(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);

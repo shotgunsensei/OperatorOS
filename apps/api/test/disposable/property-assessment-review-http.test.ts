@@ -93,6 +93,11 @@ test('HOA assessment review pins integer cents and owner periods, refuses stale 
     const second=await setOwner(unit2.id,source2,reviewer.id,'2026-01-01',null);
     assert.equal(first.statusCode,201,first.body);
     assert.equal(second.statusCode,201,second.body);
+    const options=await call('GET','/routing-options',manager);
+    assert.equal(options.statusCode,200,options.body);
+    assert.deepEqual(options.json().units.map((entry:{id:string})=>entry.id).sort(),[unit.id,unit2.id,unowned.id].sort());
+    assert.ok(options.json().units.every((entry:Record<string,unknown>)=>Object.keys(entry).sort().join(',')==='id,name'));
+    assert.equal((await call('GET','/routing-options',vendor)).statusCode,403);
     const staleId=randomUUID(),goodId=randomUUID();
     const input={effectiveOn:'2026-10-01',label:'Synthetic two-unit review',centsPerUnit:4267,unitIds:[unit.id,unit2.id]};
     const preview=await call('PUT','/'+goodId,manager,input);
