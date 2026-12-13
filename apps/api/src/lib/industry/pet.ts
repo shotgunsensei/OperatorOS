@@ -33,6 +33,11 @@ function duration(value: unknown) {
   return value;
 }
 
+function visitService(value:unknown){
+  if(value!=='training'&&value!=='walking'&&value!=='in_home')throw new Error('PET_PACKAGE_SERVICE_INVALID');
+  return value;
+}
+
 const homeworkFields=['homeworkLabelSnapshot','homeworkRevisionSnapshot','homeworkInstructionsSnapshot','homeworkVideoSnapshot'] as const;
 function homeworkRevision(value:unknown){
   if(typeof value!=='number'||!Number.isInteger(value)||value<1||value>1000000)throw new Error('PET_HOMEWORK_REVISION_INVALID');
@@ -107,13 +112,31 @@ export const petContract = {
     managerWriteOnly: true, initial: 'issued', transitions: { issued: [] },
     parent: { kind: 'pet_profile', field: 'petId' },
     parse(raw: unknown): Data {
-      const r = exact(raw, ['petId','credits','noShowPolicy']);
+      const policy=['serviceType','validFrom','validThrough'];
+      const hasPolicy=raw!==null&&typeof raw==='object'&&policy.some(key=>Object.hasOwn(raw,key));
+      const r = exact(raw, ['petId','credits','noShowPolicy',...(hasPolicy?policy:[])]);
+      const dates=hasPolicy?{serviceType:visitService(r.serviceType),validFrom:date(r.validFrom),validThrough:date(r.validThrough)}:null;
+      if(dates&&dates.validFrom>dates.validThrough)throw new Error('PET_PACKAGE_DATES_INVALID');
       if (typeof r.credits !== 'number' || !Number.isInteger(r.credits) || r.credits < 1 || r.credits > 1000) throw new Error('PET_CREDITS_INVALID');
       if (r.noShowPolicy !== 'release' && r.noShowPolicy !== 'consume') throw new Error('PET_NOSHOW_POLICY_INVALID');
-      return { petId: id(r.petId), credits: r.credits, noShowPolicy: r.noShowPolicy };
+      return { petId: id(r.petId), credits: r.credits, noShowPolicy: r.noShowPolicy, ...(dates??{}) };
     },
     validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if (current) throw new Error('Issued package terms are permanent. Issue another package for additional visits.');
+    },
+  },
+  package_adjustment: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'visit_package',field:'packageId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['packageId','visitId','action','reason']);
+      if(r.action!=='restore'&&r.action!=='reverse')throw new Error('PET_PACKAGE_ADJUSTMENT_INVALID');
+      if(r.action==='restore'&&r.reason!=='service_recovery'&&r.reason!=='recording_correction'||
+        r.action==='reverse'&&r.reason!=='reverse_error')throw new Error('PET_PACKAGE_ADJUSTMENT_REASON_INVALID');
+      return {packageId:id(r.packageId),visitId:id(r.visitId),action:r.action,reason:r.reason as string};
+    },
+    validateState(_next:unknown,current?:unknown){
+      if(current)throw new Error('Recorded adjustments cannot be changed.');
     },
   },
   household: {
@@ -318,6 +341,7 @@ export const petContract = {
       if (next.status === 'completed' && !next.data.followUp) throw new Error('Record a follow-up, or note that none is needed, before completing a visit.');
       if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework || next.data.careOutcome || next.data.ownerSummary || next.data.trainingGoalId || next.data.homeworkEditionId)) throw new Error('Follow-up belongs to the completed visit.');
       if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
+      if(current&&current.data.serviceType!==next.data.serviceType)throw new Error('A saved visit cannot change its service category. Cancel and book the correct service.');
       if (current && (current.status === 'arrived' || next.status === 'arrived')) {
         const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location', 'roomId'] as const;
         if (scheduleFields.some(field => current.data[field] !== next.data[field])) {
@@ -329,6 +353,7 @@ export const petContract = {
       const measure=['trainingGoalId','observedAttempts','observedSuccesses','shareProgress'];
       const snapshots=['goalLabelSnapshot','targetPercentSnapshot','minimumTrialsSnapshot'];
       const present=(fields:string[])=>raw!==null&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
+      const hasServiceType=present(['serviceType']);
       const hasMaterial=present(['homeworkEditionId']);
       const hasMaterialSnapshot=present([...homeworkFields]);
       if(hasMaterialSnapshot&&!hasMaterial)throw new Error('PET_HOMEWORK_EDITION_REQUIRED');
@@ -339,7 +364,7 @@ export const petContract = {
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
       const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[])]);
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : []), ...(hasMeasure?measure:[]), ...(hasSnapshot?snapshots:[]), ...(hasMaterial?['homeworkEditionId']:[]), ...(hasMaterialSnapshot?homeworkFields:[]), ...(hasServiceType?['serviceType']:[])]);
       if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
       if(hasMeasure&&(typeof r.observedAttempts!=='number'||!Number.isInteger(r.observedAttempts)||r.observedAttempts<1||r.observedAttempts>100||
         typeof r.observedSuccesses!=='number'||!Number.isInteger(r.observedSuccesses)||r.observedSuccesses<0||
@@ -358,7 +383,7 @@ export const petContract = {
         observedSuccesses:r.observedSuccesses as number,shareProgress:r.shareProgress as boolean}:{};
       const goal:Data=hasSnapshot?{goalLabelSnapshot:string(r.goalLabelSnapshot,100),targetPercentSnapshot:r.targetPercentSnapshot as number,
         minimumTrialsSnapshot:r.minimumTrialsSnapshot as number}:{};
-      return { ...material, ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
+      return { ...(hasServiceType?{serviceType:visitService(r.serviceType)}:{}), ...material, ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;

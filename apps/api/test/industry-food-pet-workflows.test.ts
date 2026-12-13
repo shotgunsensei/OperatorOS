@@ -550,6 +550,56 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,practice2,{status:'retired'}),200);
     check(await patch(pet,checkedAgain,materialReport(practice2.id),staff),409);
     check(await patch(pet,firstMaterialReport,{data:{homeworkEditionId:practice2.id}},staff),409);
+    const policyPet=await extra('Synthetic dated wallet pet');
+    const datedWallet={kind:'visit_package',title:'Dated private training',data:{petId:policyPet.id,credits:1,noShowPolicy:'consume',
+      serviceType:'training',validFrom:'2027-12-01',validThrough:'2027-12-31'}};
+    check(await post(pet,datedWallet,staff),403);
+    check(await post(pet,{...datedWallet,data:{...datedWallet.data,validFrom:'2028-01-01'}},owner),400);
+    const datedPack=check(await post(pet,datedWallet),201);
+    check(await patch(pet,datedPack,{data:{validThrough:'2028-01-01'}},owner),409);
+    const useDated=(date:string,startTime:string,serviceType='training')=>({...visit,data:{...visit.data,petId:policyPet.id,
+      packageId:datedPack.id,date,startTime,serviceType}});
+    check(await post(pet,useDated('2027-11-30','16:00'),staff),409);
+    check(await post(pet,useDated('2028-01-01','16:00'),staff),409);
+    check(await post(pet,useDated('2027-12-01','16:00','walking'),staff),409);
+    const requestDated=useDated('2027-12-01','16:00');
+    const {serviceType:_service,...withoutService}=requestDated.data;
+    check(await post(pet,{...requestDated,data:withoutService},staff),409);
+    const datedUse=check(await post(pet,requestDated,staff),201);
+    check(await patch(pet,datedUse,{data:{date:'2028-01-01'}},staff),409);
+    check(await patch(pet,datedUse,{data:{serviceType:'walking'}},staff),409);
+    const correction=(action:'restore'|'reverse',visitId=datedUse.id,packageId=datedPack.id)=>({
+      kind:'package_adjustment',title:'Synthetic package correction',data:{packageId,visitId,action,reason:action==='restore'?'service_recovery':'reverse_error'},
+    });
+    check(await post(pet,correction('restore'),staff),403);
+    check(await post(pet,correction('restore'),other),404);
+    check(await post(pet,correction('restore'),owner),409);
+    const chargedNoShow=check(await patch(pet,datedUse,{status:'no_show'},staff),200);
+    check(await post(pet,correction('reverse'),owner),409);
+    check(await post(pet,correction('restore',datedUse.id,pack.id),owner),409);
+    check(await post(pet,useDated('2027-12-31','16:05'),staff),409);
+    const compensationRace=await Promise.all([post(pet,correction('restore')),post(pet,correction('restore'))]);
+    assert.deepEqual(compensationRace.map(r=>r.statusCode).sort(),[201,409]);
+    const compensation=compensationRace.find(r=>r.statusCode===201)!.json();
+    check(await patch(pet,compensation,{data:{reason:'recording_correction'}},owner),409);
+    const finalDay=check(await post(pet,useDated('2027-12-31','16:05'),staff),201);
+    check(await post(pet,correction('reverse'),owner),409);
+    check(await patch(pet,finalDay,{status:'cancelled'},staff),200);
+    const reversalVsBooking=await Promise.all([post(pet,correction('reverse')),post(pet,useDated('2027-12-31','16:20'),staff)]);
+    assert.deepEqual(reversalVsBooking.map(r=>r.statusCode).sort(),[201,409]);
+    if(reversalVsBooking[1].statusCode===201){
+      check(await patch(pet,reversalVsBooking[1].json(),{status:'cancelled'},staff),200);
+      check(await post(pet,correction('reverse'),owner),201);
+    }
+    check(await post(pet,correction('reverse'),owner),409);
+    check(await post(pet,correction('restore'),owner),409);
+    check(await post(pet,useDated('2027-12-31','16:25'),staff),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='package_adjustment'),false);
+    const endRecords=check(await list(pet),200).records;
+    const original=endRecords.find((r:{id:string})=>r.id===chargedNoShow.id);
+    assert.deepEqual([original.status,original.version,original.data.packageId],['no_show',chargedNoShow.version,datedPack.id]);
+    assert.deepEqual(endRecords.filter((r:{kind:string;data:{packageId:string}})=>r.kind==='package_adjustment'&&r.data.packageId===datedPack.id)
+      .map((r:{data:{action:string}})=>r.data.action).sort(),['restore','reverse']);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

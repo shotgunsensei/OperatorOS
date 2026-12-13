@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_dispatch'){
        const visit=rows.find(r=>r.id===body.data.visitId)!;
@@ -463,4 +463,38 @@ test('pet owner report downloads pinned approved practice without staff notes',a
   for await(const chunk of await download.createReadStream())chunks.push(Buffer.from(chunk));
   expect(Buffer.concat(chunks).toString('utf8')).toBe(
     'Visit report for Moss\nVisit date: 2027-12-01\nOutcome: Completed as planned\n\nWe practiced waiting at the door.\n\nAt-home practice: Calm doorway (edition 1)\nTake one calm step at the doorway.\nPublic video reference: https://www.youtube.com/watch?v=AbCdEfGhI01\n');
+});
+
+test('pet dated wallet offers only a matching booking and records a separate correction',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('package','visit_package','Winter training','issued',{petId:'pet',credits:1,noShowPolicy:'consume',
+      serviceType:'training',validFrom:'2027-12-01',validThrough:'2027-12-31'}),
+    row('visit','service_booking','Original training','no_show',{petId:'pet',packageId:'package',date:'2027-12-01',startTime:'10:00',
+      duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:''})];
+  await openFixture(page,'pet',records);
+  const wallet=page.getByRole('region',{name:'Pet visit packages'});
+  await wallet.getByText('Correct a used credit',{exact:true}).click();
+  await wallet.getByLabel('Original used visit').selectOption('visit');
+  await wallet.getByRole('button',{name:'Restore one credit'}).click();
+  await wallet.getByText('Credit corrections (1)',{exact:true}).click();
+  await expect(wallet.getByText(/\+1 restored · service recovery/)).toBeVisible();
+  await page.getByRole('button',{name:'Book service',exact:true}).click();
+  const form=page.getByRole('form',{name:'Book service'});
+  const choices=form.getByLabel('Use a visit package');
+  await form.getByLabel('Visit date').fill('2028-01-01');
+  await form.getByLabel('Visit service category').selectOption('training');
+  await expect(choices.getByRole('option',{name:/Winter training/})).toHaveCount(0);
+  await form.getByLabel('Visit date').fill('2027-12-31');
+  await form.getByLabel('Visit service category').selectOption('walking');
+  await expect(choices.getByRole('option',{name:/Winter training/})).toHaveCount(0);
+  await form.getByLabel('Visit service category').selectOption('training');
+  await expect(choices.getByRole('option',{name:'Winter training · 1 available'})).toHaveCount(1);
+  await page.getByRole('button',{name:'Book service',exact:true}).click();
+  await wallet.getByLabel('Original used visit').selectOption('visit');
+  await wallet.getByRole('button',{name:'Reverse restored credit'}).click();
+  await expect(wallet.getByText('Credit corrections (2)',{exact:true})).toBeVisible();
+  expect(records.find(item=>item.id==='visit')?.status).toBe('no_show');
+  expect(records.filter(item=>item.kind==='package_adjustment').map(item=>item.data.action)).toEqual(['restore','reverse']);
 });
