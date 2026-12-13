@@ -102,6 +102,28 @@ async function start(page:Page,path:string,rows:Row[]){
     }
     return r.abort();
   }
+  if(u.pathname.endsWith('/industry-operations/pickup-worklist')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const d=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const windows={start:d(1),through:d(7)};
+    const items=[{id:'worklist-frozen-stock',title:'Fixture chair',sku:'WINDOW-CHAIR',version:3,stage:'withdrawn',
+      noticeOn:d(-8),pickupDueOn:d(5),terms:{id:'worklist-frozen-terms',intakeOn:d(-60),expiresOn:d(-30),minimumNoticeDays:7},
+      latest:{id:'worklist-individual-review',outcome:'verify_documents',nextCheckOn:d(2)},caseState:'awaiting_handoff'},
+     {id:'worklist-unknown-stock',title:'Fixture lamp',sku:'WINDOW-LAMP',version:2,stage:'withdrawn',
+      noticeOn:d(-6),pickupDueOn:d(6),terms:null,latest:null,caseState:'frozen_terms_unavailable'}];
+    if(r.request().method()==='GET'){
+      expect(u.searchParams.get('through')).toBe(windows.through);
+      return r.fulfill({json:{window:windows,cases:items,
+        recentReceipts:rows.filter(row=>row.kind==='pickup_window_receipt').map(row=>({id:row.id,...row.data}))}});
+    }
+    const data=r.request().postDataJSON();
+    expect(data).toMatchObject({...windows,reference:'WINDOW-PHONE-01',reviewed:true,
+      cases:[['worklist-frozen-stock',3,'worklist-individual-review'],['worklist-unknown-stock',2,null]]});
+    const receipt=row('sealed-pickup-worklist','pickup_window_receipt','Reviewed work-list snapshot','recorded',{
+      ...data,reviewedOn:d(0),caseCount:2,snapshot:JSON.stringify(items),
+    });
+    rows.push(receipt);return r.fulfill({status:201,json:{id:receipt.id,...receipt.data}});
+  }
   if(u.pathname.endsWith('/industry-operations/stock-export')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -671,6 +693,37 @@ test('manager records external custody terms on a phone and inspects the frozen 
  await expect(existing.getByText(/Minimum pickup notice 7 day\(s\)/)).toBeVisible();
  await expect(existing.getByText(/Donation not permitted by the recorded terms/)).toBeVisible();
  expect(rows.find(record=>record.id===stock.id)).toEqual(stock);
+});
+
+test('manager sees exact dated unresolved pre-deadline cases and seals one work-list review on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows:Row[]=[];
+ await start(page,'pickup-worklist-phone',rows);
+ const open=async()=>{
+  await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+  await page.getByText('Pre-deadline pickup work list',{exact:true}).click();
+  const load=page.getByRole('form',{name:'Open pre-deadline work list'});
+  await load.getByRole('button',{name:'Load dated pickup work list'}).click();
+ };
+ await open();
+ const seal=page.getByRole('form',{name:'Seal pickup work-list review'});
+ await expect(seal.getByText(/Minimum pickup notice 7 days/)).toBeVisible();
+ await expect(seal.getByText(/Verify source documents .* No handoff is recorded/)).toBeVisible();
+ await expect(seal.getByText('No verified frozen terms are attached to this case. Do not infer a handoff policy.')).toBeVisible();
+ await seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'}).check();
+ await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
+ await seal.getByLabel('Work-list evidence reference').fill('WINDOW-PHONE-01');
+ await seal.getByLabel('What remains unresolved?').fill('Two dated original pickups still need follow-up.');
+ await seal.getByRole('checkbox',{name:/reviewed these exact outstanding cases/i}).check();
+ await seal.getByRole('button',{name:'Seal dated work-list review'}).click();
+ await expect(page.getByText('Work-list review recorded. No handoff, notice, stock or ownership changed.')).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await open();
+ const recent=page.getByRole('region',{name:'Reviewed pickup work lists'});
+ await recent.getByText(/WINDOW-PHONE-01 · 2 reviewed/).click();
+ await expect(recent.getByText(/Two dated original pickups still need follow-up\./)).toBeVisible();
+ await expect(recent.getByText(/WINDOW-CHAIR · Fixture chair · Awaiting handoff · Version 3/)).toBeVisible();
+ expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(1);
 });
 
 test('manager works the pickup deadline queue, records an internal check and opens the original custody case',async({page})=>{
