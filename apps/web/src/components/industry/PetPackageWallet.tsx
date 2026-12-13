@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type FormEvent } from 'react';
+import {PetPackageReconciliation} from './PetPackageReconciliation';
 import { PetPackageRenewal } from './PetPackageRenewal';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
 import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
@@ -105,7 +106,7 @@ function PackageFreeze({pack,bookings,freezes,store,canWrite}:{pack:Row;bookings
     })}
   </details>;
 }
-export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,store,canWrite}:{pet:Row;packages:Row[];bookings:Row[];adjustments:Row[];freezes:Row[];store:Store;canWrite:boolean}){
+export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,store,canWrite,tenantId}:{pet:Row;packages:Row[];bookings:Row[];adjustments:Row[];freezes:Row[];store:Store;canWrite:boolean;tenantId:string}){
   const [dated,setDated]=useState(false);
   const [issue,setIssue]=useState(false),[notice,setNotice]=useState('');
   const owned=packages.filter(p=>p.data.petId===pet.id);
@@ -118,6 +119,9 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,stor
   }
   return <section style={band} aria-label="Pet visit packages"><span style={caps}>Care passport / visit balance</span><h3 style={{margin:0}}>{pet.title}’s visit packages</h3>
     {!owned.length&&<p style={muted}>No package yet. Visits can still be booked individually.</p>}
+    {store.canManage&&owned.length>0&&<PetPackageReconciliation key={tenantId+':'+owned.map(row=>row.id+':'+row.version).sort().join(',')}
+      tenantId={tenantId} packages={owned} ready={!store.loading&&!store.working&&!store.refreshRequired}/> }
+
     {owned.map(p=>{const balance=packageBalance(p,bookings,adjustments);return <article key={p.id} style={{...stack,padding:'12px 0',borderTop:'1px solid #776887'}}><strong>{p.title}</strong>
       {store.canManage&&<div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8}}>{[['Available',balance.available],['Reserved',balance.reserved],['Used',balance.used]].map(([name,n])=>
         <div key={name} style={{...stack,gap:1}}><strong style={{fontSize:24}}>{n}</strong><small>{name}</small></div>)}</div>}

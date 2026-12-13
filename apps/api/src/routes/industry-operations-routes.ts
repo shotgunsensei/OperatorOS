@@ -1,3 +1,4 @@
+import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
 import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
@@ -253,6 +254,26 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {
+        reply.header('Cache-Control','private, no-store');
+        if(!hasManagerAccess(request))return reply.code(404).send({error:'Package reconciliation not found.'});
+        const input=z.object({packageId:idSchema,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/)
+          .transform(Number).refine(n=>n<=2147483646),from:z.string(),through:z.string()}).strict()
+          .refine(row=>validPetPackagePeriod(row.from,row.through)).safeParse(request.query);
+        if(!input.success)return reply.code(400).send({error:'Choose a recorded package and up to 366 UTC dates.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const {packageId,expectedVersion,from,through}=input.data;
+        try{
+          const result=await db.transaction(tx=>readPetPackageReconciliation(tx,tenantId,packageId,expectedVersion,from,through),
+            {isolationLevel:'repeatable read',accessMode:'read only'});
+          if(result.state==='not_found')return reply.code(404).send({error:'Package reconciliation not found.'});
+          if(result.state==='stale')return reply.code(409).send({error:'The package version changed. Reload the wallet.'});
+          return result;
+        }catch{
+          request.log.error('Pet package credit reconciliation unavailable');
+          return reply.code(503).send({error:'Package history could not be verified. No records were changed.'});
+        }
+      });
       app.get(path + '/class-readiness', {preHandler:readGuards}, async (request,reply) => {
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Class readiness not found.'});
