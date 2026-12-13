@@ -7,6 +7,7 @@ import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
+import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetGroupClasses } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -57,7 +58,7 @@ function downloadHomework(petName: string, visitDate: string, instructions: stri
   downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
 }
 
-function VisitReportFields({goals}:{goals:Row[]}) {
+function VisitReportFields({goals,materials}:{goals:Row[];materials:Row[]}) {
   const [enabled, setEnabled] = useState(false);
   const [goalId,setGoalId]=useState('');
   return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
@@ -73,6 +74,9 @@ function VisitReportFields({goals}:{goals:Row[]}) {
     {enabled && <>
       <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       {goalId&&<label style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
+      {materials.length>0&&<Field label="Include approved practice"><select name="homeworkEditionId" style={css.input}>
+        <option value="">No approved practice on this report</option>{materials.map(item=><option key={item.id} value={item.id}>
+          {item.data.label} · edition {item.data.revision}</option>)}</select></Field>}
       <Field label="Summary to share with owner"><textarea name="ownerSummary" required maxLength={1000} style={css.input} placeholder="What you worked on and how the pet responded" /></Field>
     </>}
   </fieldset>;
@@ -300,7 +304,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   async function complete(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
-      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary') } : {}), ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),
+      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary'), ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}: {}) } : {}), ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),
         observedAttempts:Number(get(f,'observedAttempts')),observedSuccesses:Number(get(f,'observedSuccesses')),
         shareProgress:f.has('includeReport')&&f.has('shareProgress')}: {}) } });
       setShowRecorded(true); setEditing(null);
@@ -308,6 +312,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
+    <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
@@ -399,7 +404,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                <VisitReportFields goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
+                <VisitReportFields materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
                 <p style={css.quiet}>The practice handout is separate. The owner report includes the pet name, date, outcome, shared summary, and any selected goal measurement. Nothing is sent automatically.</p>
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
@@ -460,12 +465,18 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 const measurement=row.data.shareProgress===true&&row.data.goalLabelSnapshot?
                   ['Training progress: ',s(row,'goalLabelSnapshot'),' · ',s(row,'observedSuccesses'),' of ',s(row,'observedAttempts'),' successful attempts'].join(''):'';
 
+                const practice=row.data.homeworkLabelSnapshot?[
+                  'At-home practice: '+s(row,'homeworkLabelSnapshot')+' (edition '+s(row,'homeworkRevisionSnapshot')+')',
+                  s(row,'homeworkInstructionsSnapshot'),
+                  ...(s(row,'homeworkVideoSnapshot')?['Public video reference: '+s(row,'homeworkVideoSnapshot')]:[])
+                ].join('\n'):'';
                 return <article key={row.id} style={css.day} aria-label={'Visit report from ' + visitDate}>
                   <strong>{visitDate} · {outcome}</strong>
                   <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{summary}</p>
                   {measurement&&<p style={css.quiet}>{measurement}</p>}
+                  {practice&&<p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{practice}</p>}
                   <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadText('pet-visit-' + visitDate + '.txt',
-                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n', measurement?'\n'+measurement+'\n':''].join(''))}>Download owner report</button></div>
+                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n', measurement?'\n'+measurement+'\n':'',practice?'\n'+practice+'\n':''].join(''))}>Download owner report</button></div>
                 </article>;
               })}
             </details>}
