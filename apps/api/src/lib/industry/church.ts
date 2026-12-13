@@ -57,7 +57,36 @@ const serviceTemplate=(input:unknown) => {
   return parsed;
 };
 
+const reservationTime:Field={max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)};
+
 export const churchContract = {
+  church_resource: {
+    parse:record({code:{max:32,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(value)},
+      category:{max:9,required:true,check:value=>value==='room'||value==='equipment'},location:required(120)}),
+    initial:'active',managerWriteOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current?.status==='retired')throw new Error('A retired resource cannot be changed.');
+      if(current&&(next.data.code!==current.data.code||next.data.category!==current.data.category))
+        throw new Error('The resource code and category are permanent.');
+    },
+  },
+  resource_reservation: {
+    parse:record({resourceId:id,date:day,setupStart:reservationTime,useStart:reservationTime,
+      useEnd:reservationTime,resetEnd:reservationTime}),
+    initial:'requested',parent:{kind:'church_resource',field:'resourceId'},
+    transitions:{requested:['approved','rejected','cancelled'],approved:['completed','cancelled'],
+      rejected:[],cancelled:[],completed:[]},
+    validateState(next,current) {
+      const {setupStart,useStart,useEnd,resetEnd}=next.data;
+      if(String(setupStart)>String(useStart)||String(useStart)>=String(useEnd)||String(useEnd)>String(resetEnd))
+        throw new Error('Enter an ordered setup, use and reset window on the same day. Overnight requests are not supported.');
+      if(current&&!['requested','approved'].includes(current.status))
+        throw new Error('This reservation is closed.');
+      if(current&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The requested resource or window cannot be changed. Submit a new request.');
+      if(current&&next.status===current.status)throw new Error('Choose a different reservation stage to save a decision.');
+    },
+  },
   coverage_substitution: {
     parse:record({coverageId:id,replacementVolunteerId:id,coverageVersion:{
       max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647,
