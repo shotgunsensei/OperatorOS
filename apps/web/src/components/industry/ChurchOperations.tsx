@@ -191,7 +191,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Role notes <textarea name="notes" maxLength={300} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add to roster</button>
       </form>}
-    </div> : view==='resources' ? <ChurchResources key={tenantId} records={records} today={today} canWrite={canWrite}
+    </div> : view==='resources' ? <ChurchResources key={tenantId} tenantId={tenantId} records={records} today={today} canWrite={canWrite}
       canManage={canManage} disabled={disabled||!!error} create={create} update={update} run={handle}/> : <>
       <div style={line}>
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
