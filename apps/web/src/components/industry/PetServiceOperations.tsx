@@ -9,7 +9,7 @@ import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetGroupClasses } from './PetGroupClasses';
-import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
+import { PetPackageWallet, VisitPackagePicker, creditState,petVisitServices } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -205,6 +205,8 @@ function PetRoomSetup({ store, ready, canWrite }: {
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
+  const [bookingService,setBookingService]=useState('');
+  const [bookingDate,setBookingDate]=useState(localDate);
   const [bookingWorker,setBookingWorker]=useState('');
   const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
@@ -227,6 +229,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
   const selectedWorker=workerChoices.find(row=>row.id===bookingWorker);
   const bookings = store.records.filter(row => row.kind === 'service_booking');
+  const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
   const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
@@ -279,7 +282,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if (!profiles.some(person => person.id === chosen)) return;
     try {
       await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
-        petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
+        petId: chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}), packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
         staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
       } });
       setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
@@ -320,7 +323,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
     <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     <div style={css.row}>
-      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??''); setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
+      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??'');setBookingDate(day);setBookingService('');setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
       <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
       {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Add a household and pet to schedule the first visit.</p>}
     </div>
@@ -331,9 +334,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <div style={css.fields}>
         <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>setBookingPetId(e.target.value)} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
           <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
-        <VisitPackagePicker key={bookingPet?.id} petId={bookingPet?.id??''} packages={packages} bookings={bookings}/>
+        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>setBookingService(event.target.value)}>
+          <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
+        <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments}
+          date={bookingDate} service={bookingService} manager={store.canManage}/>
         <Field label="Service"><input name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
-        <Field label="Visit date"><input name="date" type="date" defaultValue={day} required style={css.input} /></Field>
+        <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>setBookingDate(event.target.value)} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
         <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
         {store.canManage&&workerChoices.length>0&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
@@ -445,7 +451,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
             <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
             <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
-            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} store={store} canWrite={canWrite}/>
+            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} store={store} canWrite={canWrite}/>
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>
               <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>

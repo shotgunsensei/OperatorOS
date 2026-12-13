@@ -7,6 +7,7 @@ import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchRosterImport from './ChurchRosterImport';
 import ChurchResources from './ChurchResources';
+import ChurchReadiness from './ChurchReadiness';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -266,6 +267,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             setSavedDefaults(null);setTemplateId(selected.id);setShowCreate(true);
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
+          <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
+            disabled={disabled||!!error} create={create} update={update} run={handle}/>
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>

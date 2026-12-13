@@ -73,6 +73,24 @@ async function start(page:Page,path:string,rows:Row[]){
       rows.push(receipt);
       return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='payout_worksheet'){
+      expect(d.data.statementId).toBe('payout-close');
+      const worksheet=row('reviewed-payout-sheet',d.kind,d.title,d.status,{...d.data,totalCents:1808,month:'2020-01',
+        consignorTitle:'Snapshot party',consignorReference:'REF-SNAPSHOT',worksheetLines:JSON.stringify([
+          {id:'payout-a',sku:'A-01',title:'Lamp',consignorCents:603},
+          {id:'payout-b',sku:'B-01',title:'Table',consignorCents:1205},
+        ])});
+      rows.push(worksheet);
+      return r.fulfill({status:201,json:worksheet});
+    }
+    if(d.kind==='recorded_batch_payout'){
+      expect(d.data.worksheetId).toBe('reviewed-payout-sheet');
+      expect(d.data.recordedPayoutCents).toBe(1808);
+      expect(d.data.externalPayoutRef).toBe('SYNTH-CHECK-004');
+      const record=row('recorded-outside-payout',d.kind,d.title,d.status,{...d.data,consignorId:'payout-party'});
+      rows.push(record);
+      return r.fulfill({status:201,json:record});
+    }
     const closed=d.kind==='period_statement';
     const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
       periodStart:d.data.month+'-01',periodThrough:d.data.month+'-28',openingCents:600,salePayableCents:3000,
@@ -91,6 +109,36 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager reviews a closed payout worksheet and records exact existing external evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('payout-party','consignor','Worksheet party','active',{reference:'P-1'}),
+  row('payout-close','period_statement','Archived balance','closed',{consignorId:'payout-party',month:'2020-01',
+    periodStart:'2020-01-01',periodThrough:'2020-01-31',openingCents:0,salePayableCents:1808,recordedPaidCents:0,recordedReturnCents:0,closingCents:1808}),
+ ];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Settlements',exact:true}).click();
+ await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('payout-party');
+ const panel=page.getByRole('region',{name:'External payout worksheets'});
+ await panel.getByRole('button',{name:'Prepare exact payout worksheet'}).click();
+ await panel.getByText('Draft · no payout recorded · 2020-01 · $18.08',{exact:true}).click();
+ await expect(panel.getByText('A-01 · Lamp · $6.03',{exact:true})).toBeVisible();
+ await expect(panel.getByText('B-01 · Table · $12.05',{exact:true})).toBeVisible();
+ await panel.getByLabel('Actual external payout date (UTC)').fill('2020-02-05');
+ await panel.getByRole('combobox',{name:'External payout method'}).selectOption('external_check');
+ await panel.getByRole('textbox',{name:'Unique external payout evidence reference'}).fill('SYNTH-CHECK-004');
+ await panel.getByRole('textbox',{name:'External amount already paid (USD)'}).fill('18.08');
+ await panel.getByRole('checkbox',{name:/reviewed the exact item amounts/}).check();
+ await panel.getByRole('button',{name:'Record completed payout'}).click();
+ const recorded=panel.getByText('External payout recorded · 2020-01 · $18.08',{exact:true});
+ await expect(recorded).toBeVisible();
+ const details=panel.locator('details').filter({hasText:'External payout recorded · 2020-01 · $18.08'});
+ if(!await details.getAttribute('open').then(value=>value!==null))await recorded.click();
+ await expect(panel.getByText(/external reference SYNTH-CHECK-004/)).toBeVisible();
+ expect(rows[1].data.closingCents).toBe(1808);
+ expect(rows.filter(record=>record.kind==='recorded_batch_payout')).toHaveLength(1);
+});
 
 test('scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
  await page.setViewportSize({width:390,height:844});

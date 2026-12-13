@@ -354,6 +354,58 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
     }});
     assert.equal(reportedBack.statusCode,409,reportedBack.body);
+    async function makePayoutFixture(name:string){
+      const seller=await checked('POST',inventory,{kind:'consignor',title:name,data:{reference:name}});
+      async function forPayout(title:string,cents:number){
+        const record=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,consignorId:seller.id,sku:title}});
+        return stage(inventory,await stage(inventory,record,'on_floor'),'sold',{saleDate:k2,saleCents:cents});
+      }
+      const p1=await forPayout(name+' lamp',1001),p2=await forPayout(name+' table',2000);
+      const monthBody={kind:'period_statement',title:'Payout fixture close',data:{consignorId:seller.id,month:endMonth}};
+      const close=await checked('POST',inventory,monthBody);
+      const worksheetBody={kind:'payout_worksheet',title:'Payout worksheet',data:{consignorId:seller.id,statementId:close.id}};
+      return {p1,p2,close,worksheetBody,monthBody};
+    }
+    const payout=await makePayoutFixture('Payout seller');
+    assert.equal((await call('POST',inventory,payout.worksheetBody,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,payout.worksheetBody,outsider)).statusCode,404);
+    const worksheetRace=await Promise.all([call('POST',inventory,payout.worksheetBody),call('POST',inventory,payout.worksheetBody)]);
+    assert.deepEqual(worksheetRace.map(r=>r.statusCode).sort(),[200,201],worksheetRace.map(r=>r.body).join(' '));
+    const sheet=worksheetRace[0].json();
+    assert.equal(sheet.id,worksheetRace[1].json().id);
+    assert.equal(sheet.data.totalCents,1808);
+    assert.equal(sheet.data.itemCount,2);
+    const beforeBatch=await checked('GET',inventory);
+    assert.equal(beforeBatch.records.find((r:IndustryRow)=>r.id===payout.p1.id).status,'sold');
+    assert.equal(beforeBatch.records.find((r:IndustryRow)=>r.id===payout.p2.id).status,'sold');
+    const batch={kind:'recorded_batch_payout',title:'Outside payout',data:{
+      worksheetId:sheet.id,externalPayoutRef:'SYNTH-EXTERNAL-CHECK-87',externalPaidOn:today,recordedPayoutCents:1808,externalMethod:'external_check',
+    }};
+    assert.equal((await call('POST',inventory,{...batch,data:{...batch.data,recordedPayoutCents:1807}})).statusCode,409);
+    const batchRace=await Promise.all([call('POST',inventory,batch),call('POST',inventory,batch)]);
+    assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201],batchRace.map(r=>r.body).join(' '));
+    const posted=batchRace[0].json();
+    assert.equal(posted.id,batchRace[1].json().id);
+    const afterBatch=await checked('GET',inventory);
+    for(const original of [payout.p1,payout.p2]){
+      const line=afterBatch.records.find((r:IndustryRow)=>r.id===original.id);
+      assert.equal(line.status,'settled');assert.equal(line.data.payoutReceiptId,posted.id);
+      assert.equal(line.data.saleCents,original.data.saleCents);
+    }
+    assert.deepEqual(afterBatch.records.find((r:IndustryRow)=>r.id===payout.close.id),payout.close);
+    assert.equal((await call('PATCH',inventory+'/'+posted.id,{expectedVersion:posted.version,title:'rewrite payout'})).statusCode,409);
+    const stalePayout=await makePayoutFixture('Stale payout seller');
+    const staleSheet=await checked('POST',inventory,stalePayout.worksheetBody);
+    const reused=await call('PATCH',inventory+'/'+stalePayout.p1.id,{expectedVersion:stalePayout.p1.version,status:'settled',data:{
+      settledDate:today,settlementReference:'synth-external-check-87',
+    }});
+    assert.equal(reused.statusCode,409,reused.body);
+    await stage(inventory,stalePayout.p1,'settled',{settledDate:today,settlementReference:'STALE-MANUAL-1'});
+    const short=await call('POST',inventory,{...batch,data:{...batch.data,worksheetId:staleSheet.id,externalPayoutRef:'SYNTH-NO-PARTIAL'}});
+    assert.equal(short.statusCode,409,short.body);
+    const retryView=await checked('GET',inventory);
+    assert.equal(retryView.records.find((r:IndustryRow)=>r.id===stalePayout.p2.id).status,'sold');
+    assert(!retryView.records.some((r:IndustryRow)=>r.data.externalPayoutRef==='SYNTH-NO-PARTIAL'));
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{

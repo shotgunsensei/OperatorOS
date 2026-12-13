@@ -33,6 +33,7 @@ function parseStock(raw:unknown):Data {
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
   const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
+  const linkedPayout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'payoutReceiptId');
   const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
   const hasHandoff=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'handoffOn');
   const hasAuthorization=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'donationAuthorization');
@@ -41,7 +42,7 @@ function parseStock(raw:unknown):Data {
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
-    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[])]);
+    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[])]);
   if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
@@ -71,6 +72,7 @@ function parseStock(raw:unknown):Data {
       handoffRecipient:textField(row.handoffRecipient,80)}:{}),
     ...(hasAuthorization?{donationAuthorization:textField(row.donationAuthorization,90)}:{}),
     ...(linkedCheckout?{checkoutReceiptId:textField(row.checkoutReceiptId,36),checkoutTenderRef:textField(row.checkoutTenderRef,90)}:{}),
+    ...(linkedPayout?{payoutReceiptId:textField(row.payoutReceiptId,36)}:{}),
   };
 }
 
@@ -182,6 +184,7 @@ function validateStock(next: Stage, current?:Stage) {
   if(current?.data.checkoutReceiptId&&['checkoutReceiptId','checkoutTenderRef'].some(key=>current.data[key]!==data[key]))
     throw new Error('The original checkout receipt cannot change.');
   if (sold ? data.saleCents === null || !data.saleDate : data.saleCents !== null || data.saleDate !== null) throw new Error('Enter the sale date and positive item proceeds when recording a sale.');
+  if(data.payoutReceiptId&&next.status!=='settled')throw new Error('Payout receipt linkage belongs to a recorded settlement.');
   if (next.status === 'settled') {
     if (typeof data.settledDate !== 'string' || typeof data.saleDate !== 'string' || data.settledDate < data.saleDate || !data.settlementReference) throw new Error('Use a settlement date on or after the sale and include an external receipt reference.');
   } else if (data.settledDate !== null || data.settlementReference !== null) throw new Error('Settlement fields are only available when recording a settlement.');
@@ -279,7 +282,45 @@ export function validateRecordedConsignmentTender(data:Data,proceeds:number) {
     throw new Error('The already recorded tender must equal listed item proceeds plus entered external tax.');
 }
 
+export function prepareConsignmentPayoutLines(rows:readonly LedgerRow[],closedCents:number) {
+  if(!Number.isSafeInteger(closedCents)||closedCents<=0||!rows.length||rows.length>24)
+    throw new Error('Only a positive, itemized payable of up to 24 stock records can be prepared.');
+  let total=0;
+  const payouts=rows.map(row=>{
+    if(row.status!=='sold')throw new Error('At least one original sale is no longer unpaid.');
+    const {consignorCents}=consignmentAllocation(integer(row.data.saleCents,1,dollarsLimit),integer(row.data.consignorShareBps,0,10_000));
+    if(consignorCents<=0)return null;
+    total+=consignorCents;
+    return {id:row.id,consignorCents};
+  }).filter((line):line is NonNullable<typeof line>=>line!==null).sort((a,b)=>a.id.localeCompare(b.id));
+  if(total!==closedCents)throw new Error('Current unpaid items do not match the exact closed balance. Refer the difference to finance.');
+  return {payouts,total};
+}
+export function validateConsignmentPayoutRecorded(periodThrough:string,externalPaidOn:string,utcToday:string,expectedCents:number,actualCents:number) {
+  if(externalPaidOn<=periodThrough||externalPaidOn>utcToday)
+    throw new Error('Use the actual external payout date after the statement and no later than today (UTC).');
+  if(!Number.isSafeInteger(actualCents)||actualCents<=0||actualCents!==expectedCents)
+    throw new Error('The external payout must match the full worksheet amount exactly.');
+}
 export const consignmentContract = {
+  payout_worksheet:{
+    initial:'draft',managerOnly:true,transitions:{draft:[]},
+    parent:{kind:'consignor',field:'consignorId'},
+    parse(raw:unknown):Data{
+      const r=strict(raw,['consignorId','statementId']);
+      return {consignorId:textField(r.consignorId,36),statementId:textField(r.statementId,36)};
+    },
+  },
+  recorded_batch_payout:{
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},
+    parse(raw:unknown):Data{
+      const r=strict(raw,['worksheetId','externalPayoutRef','externalPaidOn','recordedPayoutCents','externalMethod']);
+      if(r.externalMethod!=='external_check'&&r.externalMethod!=='external_transfer'&&r.externalMethod!=='external_cash')
+        throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      return {worksheetId:textField(r.worksheetId,36),externalPayoutRef:textField(r.externalPayoutRef,90),
+        externalPaidOn:date(r.externalPaidOn),recordedPayoutCents:integer(r.recordedPayoutCents,1,24*dollarsLimit),externalMethod:r.externalMethod};
+    },
+  },
   recorded_cart:{
     initial:'recorded',transitions:{recorded:[]},
     parse(raw:unknown):Data{
