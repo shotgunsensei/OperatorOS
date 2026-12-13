@@ -155,6 +155,23 @@ export const petContract = {
         throw new Error('Invoice figures cannot be edited. Void and create another draft.');
     },
   },
+  visit_invoice_evidence:{
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'visit_invoice',field:'invoiceId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['invoiceId','invoiceVersion','event','amountCents','externalDate','externalReference','sourcePaymentId','externalEvidenceVerified']);
+      if(r.externalEvidenceVerified!==true||(r.event!=='payment'&&r.event!=='refund'&&r.event!=='reversal')||
+        (r.event==='payment')!==(r.sourcePaymentId===null)||typeof r.amountCents!=='number'||!Number.isSafeInteger(r.amountCents)||
+        r.amountCents<1||r.amountCents>20000000||typeof r.externalReference!=='string'||!/^([A-Za-z][A-Za-z0-9_-]{5,39})$/.test(r.externalReference))
+        throw new Error('PET_INVOICE_EVIDENCE_INVALID');
+      return {invoiceId:id(r.invoiceId),invoiceVersion:homeworkRevision(r.invoiceVersion),event:r.event,amountCents:r.amountCents,
+        externalDate:date(r.externalDate),externalReference:r.externalReference,sourcePaymentId:r.sourcePaymentId===null?null:id(r.sourcePaymentId),
+        externalEvidenceVerified:true};
+    },
+    validateState(_next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current)throw new Error('Recorded external evidence cannot be changed.');
+    },
+  },
   homework_handoff: {
     managerOnly:true,initial:'draft',transitions:{draft:['acknowledged','voided'],acknowledged:['withdrawn'],voided:[],withdrawn:[]},
     parent:{kind:'service_booking',field:'visitId'},

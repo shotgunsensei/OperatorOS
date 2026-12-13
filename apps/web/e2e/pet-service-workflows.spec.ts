@@ -74,7 +74,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',visit_invoice_evidence:'recorded',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='class_makeup_cancel'){
        const original=rows.find(item=>item.id===body.data.enrollmentId)!;
@@ -135,6 +135,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        Object.assign(saved.data,{channel:template.data.channel,templateRevision:template.data.revision,visitVersion:visit.version,
          visitDate:visit.data.date,visitTime:visit.data.startTime,decision,preview:decision==='reviewed_no_send'?
            String(template.data.body).replace('{{pet}}',pet.title).replace('{{date}}',String(visit.data.date)).replace('{{time}}',String(visit.data.startTime)):''});
+     }
+     if(body.kind==='visit_invoice_evidence'){
+       const invoice=rows.find(item=>item.id===body.data.invoiceId)!;
+       expect(body.data.invoiceVersion).toBe(invoice.version);
+       delete saved.data.externalReference;
+       Object.assign(saved.data,{sequence:rows.filter(item=>item.kind==='visit_invoice_evidence'&&item.data.invoiceId===invoice.id).length,
+         invoiceRevision:invoice.data.invoiceRevision,invoiceTotalCents:invoice.data.totalCents,referenceDigest:'d'.repeat(64)});
      }
      if(body.kind==='visit_invoice'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
@@ -751,6 +758,43 @@ test('pet manager approves an exact-cent internal invoice and downloads only bil
     'Revision: 1','Approved at: 2027-12-02T12:00:00.000Z','Pet: Moss','Service date: 2027-12-01','',
     'Private training · 3 × $10.05','Subtotal: $30.15','Discount: $0.17','Total before any applicable tax: $29.98','Currency: USD','',
   ]);
+});
+
+test('Pet manager records linked historical invoice evidence and downloads a redacted CSV on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('invoice','visit_invoice','Approved sample','approved',{visitId:'private-visit',visitDate:'2026-12-01',invoiceRevision:1,
+      petName:'PRIVATE pet name',lineLabel:'PRIVATE service description',quantity:1,unitCents:10000,subtotalCents:10000,discountCents:0,totalCents:10000}),
+    row('original','visit_invoice_evidence','Earlier evidence','recorded',{invoiceId:'invoice',invoiceVersion:1,invoiceRevision:1,invoiceTotalCents:10000,
+      event:'payment',amountCents:6000,externalDate:'2026-12-02',sourcePaymentId:null,sequence:1,referenceDigest:'c'.repeat(64)}),
+  ];
+  const requests:unknown[]=[];
+  page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))requests.push(req.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const panel=page.getByLabel('Pet visit invoices');
+  await panel.getByText('Visit invoices',{exact:true}).click();
+  const evidence=panel.getByRole('region',{name:'Historical external invoice evidence'});
+  const form=evidence.getByRole('form',{name:'Record exact external evidence'});
+  await form.getByLabel('Evidence type').selectOption('refund');
+  await form.getByLabel('Exact original payment').selectOption('original');
+  await form.getByLabel('Recorded amount in USD').fill('5.25');
+  await form.getByLabel('External record date').fill('2026-12-03');
+  await form.getByLabel('Opaque external reference').fill('Synthetic-Refund-525');
+  await form.getByRole('button',{name:'Record historical evidence'}).click();
+  expect(requests).toHaveLength(0);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record historical evidence'}).click();
+  await expect(evidence.getByText('Record 2 · External refund evidence · 2026-12-03 · $5.25',{exact:true})).toBeVisible();
+  expect(requests).toEqual([{kind:'visit_invoice_evidence',status:'recorded',title:'External refund evidence',data:{invoiceId:'invoice',
+    invoiceVersion:1,event:'refund',amountCents:525,externalDate:'2026-12-03',externalReference:'Synthetic-Refund-525',sourcePaymentId:'original',
+    externalEvidenceVerified:true}}]);
+  const download=page.waitForEvent('download');
+  await evidence.getByRole('button',{name:'Download redacted evidence CSV'}).click();
+  const body=await readFile((await (await download).path())!,'utf-8');
+  expect(body).toBe('sequence,event,external_date,amount_cents,source_payment_sequence\r\n1,payment,2026-12-02,6000,\r\n2,refund,2026-12-03,525,1\r\n');
+  expect(body).not.toMatch(/PRIVATE|Synthetic-Refund|invoice|settled|balance/);
+  expect(records[0]).toMatchObject({status:'approved',version:1,data:{totalCents:10000}});
+  expect(await evidence.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
 test('pet class desk reserves prerequisite seats only for pets marked attended',async({page})=>{
