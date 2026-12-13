@@ -1,0 +1,10 @@
+# Private HOA vendor work
+- The routing manager chooses an active property unit and an existing intentionally restricted tenant account, writes already-sanitized access/work instructions and dispatches. Nothing is sent by email/SMS. Do not put such secrets as entry codes, unrelated resident contact details, board evidence, or private case text into instructions.
+- Only the assigned active, portal-restricted, nonresident tenant member with HOA write access can submit completion proof. Other external accounts cannot use a guessed reference or shared tenant work surfaces. The vendor sees the instructions, state, proof, dates and work reference, not the unit, board or resident directory.
+- Proof is one immutable text submission. Exact retry returns the stored receipt; attempts to replace the notes conflict. Manager separately accepts after evidence, or revokes vendor visibility. Revocation keeps the managerial history. Vendors do not receive tenant-wide membership privileges and cannot access rows outside their assignment.
+- Initial scope has no external notices, keys, attachments, banking, charges, enforcement, or public links. Managers should vet vendors; portal restriction is not evidence of identity or background checks.
+
+## Integration
+The module-only `applyPropertyVendorWorkSchema` and `verifyPropertyVendorWorkSchema` exports are for a separate ordered additive migration. `registerPropertyVendorWorkRoutes` is off until explicitly mounted only after the verified schema and existing HOA identity fences. Run `apps/api/test/disposable/property-vendor-work-http.test.ts` against an explicitly flagged loopback disposable database. Do not deploy until the exact candidate checks include privacy and ordinary-role parity.
+
+`PropertyVendorWork` is a standalone, unmounted UI component. The product integration should pass `mode="manager"` only after HOA routing admission, and `mode="vendor"` only for explicitly portal-restricted job assignees. Never render the general HOA workspace behind a vendor view. Existing `/access` shape has not been changed by this module.
