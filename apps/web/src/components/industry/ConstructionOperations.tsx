@@ -9,7 +9,7 @@ import { ConstructionWarrantyDuplicates } from './ConstructionWarrantyDuplicates
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
-import { ConstructionDeadlineCollisions } from './ConstructionDeadlineCollisions';
+import { ConstructionDeadlineCollisions, ConstructionDeadlineFollowThroughInbox } from './ConstructionDeadlineCollisions';
 import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDeadlines';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
@@ -134,6 +134,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showExceptions&&<ConstructionExceptionDesk key={tenantId} tenantId={tenantId} canManage={canManage}
       open={row=>{setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       open={d=>{setProjectId(d.projectId);setSelectedPermit('');setPacketPermit('');setTab(d.kind==='warranty'?'warranty':'field');
         setShowExceptions(false);setJump({id:d.id});}}/>}

@@ -905,6 +905,7 @@
         "GET base+'/dependencies'",
         "GET base+'/designation/:unitId'",
         "GET base+'/documents/:documentId'",
+        "GET base+'/follow-through/inbox'",
         "GET base+'/jurisdiction-deadlines'",
         "GET base+'/management'",
         "GET base+'/management/:jobId'",
@@ -1047,6 +1048,7 @@
         "PATCH base+'/:id'",
         "PATCH base+'/:id'",
         "PATCH base+'/:id'",
+        "PATCH base+'/follow-through/:id'",
         "PATCH path + '/:id'",
         "POST /v1/ai/check-access",
         "POST /v1/ai/execute",
@@ -1091,6 +1093,7 @@
         "POST base",
         "POST base",
         "POST base",
+        "POST base+'/:due/follow-through'",
         "POST base+'/:due/review'",
         "POST base+'/:eventId'",
         "POST base+'/:eventId/coordinator/remove'",
@@ -7416,7 +7419,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
-      "line": 96,
+      "line": 119,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -7946,6 +7949,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "GET base+'/follow-through/inbox'",
+      "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
+      "line": 143,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "GET base+'/jurisdiction-deadlines'",
       "source": "apps/api/src/routes/construction-jurisdiction-deadline-routes.ts",
       "line": 84,
@@ -8228,7 +8238,7 @@
       "type": "apiRoute",
       "key": "GET g.due",
       "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
-      "line": 109,
+      "line": 135,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8312,7 +8322,7 @@
       "type": "apiRoute",
       "key": "GET key",
       "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
-      "line": 106,
+      "line": 132,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8872,7 +8882,7 @@
       "type": "apiRoute",
       "key": "GET row.due",
       "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
-      "line": 69,
+      "line": 70,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -9958,6 +9968,13 @@
       "key": "PATCH base+'/:id'",
       "source": "apps/api/src/routes/construction-warranty-assigned-service-routes.ts",
       "line": 51,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "PATCH base+'/follow-through/:id'",
+      "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
+      "line": 210,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13630,9 +13647,16 @@
     },
     {
       "type": "apiRoute",
+      "key": "POST base+'/:due/follow-through'",
+      "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
+      "line": 160,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "POST base+'/:due/review'",
       "source": "apps/api/src/routes/construction-deadline-collision-routes.ts",
-      "line": 115,
+      "line": 240,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -36103,7 +36127,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
-      "line": 27,
+      "line": 29,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36111,7 +36135,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
-      "line": 30,
+      "line": 32,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36119,7 +36143,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
-      "line": 31,
+      "line": 33,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36127,7 +36151,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
-      "line": 60,
+      "line": 85,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36135,7 +36159,55 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
-      "line": 80,
+      "line": 105,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 115,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 123,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 141,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 144,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 167,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionDeadlineCollisions.tsx",
+      "line": 176,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36615,7 +36687,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 153,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36623,7 +36695,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 153,
+      "line": 154,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36631,7 +36703,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 165,
+      "line": 166,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36639,7 +36711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 165,
+      "line": 166,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36647,7 +36719,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 202,
+      "line": 203,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36655,7 +36727,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 202,
+      "line": 203,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36663,7 +36735,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 208,
+      "line": 209,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36671,7 +36743,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 208,
+      "line": 209,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36679,7 +36751,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 216,
+      "line": 217,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36687,7 +36759,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 216,
+      "line": 217,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36695,7 +36767,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 229,
+      "line": 230,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36703,7 +36775,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 229,
+      "line": 230,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36711,7 +36783,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 269,
+      "line": 270,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36719,7 +36791,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 269,
+      "line": 270,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36727,7 +36799,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 276,
+      "line": 277,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36735,7 +36807,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 276,
+      "line": 277,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36743,7 +36815,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 285,
+      "line": 286,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36751,7 +36823,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 285,
+      "line": 286,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36759,7 +36831,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 300,
+      "line": 301,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36767,7 +36839,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 300,
+      "line": 301,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36775,7 +36847,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 304,
+      "line": 305,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -36783,7 +36855,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 324,
+      "line": 325,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36791,7 +36863,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 324,
+      "line": 325,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36799,7 +36871,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 327,
+      "line": 328,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36807,7 +36879,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 327,
+      "line": 328,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36815,7 +36887,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 339,
+      "line": 340,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36823,7 +36895,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 339,
+      "line": 340,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36831,7 +36903,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 344,
+      "line": 345,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36839,7 +36911,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 348,
+      "line": 349,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36847,7 +36919,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 348,
+      "line": 349,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36855,7 +36927,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 402,
+      "line": 403,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36863,7 +36935,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 409,
+      "line": 410,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36871,7 +36943,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 409,
+      "line": 410,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36879,7 +36951,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 416,
+      "line": 417,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36887,7 +36959,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 420,
+      "line": 421,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36895,7 +36967,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 422,
+      "line": 423,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36903,7 +36975,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 422,
+      "line": 423,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36911,7 +36983,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 428,
+      "line": 429,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36919,7 +36991,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 428,
+      "line": 429,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36927,7 +36999,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 432,
+      "line": 433,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36935,7 +37007,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 432,
+      "line": 433,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36943,7 +37015,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 442,
+      "line": 443,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36951,7 +37023,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 442,
+      "line": 443,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36959,7 +37031,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 457,
+      "line": 458,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36967,7 +37039,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 457,
+      "line": 458,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36975,7 +37047,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 467,
+      "line": 468,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36983,7 +37055,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 467,
+      "line": 468,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36991,7 +37063,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 472,
+      "line": 473,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -36999,7 +37071,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 475,
+      "line": 476,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37007,7 +37079,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 475,
+      "line": 476,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37015,7 +37087,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 488,
+      "line": 489,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -37023,7 +37095,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 493,
+      "line": 494,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37031,7 +37103,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 493,
+      "line": 494,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37039,7 +37111,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 520,
+      "line": 521,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37047,7 +37119,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 520,
+      "line": 521,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37055,7 +37127,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 528,
+      "line": 529,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37063,7 +37135,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 528,
+      "line": 529,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37071,7 +37143,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 537,
+      "line": 538,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37079,7 +37151,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 537,
+      "line": 538,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37087,7 +37159,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 553,
+      "line": 554,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37095,7 +37167,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 553,
+      "line": 554,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37103,7 +37175,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 557,
+      "line": 558,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37111,7 +37183,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 557,
+      "line": 558,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37119,7 +37191,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 559,
+      "line": 560,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37127,7 +37199,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 559,
+      "line": 560,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37135,7 +37207,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 568,
+      "line": 569,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37143,7 +37215,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionOperations.tsx",
-      "line": 568,
+      "line": 569,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -91,6 +92,28 @@ function receipt(r:Item){
     throw new Conflict('A historical mixed-deadline review could not be verified.');
   return {...data,id:r.id,reviewedAt:r.createdAt.toISOString()};
 }
+const followType='construction_deadline_follow_through_v1';
+const followScope=(tenantId:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,followType),isNull(items.deletedAt));
+const decisionPath=z.object({id:uuid}).strict();
+const handoff=z.object({requestId:uuid,reviewId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),correctionId:uuid,
+  expectedCorrectionVersion:z.number().int().positive(),instruction:z.string().trim().min(6).max(300)}).strict();
+const transition=z.object({action:z.enum(['acknowledge','return','resolve']),expectedVersion:z.number().int().positive(),
+  note:z.string().trim().min(6).max(300)}).strict();
+async function activeAssigned(tx:Tx,tenantId:string,actorId:string){
+  const r=await tx.execute(sql`SELECT 1 FROM tenant_users roster JOIN users actor ON actor.id=roster.user_id
+    WHERE roster.tenant_id=${tenantId} AND roster.user_id=${actorId} AND roster.role<>'viewer' AND actor.status='active' AND actor.deleted_at IS NULL`);
+  return r.rows.length>0;
+}
+async function exactCurrent(tx:Tx,tenantId:string,row:Item){
+  const due=String(row.data.due),[group]=await source(tx,tenantId,{due}),[recent]=await getReviews(tx,tenantId,{exact:due});
+  return Boolean(group&&group.sha256===row.data.sourceSha256&&recent?.id===row.data.reviewId&&
+    group.deadlines.some(m=>m.kind==='inspection_correction'&&m.id===row.data.correctionId&&m.version===row.data.correctionVersion));
+}
+function followView(row:Item,current:boolean){
+  const {due,projectId,correctionId,correctionVersion,instruction,workerNote,managerNote}=row.data;
+  return {id:row.id,version:row.version,due,projectId,correctionId,correctionVersion,instruction,workerNote:workerNote??null,
+    managerNote:managerNote??null,status:row.status,current};
+}
 export function registerConstructionDeadlineCollisions(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
@@ -102,15 +125,117 @@ export function registerConstructionDeadlineCollisions(app:FastifyInstance,manag
       return reply.send(await db.transaction(async tx=>{
         await lock(tx,tenantId);
         const groups=await source(tx,tenantId,{through:end}),rows=await getReviews(tx,tenantId,{through:end});
+        const follow=await tx.select().from(items).where(and(followScope(tenantId),sql`${items.data}->>'due'<=${end}`))
+          .orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+        if(follow.length>100)throw new Conflict('The exact follow-through history exceeds the supported review limit.');
         const grouped=new Map<string,ReturnType<typeof receipt>[]>();
         for(const row of rows){const key=String(row.data.due);grouped.set(key,[...(grouped.get(key)??[]),receipt(row)]);}
         const active=new Set(groups.map(g=>g.due));
         return {asOf,through:end,groups:groups.map(g=>{
           const history=grouped.get(g.due)??[];
-          return {...g,current:history[0]?.sourceSha256===g.sha256?history[0]:null,history};
+          return {...g,current:history[0]?.sourceSha256===g.sha256?history[0]:null,history,followThrough:follow.filter(f=>f.data.due===g.due).map(f=>followView(f,f.data.sourceSha256===g.sha256&&f.data.reviewId===history[0]?.id))};
         }),historical:[...grouped].filter(([due])=>!active.has(due)).map(([due,reviews])=>({due,reviews}))};
       }));
     }catch(e){if(e instanceof Conflict)return reject(reply,409,e.message);throw e;}
+  });
+  const guarded=(reply:FastifyReply,e:unknown)=>e instanceof Conflict?reject(reply,409,e.message):
+    reject(reply,500,'The exact internal handoff could not be verified.');
+  app.get(base+'/follow-through/inbox',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!empty.safeParse(r.query).success)return reject(reply,400,'Check the internal follow-through request.');
+    const {tenantId,actorId}=scope(r);
+    try{return reply.send(await db.transaction(async tx=>{
+      await lock(tx,tenantId);
+      if(!await activeAssigned(tx,tenantId,actorId))return {tasks:[]};
+      const assigned=await tx.select().from(items).where(and(followScope(tenantId),sql`${items.data}->>'assigneeId'=${actorId}`))
+        .orderBy(desc(items.createdAt),desc(items.id)).limit(21);
+      if(assigned.length>20)throw new Conflict('The exact assignment inbox exceeds the supported review limit.');
+      const tasks=[];
+      for(const row of assigned){
+        const current=await exactCurrent(tx,tenantId,row),task=followView(row,current);
+        tasks.push(current?task:{...task,projectId:null,correctionId:null,instruction:null,workerNote:null,managerNote:null});
+      }
+      return {tasks};
+    }));}catch(e){return guarded(reply,e);}
+  });
+  app.post(base+'/:due/follow-through',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    if(!manager(r))return missing(reply);
+    const p=path.safeParse(r.params),b=handoff.safeParse(r.body);
+    if(!p.success||!b.success||!empty.safeParse(r.query).success)return reject(reply,400,'Check the exact current correction and follow-through instruction.');
+    const {tenantId,actorId}=scope(r),{due}=p.data,c=b.data;
+    try{
+      const prepared=await db.transaction(async tx=>{
+        await lock(tx,tenantId);
+        const [group]=await source(tx,tenantId,{due});
+        const target=group?.deadlines.find(d=>d.id===c.correctionId&&d.kind==='inspection_correction');
+        if(!target)return null;
+        const [worker]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+          eq(items.itemType,'construction_inspection_correction_v1'),eq(items.id,c.correctionId),isNull(items.deletedAt))).limit(1);
+        return typeof worker?.data.assigneeId==='string'?{assigneeId:worker.data.assigneeId}:null;
+      });
+      if(!prepared)return missing(reply);
+      const assigneeId=prepared.assigneeId,access=await resolveTenantModuleAccess(assigneeId,tenantId,slug);
+      if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw new Conflict('The correction assignee is not currently eligible.');
+      const result=await db.transaction(async tx=>{
+        await lock(tx,tenantId);
+        const key=digest({due,c});
+        const [retry]=await tx.select().from(items).where(and(followScope(tenantId),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+        if(retry){
+          if(retry.createdByUserId!==actorId||retry.data.inputSha256!==key)throw new Conflict('This request already recorded a different handoff.');
+          return {task:followView(retry,await exactCurrent(tx,tenantId,retry)),replayed:true};
+        }
+        const [group]=await source(tx,tenantId,{due});
+        const [currentReview]=await getReviews(tx,tenantId,{exact:due});
+        const target=group?.deadlines.find(d=>d.id===c.correctionId&&d.kind==='inspection_correction');
+        if(!group||!target)return null;
+        if(group.sha256!==c.expectedSha256||currentReview?.id!==c.reviewId||receipt(currentReview).sourceSha256!==group.sha256||
+          target.version!==c.expectedCorrectionVersion||assigneeId===actorId)
+          throw new Conflict('The exact current review or correction versions changed, or the worker is also the assigning manager.');
+        const [worker]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+          eq(items.itemType,'construction_inspection_correction_v1'),eq(items.id,c.correctionId),isNull(items.deletedAt),
+          sql`${items.data}->>'assigneeId'=${assigneeId}`)).limit(1);
+        if(!worker||!await activeAssigned(tx,tenantId,assigneeId))throw new Conflict('The exact correction assignment changed.');
+        const prior=await tx.select({id:items.id}).from(items).where(and(followScope(tenantId),sql`${items.data}->>'reviewId'=${c.reviewId}`,
+          sql`${items.data}->>'correctionId'=${c.correctionId}`)).limit(1);
+        if(prior.length)throw new Conflict('This correction already has an internal handoff for the exact review.');
+        const [saved]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:followType,title:'Internal deadline follow-through',
+          status:'assigned',createdByUserId:actorId,data:{due,projectId:target.projectId,correctionId:c.correctionId,correctionVersion:target.version,
+            reviewId:c.reviewId,assigneeId,sourceSha256:group.sha256,instruction:c.instruction,requestId:c.requestId,inputSha256:key}}).returning();
+        await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:followType,entityId:saved.id,
+          action:'permit_deadline_follow_through_assigned',metadata:{projectId:target.projectId,correctionId:c.correctionId,version:saved.version}});
+        return {task:followView(saved,true),replayed:false};
+      });
+      return result?reply.code(result.replayed?200:201).send(result):missing(reply);
+    }catch(e){return guarded(reply,e);}
+  });
+  app.patch(base+'/follow-through/:id',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    const p=decisionPath.safeParse(r.params),b=transition.safeParse(r.body);
+    if(!p.success||!b.success||!empty.safeParse(r.query).success)return reject(reply,400,'Check the exact internal response.');
+    const {tenantId,actorId}=scope(r),c=b.data,isManager=manager(r);
+    try{
+      const updated=await db.transaction(async tx=>{
+        await lock(tx,tenantId);
+        const [row]=await tx.select().from(items).where(and(followScope(tenantId),eq(items.id,p.data.id))).limit(1);
+        if(!row||!await activeAssigned(tx,tenantId,actorId))return null;
+        const worker=row.data.assigneeId===actorId;
+        if(c.action==='resolve'?!isManager||worker:!worker)return null;
+        const current=await exactCurrent(tx,tenantId,row),inputSha=digest(c);
+        if(current&&row.data.lastAction===inputSha&&row.data.lastBy===actorId)return followView(row,current);
+        if(!current||row.version!==c.expectedVersion)throw new Conflict('The source or exact handoff version changed. Ask the manager to review the current dates.');
+        if(c.action==='resolve'?!['acknowledged','returned'].includes(row.status):row.status!=='assigned')
+          throw new Conflict('This handoff is not awaiting that response.');
+        const status=c.action==='resolve'?'resolved':c.action==='acknowledge'?'acknowledged':'returned',at=new Date();
+        const data={...row.data,lastAction:inputSha,lastBy:actorId,...(worker?
+          {workerNote:c.note,workerResponse:status,workerAt:at.toISOString(),workerBy:actorId}:
+          {managerNote:c.note,managerAt:at.toISOString(),managerBy:actorId})};
+        const [saved]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:at})
+          .where(and(followScope(tenantId),eq(items.id,row.id),eq(items.version,row.version))).returning();
+        if(!saved)throw new Conflict('This exact handoff changed.');
+        await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:followType,entityId:saved.id,
+          action:'permit_deadline_follow_through_'+status,metadata:{version:saved.version}});
+        return followView(saved,true);
+      });
+      return updated?reply.send({task:updated}):missing(reply);
+    }catch(e){return guarded(reply,e);}
   });
   app.post(base+'/:due/review',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     if(!manager(r))return missing(reply);
