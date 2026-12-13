@@ -15,6 +15,7 @@ import { registerChurchRosterImportRoutes } from './church-roster-import-routes.
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
@@ -185,6 +186,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
+  await registerChurchSmallGroupJoinRoutes(app);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];

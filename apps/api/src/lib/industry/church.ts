@@ -66,9 +66,14 @@ const contactChannel:Field={max:5,required:true,check:value=>value==='email'||va
 const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
 const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
 const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
+const smallGroupFields=record({leaderUserId:id,joinRequests:{max:3,required:true,check:value=>value==='on'||value==='off'}});
+const smallGroup=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return smallGroupFields({joinRequests:'off',...input});
+};
 export const churchContract = {
   church_small_group: {
-    parse:record({leaderUserId:id}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    parse:smallGroup,initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
     validateState(next,current) {
       if(current?.status==='retired')throw new Error('Retired groups are locked.');
       if(current&&next.data.leaderUserId!==current.data.leaderUserId)
