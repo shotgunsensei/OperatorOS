@@ -49,6 +49,18 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       return await service.setResident(actor(request),unitId,userId,grant.parse(request.body).active);
     } catch(error) {return respond(reply,request,error);}
   });
+  app.get(base+'/mine',read,async(request,reply)=>{
+    try {empty.parse(request.query);return await service.residentWorkspace(actor(request));}
+    catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/assigned',read,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+      if(level!=='user' && level!=='manager') throw new PropertyCaseError('HOA_CASE_NOT_FOUND');
+      return await service.reviewerWorkspace(actor(request));
+    } catch(error){return respond(reply,request,error);}
+  });
   app.get(base+'/routing',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.listRoutingQueue(actor(request));}
     catch(error){return respond(reply,request,error);}

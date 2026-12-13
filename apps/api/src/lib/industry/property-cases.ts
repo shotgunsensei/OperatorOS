@@ -38,6 +38,13 @@ async function resident(client: PoolClient, tenant: string, unit: string | null,
   `, [tenant,unit,user]);
   return result.rows.length === 1;
 }
+async function hasResidencyConflict(client: PoolClient, tenant: string, unit: string | null, user: string) {
+  if(!unit) return false;
+  const result=await client.query(`
+    SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND unit_id=$2 AND user_id=$3 AND active FOR SHARE
+  `,[tenant,unit,user]);
+  return result.rows.length>0;
+}
 async function log(client: PoolClient, actor: PropertyActor, action: Event, unit: string|null, row: Row|null) {
   await client.query(`
     INSERT INTO hoa_case_audit (tenant_id,actor_id,case_id,unit_id,event,case_version) VALUES ($1,$2,$3,$4,$5,$6)
@@ -72,7 +79,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
   async function canReview(client: PoolClient, actor: PropertyActor, row: Row) {
     return row.reviewer_id === actor.userId && row.reporter_id !== actor.userId &&
       (await member(client,actor.tenantId,actor.userId)) !== 'viewer' &&
-      !(await resident(client,actor.tenantId,row.unit_id,actor.userId));
+      !(await hasResidencyConflict(client,actor.tenantId,row.unit_id,actor.userId));
   }
 
   return {
@@ -126,6 +133,42 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    async residentWorkspace(actor: PropertyActor) {
+      return transaction(actor,async client=>{
+        const units = await client.query<{id:string;property:string;code:string}>(`
+          SELECT u.id,u.data->>'propertyName' AS property,u.data->>'unitCode' AS code
+          FROM hoa_case_residents r JOIN module_workflow_items u ON u.id=r.unit_id AND u.tenant_id=r.tenant_id
+          WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.active AND u.deleted_at IS NULL
+            AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'
+          ORDER BY property,code,u.id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        const reports = await client.query<Row>(`
+          SELECT c.case_id,c.status,c.version,c.public_note
+          FROM hoa_private_cases c
+          JOIN hoa_case_residents r ON r.tenant_id=c.tenant_id AND r.unit_id=c.unit_id AND r.user_id=c.reporter_id
+          JOIN module_workflow_items u ON u.id=r.unit_id AND u.tenant_id=r.tenant_id
+          WHERE c.tenant_id=$1 AND c.reporter_id=$2 AND r.active AND u.deleted_at IS NULL
+            AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'
+          ORDER BY c.created_at DESC,c.case_id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        return { units:units.rows, reports:reports.rows.map(receipt) };
+      });
+    },
+
+    async reviewerWorkspace(actor: PropertyActor) {
+      return transaction(actor,async client=>{
+        if ((await member(client,actor.tenantId,actor.userId))==='viewer') throw absent();
+        const { rows } = await client.query<Row>(`
+          SELECT c.case_id,c.status,c.version,c.public_note FROM hoa_private_cases c
+          WHERE c.tenant_id=$1 AND c.reviewer_id=$2 AND c.reporter_id IS DISTINCT FROM $2
+            AND NOT EXISTS (SELECT 1 FROM hoa_case_residents r
+              WHERE r.tenant_id=c.tenant_id AND r.unit_id=c.unit_id AND r.user_id=$2 AND r.active)
+          ORDER BY (c.status='closed'),c.updated_at DESC,c.case_id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        return { assigned:rows.map(receipt) };
+      });
+    },
+
     async listRoutingQueue(actor: PropertyActor) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
@@ -145,7 +188,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         if (reviewerId !== null) {
           const role = await member(client,actor.tenantId,reviewerId);
           if (role==='viewer' || reviewerId===row.reporter_id || reviewerId===actor.userId ||
-              await resident(client,actor.tenantId,row.unit_id,reviewerId)) throw absent();
+              await hasResidencyConflict(client,actor.tenantId,row.unit_id,reviewerId)) throw absent();
         }
         if (reviewerId===row.reviewer_id) return receipt(row);
         const updated = await client.query<Row>(`

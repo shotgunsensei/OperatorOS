@@ -36,13 +36,13 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     const module = await createTestModule(slug);
     moduleId=module.id;
     await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
-      tenantId:tenant,userId:user.id,role:'member',
+      tenantId:tenant,userId:user.id,role:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
-      tenantId,moduleId:module.id,status:'enabled',source:'admin',allowAllMembers:true,
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
     await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
-      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user',
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
       tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
@@ -74,8 +74,19 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.deepEqual(intake.json(),{id,status:'received',version:1,update:null});
     assert.equal((await call('GET','/'+id,outsider,undefined,outsider.currentTenantId)).statusCode,404);
     assert.equal((await call('GET','/'+id+'/review',vendor)).statusCode,404);
+    const mine=await call('GET','/mine',resident);
+    assert.equal(mine.statusCode,200,mine.body);
+    assert.deepEqual(mine.json(),{
+      units:[{id:unit.id,property:'Synthetic property',code:'TEST-1'}],
+      reports:[{id,status:'received',version:1,update:null}],
+    });
+    assert.deepEqual((await call('GET','/mine',vendor)).json(),{units:[],reports:[]});
     const assigned=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:1,reviewerId:reviewer.id});
     assert.equal(assigned.statusCode,200,assigned.body);
+    assert.deepEqual((await call('GET','/assigned',reviewer)).json(),{
+      assigned:[{id,status:'received',version:2,update:null}],
+    });
+    assert.deepEqual((await call('GET','/assigned',vendor)).json(),{assigned:[]});
     const evidence=await call('GET','/'+id+'/review',reviewer);
     assert.equal(evidence.statusCode,200,evidence.body);
     assert.equal(evidence.json().description,description);
@@ -89,6 +100,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
       eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,reviewer.id),eq(tenantUserModuleAccess.moduleId,module.id),
     ));
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('GET','/assigned',reviewer)).statusCode,404);
     assert.equal((await call('PATCH','/'+id+'/review',reviewer,{
       expectedVersion:3,status:'closed',residentUpdate:'Not allowed',internalNote:null,
     })).statusCode,403);
