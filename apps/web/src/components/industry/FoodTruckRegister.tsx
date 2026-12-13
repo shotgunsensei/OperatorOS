@@ -238,8 +238,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
             {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
           </>}
         </div>
-        <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
-        <FoodTruckReceiptPrint key={original.id} receipt={original}/>
+        <FoodTruckReceiptPrint key={original.id} receipt={original} onDownload={()=>downloadReceipt(original)}/>
         {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&!closedReceipt&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
@@ -598,9 +597,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
       {(receipt.quote.discountCents??0)>0&&<p>{receipt.quote.compLineIndex===undefined?'Approved discount':'Comped item: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item')} {usd(receipt.quote.discountCents??0)}</p>}
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
-      <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
-        <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button></div>
-      <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
+      <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
+      <FoodTruckReceiptPrint key={receipt.id} receipt={receipt} onDownload={()=>downloadReceipt(receipt)}/>
       <FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}

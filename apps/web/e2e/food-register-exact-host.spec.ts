@@ -781,6 +781,30 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await history.getByRole('button',{name:'View cash refunds'}).click();
   await expect(history.getByText('Synthetic customer accommodation',{exact:false})).toBeVisible();
   await expect(history.getByRole('form',{name:'Record cash refund'})).toHaveCount(0);
+  await test.step('Closed-shift receipt has a local text fallback when phone printing fails',async()=>{
+    const controls=history.getByRole('article',{name:'Original receipt details'}).getByRole('region',{name:'Print paid receipt'});
+    await expect(controls.getByText(/download the original as a text \(\.txt\) file/i)).toBeVisible();
+    await controls.getByRole('button',{name:'Preview paid receipt'}).click();
+    const receiptFrame=controls.locator('iframe[title="Original paid receipt preview"]');
+    await expect(controls.frameLocator('iframe').getByRole('heading',{name:'Original paid receipt'})).toBeVisible();
+    await receiptFrame.evaluate(element=>{
+      (element as HTMLIFrameElement).contentWindow!.print=()=>{throw new Error('Fixture blocks printing');};
+    });
+    await controls.getByRole('button',{name:'Print paid receipt',exact:true}).click();
+    await expect(controls.getByRole('alert')).toContainText('Could not open the print dialog. Use Download original receipt');
+    await expect(controls.getByText(/cannot confirm paper was printed/i)).toBeVisible();
+    const saved=page.waitForEvent('download');
+    await controls.getByRole('button',{name:'Download original receipt',exact:true}).click();
+    const download=await saved;
+    expect(download.suggestedFilename()).toBe('receipt-'+receiptId+'.txt');
+    const chunks:Buffer[]=[];
+    for await (const chunk of await download.createReadStream())chunks.push(Buffer.from(chunk));
+    const value=Buffer.concat(chunks).toString('utf8');
+    expect(value).toContain('Original receipt '+receiptId);
+    expect(value).toContain('Total $2.00');
+    expect(value).not.toContain('Synthetic customer accommodation');
+    expect(value).not.toMatch(/cash refund|purchase evidence/i);
+  });
   await page.getByRole('button',{name:'Open kitchen'}).click();
   const lobby=page.getByRole('region',{name:'Kitchen',exact:true});
   const stationId=station.split('/').at(-1)!;
