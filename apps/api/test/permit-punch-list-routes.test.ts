@@ -16,7 +16,7 @@ test('signed field punch list preserves before and after references with indepen
   const app=fastify();
   type Actor=Awaited<ReturnType<typeof createTestUser>>;
   const actors:Actor[]=[];
-  let membership:{tenantId:string;userId:string}|undefined;
+  const memberships:{tenantId:string;userId:string}[]=[];
   let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
   const base='/v1/modules/permit-warranty';
   const auth=(u:Actor)=>({
@@ -33,13 +33,15 @@ test('signed field punch list preserves before and after references with indepen
     const other=await createTestUser();actors.push(other);
     const staffAccount=await createTestUser();actors.push(staffAccount);
     const staff={...staffAccount,currentTenantId:owner.currentTenantId};
-    membership={tenantId:owner.currentTenantId,userId:staff.id};
+    const unrelatedAccount=await createTestUser();actors.push(unrelatedAccount);
+    const unassigned={...unrelatedAccount,currentTenantId:owner.currentTenantId};
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id});
     fixtureModule=await createTestModule('permit-warranty');
     await db.insert(tenantModules).values([owner,other].map(u=>({
       tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUsers).values({...membership,role:'member'});
-    await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    await db.insert(tenantUsers).values(memberships.map(m=>({...m,role:'member' as const})));
+    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:'user' as const})));
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     // The root registration passes its existing effective manager resolver.
@@ -91,8 +93,10 @@ test('signed field punch list preserves before and after references with indepen
     assert.equal(opened.data.beforeReference,'SYN-BEFORE');
     const rowPath=punch+'/'+opened.id;
     assert.equal(expectStatus(await call(staff,'GET',punch),200).records[0].canSubmit,true);
-    assert.deepEqual(expectStatus(await call(other,'GET',punch),200).records,[]);
+    expectStatus(await call(other,'GET',punch),404);
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',punch),200).records,[]);
     const submit=(ref:string,expectedVersion=opened.version)=>({action:'submit',expectedVersion,afterEvidenceId:ref});
+    expectStatus(await call(unassigned,'PATCH',rowPath,submit(adjacent.id)),404);
     expectStatus(await call(owner,'PATCH',rowPath,submit(adjacent.id)),403);
     expectStatus(await call(staff,'PATCH',rowPath,submit(adjacent.id)),404);
     expectStatus(await call(staff,'PATCH',rowPath,submit(before.id)),409);
@@ -121,7 +125,7 @@ test('signed field punch list preserves before and after references with indepen
     expectStatus(await call(owner,'PATCH',punch+'/'+own.id,{...accept,expectedVersion:selfSubmitted.version}),409);
   }finally{
     await app.close();
-    if(membership){
+    for(const membership of memberships){
       await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
       await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
     }
