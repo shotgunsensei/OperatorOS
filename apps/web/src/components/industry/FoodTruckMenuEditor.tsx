@@ -59,6 +59,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   const [pending,setPending]=useState<DraftCommand|null>(null);
   const [inspected,setInspected]=useState<DraftCommand|null>(null);
   const locked=useRef(false);
+  const removeMarkersRequired=!quickPickWrites&&items.some(item=>item.badge);
   useEffect(()=>{
     if(!shown)return;
     const controller=new AbortController();
@@ -109,7 +110,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
   }
 
   async function publish(inspectedCommand?:DraftCommand) {
-    if(locked.current||basis===undefined||(!inspectedCommand&&inspected))return;
+    if(locked.current||basis===undefined||removeMarkersRequired||(!inspectedCommand&&inspected))return;
     locked.current=true;setBusy(true);setError('');setStatus('');
     try{
       let command=pending??inspectedCommand;
@@ -142,6 +143,14 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
     <h3 style={{margin:0}}>Station menu</h3>
     {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading the active menu…</p>}
+    {removeMarkersRequired&&<div style={panel}>
+      <p role="status">Marker publishing is off. To publish other menu edits, remove the markers from this draft. The active menu and historical tickets are unchanged until you publish.</p>
+      <button type="button" style={btn} disabled={loading||busy||!!pending||!!inspected} onClick={()=>{
+        if(locked.current||pending||inspected)return;
+        setItems(current=>current.map(item=>({...item,badge:undefined})));
+        setError('');setStatus('Markers removed from this draft only. Review and publish when ready.');
+      }}>Remove quick-pick markers from draft</button>
+    </div>}
     <div><button type="button" style={btn} disabled={loading||busy||!!pending||!!inspected} onClick={()=>{
       setError('');setStatus('');setLoading(true);setBasis(undefined);setNonce(value=>value+1);
     }}>Reload active menu and discard draft</button></div>
@@ -160,8 +169,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
       {items.map((item,i)=><details key={item.id} open={items.length===1||undefined} style={panel}>
         <summary>{item.name||'Item '+(i+1)}</summary>
         <label>Item name<input style={input} maxLength={100} value={item.name} onChange={e=>change(item.id,v=>({...v,name:e.target.value}))}/></label>
-        {quickPickWrites?<QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>:
-          item.badge&&<p>Quick-pick marker retained. Publishing marked editions is currently disabled for this workspace.</p>}
+        {quickPickWrites&&<QuickPickEditor item={item} all={items} change={badge=>change(item.id,value=>({...value,badge}))}/>}
         <label>Allergy notes<input style={input} maxLength={300} value={item.allergyNotes} onChange={e=>change(item.id,v=>({...v,allergyNotes:e.target.value}))}/></label>
         <label>Kitchen routing<select style={input} value={item.prepLane??''} onChange={e=>{
           const selected=e.currentTarget.value;
@@ -197,7 +205,7 @@ export default function FoodTruckMenuEditor({tenant,station,updated,quickPickWri
       </details>)}
       <div><button type="button" style={btn} disabled={items.length>=60} onClick={()=>setItems(list=>[...list,newItem()])}>Add menu item</button></div>
     </fieldset>}
-    {basis!==undefined&&!inspected&&<div><button style={btn} disabled={busy||loading}>
+    {basis!==undefined&&!inspected&&<div><button style={btn} disabled={busy||loading||removeMarkersRequired}>
       {pending?'Retry publishing menu':when?'Schedule menu':'Publish menu'}</button></div>}
     {inspected&&<section aria-label="Review exact modifier changes" style={panel}>
       <h4>Review exact modifier changes</h4>

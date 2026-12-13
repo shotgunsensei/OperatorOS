@@ -593,7 +593,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
           add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
         }else setChoice({item,menuId:menu.id});}}>
         {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
-        {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))} 
+        {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
       {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id} cancel={()=>setChoice(null)} add={line=>add(choice.item,line)}/>}
       {cart.length>0&&<section style={section} aria-label="Ticket draft">

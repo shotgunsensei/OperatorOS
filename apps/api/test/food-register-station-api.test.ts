@@ -510,6 +510,21 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       {code:'REGISTER_MENU_QUICK_PICK_READ_ONLY'});
     assert.deepEqual((await writer.readActiveRegisterMenu(t,cashier.id,false,s)).definition.items.map(item=>item.quickPickBadge),
       [{kind:'number',value:7},{kind:'letter',value:'T'},{kind:'icon',value:'meal'}]);
+    const clearStation=randomUUID(),markedEdition=randomUUID(),clearedEdition=randomUUID();
+    check(await call('PUT','/stations/'+clearStation,manager,{...setup,label:'Synthetic disabled markers edit station'}),201);
+    assert.equal((await writer.publishRegisterMenu(t,manager.id,clearStation,markedEdition,normalized,null,undefined,true)).created,true);
+    const stripped=writer.registerMenuDefinition.parse({...normalized,label:'Synthetic ordinary menu price correction',
+      items:normalized.items.map(({quickPickBadge:_,...item})=>({...item,
+        variants:item.variants.map(variant=>({...variant,priceCents:variant.priceCents+1}))}))});
+    await assert.rejects(writer.publishRegisterMenu(t,manager.id,clearStation,clearedEdition,{...normalized,label:stripped.label},
+      markedEdition,undefined,false),{code:'REGISTER_MENU_QUICK_PICK_READ_ONLY'});
+    assert.equal((await writer.readActiveRegisterMenu(t,cashier.id,false,clearStation)).id,markedEdition);
+    assert.equal((await writer.publishRegisterMenu(t,manager.id,clearStation,clearedEdition,stripped,markedEdition,undefined,false)).created,true);
+    const cleared=await writer.readActiveRegisterMenu(t,cashier.id,false,clearStation);
+    assert.equal(cleared.id,clearedEdition);assert.ok(cleared.definition.items.every(item=>!item.quickPickBadge));
+    assert.deepEqual((await db.execute(sql`SELECT definition FROM food_register_menus
+      WHERE tenant_id=${t} AND station_id=${clearStation} AND id=${markedEdition}`)).rows,[{definition:normalized}]);
+    assert.deepEqual(check(await call('GET',orderPath,cashier),200),order);
     await(async()=>{
       const reviewedStation='/stations/'+randomUUID();
       check(await call('PUT',reviewedStation,manager,{label:'Synthetic modifier review window',cashierId:cashier.id}),201);
