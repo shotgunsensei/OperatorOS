@@ -3,6 +3,7 @@ import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {assertPetEligibleOnDate} from './pet-eligibility.js';
 import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
+import {enforcePetClassSeries} from './pet-class-series.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -14,8 +15,21 @@ const occupying=(state:string)=>['reserved','attended','no_show'].includes(state
 export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }) {
+  if(kind==='class_series'){
+    await enforcePetClassSeries({tx,tenantId,next,current,actorId,badState});
+    return;
+  }
+  if(kind==='group_class'&&!current&&next.data.seriesId)
+    throw badState('Series sessions can only be created by publishing a valid series.');
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
+  if(kind==='group_class'&&!current){
+    const [seriesCollision]=await tx.select({id:items.id}).from(items).where(and(scope('group_class'),
+      sql`${items.status}<>'cancelled' and ${items.data}->>'seriesId' is not null`,
+      sql`lower(${items.data}->>'classLabel')=lower(${next.data.classLabel})`,
+      sql`${items.data}->>'date'=${next.data.date} and ${items.data}->>'startTime'=${next.data.startTime}`)).limit(1);
+    if(seriesCollision)throw badState('This class slot is already scheduled by a series.');
+  }
   const seats=async(classId:string)=>await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('class_enrollment'),sql`${items.data}->>'classId'=${classId}`));
   if(kind==='group_class'&&current&&current.status==='open'&&next.status!==current.status){

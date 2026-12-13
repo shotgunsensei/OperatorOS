@@ -324,6 +324,39 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,queuedClass,{status:'completed'}),200);
     const closedQueue=check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===pending.id);
     assert.equal(closedQueue.status,'withdrawn');
+
+    const seriesTerms={classLabel:'Spring skills',startsOn:'2027-03-07',startTime:'10:00',duration:45,
+      capacity:2,sessions:2,timeZone:'America/New_York'};
+    const seriesInput={kind:'class_series',title:'Spring skills series',data:seriesTerms};
+    check(await post(pet,seriesInput,staff),403);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,startTime:'02:30'}}),409);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,preview:'[]'}}),409);
+    const series=check(await post(pet,seriesInput),201);
+    const parsed=JSON.parse(series.data.preview);
+    assert.deepEqual(parsed.map((n:{startsAtUtc:string})=>n.startsAtUtc),['2027-03-07T15:00:00.000Z','2027-03-14T14:00:00.000Z']);
+    const copies=async()=>check(await list(pet,staff),200).records.filter((r:{kind:string;data:{seriesId?:string}})=>
+      r.kind==='group_class'&&r.data.seriesId===series.id);
+    assert.equal((await copies()).length,0);
+    check(await patch(pet,series,{status:'published'},staff),404);
+    check(await patch(pet,series,{status:'published',data:{capacity:3}}),409);
+    check(await post(pet,{...seriesInput,data:{...seriesTerms,timeZone:'America/Chicago'}}),409);
+    const conflicting={kind:'group_class',title:'Existing class',data:{classLabel:seriesTerms.classLabel,date:'2027-03-14',
+      startTime:'10:00',duration:45,capacity:2}};
+    check(await post(pet,{...conflicting,data:{...conflicting.data,seriesId:series.id,timeZone:seriesTerms.timeZone,startsAtUtc:'2027-03-14T14:00:00.000Z'}}),409);
+    const existingClass=check(await post(pet,conflicting),201);
+    check(await patch(pet,series,{status:'published'}),409);
+    assert.equal((await copies()).length,0);
+    check(await patch(pet,existingClass,{status:'cancelled'}),200);
+    const seriesRace=await Promise.all([patch(pet,series,{status:'published'}),patch(pet,series,{status:'published'})]);
+    assert.deepEqual(seriesRace.map(r=>r.statusCode).sort(),[200,409]);
+    const generated=await copies();
+    assert.equal(generated.length,2);
+    assert.deepEqual(generated.map((row:{data:{date:string}})=>row.data.date).sort(),['2027-03-07','2027-03-14']);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===series.id),false);
+    assert.equal(check(await list(pet,other),200).records.some((r:{data:{seriesId?:string}})=>r.data.seriesId===series.id),false);
+    check(await post(pet,conflicting),409);
+    const generatedSeat=check(await post(pet,candidateSeat(roomPet3.id,generated[0].id),staff),201);
+    check(await patch(pet,generatedSeat,{status:'attended'},staff),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

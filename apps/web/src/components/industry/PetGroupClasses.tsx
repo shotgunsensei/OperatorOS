@@ -87,7 +87,7 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
       const name=String(session.data.classLabel);
       return <article key={session.id} style={css.panel} aria-label={name}>
         <div style={css.row}><strong>{name}</strong><span>{session.status==='open'?'Open':session.status==='completed'?'Completed':'Cancelled'}</span></div>
-        <p style={css.help}>{session.data.date} at {session.data.startTime} · {session.data.duration} min · {available} seat(s) available</p>
+        <p style={css.help}>{session.data.date} at {session.data.startTime}{session.data.timeZone?' '+session.data.timeZone:''} · {session.data.duration} min · {available} seat(s) available</p>
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
