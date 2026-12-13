@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
@@ -38,6 +39,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [packetPermit,setPacketPermit]=useState('');
   const [costEstimate,setCostEstimate]=useState('');
   const [revisionEstimate,setRevisionEstimate]=useState('');
+  const [unitEstimate,setUnitEstimate]=useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -213,6 +215,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               onClick={()=>setRevisionEstimate(revisionEstimate===q.id?'':q.id)}>{revisionEstimate===q.id?'Hide estimate versions':'Estimate revisions and alternates'}</button>
             {revisionEstimate===q.id&&<ConstructionEstimateRevisions key={tenantId+':'+q.id} tenantId={tenantId} projectId={selected.id}
               estimateId={q.id} canWrite={canWrite} open={id=>{setRevisionEstimate('');setJump({id});void reload();}}/>}
+            <button type="button" style={buttonStyles.secondary} aria-expanded={unitEstimate===q.id}
+              onClick={()=>setUnitEstimate(unitEstimate===q.id?'':q.id)}>{unitEstimate===q.id?'Hide unit-price templates':'Unit-price templates'}</button>
+            {unitEstimate===q.id&&<ConstructionUnitPriceTemplates key={'pricing:'+tenantId+':'+q.id} tenantId={tenantId}
+              projectId={selected.id} estimateId={q.id} canWrite={canWrite}
+              reopen={()=>{setUnitEstimate('');setJump({id:q.id});void reload();}}/>}
             {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
             {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
