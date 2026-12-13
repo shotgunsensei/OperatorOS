@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
 import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
@@ -36,10 +37,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [selectedPermit, setSelectedPermit] = useState('');
   const [packetPermit,setPacketPermit]=useState('');
   const [costEstimate,setCostEstimate]=useState('');
+  const [revisionEstimate,setRevisionEstimate]=useState('');
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
-  useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump]);
+  useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump,records]);
   const projects = records.filter(item => item.kind === 'project');
   const selected = projects.find(item => item.id === projectId) ?? projects[0];
   const permits = records.filter(item => item.kind === 'permit' && item.data.projectId === selected?.id);
@@ -201,16 +203,34 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         {history?.estimates.length===0 && <p>No estimates recorded for this project.</p>}
         <div style={grid}>
           {history?.estimates.map(q=><article key={q.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
-            <h4>{q.title} · {titleOf(q.status)}</h4>
+            <h4 id={'construction-record-'+q.id} tabIndex={-1}>{q.title} · {titleOf(q.status)}</h4>
             <p>{String(q.data.scope)}</p>
             <p>Labor {formatEstimate(Number(q.data.laborCents))} · Materials {formatEstimate(Number(q.data.materialCents))} · Allowance {formatEstimate(Number(q.data.allowanceCents))}</p>
             <p><strong>{formatEstimate(estimateTotalCents(q.data))}</strong> · Valid through {String(q.data.validThrough)}</p>
             {q.data.presentedOn && <p>Presented {String(q.data.presentedOn)}</p>}
             {q.data.decidedOn && <p>Decision {String(q.data.decidedOn)} · {String(q.data.decisionBy)} · Reference: {String(q.data.approvalRef)}</p>}
+            <button type="button" style={buttonStyles.secondary} aria-expanded={revisionEstimate===q.id}
+              onClick={()=>setRevisionEstimate(revisionEstimate===q.id?'':q.id)}>{revisionEstimate===q.id?'Hide estimate versions':'Estimate revisions and alternates'}</button>
+            {revisionEstimate===q.id&&<ConstructionEstimateRevisions key={tenantId+':'+q.id} tenantId={tenantId} projectId={selected.id}
+              estimateId={q.id} canWrite={canWrite} open={id=>{setRevisionEstimate('');setJump({id});void reload();}}/>}
             {q.status==='accepted'&&<button type="button" style={buttonStyles.secondary} aria-expanded={costEstimate===q.id}
               onClick={()=>setCostEstimate(costEstimate===q.id?'':q.id)}>{costEstimate===q.id?'Hide cost controls':'Estimate vs trade costs'}</button>}
             {q.status==='accepted'&&costEstimate===q.id&&<ConstructionCostControls key={tenantId+':'+q.id}
               tenantId={tenantId} projectId={selected.id} estimateId={q.id} canWrite={canWrite}/>}
+            {canWrite&&q.status==='draft'&&<details><summary>Edit draft pricing and scope</summary>
+              <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{data:{...q.data,
+                scope:value(f,'draftScope'),laborCents:estimateDollarsToCents(value(f,'draftLabor')),
+                materialCents:estimateDollarsToCents(value(f,'draftMaterial')),allowanceCents:estimateDollarsToCents(value(f,'draftAllowance')),
+                validThrough:value(f,'draftValidThrough'),
+              }}))}>
+                <label>Draft scope <textarea name="draftScope" defaultValue={String(q.data.scope)} required maxLength={1400}/></label>
+                <label>Draft labor (USD) <input name="draftLabor" inputMode="decimal" defaultValue={(Number(q.data.laborCents)/100).toFixed(2)} required/></label>
+                <label>Draft materials (USD) <input name="draftMaterial" inputMode="decimal" defaultValue={(Number(q.data.materialCents)/100).toFixed(2)} required/></label>
+                <label>Draft allowance (USD) <input name="draftAllowance" inputMode="decimal" defaultValue={(Number(q.data.allowanceCents)/100).toFixed(2)} required/></label>
+                <label>Draft valid through <input type="date" name="draftValidThrough" defaultValue={String(q.data.validThrough)} required/></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Save draft changes</button>
+              </form>
+            </details>}
             {canWrite && q.status==='draft' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{status:'presented',data:{
               ...q.data,presentedOn:value(f,'presented'),
             }}))}>
