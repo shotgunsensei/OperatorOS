@@ -4,6 +4,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
 import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
+import {CateringCloseError,cateringCloseInput,readCateringPrepClose,recordCateringPrepClose,verifyFoodCateringPrepClose} from '../lib/industry/food-catering-prep-close.js';
 import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
 import {CateringHandoffError,listCateringPrepHandoffs,recordCateringPrepHandoff,prepHandoffInput,verifyFoodCateringPrepHandoff} from '../lib/industry/food-catering-prep-handoff.js';
@@ -18,6 +19,7 @@ const depositAction=readiness.extend({commandId:cateringId});
 const costPath=root+'/:id/quotes/:quoteId/estimated-costs';
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
+const prepClosePath=root+'/:id/quotes/:quoteId/prep-close';
 const empty=z.object({}).strict();
 const page=empty.extend({after:cateringId.optional()});
 const failures={
@@ -38,6 +40,13 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
     const map={DEPOSIT_PLAN_NOT_FOUND:[404,'The exact approved quote is unavailable.'],DEPOSIT_PLAN_CHANGED:[409,'The quote or plan revision changed. Reload before reviewing.'],
       DEPOSIT_PLAN_CONFLICT:[409,'This reference already belongs to different evidence.'],DEPOSIT_PLAN_DUE:[409,'The UTC target must be in the future and before service.']} as const;
     const [status,message]=map[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
+  if(error instanceof CateringCloseError){
+    const info={PREP_CLOSE_BLOCKED:[409,'Every approved line needs current counted evidence and exact shortage acknowledgment.'],
+      PREP_CLOSE_CHANGED:[409,'Readiness or receiving station evidence changed. Reload before reconciling.'],
+      PREP_CLOSE_INDEPENDENT:[403,'A different supervisor must reconcile the counted handoffs.'],
+      PREP_CLOSE_CONFLICT:[409,'A supervisor has already recorded a different reconciliation.']} as const;
+    const [status,message]=info[error.code];return reply.code(status).send({code:error.code,error:message});
   }
   if(error instanceof CateringHandoffError){
     const info={HANDOFF_NOT_FOUND:[404,'The approved line or receiving station is unavailable.'],HANDOFF_CHANGED:[409,'The line quantities or readiness changed.'],
@@ -83,6 +92,11 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{await verifyFoodCateringPrepHandoff();handoffEnabled=true;}
     catch{app.log.warn('Private catering internal handoff is unavailable until its schema is verified');}
   }
+  let prepCloseEnabled=false;
+  if(handoffEnabled&&process.env.OPERATOROS_FOOD_CATERING_PREP_CLOSE_ENABLED==='1'){
+    try{await verifyFoodCateringPrepClose();prepCloseEnabled=true;}
+    catch{app.log.warn('Private catering prep reconciliation unavailable until its schema is verified');}
+  }
   const guard={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:16384};
   app.get(root,guard,async(request,reply)=>{
@@ -118,6 +132,22 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     const p=readinessAction.safeParse(request.params),b=prepHandoffInput.safeParse(request.body);
     if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{const v=await recordCateringPrepHandoff({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.lineNo,p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  if(prepCloseEnabled)app.get(prepClosePath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCateringPrepClose({...s,inquiry:p.data.id,quote:p.data.quoteId});}
+    catch(e){return fail(request,reply,e);}
+  });
+  if(prepCloseEnabled)app.put(prepClosePath+'/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=depositAction.safeParse(request.params),b=cateringCloseInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{
+      const v=await recordCateringPrepClose({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
       return reply.code(v.created?201:200).send(v.value);
     }catch(e){return fail(request,reply,e);}
   });

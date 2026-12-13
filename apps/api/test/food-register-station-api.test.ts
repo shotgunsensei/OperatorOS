@@ -83,6 +83,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCateringCostPlan();await ensureFoodCateringCostPlan();await verifyFoodCateringCostPlan();
   const {ensureFoodCateringPrepHandoff,verifyFoodCateringPrepHandoff}=await import('../src/lib/industry/food-catering-prep-handoff.js');
   await ensureFoodCateringPrepHandoff();await ensureFoodCateringPrepHandoff();await verifyFoodCateringPrepHandoff();
+  const {ensureFoodCateringPrepClose,verifyFoodCateringPrepClose}=await import('../src/lib/industry/food-catering-prep-close.js');
+  await ensureFoodCateringPrepClose();await ensureFoodCateringPrepClose();await verifyFoodCateringPrepClose();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
@@ -155,6 +157,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const { registerFoodRegisterRoutes }=await import('../src/routes/food-register-routes.js');
       await registerFoodRegisterRoutes(unarmed);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),false);
+      assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-close'}),false);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/estimated-costs'}),false);
       assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/drawers/:drawerId/offline/setup'}),false);
@@ -172,6 +175,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
+    process.env.OPERATOROS_FOOD_CATERING_PREP_CLOSE_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
     process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED='1';
     process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED='1';
@@ -181,6 +185,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
+      delete process.env.OPERATOROS_FOOD_CATERING_PREP_CLOSE_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
       delete process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED;
       delete process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED;
@@ -190,6 +195,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),true);
     assert.equal(app.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),true);
+    assert.equal(app.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-close'}),true);
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
       app.inject({ method, url: base + path, payload, headers: {
@@ -328,6 +334,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(configured, { id: s, ...setup });
     await(async()=>{
       const handoff=catPath+'/quotes/'+approval.requestId+'/prep-handoffs',path=handoff+'/1/'+randomUUID();
+      const prepClose=catPath+'/quotes/'+approval.requestId+'/prep-close',closeOp=prepClose+'/'+randomUUID();
+      check(await call('GET',prepClose,cashier),403);
+      check(await call('GET',prepClose,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',prepClose.replace(approval.requestId,randomUUID()),manager),404);
+      const blocked=check(await call('GET',prepClose,manager),200);
+      assert.equal(blocked.canClose,false);assert.equal(blocked.status,'blocked');assert.equal(blocked.receipt,null);
+      const closeInput={basisDigest:blocked.basisDigest,countedInternally:true,shortageAcknowledged:false,reference:'SYN-PREP-CLOSE'};
+      assert.equal(check(await call('PUT',closeOp,manager,closeInput),409).code,'PREP_CLOSE_BLOCKED');
       const input={stationId:s,reviewRevision:1,readyUnits:3,shortfall:0,reference:'SYN-PREP-021',internalOnly:true};
       check(await call('PUT',path,cashier,input),403);
       check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
@@ -349,6 +363,28 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         const partial=check(await call('PUT',handoff+'/2/'+randomUUID(),coworker,{...input,reviewRevision:4,readyUnits:1,shortfall:1,
           reference:'SYN-PREP-022'}),201);
         assert.equal(partial.shortfall,1);assert.equal(partial.readyUnits,1);
+        const exact=check(await call('GET',prepClose,manager),200);
+        assert.equal(exact.canClose,true);assert.equal(exact.hasShortage,true);
+        assert.deepEqual(exact.lines.map((line:{ready:number;shortfall:number;state:string})=>[line.ready,line.shortfall,line.state]),
+          [[3,0,'counted'],[1,1,'counted']]);
+        assert.equal(check(await call('GET',prepClose,coworker),200).canClose,false);
+        assert.equal(check(await call('PUT',closeOp,manager,closeInput),409).code,'PREP_CLOSE_CHANGED');
+        const ack={...closeInput,basisDigest:exact.basisDigest,shortageAcknowledged:true};
+        assert.equal(check(await call('PUT',closeOp,coworker,ack),403).code,'PREP_CLOSE_INDEPENDENT');
+        assert.equal(check(await call('PUT',closeOp,manager,{...ack,shortageAcknowledged:false}),409).code,'PREP_CLOSE_BLOCKED');
+        const closes=await Promise.all([call('PUT',closeOp,manager,ack),call('PUT',closeOp,manager,ack)]);
+        assert.deepEqual(closes.map(x=>x.statusCode).sort(),[200,201]);
+        assert.deepEqual(closes[0].json(),closes[1].json());
+        const reconciliation=closes[0].json();
+        assert.equal(reconciliation.internalOnly,true);assert.ok(reconciliation.supervisor);
+        assert.deepEqual(reconciliation.snapshot,exact.lines);
+        assert.equal(check(await call('GET',prepClose,manager),200).status,'reconciled');
+        check(await call('PUT',readinessPath+'/2/'+randomUUID(),manager,{state:'ready',revision:4}),201);
+        const changedClose=check(await call('GET',prepClose,manager),200);
+        assert.equal(changedClose.status,'reconciled_evidence_changed');assert.equal(changedClose.canClose,false);
+        assert.equal(changedClose.lines[1].state,'changed_readiness');
+        assert.deepEqual(changedClose.receipt,reconciliation);
+        assert.deepEqual(check(await call('PUT',closeOp,manager,ack),200),reconciliation);
         assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
       }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
     })();
