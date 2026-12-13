@@ -38,7 +38,42 @@ export async function ensureFoodCateringPrepClose(pool:Pick<Pool,'query'>=databa
     CONSTRAINT food_catering_prep_close_values CHECK(basis_digest ~ '^[a-f0-9]{64}$'
       AND reference ~ '^[A-Z0-9][A-Z0-9-]{5,39}$' AND length(trim(supervisor)) BETWEEN 1 AND 100
       AND CASE WHEN jsonb_typeof(snapshot)='array' THEN jsonb_array_length(snapshot) BETWEEN 1 AND 20 ELSE false END)
-  )`);
+  );
+  -- Both identity parts must point at the same exact frozen quote, not two
+  -- separately valid quotes in the workspace. Legacy split keys are harmless
+  -- and kept; installation fails safely if a detached old row already exists.
+  CREATE UNIQUE INDEX IF NOT EXISTS food_catering_quote_exact_identity_uq
+    ON food_catering_quotes(tenant_id,inquiry_id,command_id);
+  DO $prep_close_exact$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='food_catering_prep_closes'::regclass
+      AND conname='food_catering_prep_close_exact_quote_fk') THEN
+      ALTER TABLE food_catering_prep_closes ADD CONSTRAINT food_catering_prep_close_exact_quote_fk
+        FOREIGN KEY(tenant_id,inquiry_id,quote_id) REFERENCES food_catering_quotes(tenant_id,inquiry_id,command_id) ON DELETE CASCADE;
+    END IF;
+  END $prep_close_exact$;
+  CREATE OR REPLACE FUNCTION food_catering_prep_close_retention_guard() RETURNS trigger
+  LANGUAGE plpgsql SET search_path FROM CURRENT AS $prep_close_guard$
+  BEGIN
+    IF TG_OP='DELETE' THEN
+      -- A real workspace delete removes the tenant parent before RI cascades.
+      -- Do not let the writable hard-delete setting alone erase this record.
+      IF NOT EXISTS (SELECT 1 FROM tenants WHERE id=OLD.tenant_id) THEN RETURN OLD; END IF;
+    ELSIF OLD.actor_id IS NOT NULL AND NEW.actor_id IS NULL
+      AND (to_jsonb(NEW)-'actor_id')=(to_jsonb(OLD)-'actor_id')
+      AND NOT EXISTS (SELECT 1 FROM users WHERE id=OLD.actor_id) THEN
+      -- FK SET NULL on account removal detaches the live login; keep the
+      -- originally recorded confirming name and immutable tenant evidence.
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Catering prep reconciliation is retained while its workspace exists' USING ERRCODE='55000';
+  END $prep_close_guard$;
+  DO $prep_close_trigger$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='food_catering_prep_closes'::regclass
+      AND tgname='food_catering_prep_close_retention') THEN
+      CREATE TRIGGER food_catering_prep_close_retention BEFORE UPDATE OR DELETE ON food_catering_prep_closes
+        FOR EACH ROW EXECUTE FUNCTION food_catering_prep_close_retention_guard();
+    END IF;
+  END $prep_close_trigger$`);
 }
 export async function verifyFoodCateringPrepClose(pool:Pick<Pool,'query'>=databasePool){
   // A named constraint alone is not evidence that the register can arm
@@ -57,6 +92,8 @@ export async function verifyFoodCateringPrepClose(pool:Pick<Pool,'query'>=databa
     ('food_catering_prep_close_id','u',ARRAY['tenant_id','command_id'],NULL::regclass,ARRAY[]::text[],' '),
     ('food_catering_prep_close_inquiry_fk','f',ARRAY['tenant_id','inquiry_id'],to_regclass('food_catering_quotes'),ARRAY['tenant_id','inquiry_id'],'c'),
     ('food_catering_prep_close_quote_fk','f',ARRAY['tenant_id','quote_id'],to_regclass('food_catering_quotes'),ARRAY['tenant_id','command_id'],'c'),
+    ('food_catering_prep_close_exact_quote_fk','f',ARRAY['tenant_id','inquiry_id','quote_id'],to_regclass('food_catering_quotes'),
+      ARRAY['tenant_id','inquiry_id','command_id'],'c'),
     ('food_catering_prep_closes_actor_id_fkey','f',ARRAY['actor_id'],to_regclass('users'),ARRAY['id'],'n')
   )
   SELECT rel.oid IS NOT NULL
@@ -79,6 +116,9 @@ export async function verifyFoodCateringPrepClose(pool:Pick<Pool,'query'>=databa
     )
     AND EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conrelid=rel.oid
       AND c.conname='food_catering_prep_close_values' AND c.contype='c' AND c.convalidated
+    ) AND EXISTS(SELECT 1 FROM pg_trigger tr WHERE tr.tgrelid=rel.oid AND tr.tgname='food_catering_prep_close_retention'
+      AND NOT tr.tgisinternal AND tr.tgenabled IN('O','A') AND tr.tgtype=27
+      AND tr.tgfoid=to_regprocedure('food_catering_prep_close_retention_guard()')
     ) AS ok FROM rel`);
   if(!result.rows[0]?.ok)throw new Error('Catering prep close schema incomplete');
 }

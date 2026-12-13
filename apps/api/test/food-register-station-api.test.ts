@@ -387,7 +387,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         const ack={...closeInput,basisDigest:exact.basisDigest,shortageAcknowledged:true};
         assert.equal(check(await call('PUT',closeOp,coworker,ack),403).code,'PREP_CLOSE_INDEPENDENT');
         assert.equal(check(await call('PUT',closeOp,manager,{...ack,shortageAcknowledged:false}),409).code,'PREP_CLOSE_BLOCKED');
-        const closes=await Promise.all([call('PUT',closeOp,manager,ack),call('PUT',closeOp,manager,ack)]);
+        const supervisor=await createTestUser();
+        actors.push(supervisor);
+        await db.insert(tenantUsers).values({tenantId:t,userId:supervisor.id,role:'admin'});
+        const closes=await Promise.all([call('PUT',closeOp,supervisor,ack),call('PUT',closeOp,supervisor,ack)]);
         assert.deepEqual(closes.map(x=>x.statusCode).sort(),[200,201]);
         assert.deepEqual(closes[0].json(),closes[1].json());
         const reconciliation=closes[0].json();
@@ -399,8 +402,65 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         assert.equal(changedClose.status,'reconciled_evidence_changed');assert.equal(changedClose.canClose,false);
         assert.equal(changedClose.lines[1].state,'changed_readiness');
         assert.deepEqual(changedClose.receipt,reconciliation);
-        assert.deepEqual(check(await call('PUT',closeOp,manager,ack),200),reconciliation);
+        assert.deepEqual(check(await call('PUT',closeOp,supervisor,ack),200),reconciliation);
         assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+        const replaceId=randomUUID();
+        check(await call('PUT',catPath+'/approval',manager,{...approval,requestId:replaceId}),409);
+        check(await call('GET',prepClose.replace(approval.requestId,replaceId),manager),404);
+        assert.deepEqual(check(await call('GET',prepClose,manager),200).receipt,reconciliation);
+
+        const pgCode=(expected:string)=>(failure:unknown)=>{
+          const err=failure as {code?:string;cause?:{code?:string}};
+          return err.code===expected||err.cause?.code===expected;
+        };
+        await assert.rejects(db.execute(sql`UPDATE food_catering_prep_closes SET reference='CHANGED'
+          WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`),pgCode('55000'));
+        await assert.rejects(db.execute(sql`UPDATE food_catering_prep_closes SET actor_id=NULL
+          WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`),pgCode('55000'));
+        await assert.rejects(db.transaction(async tx=>{
+          await tx.execute(sql`SET LOCAL operatoros.tenant_hard_delete = 'on'`);
+          await tx.execute(sql`DELETE FROM food_catering_quotes WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`);
+        }),pgCode('55000'));
+        await assert.rejects(db.execute(sql`DELETE FROM food_catering_inquiries WHERE tenant_id=${t} AND id=${catId}::uuid`),pgCode('55000'));
+        assert.deepEqual(check(await call('GET',prepClose,manager),200).receipt,reconciliation);
+
+        await cleanupUser(supervisor.id);
+        const detached=await db.execute(sql`SELECT actor_id FROM food_catering_prep_closes
+          WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`);
+        assert.deepEqual(detached.rows,[{actor_id:null}]);
+        const archive=check(await call('GET',prepClose,manager),200);
+        assert.equal(archive.status,'reconciled_evidence_changed');
+        assert.deepEqual(archive.receipt,reconciliation);
+        check(await call('PUT',closeOp,manager,ack),409);
+
+        // Disposable workspace identity case, independent of active app users/gates.
+        // Two valid quotes are inserted before attempting a wrong combination.
+        const disposable=randomUUID(),otherInquiry=randomUUID(),otherQuote=randomUUID(),otherReceipt=randomUUID();
+        await db.transaction(async tx=>{
+          await tx.execute(sql`INSERT INTO tenants(id,name,slug,type,owner_user_id)
+            VALUES(${disposable},'Synthetic catering retention','catering-retention-'||${disposable},'company',${manager.id})`);
+          await tx.execute(sql`INSERT INTO food_catering_inquiries(tenant_id,id,reference,service_at,headcount)
+            SELECT ${disposable},id,reference,service_at,headcount FROM food_catering_inquiries WHERE tenant_id=${t} AND id=${catId}::uuid
+            UNION ALL SELECT ${disposable},${otherInquiry}::uuid,'SYN-RETENTION-OTHER',service_at,headcount
+            FROM food_catering_inquiries WHERE tenant_id=${t} AND id=${catId}::uuid`);
+          await tx.execute(sql`INSERT INTO food_catering_quotes(tenant_id,inquiry_id,command_id,prep_due_at,line_snapshot,subtotal_cents)
+            SELECT ${disposable},inquiry_id,command_id,prep_due_at,line_snapshot,subtotal_cents FROM food_catering_quotes WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid
+            UNION ALL SELECT ${disposable},${otherInquiry}::uuid,${otherQuote}::uuid,prep_due_at,line_snapshot,subtotal_cents
+            FROM food_catering_quotes WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`);
+          const addReceipt=(executor:Pick<typeof tx,'execute'>,quoteId:string)=>executor.execute(sql`INSERT INTO food_catering_prep_closes
+            (tenant_id,inquiry_id,quote_id,command_id,actor_id,supervisor,basis_digest,reference,shortage_acknowledged,snapshot)
+            SELECT ${disposable},inquiry_id,${quoteId}::uuid,${otherReceipt}::uuid,actor_id,supervisor,basis_digest,reference,shortage_acknowledged,snapshot
+            FROM food_catering_prep_closes WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`);
+          await assert.rejects(tx.transaction(nested=>addReceipt(nested,otherQuote)),pgCode('23503'));
+          await addReceipt(tx,approval.requestId);
+          const retained=await tx.execute(sql`SELECT quote_id FROM food_catering_prep_closes WHERE tenant_id=${disposable}`);
+          assert.deepEqual(retained.rows,[{quote_id:approval.requestId}]);
+          await tx.execute(sql`SET LOCAL operatoros.tenant_hard_delete = 'on'`);
+          await tx.execute(sql`DELETE FROM tenants WHERE id=${disposable}`);
+          assert.deepEqual((await tx.execute(sql`SELECT 1 FROM food_catering_prep_closes WHERE tenant_id=${disposable}`)).rows,[]);
+          assert.deepEqual((await tx.execute(sql`SELECT 1 FROM food_catering_quotes WHERE tenant_id=${disposable}`)).rows,[]);
+        });
+        assert.deepEqual(check(await call('GET',prepClose,manager),200).receipt,reconciliation);
       }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
     })();
     assert.deepEqual(check(await call('PUT', spot, manager, setup), 200), configured);
