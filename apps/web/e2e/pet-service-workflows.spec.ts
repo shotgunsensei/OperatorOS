@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_invoice'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
@@ -606,4 +606,36 @@ test('pet class desk reserves prerequisite seats only for pets marked attended',
   await roster.getByRole('button',{name:'Reserve seat'}).click();
   await expect(roster.getByText('Moss · Reserved',{exact:true})).toBeVisible();
   expect(records.find(item=>item.title==='Advanced skills')?.data.prerequisiteId).toBe('entry');
+});
+
+test('pet manager freezes and thaws package dates without changing available credits',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('package','visit_package','Winter training','issued',{petId:'pet',credits:3,noShowPolicy:'consume',
+      serviceType:'training',validFrom:'2027-12-01',validThrough:'2027-12-31'})];
+  await openFixture(page,'pet',records);
+  const wallet=page.getByRole('region',{name:'Pet visit packages'});
+  await wallet.getByText('Package freezes',{exact:true}).click();
+  const form=wallet.getByRole('form',{name:'Review freeze for Winter training'});
+  await form.getByLabel('Freeze from').fill('2027-12-05');
+  await form.getByLabel('Freeze through').fill('2027-12-06');
+  await form.getByRole('button',{name:'Review package freeze'}).click();
+  const status=wallet.getByRole('article',{name:'Freeze 2027-12-05 to 2027-12-06'});
+  await status.getByRole('button',{name:'Activate package freeze'}).click();
+  await expect(status.getByText(/Active freeze/)).toBeVisible();
+  await page.getByRole('button',{name:'Book service',exact:true}).click();
+  const booking=page.getByRole('form',{name:'Book service'});
+  await booking.getByLabel('Visit service category').selectOption('training');
+  await booking.getByLabel('Visit date').fill('2027-12-06');
+  const choices=booking.getByLabel('Use a visit package');
+  await expect(choices.getByRole('option',{name:/Winter training/})).toHaveCount(0);
+  await booking.getByLabel('Visit date').fill('2027-12-07');
+  await expect(choices.getByRole('option',{name:'Winter training · 3 available'})).toHaveCount(1);
+  await booking.getByLabel('Visit date').fill('2027-12-06');
+  page.once('dialog',dialog=>void dialog.accept());
+  await status.getByRole('button',{name:'Thaw package'}).click();
+  await expect(status.getByText(/Thawed/)).toBeVisible();
+  await expect(choices.getByRole('option',{name:'Winter training · 3 available'})).toHaveCount(1);
+  expect(records.find(item=>item.kind==='visit_package')?.data.validThrough).toBe('2027-12-31');
 });
