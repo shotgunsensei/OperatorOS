@@ -69,6 +69,24 @@ test('signed manager schedule moves persist once under a race; old planned date 
     assert.equal(view.current.authorityRecord.reference,'AUTH-VISIT-SYN-1');
     expectStatus(await call(other,'GET',path),404);
     expectStatus(await call(staff,'GET',path),404);
+    const windows=[{startsAt:day(3)+'T10:00:00.000Z',endsAt:day(3)+'T11:00:00.000Z'},
+      {startsAt:day(3)+'T11:00:00.000Z',endsAt:day(3)+'T12:00:00.000Z'}];
+    const comparison={assigneeId:staff.id,expectedVersion:inspection.version,expectedPermitVersion:permit.version,expectedDate:day(2),
+      expectedAuthorityAttemptId:prior.id,expectedAuthorityAttemptVersion:prior.version,windows};
+    const compare=path+'/compare';
+    await db.insert(moduleWorkflowItems).values({tenantId:owner.currentTenantId,moduleSlug:'permit-warranty',itemType:'construction_crew_dispatch_v1',
+      title:'Synthetic active crew assignment',status:'acknowledged',createdByUserId:owner.id,data:{assigneeId:staff.id,projectId:neighborJob.id,...windows[0]}});
+    for(let i=0;i<2;i++){
+      const checked=expectStatus(await call(owner,'POST',compare,comparison),200);
+      assert.deepEqual(checked.windows.map((w:{status:string;crew:number})=>[w.status,w.crew]),[['overlap',1],['no_recorded_overlap',0]]);
+      assert.equal(checked.holdsCreated,0);
+      assert.equal(checked.authorityBookingVerified,false);
+    }
+    expectStatus(await call(staff,'POST',compare,comparison),404);
+    expectStatus(await call(other,'POST',compare,comparison),404);
+    expectStatus(await call(owner,'POST',invalid+'/compare',comparison),404);
+    expectStatus(await call(owner,'POST',compare,{...comparison,expectedAuthorityAttemptVersion:prior.version+1}),409);
+    expectStatus(await call(owner,'POST',compare,{...comparison,windows:[windows[0],windows[0]]}),409);
     const move={requestId:randomUUID(),expectedVersion:inspection.version,expectedPermitVersion:permit.version,expectedDate:day(2),expectedAuthorityAttemptId:prior.id,newDate:day(4),
       reason:'Internal crew became unavailable. Authority rebooking is not confirmed.'};
     expectStatus(await call(staff,'POST',path,move),403);
@@ -97,6 +115,7 @@ test('signed manager schedule moves persist once under a race; old planned date 
     assert.equal(record.authorityRecord.id,prior.id);
     assert.equal(record.authorityBookingRecorded,false);
     assert.equal(expectStatus(await call(owner,'POST',path,winner),200).move.id,record.id);
+    expectStatus(await call(owner,'POST',compare,comparison),409);
     const after=expectStatus(await call(owner,'GET',path),200);
     assert.equal(after.current.date,winner.newDate);
     assert.equal(after.history.length,1);

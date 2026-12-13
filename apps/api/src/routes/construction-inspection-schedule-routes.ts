@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {z} from 'zod';
+import {resolveTenantModuleAccess} from '../lib/tenant-entitlements.js';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
@@ -54,8 +55,60 @@ function moveView(row:Row){
     throw new Conflict('The recorded move could not be verified.');
   return {...m,id:row.id,sha256,movedAt:row.createdAt.toISOString()};
 }
+const instant=z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/).refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v);
+const preflight=z.object({assigneeId:uuid,expectedVersion:version,expectedPermitVersion:version,expectedDate:day,
+  expectedAuthorityAttemptId:uuid.nullable(),expectedAuthorityAttemptVersion:version.nullable(),
+  windows:z.array(z.object({startsAt:instant,endsAt:instant}).strict()).min(1).max(2)}).strict();
+async function compareInspectionWindows(tx:Tx,s:Scope,c:z.output<typeof preflight>){
+  const current=await load(tx,s);if(!current)return null;
+  const {inspection,permit,date,authorityRecord,canMove}=current;
+  if(!canMove||inspection.version!==c.expectedVersion||permit.version!==c.expectedPermitVersion||date!==c.expectedDate||
+    (authorityRecord?.id??null)!==c.expectedAuthorityAttemptId||(authorityRecord?.version??null)!==c.expectedAuthorityAttemptVersion)
+    throw new Conflict('The inspection date, permit or authority record changed. Reload and compare again.');
+  const active=await tx.execute(sql`SELECT 1 FROM tenant_users roster JOIN users worker ON worker.id=roster.user_id
+    WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${c.assigneeId} AND roster.role<>'viewer'
+    AND worker.status='active' AND worker.deleted_at IS NULL`);
+  if(!active.rows.length)throw new Conflict('Choose an active Permit worker.');
+  const now=new Date();
+  for(const w of c.windows){
+    const duration=Date.parse(w.endsAt)-Date.parse(w.startsAt);
+    if(w.startsAt<now.toISOString()||duration<=0||duration>16*3600000||w.startsAt.slice(0,10)!==w.endsAt.slice(0,10))
+      throw new Conflict('Enter future UTC windows on a single day lasting at most 16 hours.');
+  }
+  if(c.windows.length===2&&c.windows[0].startsAt===c.windows[1].startsAt&&c.windows[0].endsAt===c.windows[1].endsAt)
+    throw new Conflict('Enter distinct alternative windows.');
+  const rows=await tx.select({type:items.itemType,data:items.data}).from(items).where(and(rowsScope(s),
+    sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
+    sql`((${items.itemType}='construction_crew_dispatch_v1' AND ${items.status} IN ('scheduled','acknowledged')) OR
+      (${items.itemType}='construction_warranty_service_v1' AND ${items.status} IN ('assigned','arrived','proof_submitted')))`)).limit(301);
+  const limited=rows.length>300;
+  return {checkedAt:now.toISOString(),currentDate:date,authorityBookingVerified:false,holdsCreated:0,
+    windows:c.windows.map(w=>{
+      let crew=0,warranty=0,unknown=limited;
+      for(const row of rows.slice(0,300)){
+        const start=instant.safeParse(row.data.startsAt),end=instant.safeParse(row.data.endsAt);
+        if(!start.success||!end.success||start.data>=end.data){unknown=true;continue;}
+        if(start.data<w.endsAt&&end.data>w.startsAt){if(row.type==='construction_crew_dispatch_v1')crew++;else warranty++;}
+      }
+      return {...w,crew,warranty,unknown,status:crew||warranty?'overlap':unknown?'unknown':'no_recorded_overlap'};
+    })};
+}
 export function registerConstructionInspectionScheduleMoves(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  app.post(url+'/compare',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return missing(reply);
+    const p=params.safeParse(r.params),b=preflight.safeParse(r.body);
+    if(!p.success||!b.success||!empty.safeParse(r.query).success)return reject(reply,400,'Check the worker and exact alternative windows.');
+    const {tenantContext:{tenantId},user:{id:actorId}}=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+    const s={...p.data,tenantId,actorId};
+    try{
+      if(!await db.transaction(tx=>load(tx,s)))return missing(reply);
+      const access=await resolveTenantModuleAccess(b.data.assigneeId,tenantId,slug);
+      if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))return reject(reply,409,'Choose an eligible Permit worker.');
+      const data=await db.transaction(async tx=>{await lock(tx,s);return compareInspectionWindows(tx,s,b.data);});
+      return data?reply.send(data):missing(reply);
+    }catch(e){return e instanceof Conflict?reject(reply,409,e.message):reject(reply,500,'Inspection windows could not be compared.');}
+  });
   for(const method of ['GET','POST'] as const)app.route({method,url,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
       if(!manager(r))return method==='GET'?missing(reply):reject(reply,403,'A Permit manager must move an inspection.');

@@ -3,22 +3,29 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-type Authority={id:string;date:string;reference:string;outcome:string};
+type Authority={id:string;version:number;date:string;reference:string;outcome:string};
 type State={id:string;version:number;permitVersion:number;date:string;status:string;authorityRecord:Authority|null;canMove:boolean};
 type Move={id:string;sha256:string;originalDate:string;newDate:string;reason:string;inspectionVersionBefore:number;inspectionVersionAfter:number;
   movedAt:string;authorityRecord:Authority|null;authorityBookingRecorded:false};
 type Report={current:State;history:Move[]};
+type Capacity={checkedAt:string;windows:{startsAt:string;endsAt:string;crew:number;warranty:number;unknown:boolean;status:'overlap'|'unknown'|'no_recorded_overlap'}[]};
+type Worker={id:string;name:string};
 export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,canWrite,sourceRevision,restoreNotice,onSaved,onClose}:{
   tenantId:string;projectId:string;inspectionId:string;canWrite:boolean;sourceRevision:string;restoreNotice?:string;
   onSaved:(confirmation:{version:number;notice:string})=>void;onClose:()=>void;
 }){
   const [opened,setOpened]=useState(Boolean(restoreNotice)),[report,setReport]=useState<Report>(),[rev,setRev]=useState(0);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(restoreNotice??'');
+  const [team,setTeam]=useState<Worker[]>([]),[capacity,setCapacity]=useState<Capacity>(),[capacityError,setCapacityError]=useState(''),[checking,setChecking]=useState(false);
+  const compareRequest=useRef<AbortController>();
+  function clearComparison(){
+    compareRequest.current?.abort();compareRequest.current=undefined;setCapacity(undefined);setCapacityError('');setChecking(false);
+  }
   const busy=useRef(false),pending=useRef<{id:string;key:string}>();
   const path='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/schedule-moves';
-  async function api<T>(ops:RequestInit={}):Promise<T>{
+  async function api<T>(ops:RequestInit={},target=path):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this inspection.');
-    const r=await fetch(path,{...ops,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const r=await fetch(target,{...ops,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const body=await r.json();
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this inspection.');
     if(!r.ok)throw new Error(typeof body.error==='string'?body.error:'The inspection move could not be confirmed.');
@@ -27,12 +34,34 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
   useEffect(()=>{
     if(!opened)return;
     const c=new AbortController();
-    setReport(undefined);setError('');
+    setReport(undefined);setError('');clearComparison();setTeam([]);
+    if(canWrite)void api<{team:Worker[]}>({signal:c.signal},'/api/modules/permit-warranty/inspection-corrections/team')
+      .then(x=>{if(!c.signal.aborted)setTeam(x.team);})
+      .catch(()=>{if(!c.signal.aborted)setCapacityError('The Permit team could not be loaded. Reload this schedule.');});
     void api<Report>({signal:c.signal}).then(x=>{if(!c.signal.aborted)setReport(x);})
       .catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:'The schedule history did not load.');});
-    return ()=>c.abort();
+    return ()=>{c.abort();compareRequest.current?.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[path,tenantId,sourceRevision,opened,rev]);
+  },[path,tenantId,sourceRevision,opened,rev,canWrite]);
+  async function compare(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!canWrite||!report?.current.canMove||working)return;
+    clearComparison();
+    const ctrl=new AbortController();compareRequest.current=ctrl;setChecking(true);
+    const f=new FormData(e.currentTarget),state=report.current;
+    const time=(name:string)=>{const v=String(f.get(name)??'');return v?new Date(v+'Z').toISOString():null;};
+    try{
+      const first={startsAt:time('start1'),endsAt:time('end1')},second={startsAt:time('start2'),endsAt:time('end2')};
+      if(!first.startsAt||!first.endsAt||Boolean(second.startsAt)!==Boolean(second.endsAt))throw new Error('Enter both times for each alternative.');
+      const result=await api<Capacity>({signal:ctrl.signal,method:'POST',body:JSON.stringify({
+        assigneeId:f.get('worker'),expectedVersion:state.version,expectedPermitVersion:state.permitVersion,expectedDate:state.date,
+        expectedAuthorityAttemptId:state.authorityRecord?.id??null,expectedAuthorityAttemptVersion:state.authorityRecord?.version??null,
+        windows:second.startsAt?[first,second]:[first],
+      })},path+'/compare');
+      if(!ctrl.signal.aborted)setCapacity(result);
+    }catch(e){if(!ctrl.signal.aborted)setCapacityError(e instanceof Error?e.message:'Comparison unavailable.');}
+    finally{if(!ctrl.signal.aborted)setChecking(false);}
+  }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(!canWrite||!report?.current.canMove||busy.current)return;
@@ -40,7 +69,7 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     const input={expectedVersion:state.version,expectedPermitVersion:state.permitVersion,expectedDate:state.date,
       expectedAuthorityAttemptId:state.authorityRecord?.id??null,newDate:String(f.get('next')??''),reason:String(f.get('reason')??'').trim()};
     const key=JSON.stringify(input);if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
-    busy.current=true;setWorking(true);setError('');setNotice('');
+    clearComparison();busy.current=true;setWorking(true);setError('');setNotice('');
     try{
       const saved=await api<{move:Move}>({method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
       const confirmedNotice='Internal slot moved to '+saved.move.newDate+'. No authority booking or notice was created.';
@@ -69,6 +98,24 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
         <label><input type="checkbox" required/> I reviewed the existing date and authority reference. The new date is internal only.</label>
         <button style={buttonStyles.primary} disabled={working}>Move internal inspection slot</button>
       </form>}
+      {canWrite&&report.current.canMove&&<section aria-label="Compare internal inspection windows">
+        <h4>Compare internal inspection windows</h4>
+        <p>Check one or two alternatives against a named worker’s recorded crew and warranty work. Times are UTC. Nothing is held or booked, and authority availability is not checked.</p>
+        {capacityError&&<p role="alert">{capacityError}</p>}
+        {!!team.length&&<form style={{display:'grid',gap:space.sm,maxWidth:'34rem'}} onChange={clearComparison} onSubmit={e=>void compare(e)}>
+          <label>Permit worker <select name="worker" required defaultValue=""><option value="" disabled>Choose a worker</option>
+            {team.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+          <label>First window start (UTC) <input name="start1" type="datetime-local" required/></label>
+          <label>First window end (UTC) <input name="end1" type="datetime-local" required/></label>
+          <label>Second window start (UTC, optional) <input name="start2" type="datetime-local"/></label>
+          <label>Second window end (UTC, optional) <input name="end2" type="datetime-local"/></label>
+          <button style={buttonStyles.secondary} disabled={checking||working}>{checking?'Checking recorded work…':'Compare windows'}</button>
+        </form>}
+        {capacity&&<div role="status"><p>Checked at {capacity.checkedAt}. No hold or authority booking. Compare again before using any result.</p>
+          <ol>{capacity.windows.map(w=><li key={w.startsAt+':'+w.endsAt}>{w.startsAt} to {w.endsAt} · {w.status==='overlap'?
+            'Recorded overlap: '+w.crew+' crew, '+w.warranty+' warranty':w.status==='unknown'?'Some assignment times could not be verified':'No overlap found in recorded internal work'}
+            {w.status==='overlap'&&w.unknown?' (some other assignment times could not be verified)':''}</li>)}</ol></div>}
+      </section>}
       {!report.current.canMove&&<p>This slot cannot be moved because it is no longer an eligible scheduled visit.</p>}
       {!!report.history.length&&<ol>{report.history.map(m=><li key={m.id}>
         {m.originalDate} replaced by {m.newDate} · v{m.inspectionVersionBefore} → v{m.inspectionVersionAfter} · {m.movedAt}
