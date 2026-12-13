@@ -4,6 +4,7 @@ type Contract = {
   initial: string;
   transitions: Record<string, readonly string[]>;
   managerWriteOnly?: boolean;
+  managerOnly?: boolean;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
 };
@@ -59,7 +60,16 @@ const serviceTemplate=(input:unknown) => {
 
 const reservationTime:Field={max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)};
 
+const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647};
+
 export const churchContract = {
+  volunteer_attendance: {
+    parse:record({serviceId:id,coverageId:id,volunteerId:id,serviceDate:day,serviceVersion:recordVersion,coverageVersion:recordVersion}),
+    initial:'checked_in',managerOnly:true,parent:{kind:'coverage',field:'coverageId'},transitions:{checked_in:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('Attendance receipts are locked and cannot be overwritten.');
+    },
+  },
   service_blocker: {
     parse:record({serviceId:id,owner:required(90),due:day,detail:required(450),decision:text(450)}),
     initial:'open',parent:{kind:'service',field:'serviceId'},
