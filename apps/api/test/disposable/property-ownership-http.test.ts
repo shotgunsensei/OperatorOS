@@ -76,10 +76,18 @@ test('manager-only effective ownership history remains non-overlapping under con
     assert.equal(restriction.statusCode,200,restriction.body);
     const first=randomUUID(), second=randomUUID(), path='/'+unit.id;
     const move=(id:string)=>path+'/transfers/'+id;
-    const firstMove={ownerAccountId:resident.id,effectiveOn:'2026-01-01',expectedPriorId:null};
-    const secondMove={ownerAccountId:vendor.id,effectiveOn:'2026-07-01',expectedPriorId:first};
+    const firstMove={ownerAccountId:resident.id,effectiveOn:'2026-01-01',expectedPriorId:null,sourceConfirmed:true};
+    const secondMove={ownerAccountId:vendor.id,effectiveOn:'2026-07-01',expectedPriorId:first,sourceConfirmed:true};
     assert.equal((await call('PUT',move(first),vendor,firstMove)).statusCode,403);
     assert.equal((await call('PUT',move(first),manager,{...firstMove,ownerAccountId:outsider.id})).statusCode,404);
+    assert.equal((await call('PUT',move(first),manager,{...firstMove,sourceConfirmed:false})).statusCode,400);
+    assert.equal((await call('GET','/routing-options',vendor)).statusCode,403);
+    const options=await call('GET','/routing-options',manager);
+    assert.equal(options.statusCode,200,options.body);
+    assert.deepEqual(options.json().units,[{id:unit.id,name:'Synthetic property · TEST-1'}]);
+    const principals=options.json().principals as Array<{id:string;name:string}>;
+    assert.ok(principals.some(person=>person.id===resident.id));
+    assert.ok(principals.every(person=>person.id!==outsider.id&&Object.keys(person).sort().join(',')==='id,name'));
     const created=await call('PUT',move(first),manager,firstMove);
     assert.equal(created.statusCode,201,created.body);
     assert.equal(created.headers['cache-control'],'no-store');
@@ -104,7 +112,7 @@ test('manager-only effective ownership history remains non-overlapping under con
     const vendorPortal=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/private-cases/mine',headers:signed(vendor)});
     assert.deepEqual(vendorPortal.json(),{units:[],reports:[]});
     const results=await Promise.all([reviewer.id,resident.id].map(ownerAccountId=>call('PUT',move(randomUUID()),manager,{
-      ownerAccountId,effectiveOn:'2026-09-01',expectedPriorId:second,
+      ownerAccountId,effectiveOn:'2026-09-01',expectedPriorId:second,sourceConfirmed:true,
     })));
     assert.deepEqual(results.map(item=>item.statusCode).sort(),[201,409],results.map(item=>item.body).join('\n'));
     const final=await call('GET',path+'?asOf=2026-09-01',manager);

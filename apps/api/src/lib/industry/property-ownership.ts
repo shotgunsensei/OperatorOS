@@ -111,6 +111,22 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
         return {created:true,event:eventView(inserted.rows[0])};
       });
     },
+    options(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const units=await db.query<{id:string;name:string}>(`
+          SELECT id,concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management'
+            AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL
+          ORDER BY name,id LIMIT 250
+        `,[actor.tenantId]);
+        const principals=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND u.status='active' AND u.deleted_at IS NULL
+          ORDER BY u.name,u.id LIMIT 250
+        `,[actor.tenantId]);
+        return {units:units.rows,principals:principals.rows};
+      });
+    },
     timeline(actor:PropertyActor,unitId:string,asOf:string){
       return managed(actor,async db=>{
         await unit(db,actor.tenantId,unitId);

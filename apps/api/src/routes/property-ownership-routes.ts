@@ -19,7 +19,7 @@ function dateOnly(){
       && value>='2000-01-01'&&value<='2099-12-31';
   });
 }
-const assignment=z.object({ownerAccountId:uuid,effectiveOn:dateOnly(),expectedPriorId:uuid.nullable()}).strict();
+const assignment=z.object({ownerAccountId:uuid,effectiveOn:dateOnly(),expectedPriorId:uuid.nullable(),sourceConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -44,6 +44,10 @@ export function registerPropertyOwnershipRoutes(app:FastifyInstance,service=prop
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
   };
   const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base+'/routing-options',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.options(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.get(base+'/:unitId',read,async(request,reply)=>{
     try{
       const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);
