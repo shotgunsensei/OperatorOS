@@ -89,11 +89,32 @@ export async function applyPropertyVisitAcknowledgmentSchema(db:Query){
  )`);
 }
 export async function verifyPropertyVisitAcknowledgmentSchema(db:Query){
- const r=await db.query<{total:number}>(`SELECT count(*)::int AS total FROM pg_constraint WHERE
- conrelid=to_regclass('hoa_vendor_visit_acknowledgments') AND convalidated AND conname IN
- ('hoa_vendor_visit_acknowledgments_pkey','hoa_vendor_visit_ack_once','hoa_vendor_visit_ack_proposal',
- 'hoa_vendor_visit_acknowledgments_ack_hash_check')`);
- if(r.rows[0]?.total!==4)throw new Error('HOA visit acknowledgment schema unavailable');
+ // Name-only checks would admit renamed or manually recreated constraints with broader scope.
+ const r=await db.query<{ready:boolean}>(`
+ WITH rel AS (SELECT to_regclass('hoa_vendor_visit_acknowledgments') AS ack,
+    to_regclass('hoa_vendor_visit_proposals') AS proposals),
+ required(name,kind,source_columns) AS (VALUES
+   ('hoa_vendor_visit_acknowledgments_pkey','p',ARRAY['tenant_id','job_id','id']::text[]),
+   ('hoa_vendor_visit_ack_once','u',ARRAY['tenant_id','job_id','proposal_hash']::text[]),
+   ('hoa_vendor_visit_ack_proposal','f',ARRAY['tenant_id','job_id','proposal_hash']::text[]),
+   ('hoa_vendor_visit_acknowledgments_ack_hash_check','c',ARRAY['ack_hash']::text[]))
+ SELECT rel.ack IS NOT NULL AND rel.proposals IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM required req LEFT JOIN pg_constraint c
+     ON c.conrelid=rel.ack AND c.convalidated AND NOT c.condeferrable
+     AND c.conname::text=req.name AND c.contype::text=req.kind
+     AND ARRAY(SELECT att.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n,ord)
+       JOIN pg_attribute att ON att.attrelid=rel.ack AND att.attnum=k.n AND NOT att.attisdropped ORDER BY k.ord)=req.source_columns
+     AND (req.kind<>'f' OR (c.confrelid=rel.proposals AND c.confdeltype='c'
+       AND ARRAY(SELECT att.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(n,ord)
+        JOIN pg_attribute att ON att.attrelid=rel.proposals AND att.attnum=k.n AND NOT att.attisdropped ORDER BY k.ord)=req.source_columns))
+     AND (req.kind<>'c' OR pg_get_expr(c.conbin,c.conrelid)=$1)
+   WHERE c.oid IS NULL
+ ) AND NOT EXISTS(
+   SELECT 1 FROM unnest(ARRAY['tenant_id','job_id','id','proposal_hash','vendor_key','ack_hash','recorded_at']) req(name)
+   LEFT JOIN pg_attribute a ON a.attrelid=rel.ack AND a.attname::text=req.name AND a.attnotnull AND NOT a.attisdropped
+   WHERE a.attnum IS NULL
+ ) AS ready FROM rel`,["(ack_hash ~ '^[a-f0-9]{64}$'::text)"]);
+ if(r.rows[0]?.ready!==true)throw new Error('HOA visit acknowledgment schema unavailable');
 }
 const sourceSQL=`
  SELECT w.job_id,w.vendor_id,w.unit_id,e.receipt_hash FROM hoa_vendor_work w
@@ -207,7 +228,7 @@ export function propertyVisitProposalService(pool:Pick<Pool,'connect'>){
     const receipts=ackEnabled?(await db.query<Ack>(`SELECT ${ackFields} FROM hoa_vendor_visit_acknowledgments
       WHERE tenant_id=$1 AND job_id=$2 ORDER BY recorded_at DESC,id LIMIT 100`,[actor.tenantId,jobId])).rows:[];
     const ack=pin&&latest&&matches(pin,latest)?receipts.find(row=>row.proposal_hash===latest.proposal_hash&&row.vendor_key===pin.vendor_id):null;
-    return {acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
+    return {...(ackEnabled?{acknowledgment:ack?ackView(ack):null,acknowledgmentHistory:receipts.map(ackView)}:{}),source:pin?{offerHash:pin.offerHash,holdHash:pin.holdHash,zone:pin.zone,zoneHash:pin.zoneHash}:null,
       current:pin&&latest&&matches(pin,latest)&&latest.end_at.getTime()>Date.now()?view(latest):null,
       priorHash:latest?.proposal_hash??null,history:prior.map(view)};
    });

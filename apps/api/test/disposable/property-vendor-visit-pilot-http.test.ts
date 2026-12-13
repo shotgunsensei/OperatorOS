@@ -12,7 +12,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 import {applyPropertyVendorVisitHandoffSchema,verifyPropertyVendorVisitHandoffSchema} from '../../src/lib/industry/property-vendor-visit-handoff.js';
 import {applyPropertyTimeZoneSchema} from '../../src/lib/industry/property-time-zone.js';
-import {applyPropertyVisitAcknowledgmentSchema,applyPropertyVisitProposalSchema,verifyPropertyVisitProposalSchema,resolvePropertyVisitLocal} from '../../src/lib/industry/property-vendor-visit-proposals.js';
+import {applyPropertyVisitAcknowledgmentSchema,verifyPropertyVisitAcknowledgmentSchema,applyPropertyVisitProposalSchema,verifyPropertyVisitProposalSchema,resolvePropertyVisitLocal} from '../../src/lib/industry/property-vendor-visit-proposals.js';
 import {mountPropertyVendorVisitProposalsIfEnabled} from '../../src/lib/industry/property-vendor-visit-proposal-integration.js';
 const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/vendor-offers';
@@ -39,6 +39,25 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
   await applyPropertyVisitProposalSchema(databasePool);
   await verifyPropertyVisitProposalSchema(databasePool);
   await applyPropertyVisitAcknowledgmentSchema(databasePool);
+  await verifyPropertyVisitAcknowledgmentSchema(databasePool);
+  const isolated=await databasePool.connect();
+  try{
+    await isolated.query('BEGIN');
+    await isolated.query(`CREATE TEMP TABLE hoa_vendor_visit_proposals(
+      tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,proposal_hash text NOT NULL,
+      UNIQUE(tenant_id,job_id,proposal_hash));
+      CREATE TEMP TABLE hoa_vendor_visit_acknowledgments(
+       tenant_id varchar(36) NOT NULL,job_id uuid NOT NULL,id uuid NOT NULL,
+       proposal_hash text NOT NULL,vendor_key varchar(36) NOT NULL,ack_hash text NOT NULL,recorded_at timestamptz NOT NULL,
+       PRIMARY KEY(tenant_id,job_id,id),
+       CONSTRAINT hoa_vendor_visit_ack_once UNIQUE(tenant_id,job_id,proposal_hash),
+       CONSTRAINT hoa_vendor_visit_ack_proposal FOREIGN KEY(tenant_id,job_id,proposal_hash)
+        REFERENCES hoa_vendor_visit_proposals(tenant_id,job_id,proposal_hash) ON DELETE CASCADE,
+       CONSTRAINT hoa_vendor_visit_acknowledgments_ack_hash_check CHECK(ack_hash<>'')
+      )`);
+    await assert.rejects(verifyPropertyVisitAcknowledgmentSchema(isolated),/schema unavailable/);
+  }finally{try{await isolated.query('ROLLBACK');}finally{isolated.release();}}
+
   process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
   const users:FixtureUser[]=[];
   const tenants:string[]=[];
@@ -79,6 +98,20 @@ test('signed pilot verifies gates and only assembles the exact scoped assignment
       assert.equal(await mountPropertyVendorOffersIfEnabled(disabled,{}),'disabled');
       assert.equal((await disabled.inject({url:base+'/vendor/access'})).statusCode,404);
     }finally{await disabled.close();}
+    const ackOff=Fastify();
+    try{
+      assert.equal(await mountPropertyVendorVisitProposalsIfEnabled(ackOff,{
+        OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED:'1',OPERATOROS_HOA_VENDOR_OFFERS_ENABLED:'1',
+        OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED:'1',OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED:'0',
+      }),'registered');
+      const old='/v1/modules/'+slug+'/vendor-visit-proposals';
+      assert.ok(ackOff.hasRoute({method:'GET',url:old+'/:jobId'}));
+      assert.ok(ackOff.hasRoute({method:'PUT',url:old+'/:jobId/proposals/:proposalId'}));
+      for(const [method,url] of [['GET',old+'/vendor-window-access'],['GET',old+'/:jobId/vendor-window'],
+        ['PUT',old+'/:jobId/vendor-window/:receiptId']] as const){
+        assert.equal(ackOff.hasRoute({method,url}),false,url);
+      }
+    }finally{await ackOff.close();}
     app=Fastify();
     await app.register(cookie);
     await registerModuleShellRoutes(app,{OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED:'1',
