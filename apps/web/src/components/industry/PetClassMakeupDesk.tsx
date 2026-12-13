@@ -12,15 +12,18 @@ const styles={
   input:{width:'100%',minHeight:40,boxSizing:'border-box',padding:8,background:semantic.bg,color:semantic.text,
     border:'1px solid '+semantic.border,borderRadius:7},
 } satisfies Record<string,CSSProperties>;
+const cancellationReasons={pet_unavailable:'Pet unavailable',class_will_not_run:'Class will not run',internal_scheduling_change:'Internal scheduling change'};
 const states:Record<string,string>={draft:'Reviewed terms only · no seat held',approved:'Makeup was issued',voided:'Voided review'};
 
 export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [selected,setSelected]=useState('');
   const [expanded,setExpanded]=useState(false);
+  const [release,setRelease]=useState<string|null>(null);
   if(!store.canManage)return null;
   const classes=store.records.filter(row=>row.kind==='group_class');
   const pets=store.records.filter(row=>row.kind==='pet_profile');
   const reviews=store.records.filter(row=>row.kind==='class_makeup');
+  const cancellations=store.records.filter(row=>row.kind==='class_makeup_cancel'&&row.status==='recorded');
   const missed=store.records.filter(row=>row.kind==='class_enrollment'&&row.status==='no_show'&&
     classes.some(session=>session.id===row.data.classId&&session.status==='completed')&&
     !reviews.some(review=>(review.data.sourceEnrollmentId===row.id&&review.status!=='voided')||review.data.enrollmentId===row.id));
@@ -36,6 +39,19 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
         targetClassId:String(form.get('target')??''),reason:String(form.get('reason')??'')}});
       setSelected('');
     }catch{}
+  }
+  async function cancel(event:FormEvent<HTMLFormElement>,makeup:Store['records'][number],reservation:Store['records'][number],
+    target:Store['records'][number]){
+    event.preventDefault();
+    if(!ready||store.refreshRequired||release!==makeup.id)return;
+    const form=new FormData(event.currentTarget),reason=String(form.get('reason')??'');
+    if(!form.has('unused')||!Object.hasOwn(cancellationReasons,reason))return;
+    try{
+      await store.create({kind:'class_makeup_cancel',title:'Unused makeup cancellation receipt',status:'recorded',
+        data:{makeupId:makeup.id,makeupVersion:makeup.version,enrollmentId:reservation.id,
+          enrollmentVersion:reservation.version,classVersion:target.version,reason,managerVerified:true}});
+      setRelease(null);store.reload();
+    }catch{/* Existing workspace error keeps the manager from treating it as released. */}
   }
   return <details aria-label="Private class makeup review" style={styles.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Group class makeups</summary>
@@ -53,10 +69,29 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
         <option value="service_recovery">Service recovery</option><option value="manager_exception">Manager exception</option></select></label>
       <div><button style={buttonStyles.secondary} disabled={!ready||targets.length===0}>Save makeup review</button></div>
     </form>}
-    {reviews.map(review=><article key={review.id} style={styles.panel} aria-label={String(review.data.classLabel)+' makeup'}>
+    {reviews.map(review=>{
+      const reservation=store.records.find(row=>row.kind==='class_enrollment'&&row.id===review.data.enrollmentId);
+      const linkedClass=classes.find(row=>row.id===review.data.targetClassId);
+      const cancelled=cancellations.find(row=>row.data.makeupId===review.id);
+      return <article key={review.id} style={styles.panel} aria-label={String(review.data.classLabel)+' makeup'}>
       <strong>{pets.find(pet=>pet.id===review.data.petId)?.title??'Pet'} · {review.data.classLabel}</strong>
       <p>Missed {review.data.sourceDate} · replacement {review.data.targetDate} · {states[review.status]}</p>
       {review.status==='approved'&&<p>This original missed seat cannot issue another makeup, even if the replacement seat is later cancelled.</p>}
+      {cancelled&&<p role="status">Unused makeup cancelled. The seat is free for the class’s normal standby process. No replacement entitlement was created.</p>}
+      {!cancelled&&reservation?.status==='cancelled'&&<p>Reservation cancelled previously. No verified unused-cancellation receipt is available.</p>}
+      {canWrite&&review.status==='approved'&&!cancelled&&reservation?.status==='reserved'&&linkedClass?.status==='open'&&<>
+        <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired} aria-expanded={release===review.id}
+          onClick={()=>setRelease(release===review.id?null:review.id)}>Review unused cancellation</button>
+        {release===review.id&&<form aria-label="Cancel exact unused makeup" style={styles.fields}
+          onSubmit={event=>void cancel(event,review,reservation,linkedClass)}>
+          <label style={styles.label}>Cancellation reason<select style={styles.input} name="reason" required defaultValue="">
+            <option value="" disabled>Choose a reason</option>
+            {Object.entries(cancellationReasons).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+          </select></label>
+          <label><input type="checkbox" name="unused" required/> I verified the upcoming makeup seat was not used.</label>
+          <button type="submit" style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Cancel unused makeup seat</button>
+        </form>}
+      </>}
       {canWrite&&review.status==='draft'&&<div>
         <button type="button" style={buttonStyles.primary} disabled={!ready} onClick={()=>{
           if(window.confirm('Issue this makeup seat only if it is still eligible and available? No fees or messages will be issued.'))
@@ -65,6 +100,6 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
         <button type="button" style={buttonStyles.secondary} disabled={!ready}
           onClick={()=>void store.update(review,{status:'voided'}).catch(()=>{})}>Void makeup review</button>
       </div>}
-    </article>)}
+    </article>;})}
   </details>;
 }

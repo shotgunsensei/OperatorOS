@@ -1,3 +1,4 @@
+import {cancelPetUnusedMakeup,forbidOrdinaryMakeupCancellation} from './pet-class-makeup-cancel.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -21,6 +22,10 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
 }) {
   if(kind==='class_graduation'){
     await enforcePetClassGraduation({tx,tenantId,next,current,actorId,badState,notFound});
+    return;
+  }
+  if(kind==='class_makeup_cancel'){
+    await cancelPetUnusedMakeup({tx,tenantId,current,data:next.data,actorId,badState,notFound});
     return;
   }
   if(kind==='class_makeup'){
@@ -117,7 +122,10 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
     return;
   }
   if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
-  if(current&&next.status!=='attended')return;
+  if(current&&next.status!=='attended'){
+    if(kind==='class_enrollment'&&next.status==='cancelled')await forbidOrdinaryMakeupCancellation(tx,tenantId,current,badState);
+    return;
+  }
   await verifyMember();
   if(!current){
     await forbidDirectReservationWhenQueued(tx,tenantId,classId,badState);

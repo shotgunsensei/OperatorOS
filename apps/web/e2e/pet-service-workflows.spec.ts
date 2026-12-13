@@ -74,8 +74,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='class_makeup_cancel'){
+       const original=rows.find(item=>item.id===body.data.enrollmentId)!;
+       expect(original.version).toBe(body.data.enrollmentVersion);
+       original.status='cancelled';original.version+=1;
+     }
      if(body.kind==='request_slot_review'){
        const request=rows.find(row=>row.id===body.data.requestId)!;
        expect(body.data.requestVersion).toBe(request.version);
@@ -1156,6 +1161,42 @@ test('pet manager reviews a missed group class then issues exactly one uncharged
   expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target').map(item=>item.data))
     .toEqual([{classId:'target',petId:'pet'}]);
   expect(records.find(item=>item.id==='missed')?.status).toBe('no_show');
+});
+
+test('Pet manager cancels an exact unused makeup seat on a phone without reissue',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-10-12';
+  const records=[
+    row('first','group_class','Course','completed',{classLabel:'Course',date:'2027-10-01',capacity:1}),
+    row('second','group_class','Course','open',{classLabel:'Course',date,startTime:'09:00',capacity:1}),
+    row('source','class_enrollment','Missed seat','no_show',{classId:'first',petId:'pet'}),
+    row('reserved','class_enrollment','Makeup class reservation','reserved',{classId:'second',petId:'pet'}),
+    row('standby','class_waitlist','Standby entry','queued',{classId:'second',petId:'pet2',queuePosition:1}),
+    row('review','class_makeup','Makeup approval','approved',{petId:'pet',classLabel:'Course',sourceDate:'2027-10-01',
+      targetDate:date,sourceClassId:'first',targetClassId:'second',sourceEnrollmentId:'source',enrollmentId:'reserved'}),
+  ];
+  const commands:unknown[]=[];
+  page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))commands.push(req.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Private class makeup review');
+  await desk.getByText('Group class makeups',{exact:true}).click();
+  const review=desk.getByRole('article',{name:'Course makeup'});
+  await review.getByRole('button',{name:'Review unused cancellation'}).click();
+  const form=review.getByRole('form',{name:'Cancel exact unused makeup'});
+  await form.getByLabel('Cancellation reason').selectOption('internal_scheduling_change');
+  await form.getByRole('button',{name:'Cancel unused makeup seat'}).click();
+  expect(commands).toHaveLength(0);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Cancel unused makeup seat'}).click();
+  await expect(review.getByRole('status')).toContainText('No replacement entitlement was created.');
+  expect(commands).toEqual([{kind:'class_makeup_cancel',title:'Unused makeup cancellation receipt',status:'recorded',
+    data:{makeupId:'review',makeupVersion:1,enrollmentId:'reserved',enrollmentVersion:1,classVersion:1,
+      reason:'internal_scheduling_change',managerVerified:true}}]);
+  expect(records.find(row=>row.id==='source')).toMatchObject({status:'no_show',version:1});
+  expect(records.find(row=>row.id==='standby')).toMatchObject({status:'queued',version:1});
+  expect(records.find(row=>row.id==='reserved')).toMatchObject({status:'cancelled',version:2});
+  await expect(review.getByRole('button',{name:'Review unused cancellation'})).toHaveCount(0);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
 test('pet partial-day worker exception shows straddling visits but preserves adjacent appointments',async({page})=>{
