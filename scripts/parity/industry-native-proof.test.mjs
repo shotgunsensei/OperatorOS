@@ -5,10 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the seven declared native browser cases point to exact tracked fixture titles', () => {
+test('the eleven declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 7);
-  assert.equal(new Set(industryNativeProofCases.map(({id}) => id)).size, 7);
+  assert.equal(industryNativeProofCases.length, 11);
+  const ids = new Set(industryNativeProofCases.map(({id}) => id));
+  assert.equal(ids.size, 11);
+  for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);

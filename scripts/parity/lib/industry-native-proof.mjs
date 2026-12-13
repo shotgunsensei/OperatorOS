@@ -7,6 +7,10 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'pet', file: 'pet-service-workflows.spec.ts', title: 'Pet independent manager opens a completed care handoff and assigned worker acknowledges it on a phone' }),
   Object.freeze({ id: 'hoa', file: 'property-bank-reference-preview.spec.ts', title: '390px checks sanitized references in one private selected assessment and clears input' }),
   Object.freeze({ id: 'shared-sign-in', file: 'six-industry-launchpad-exact-host.spec.ts', title: 'Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in' }),
+  Object.freeze({ id: 'church-volunteer-handoff', file: 'church-coverage-shortlist-exact-host.spec.ts', title: 'Exact-host Church manager fills reviewed coverage; only the assigned adult confirms and manager reload sees both receipts' }),
+  Object.freeze({ id: 'consignment-clerk-return', file: 'consignment-return-exact-host.spec.ts', title: 'Consignment exact-host clerk sale, manager quarantine, independent custody and protected history' }),
+  Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
+  Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
 ]);
 
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

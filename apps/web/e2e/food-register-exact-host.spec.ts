@@ -761,7 +761,15 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByRole('button', { name: 'Open register' }).click();
   await page.getByText('Shift history and receipt lookup', { exact: true }).click();
   const history = page.getByRole('region', { name: 'Shift history and receipt lookup' });
+  const closedHistoryRead=page.waitForResponse(response=>response.request().method()==='GET'&&
+    new URL(response.url()).pathname===station+'/history');
   await history.getByRole('button', { name: 'Load closed shifts' }).click();
+  const closedHistoryResponse=await closedHistoryRead;
+  expect(closedHistoryResponse.status()).toBe(200);
+  const shifts=(await closedHistoryResponse.json()).shifts as {drawerId:string;countedCents:number;expectedCents:number}[];
+  const sealedShift=shifts.find(row=>row.countedCents===1050&&row.expectedCents===1050);
+  expect(sealedShift?.drawerId).toMatch(/^[a-f0-9-]{36}$/i);
+  const sealedDrawer=sealedShift!.drawerId;
   await expect(history.getByText('Counted $10.50 · Expected $10.50 · Balanced')).toBeVisible();
   await history.getByRole('button',{name:'View cash movement audit'}).click();
   const audit=history.getByRole('region',{name:'Cash movement audit'});
@@ -775,12 +783,50 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(drops.getByText('Awaiting independent manager receipt.',{exact:true})).toBeVisible();
   await expect(drops.getByRole('form',{name:/Receive safe drop/})).toHaveCount(0);
   await expect(history.getByText('Counted $10.50 · Expected $10.50 · Balanced')).toBeVisible();
-  await history.getByLabel('Receipt or order ID').fill(receiptId);
-  await history.getByRole('button', { name: 'Find original receipt' }).click();
-  await expect(history.getByText('Original receipt '+receiptId, { exact: true })).toBeVisible();
-  await history.getByRole('button',{name:'View cash refunds'}).click();
-  await expect(history.getByText('Synthetic customer accommodation',{exact:false})).toBeVisible();
-  await expect(history.getByRole('form',{name:'Record cash refund'})).toHaveCount(0);
+  await test.step('Assigned cashier opens the sealed shift original in two taps, read-only',async()=>{
+    const originalInput=history.getByLabel('Receipt or order ID');
+    await expect(originalInput).toBeEmpty();
+    const writes:string[]=[];
+    const watch=(request:import('@playwright/test').Request)=>{
+      const url=new URL(request.url());
+      if(url.origin===appOrigin&&url.pathname.startsWith('/api/modules/food-truck-ops/register/')&&
+        !['GET','HEAD','OPTIONS'].includes(request.method()))writes.push(request.method()+' '+url.pathname);
+    };
+    page.on('request',watch);
+    try{
+      const drawerReceipts=page.waitForResponse(response=>response.request().method()==='GET'&&
+        new URL(response.url()).pathname==='/api/modules/food-truck-ops/register/drawers/'+sealedDrawer+'/receipts');
+      const closedRow=history.getByRole('article').filter({hasText:'Counted $10.50 · Expected $10.50 · Balanced'});
+      await closedRow.getByRole('button',{name:'View original receipts',exact:true}).click();
+      const listResponse=await drawerReceipts;
+      expect(listResponse.status()).toBe(200);
+      expect(listResponse.headers()['cache-control']).toContain('no-store');
+      const listRows=(await listResponse.json()).receipts as {id:string;drawerId:string;totalCents:number;stationId:string}[];
+      expect(listRows.find(row=>row.id===receiptId)).toMatchObject({id:receiptId,drawerId:sealedDrawer,
+        stationId:station.split('/').at(-1),totalCents:200});
+      const list=closedRow.getByRole('region',{name:'Original receipts for this closed shift'});
+      const lookup=page.waitForResponse(response=>{
+        const url=new URL(response.url());
+        return response.request().method()==='GET'&&url.pathname===station+'/receipt-lookup'&&url.searchParams.get('receiptId')===receiptId&&
+          url.searchParams.get('cashRefund')==='1';
+      });
+      await list.getByRole('button',{name:'Receipt '+receiptId.slice(-6).toUpperCase()+' · $2.00',exact:false}).click();
+      const selected=await lookup;
+      expect(selected.status()).toBe(200);
+      const exact=await selected.json();
+      expect(exact.receipt).toMatchObject({id:receiptId,drawerId:sealedDrawer,totalCents:200});
+      const pane=history.getByRole('article',{name:'Original receipt details'});
+      await expect(pane.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
+      await expect(pane.getByText('Read-only original from this closed shift. No cash or receipt records are changed.')).toBeVisible();
+      await expect(pane.getByRole('button',{name:'Download original receipt'})).toBeVisible();
+      await expect(originalInput).toBeEmpty();
+      await pane.getByRole('button',{name:'View cash refunds'}).click();
+      await expect(pane.getByText('Synthetic customer accommodation',{exact:false})).toBeVisible();
+      await expect(pane.getByRole('form')).toHaveCount(0);
+      await expect(pane.getByRole('button',{name:/Record cash refund|Attach purchase evidence/i})).toHaveCount(0);
+      expect(writes).toEqual([]);
+    }finally{page.off('request',watch);}
+  });
   await page.getByRole('button',{name:'Open kitchen'}).click();
   const lobby=page.getByRole('region',{name:'Kitchen',exact:true});
   const stationId=station.split('/').at(-1)!;

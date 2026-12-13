@@ -191,7 +191,7 @@ try {
     exitCode = browserResult.status;
   }
   if (suite === 'industry-native-ops' || (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim())) {
-    // Keep an explicit seven-case witness in the ordinary release contract.
+    // Keep an explicit exact-case witness in the ordinary release contract.
     // Missing, skipped, duplicated, or retried evidence must not pass.
     const cases = industryNativeProofCases.map(({ file }) => 'e2e/' + file);
     const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
