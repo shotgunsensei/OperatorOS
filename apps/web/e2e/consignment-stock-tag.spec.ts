@@ -62,6 +62,21 @@ async function start(page:Page,path:string,rows:Row[]){
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
   }
+  if(u.pathname.endsWith('/industry-operations/payout-subset-preview')){
+    expect(r.request().method()).toBe('POST');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const body=r.request().postDataJSON();
+    expect(body.statementId).toBe('bookkeeper-subset');
+    expect(body.version).toBe(1);
+    if(body.selection.length)expect(body.selection).toEqual([{id:'subset-lamp',version:3}]);
+    const selectedCents=body.selection.length?603:0;
+    return r.fulfill({json:{statementId:body.statementId,version:1,periodThrough:'2026-11-30',
+      selectedIds:body.selection.map((line:{id:string})=>line.id),
+      lines:[{id:'subset-lamp',version:3,title:'Reading lamp',sku:'LAMP-01',shareCents:603},
+        {id:'subset-table',version:6,title:'Coffee table',sku:'TABLE-01',shareCents:1205}],
+      totals:{closingCents:1958,openCents:1808,selectedCents,leftCents:1808-selectedCents,
+        recordedAfterCents:100,reversedAfterCents:25,unreconciledCents:25,unresolvedCount:1}}});
+  }
   if(u.pathname.includes('/industry-operations/payable-proof/')){
     expect(r.request().method()).toBe('GET');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -346,6 +361,27 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
 
+test('manager compares selected and remaining unpaid shares without recording a payout on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const archives=[row('bookkeeper-subset','period_statement','Closed native statement','closed',{month:'2026-11',consignorTitle:'Subset shop',closingCents:1958})];
+ await start(page,'payable-subset-phone',archives);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Review a subset of unpaid items',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Load payout subset'});
+ await form.getByLabel('Statement for subset review').selectOption('bookkeeper-subset');
+ await form.getByRole('button',{name:'Load current unpaid lines'}).click();
+ const panel=page.getByRole('region',{name:'Payout subset review'});
+ await panel.getByRole('checkbox',{name:/LAMP-01/}).check();
+ await expect(panel.getByText('Verify the current selection before relying on selected and remaining totals.')).toBeVisible();
+ await panel.getByRole('button',{name:'Verify selected unpaid shares (1/24)',exact:true}).click();
+ for(const text of ['Selected unpaid: $6.03','Identified unpaid left after selection: $12.05','Settlement recorded after period: $1.00',
+  'Reversals recorded after period: $0.25','Unreconciled difference: $0.25','Unresolved source records: 1']){
+  await expect(panel.getByText(text,{exact:true})).toBeVisible();
+ }
+ await expect(panel.getByText(/do not use this as payout authorization/)).toBeVisible();
+ expect(archives[0].data.closingCents).toBe(1958);
+ expect(archives).toHaveLength(1);
+});
 test('manager sees archived payable cents, opens signed source lines, and never displays mismatched evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  await start(page,'payable-proof',[
