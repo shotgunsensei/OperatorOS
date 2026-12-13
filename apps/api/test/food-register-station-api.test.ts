@@ -1666,11 +1666,36 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
         assert.equal(before.entries.find((x:{stopId:string})=>x.stopId===overlapId).status,'overlapping_review');
         assert.equal(before.entries.find((x:{stopId:string})=>x.stopId===capacityStop).menu.id,capacityFitMenu);
       })();
-      check(await call('PUT',overlapping+'/menu-review/'+randomUUID(),manager,bindInput),201);
+
+      const deniedOverlap=check(await call('PUT',overlapping+'/menu-review/'+randomUUID(),manager,bindInput),409);
+      assert.equal(deniedOverlap.code,'PICKUP_MENU_OVERLAP');
+      assert.equal(check(await call('GET',overlapping+'/menu-review',manager),200).status,'overlapping_review');
+      assert.equal(check(await call('GET',boardPath,cashier),200).status,'upcoming_reviewed_window');
+      // Simulate one legacy overlapping witness inserted before activation enforced conflict.
+      await db.execute(sql`INSERT INTO food_pickup_menu_reviews
+        (tenant_id,stop_id,station_id,plan_revision,menu_id,window_start,window_end,command_id,reviewed_by)
+        SELECT tenant_id,${overlapId},station_id,plan_revision,menu_id,window_start,window_end,${randomUUID()}::uuid,${manager.id}
+        FROM food_pickup_menu_reviews WHERE tenant_id=${t} AND stop_id=${capacityStop} AND station_id=${capacityStation}`);
+      assert.equal(check(await call('GET',menuReviewPath,cashier),200).status,'overlapping_review');
+      assert.deepEqual(check(await call('PUT',bindRef,manager,bindInput),200),{planRevision:1,menuId:capacityFitMenu});
       assert.ok((await comparison()).entries.every((x:{status:string;menu:unknown})=>x.status==='overlapping_review'&&x.menu===null));
       assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'overlapping_review',planRevision:1,now:null,service:null});
       check(await call('PUT',overlapping+'/'+randomUUID(),manager,{...capacityInput,baseRevision:1,paused:true}),201);
       assert.equal(check(await call('GET',boardPath,cashier),200).status,'upcoming_reviewed_window');
+      const newStops=[randomUUID(),randomUUID()];
+      const late={...capacityInput,slots:[{start:'19:00',end:'19:30',limit:2}]};
+      for(const stop of newStops){
+        await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES(${stop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Synthetic two-device stop review','planned',
+          ${JSON.stringify({date:capacityDate,startTime:'19:00',location:'Synthetic stop',lead:'Fixture staff',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+        check(await call('PUT','/stops/'+stop+'/stations/'+capacityStation+'/pickup-plan/'+randomUUID(),manager,late),201);
+      }
+      const race=await Promise.all(newStops.map(stop=>call('PUT','/stops/'+stop+'/stations/'+capacityStation+
+        '/pickup-plan/menu-review/'+randomUUID(),manager,bindInput)));
+      assert.deepEqual(race.map(response=>response.statusCode).sort(),[201,409]);
+      assert.equal(race.find(response=>response.statusCode===409)!.json().code,'PICKUP_MENU_OVERLAP');
+      assert.equal((await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_menu_reviews WHERE tenant_id=${t}
+        AND stop_id IN(${newStops[0]},${newStops[1]})`)).rows[0]?.n,1);
     })();
     const assignedMenu=check(await call('GET',menuReviewPath,cashier),200);
     assert.equal(assignedMenu.status,'reviewed');

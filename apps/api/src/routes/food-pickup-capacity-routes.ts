@@ -32,6 +32,7 @@ const failures={
 const menuErrors={
   PICKUP_MENU_NOT_FOUND:[404,'This pickup menu review is not available.'],
   PICKUP_MENU_PLAN_CHANGED:[409,'Review the current pickup plan before confirming a menu.'],
+  PICKUP_MENU_OVERLAP:[409,'Another current reviewed stop overlaps at this station. Adjust or pause the conflicting plan before confirming.'],
   PICKUP_MENU_NOT_CANDIDATE:[409,'One published station menu must cover the entire future pickup window.'],
   PICKUP_MENU_ALREADY_REVIEWED:[409,'This plan already has a different menu review. Review a new capacity revision if needed.'],
 } as const satisfies Record<PickupMenuError['code'],readonly [number,string]>;

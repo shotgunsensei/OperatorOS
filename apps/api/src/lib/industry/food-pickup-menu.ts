@@ -8,7 +8,7 @@ import {PickupCapacityError,readLockedPickupCapacity,validatePersistedPickupCapa
 
 export const pickupMenuReview=z.object({planRevision:z.number().int().min(1).max(2147483647),menuId:pickupCapacityId,reviewed:z.literal(true)}).strict();
 type Review=z.infer<typeof pickupMenuReview>;
-type ErrorCode='PICKUP_MENU_NOT_FOUND'|'PICKUP_MENU_PLAN_CHANGED'|'PICKUP_MENU_NOT_CANDIDATE'|'PICKUP_MENU_ALREADY_REVIEWED';
+type ErrorCode='PICKUP_MENU_NOT_FOUND'|'PICKUP_MENU_PLAN_CHANGED'|'PICKUP_MENU_NOT_CANDIDATE'|'PICKUP_MENU_ALREADY_REVIEWED'|'PICKUP_MENU_OVERLAP';
 export class PickupMenuError extends Error {constructor(readonly code:ErrorCode){super(code);}}
 const refuse=(code:ErrorCode)=>new PickupMenuError(code);
 const iso=(value:string|Date)=>new Date(value).toISOString();
@@ -39,6 +39,22 @@ export async function resolvePickupMenuWindow(tx:Tx,plan:Plan):Promise<Window|nu
   const distinct=result.rows.map(row=>row.at?iso(row.at):'');
   if(distinct.some((value,index)=>index>0&&value<=distinct[index-1]))return null;
   return {start:distinct[0],end:distinct[distinct.length-1]};
+}
+
+// One authority for manager confirmation, board, held allocation and stock planning.
+async function otherReviewedWindowOverlaps(tx:Tx,s:Scope,window:Window){
+  const result=await tx.execute(sql`SELECT 1 FROM food_pickup_menu_reviews r
+    JOIN food_pickup_capacity_plans p ON p.tenant_id=r.tenant_id AND p.stop_id=r.stop_id AND p.station_id=r.station_id AND p.revision=r.plan_revision
+    JOIN module_workflow_items e ON e.tenant_id=r.tenant_id AND e.id=r.stop_id
+    WHERE r.tenant_id=${s.tenant} AND r.station_id=${s.station} AND r.stop_id<>${s.stop}
+      AND e.module_slug='food-truck-ops' AND e.item_type='industry_v1:service_event' AND e.deleted_at IS NULL
+      AND e.status NOT IN ('closed','cancelled') AND p.stop_version=e.version
+      AND to_char(p.local_date,'YYYY-MM-DD')=(e.data->>'date') AND NOT p.paused
+      AND r.window_start<${iso(window.end)}::timestamptz AND r.window_end>${iso(window.start)}::timestamptz
+      AND NOT EXISTS(SELECT 1 FROM food_pickup_capacity_plans later WHERE later.tenant_id=p.tenant_id
+        AND later.stop_id=p.stop_id AND later.station_id=p.station_id AND later.revision>p.revision)
+    LIMIT 1`);
+  return result.rows.length>0;
 }
 
 async function singleMenu(tx:Tx,s:Scope,window:Window){
@@ -79,6 +95,8 @@ export async function readPickupMenuInTransaction(tx:Tx,s:Scope){
     const menu=await singleMenu(tx,s,window);
     if(current&&menu?.id!==current.menuId)return {status:'schedule_changed' as const,menu:null,planRevision:row.revision};
     if(!menu)return {status:'no_single_menu' as const,menu:null,planRevision:row.revision};
+    if(await otherReviewedWindowOverlaps(tx,s,window))return {status:'overlapping_review' as const,menu:null,planRevision:row.revision,
+      windowStart:iso(window.start),windowEnd:iso(window.end)};
     return {status:current?'reviewed' as const:'candidate' as const,menu:summary(menu),planRevision:row.revision,
       windowStart:iso(window.start),windowEnd:iso(window.end),reviewedAt:current?iso(current.reviewedAt):null};
 }
@@ -100,9 +118,12 @@ export async function confirmPickupMenu(s:Scope,commandId:string,input:Review){
     if(!available||!row||row.revision!==input.planRevision)throw refuse('PICKUP_MENU_PLAN_CHANGED');
     const window=await resolvePickupMenuWindow(tx,validatePersistedPickupCapacity(row));
     if(!window)throw refuse('PICKUP_MENU_NOT_CANDIDATE');
-    const now=(await tx.execute<{future:boolean}>(sql`SELECT ${iso(window.start)}::timestamptz>statement_timestamp() AS future`)).rows[0];
+    const now=(await tx.execute<{future:boolean}>(sql`SELECT ${iso(window.start)}::timestamptz>clock_timestamp() AS future`)).rows[0];
     const candidate=now?.future?await singleMenu(tx,s,window):null;
     if(candidate?.id!==input.menuId)throw refuse('PICKUP_MENU_NOT_CANDIDATE');
+    // The exclusive pickup transaction lock covers every stop confirmation so
+    // two future overlapping reviews cannot both observe an empty station window.
+    if(await otherReviewedWindowOverlaps(tx,s,window))throw refuse('PICKUP_MENU_OVERLAP');
     const saved=(await tx.execute<{planRevision:number;menuId:string}>(sql`INSERT INTO food_pickup_menu_reviews
       (tenant_id,stop_id,station_id,plan_revision,menu_id,window_start,window_end,command_id,reviewed_by)
       VALUES (${s.tenant},${s.stop},${s.station},${row.revision},${candidate.id},${iso(window.start)}::timestamptz,

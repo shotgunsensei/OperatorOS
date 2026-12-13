@@ -424,6 +424,21 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(staffBoard.getByRole('heading',{name:'Next reviewed service menu'})).toBeVisible();
   await expect(staffBoard.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
   await expect(staffBoard.getByText('One published version covers the full reviewed window. Future stock is not inferred.')).toBeVisible();
+  const overlappingStop=randomUUID(),overlapDb=new Client({connectionString:database.url});
+  await overlapDb.connect();
+  try{
+    await overlapDb.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES ($1,$2,$3,'food-truck-ops','industry_v1:service_event','Overlapping phone stop','planned',$4::jsonb)`,
+      [overlappingStop,actor.tenant_id,actor.id,JSON.stringify({date:'2090-10-19',startTime:'17:00',location:'Synthetic overlap',
+        lead:'Fixture Manager',brief:'',ordersServed:null,closeout:''})]);
+  }finally{await overlapDb.end();}
+  const overlapPlan='/api/modules/food-truck-ops/register/stops/'+overlappingStop+'/stations/'+station.split('/').at(-1)+'/pickup-plan';
+  await write(overlapPlan+'/'+randomUUID(),{date:'2090-10-19',timezone:'America/New_York',stopVersion:1,baseRevision:0,reviewed:true,
+    paused:false,slots:[{start:'17:30',end:'17:50',limit:3}]});
+  await menuDesk.getByRole('button',{name:'Compare station menus'}).click();
+  await expect(menuDesk.getByText('Another active reviewed stop overlaps at this station. No edition is presented as ready.')).toBeVisible();
+  await expect(menuDesk.getByRole('button',{name:'Open menu review for Overlapping phone stop'})).toHaveCount(0);
+  await expect(menuDesk.getByText('Reviewed menu covers the whole window.')).toBeVisible();
   await write(station+'/menus/'+randomUUID(),{...scheduledPickupMenu,effectiveAt:'2090-10-19T21:30:00.000Z'});
   await scheduledReview.getByRole('button',{name:'Refresh pickup menu review'}).click();
   await expect(scheduledReview.getByText(/The station menu schedule changed/)).toBeVisible();

@@ -3485,7 +3485,7 @@ export type FoodPickupCapacityReview={stopVersion:number;date:string;timezone:st
 export type FoodPickupCapacity={stockPlanningAvailable?:true;status:'closed'|'unplanned'|'stale'|'paused'|'reviewed';revision:number;
   stop:{date:string;startTime:string;version:number;status:string};
   plan:{revision:number;stopVersion:number;date:string;timezone:string;paused:boolean;slots:FoodPickupCapacitySlot[];reviewedAt:string}|null};
-export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'reviewed'|'candidate';
+export type FoodPickupMenuReview={status:'plan_unavailable'|'awaiting_review'|'ambiguous_time'|'ended'|'review_window_closed'|'schedule_changed'|'no_single_menu'|'overlapping_review'|'reviewed'|'candidate';
   planRevision:number;menu:{id:string;effectiveAt:string;items:{name:string;variants:string[]}[]}|null;
   windowStart?:string;windowEnd?:string;reviewedAt?:string|null};
 export type FoodPickupAllocationAction={revision:number;orderVersion:number}&
