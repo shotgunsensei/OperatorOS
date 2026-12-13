@@ -5,7 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canReopen:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReopen:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -21,8 +21,8 @@ function timestamp(value:string){
   return d.toISOString();
 }
 
-export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite}:{
-  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;
+export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite,claimVersion,claimStatus,onResolved}:{
+  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;claimVersion?:number;claimStatus?:string;onResolved?:()=>void;
 }){
   const [visits,setVisits]=useState<Visit[]>();
   const [team,setTeam]=useState<Team[]>([]);
@@ -68,7 +68,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     })();
     return()=>c.abort();
   },[tenantId,base,job,canManage,canWrite]);
-  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number>,success:string,target?:HTMLFormElement){
+  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number>,success:string,target?:HTMLFormElement,onSaved?:()=>void){
     if(saving.current||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
@@ -84,7 +84,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       }
       await api(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
-      request.current=undefined;target?.reset();setMessage(success);
+      request.current=undefined;target?.reset();setMessage(success);onSaved?.();
       await refresh();
     }catch(e){
       if(!signal.aborted){
@@ -169,6 +169,17 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
             <label>Acknowledgment date <input name="ackDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)}
               max={new Date().toISOString().slice(0,10)} required/></label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Save independent service acceptance</button>
+          </form></details>}
+        {canWrite&&canManage&&visit.id===visits[0]?.id&&visit.canResolve&&claimVersion!==undefined&&
+          ['reported','scheduled'].includes(claimStatus??'')&&<details><summary>Resolve callback from accepted repair</summary>
+          <form style={formStyle} onSubmit={e=>{
+            e.preventDefault();const target=e.currentTarget;
+            void save('/'+visit.id+'/resolve-callback','POST',()=>({expectedClaimVersion:claimVersion,expectedVisitVersion:visit.version}),
+              'Callback resolved from this accepted repair. Coverage did not change.',target,onResolved);
+          }}>
+            <p>Use this exact accepted repair and its acknowledgment. No repair details need to be entered again.</p>
+            <label><input type="checkbox" required/> I reviewed this repair and want to close the internal callback.</label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve from accepted repair</button>
           </form></details>}
         {canWrite&&canReopen&&team.length>0&&<details><summary>Reopen this service visit</summary>{dispatch(visit)}</details>}
       </article>;

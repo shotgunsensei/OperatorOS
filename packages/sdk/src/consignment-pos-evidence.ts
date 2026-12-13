@@ -1,5 +1,7 @@
 /** Privacy-minimal immutable classification evidence: no raw CSV keys, SKU strings or source text. */
 export const CONSIGNMENT_POS_MAPPING='normalized-pos-v1';
+export const CONSIGNMENT_MAPPED_POS_MAPPING='mapped-pos-sales-v1';
+export const CONSIGNMENT_MAPPED_POS_FIELDS=['sourceProfile','mappingSha256','normalizedRowsSha256'] as const;
 export const CONSIGNMENT_POS_CHUNKS=['evidenceA','evidenceB','evidenceC','evidenceD'] as const;
 export const CONSIGNMENT_POS_REASONS={
   matched:{flag:'reviewed',text:'File and inventory matched at review time.'},
@@ -35,7 +37,10 @@ export function encodeConsignmentPosEvidence(lines:readonly Pick<PosEvidenceLine
     evidenceC:wire.slice(2*chunkSize,3*chunkSize),evidenceD:wire.slice(3*chunkSize)};
 }
 export function decodeConsignmentPosEvidence(data:Record<string,unknown>) {
-  if(data.mappingVersion!==CONSIGNMENT_POS_MAPPING)invalid();
+  if(data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING){
+    if(!['item_lines','item_detail'].some(p=>p===data.sourceProfile)||
+      ['mappingSha256','normalizedRowsSha256'].some(k=>typeof data[k]!=='string'||!/^[a-f0-9]{64}$/.test(String(data[k]))))invalid();
+  }else if(data.mappingVersion!==CONSIGNMENT_POS_MAPPING)invalid();
   const chunks=CONSIGNMENT_POS_CHUNKS.map(key=>data[key]);
   let wire='',finished=false;
   for(const part of chunks) {

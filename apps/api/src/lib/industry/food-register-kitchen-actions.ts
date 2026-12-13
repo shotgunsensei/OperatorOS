@@ -123,6 +123,20 @@ export async function changeKitchenTicket(s:KitchenScope,station:string,lane:Pre
     }
     if(ticket.revision!==input.revision || (input.action==='ready')===(ticket.readyAt!==null))
       throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+    // Only a NEW recall is fenced, not a replay of an already recorded action.
+    // This shares the station write lock with collection, so the winner decides
+    // whether the ticket leaves prep or goes back to the lane. A dismissed code
+    // is not evidence that food was handed over.
+    if(input.action==='recall'){
+      const schema=(await tx.execute<{present:boolean}>(sql`SELECT to_regclass('food_register_pickup_display') IS NOT NULL AS present`)).rows[0];
+      if(schema?.present){
+        const collected=await tx.execute(sql`SELECT 1 FROM food_register_pickup_display e
+          JOIN food_register_cash_postings p ON p.tenant_id=e.tenant_id AND p.drawer_id=e.drawer_id AND p.receipt_id=e.receipt_id
+          WHERE e.tenant_id=${s.tenantId} AND e.station_id=${station} AND e.drawer_id=${drawer} AND p.order_id=${order}
+            AND e.terminal_action='collected' LIMIT 1`);
+        if(collected.rows.length)throw new KitchenAccessError('KITCHEN_TICKET_CHANGED');
+      }
+    }
     const result=(await tx.execute<Result>(sql`
       WITH updated AS (
         UPDATE food_register_kitchen_tickets SET revision=revision+1,

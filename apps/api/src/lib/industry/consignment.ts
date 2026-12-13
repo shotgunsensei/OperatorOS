@@ -11,7 +11,7 @@ import { parseConsignmentPosAssociation } from './consignment-pos-association.js
 import { parseConsignmentPickupReview } from './consignment-pickup-queue.js';
 import { parseConsignmentDiscrepancyReview } from './consignment-discrepancy-review.js';
 import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
-import { CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
+import { CONSIGNMENT_MAPPED_POS_FIELDS, CONSIGNMENT_MAPPED_POS_MAPPING, CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
 
 type Data = Record<string, string | number | boolean | null>;
 type Stage = {status:string; data:Data};
@@ -423,7 +423,9 @@ export const consignmentContract = {
   pos_evidence_review: {
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
     parse(raw:unknown):Data{
+      const mappingVersion=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as Record<string,unknown>).mappingVersion:null;
       const r=strict(raw,['sourceSha256','mappingVersion',...CONSIGNMENT_POS_CHUNKS,
+        ...(mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?CONSIGNMENT_MAPPED_POS_FIELDS:[]),
         'totalRows','reviewed','duplicates','conflicts','invalid','unresolved','saleBasisCents','refundBasisCents']);
       if(typeof r.sourceSha256!=='string'||!/^[0-9a-f]{64}$/.test(r.sourceSha256))throw new Error('CONSIGNMENT_FINGERPRINT_INVALID');
       const {summary}=decodeConsignmentPosEvidence(r);

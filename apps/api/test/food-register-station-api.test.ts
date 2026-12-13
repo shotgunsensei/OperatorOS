@@ -954,6 +954,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     check(await call('PUT',remove,cashier,{...done,action:'dismissed'}),409);
     assert.deepEqual(check(await call('PUT',admit,manager,{}),200),assigned);
+    const collectedRecall=await call('PUT',coldAction,manager,{action:'recall',revision:3,commandId:randomUUID()});
+    assert.equal(check(collectedRecall,409).code,'KITCHEN_TICKET_CHANGED');
+    assert.deepEqual(check(await call('PUT',remove,cashier,done),200),{code:assigned.code,action:'collected'});
     const neighborDrawer=race.find(r=>r.statusCode===201)?.json().id;
     const neighborOrder=randomUUID(), neighborTicket='/drawers/'+neighborDrawer+'/orders/'+neighborOrder;
     check(await call('PUT',neighborTicket,cashier,{...orderInput,expectedMenuId:secondMenuId}),201);
@@ -972,8 +975,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()
       WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[neighborCode]});
-    check(await call('PUT','/drawers/'+neighborDrawer+'/receipts/'+neighborReceipt+'/cash-refunds/'+randomUUID(),manager,
-      {amountCents:1,reason:'Synthetic pickup privacy check'}),201);
+    // Reproduce the stale-snapshot window with a disposable drawer holder. Wait
+    // for the independently signed pickup request to really block in PostgreSQL,
+    // then commit the exact row a one-cent native refund would have appended.
+    let contestedPickup:ReturnType<typeof call>|undefined;
+    await db.transaction(async tx=>{
+      await tx.execute(sql`SELECT id FROM food_register_drawers WHERE tenant_id=${t} AND id=${neighborDrawer} FOR UPDATE`);
+      contestedPickup=call('PUT',neighborPickup+'/entries/'+neighborCode,cashier,{action:'collected',commandId:randomUUID()});
+      const deadline=Date.now()+5000;
+      let waiting=false;
+      while(Date.now()<deadline){
+        const activity=(await db.execute<{waiting:boolean}>(sql`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+          AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE 'SELECT d.id /* pickup_handoff_drawer_fence */%') AS waiting`)).rows[0];
+        if(activity?.waiting){waiting=true;break;}
+        await new Promise(resolve=>setTimeout(resolve,30));
+      }
+      assert.equal(waiting,true,'signed collection must wait on the synthetic drawer holder');
+      await tx.execute(sql`INSERT INTO food_register_cash_refunds (tenant_id,drawer_id,receipt_id,operation_id,actor_id,amount_cents,reason)
+        VALUES (${t},${neighborDrawer},${neighborReceipt},${randomUUID()}::uuid,${manager.id},1,'Synthetic pickup privacy check')`);
+    });
+    assert.ok(contestedPickup);
+    assert.equal(check(await contestedPickup,409).code,'REGISTER_PICKUP_NOT_READY');
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
     assert.equal(check(await call('PUT',neighborPickup+'/entries/'+neighborCode,cashier,
       {action:'collected',commandId:randomUUID()}),409).code,'REGISTER_PICKUP_NOT_READY');

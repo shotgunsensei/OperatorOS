@@ -1,3 +1,4 @@
+import {assertNoVisitPracticeCorrection} from './pet-homework-correction.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
@@ -38,6 +39,7 @@ export async function enforcePetHomeworkHandoff({tx,tenantId,next,current,actorI
     publicVideo:visit.data.homeworkVideoSnapshot,
   };
   if(!current){
+    await assertNoVisitPracticeCorrection(tx,tenantId,visit.id,badState);
     const [prior]=await tx.select({status:items.status,data:items.data}).from(items).where(and(scope(tenantId,'homework_handoff'),
       sql`${items.data}->>'visitId'=${visit.id}`)).orderBy(sql`(${items.data}->>'reviewRevision')::int desc`).limit(1);
     if(prior&&['draft','acknowledged'].includes(prior.status))

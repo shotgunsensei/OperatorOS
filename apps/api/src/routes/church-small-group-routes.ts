@@ -17,6 +17,9 @@ const command=z.discriminatedUnion('action',[
   z.object({...keys,action:z.literal('correct'),memberId:id,state:z.enum(['present','absent']),
     previousId:id,reason:z.string().trim().min(3).max(180)}).strict(),
 ]);
+const release=z.object({groupId:id,groupVersion:version,memberId:id,memberVersion:version,approvedRequestId:id,
+  approvedRequestVersion:version,requestId:id,reason:z.enum(['member-request','assignment-ended']),confirmed:z.literal(true)}).strict();
+const releaseKind='church_small_group_roster_release';
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -24,7 +27,7 @@ const auth=(request:unknown):Actor=>{
 const scope=(tenantId:string,kind:string)=>[
   eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt),
 ];
-const field=(key:'groupId'|'leaderUserId'|'meetingId'|'memberId'|'requestId')=>sql<string>`${items.data} ->> ${key}`;
+const field=(key:'groupId'|'leaderUserId'|'meetingId'|'memberId'|'requestId'|'approvedMembershipId')=>sql<string>`${items.data} ->> ${key}`;
 const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+id+':'+slug}, 0))`);
 class Refusal extends Error {constructor(readonly status:number,message:string){super(message);}}
 const missing=()=>new Refusal(404,'No matching assigned group record was found.');
@@ -40,7 +43,7 @@ async function member(tx:Tx,actor:Actor) {
   if(!row)throw missing();
 }
 async function assignedGroup(tx:Tx,actor:Actor,groupId:string) {
-  const [group]=await tx.select({id:items.id,title:items.title}).from(items).where(and(...scope(actor.tenantId,'church_small_group'),
+  const [group]=await tx.select({id:items.id,title:items.title,version:items.version}).from(items).where(and(...scope(actor.tenantId,'church_small_group'),
     eq(items.id,groupId),eq(items.status,'active'),eq(field('leaderUserId'),actor.userId))).limit(1);
   if(!group)throw missing();
   return group;
@@ -55,6 +58,23 @@ async function groupRoster(tx:Tx,actor:Actor,groupId:string) {
   return assigned.flatMap(row=>{const person=people.find(candidate=>candidate.id===row.data.volunteerId);
     return person?[{id:row.id,name:person.name}]:[];}).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
 }
+function released(row:typeof items.$inferSelect){
+  return {id:row.id,memberId:row.data.memberId,formerMembershipVersion:row.data.memberVersion,
+    releasedMembershipVersion:row.data.releasedMembershipVersion,releasedAt:row.createdAt};
+}
+async function retainedReleaseHistory(tx:Tx,tenantId:string,groupId:string,meetingId:string){
+  const known=await tx.select({id:items.id,memberId:field('memberId')}).from(items).where(and(...scope(tenantId,releaseKind),
+    eq(field('groupId'),groupId),eq(items.status,'recorded'))).limit(401);
+  if(known.length>400)throw conflict('Archived release history reached its review limit.');
+  if(!known.length)return [];
+  const rows=await tx.select().from(items).where(and(...scope(tenantId,'church_group_attendance'),eq(field('groupId'),groupId),
+    eq(field('meetingId'),meetingId),inArray(field('memberId'),known.map(row=>row.memberId))))
+    .orderBy(asc(field('memberId')),asc(sql`(${items.data} ->> 'sequence')::integer`),asc(items.id)).limit(1001);
+  if(rows.length>1000)throw conflict('Archived released-member evidence reached its review limit.');
+  return rows.map(row=>({id:row.id,memberId:row.data.memberId,state:row.data.state,
+    sequence:row.data.sequence,previousId:row.data.previousId,recordedAt:row.createdAt}));
+}
+
 export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
   const gate=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -87,7 +107,7 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
         const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_meeting'),
           eq(field('groupId'),groupId))).orderBy(desc(sql`${items.data} ->> 'date'`),desc(sql`${items.data} ->> 'time'`),desc(items.id)).limit(100);
         const meetings=rows.map(row=>({id:row.id,version:row.version,title:row.title,date:row.data.date,time:row.data.time,status:row.status}));
-        return {group,members,meetings};
+        return {group:{id:group.id,title:group.title},members,meetings};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -103,11 +123,71 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
         const rows=members.length?await tx.select().from(items).where(and(...scope(actor.tenantId,'church_group_attendance'),
           eq(field('meetingId'),meetingId),inArray(field('memberId'),members.map(row=>row.id)))).orderBy(asc(field('memberId')),asc(sql`(${items.data} ->> 'sequence')::integer`),asc(items.id)).limit(1001):[];
         if(rows.length>1000)throw conflict('This meeting is over the attendance audit view limit.');
-        return {meeting:{id:meeting.id,version:meeting.version,title:meeting.title,date:meeting.data.date,time:meeting.data.time,status:meeting.status},
+        const releasedHistory=meeting.status==='closed'?await retainedReleaseHistory(tx,actor.tenantId,groupId,meetingId):[];
+        return {releasedHistory,meeting:{id:meeting.id,version:meeting.version,title:meeting.title,date:meeting.data.date,time:meeting.data.time,status:meeting.status},
           members,history:rows.map(row=>({id:row.id,memberId:row.data.memberId,state:row.data.state,previousId:row.data.previousId,
             reason:row.data.reason,sequence:row.data.sequence,createdAt:row.createdAt}))};
       });
     } catch(e) {return fail(reply,e);}
+  });
+  app.get(base+'/:groupId/roster-release',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),{groupId}=z.object({groupId:id}).parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const group=await assignedGroup(tx,actor,groupId);
+        const roster=await groupRoster(tx,actor,group.id);
+        const assigned=roster.length?await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(
+          ...scope(actor.tenantId,'church_small_group_member'),eq(field('groupId'),group.id),eq(items.status,'assigned'),inArray(items.id,roster.map(r=>r.id)))):[];
+        const approved=assigned.length?await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_join'),
+          eq(field('groupId'),group.id),eq(items.status,'approved'),inArray(field('approvedMembershipId'),assigned.map(r=>r.id)))).limit(401):[];
+        if(approved.length>400)throw conflict('More approved membership evidence exists than this desk can verify.');
+        const eligible=assigned.flatMap(row=>{
+          const exact=approved.filter(request=>request.data.adultAttested===true&&request.data.approvedMembershipId===row.id&&
+            request.data.approvedRosterId===row.data.volunteerId);
+          const name=roster.find(item=>item.id===row.id)?.name;
+          return exact.length===1&&name?[{id:row.id,version:row.version,name,approvedRequestId:exact[0].id,approvedRequestVersion:exact[0].version}]:[];
+        }).sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+        return {groupId:group.id,groupVersion:group.version,eligible};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/roster-release',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),input=release.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const group=await assignedGroup(tx,actor,input.groupId);
+        const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,releaseKind),
+          eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
+        if(prior){
+          if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw conflict('This exact roster release reference was already used.');
+          return {receipt:released(prior)};
+        }
+        if(group.version!==input.groupVersion)throw conflict('The assigned group changed. Reload its exact roster.');
+        const [roster]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
+          eq(field('groupId'),group.id),eq(items.id,input.memberId))).limit(1);
+        const [approval]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_join'),
+          eq(field('groupId'),group.id),eq(items.id,input.approvedRequestId),eq(items.status,'approved'))).limit(1);
+        if(!roster||!approval)throw missing();
+        if(roster.status!=='assigned'||roster.version!==input.memberVersion||approval.version!==input.approvedRequestVersion||
+          approval.data.approvedMembershipId!==roster.id||approval.data.approvedRosterId!==roster.data.volunteerId||approval.data.adultAttested!==true)
+          throw conflict('The adult membership or exact approval changed. Review the current roster.');
+        const [volunteer]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer'),
+          eq(items.id,String(roster.data.volunteerId)),eq(items.status,'active'))).limit(1);
+        if(!volunteer)throw conflict('This roster entry is inactive. Ask a coordinator to review its membership.');
+        const recent=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,releaseKind),eq(field('groupId'),group.id))).limit(400);
+        if(recent.length>=400)throw conflict('This group reached the bounded release history limit.');
+        const [saved]=await tx.update(items).set({status:'removed',version:roster.version+1,updatedAt:new Date()}).where(and(
+          ...scope(actor.tenantId,'church_small_group_member'),eq(field('groupId'),group.id),eq(items.id,roster.id),
+          eq(items.version,roster.version),eq(items.status,'assigned'))).returning({version:items.version});
+        if(!saved)throw conflict('The exact membership changed before release.');
+        const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+releaseKind,title:'Private adult small-group membership release',status:'recorded',
+          data:{...input,releasedMembershipVersion:saved.version}}).returning();
+        return reply.code(201).send({receipt:released(receipt)});
+      });
+    }catch(e){return fail(reply,e);}
   });
   app.post(base+'/record',opts,async(request,reply)=>{
     try {

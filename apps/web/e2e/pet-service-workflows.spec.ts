@@ -74,7 +74,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='class_makeup_cancel'){
        const original=rows.find(item=>item.id===body.data.enrollmentId)!;
@@ -102,6 +102,13 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      }
      if(body.kind==='class_drop_in'){
        rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
+     }
+     if(body.kind==='homework_correction'){
+       const source=rows.find(row=>row.id===body.data.handoffId)!;
+       const edition=rows.find(row=>row.id===body.data.editionId)!;
+       Object.assign(saved.data,{petLabel:source.data.petLabel,visitDate:source.data.visitDate,originalEdition:source.data.homeworkRevision,
+         correctedEdition:edition.data.revision,homeworkLabel:edition.data.label,practiceInstructions:edition.data.instructions,
+         publicVideo:edition.data.video,recordedAt:'2027-12-01T12:00:00Z',recordedBy:'PRIVATE actor'});
      }
      if(body.kind==='homework_handoff'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
@@ -1352,6 +1359,48 @@ test('pet manager retains an exact practice acknowledgement without claiming own
   expect(records.find(item=>item.id==='completed')?.version).toBe(1);
 });
 
+
+test('Pet manager downloads a separate owner-safe practice correction on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-12-01';
+  const records=[
+    row('original','homework_edition','Practice','approved',{topic:'practice',label:'Practice',revision:1,
+      instructions:'Original historical instructions',video:''}),
+    row('corrected','homework_edition','Practice','approved',{topic:'practice',label:'Practice',revision:2,
+      instructions:'Start with one slow step.',video:'https://vimeo.com/123456'}),
+    row('visit','service_booking','Private visit','completed',{petId:'pet',date,startTime:'09:00',duration:30,ownerSummary:'PRIVATE summary',
+      followUp:'PRIVATE internal notes',homeworkEditionId:'original',homeworkInstructionsSnapshot:'Original historical instructions'}),
+    row('handoff','homework_handoff','Internal handoff','withdrawn',{visitId:'visit',visitVersion:1,petLabel:'Synthetic Moss',visitDate:date,
+      reviewRevision:1,homeworkEditionId:'original',homeworkRevision:1,homeworkLabel:'Practice',practiceInstructions:'Original historical instructions',
+      publicVideo:'',withdrawalReason:'record_error',acknowledgedAt:'2027-12-01T12:00:00Z',withdrawnAt:'2027-12-01T12:15:00Z'}),
+  ];
+  const writes:unknown[]=[];
+  page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/industry-operations'))writes.push(req.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Internal practice handoff desk');
+  await desk.getByText('Practice handoff acknowledgement',{exact:true}).click();
+  const handoff=desk.getByRole('article',{name:'Practice handoff revision 1'});
+  await expect(handoff).toContainText('Original historical instructions');
+  await handoff.getByRole('button',{name:'Review practice correction'}).click();
+  const form=handoff.getByRole('form',{name:'Correct completed practice handoff'});
+  await expect(form).toContainText('Start with one slow step.');
+  await form.getByRole('button',{name:'Record practice correction'}).click();
+  expect(writes).toHaveLength(0);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record practice correction'}).click();
+  await expect(handoff.getByRole('status')).toContainText('The original remains historical and nothing was sent.');
+  expect(writes).toEqual([{kind:'homework_correction',title:'Practice correction addendum',status:'recorded',data:{visitId:'visit',
+    visitVersion:1,handoffId:'handoff',handoffVersion:1,editionId:'corrected',editionVersion:1,reason:'incorrect_practice',managerVerified:true}}]);
+  const download=page.waitForEvent('download');
+  await handoff.getByRole('button',{name:'Download practice correction addendum'}).click();
+  const file=await download;
+  const body=await readFile((await file.path())!,'utf-8');
+  expect(body).toContain('Start with one slow step.');
+  expect(body).toContain('Original edition: 1 · corrected edition: 2');
+  expect(body).not.toMatch(/PRIVATE|Original historical instructions/);
+  expect(records.find(row=>row.id==='visit')).toMatchObject({version:1,status:'completed',data:{homeworkEditionId:'original'}});
+  expect(await handoff.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
 
 test('Pet same-day drop-in is a compact manager attendance form at phone size',async({page})=>{
   await page.setViewportSize({width:390,height:844});

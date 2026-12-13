@@ -1,0 +1,86 @@
+'use client';
+import {useRef,useState,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {MAX_BYTES} from './pos-reconciliation';
+import {buildMappedPosCommitment,eligiblePosHeader,inspectMappedPos,normalizeMappedPos,suggestPosHeaderMap,type PosHeaderMap} from './pos-header-mapping';
+const pane={...cardStyle,display:'grid',gap:space.sm,padding:space.sm,minWidth:0};
+type Shape=Awaited<ReturnType<typeof buildMappedPosCommitment>>&{profile:PosHeaderMap['profile'];sourceSha256:string};
+type Source=ReturnType<typeof inspectMappedPos>;
+type Field='transaction'|'line'|'sku'|'date'|'amount'|'tax'|'quantity'|'event';
+const fields:ReadonlyArray<[Field,string]>=[['transaction','Opaque transaction reference'],['line','Exact original line reference'],
+  ['sku','Exact inventory SKU'],['date','Original sale date or timestamp'],['amount','One-item line amount after discounts'],
+  ['tax','Exact line tax'],['quantity','Source quantity'],['event','Exact source event field']];
+async function sourceHash(bytes:ArrayBuffer){
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+}
+export default function PosHeaderMapping({disabled,onReset,onPreview}:{disabled:boolean;onReset:()=>void;
+  onPreview:(normalized:Uint8Array,proof:Shape)=>void}){
+  const [profile,setProfile]=useState<PosHeaderMap['profile']>('item_detail'),[source,setSource]=useState<Source|null>(null),
+    [mapping,setMapping]=useState<PosHeaderMap|null>(null),[hash,setHash]=useState(''),[verified,setVerified]=useState(false),
+    [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const revision=useRef(0);
+  function change(patch:Partial<PosHeaderMap>){
+    setMapping(m=>m?{...m,...patch}:m);setVerified(false);setError('');onReset();
+  }
+  async function open(file?:File){
+    const active=++revision.current;setSource(null);setMapping(null);setHash('');setVerified(false);setError('');onReset();
+    if(!file){setBusy(false);return;}
+    setBusy(true);
+    try{
+      if(file.size<1||file.size>MAX_BYTES)throw Error('Choose a nonempty UTF-8 CSV no larger than 1 MB.');
+      const bytes=await file.arrayBuffer(),parsed=inspectMappedPos(new Uint8Array(bytes)),proof=await sourceHash(bytes);
+      if(active===revision.current){setSource(parsed);setHash(proof);setMapping(suggestPosHeaderMap(parsed,profile));}
+    }catch(err){if(active===revision.current)setError(err instanceof Error?err.message:'This source file could not be read.');}
+    finally{if(active===revision.current)setBusy(false);}
+  }
+  async function preview(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!source||!mapping||!hash||!verified||busy||disabled)return;
+    const confirmed=revision.current;setBusy(true);setError('');onReset();
+    try{
+      const normalized=normalizeMappedPos(source,mapping);
+      const commitment=await buildMappedPosCommitment(source,mapping,normalized);
+      if(confirmed===revision.current)onPreview(normalized.bytes,{...commitment,profile:mapping.profile,sourceSha256:hash});
+    }catch(err){if(confirmed===revision.current)setError(err instanceof Error?err.message:'Review the exact source columns and format.');}
+    finally{if(confirmed===revision.current)setBusy(false);}
+  }
+  return <details style={{...pane,overflowWrap:'anywhere'}}>
+    <summary>Map headers from another register</summary>
+    <p>Read a one-item-per-row sales export on this device. Nothing posts. Refunds, multi-unit rows, signed amounts, unsupported time zones and conflicting source lines stay out of review totals.</p>
+    <label>Sales export profile <select disabled={busy||disabled} value={profile} onChange={e=>{
+      const next=e.target.value as PosHeaderMap['profile'];setProfile(next);if(source){setMapping(suggestPosHeaderMap(source,next));setVerified(false);onReset();}
+    }}>
+      <option value="item_detail">Item detail, transaction + SKU only (Square-style)</option>
+      <option value="item_lines">Item detail with a unique source line reference</option>
+    </select></label>
+    <label>Mapped register CSV <input type="file" accept=".csv,text/csv" disabled={busy||disabled} onChange={e=>void open(e.target.files?.[0])}/></label>
+    {source&&mapping&&<form style={pane} aria-label="Confirm register column mapping" onSubmit={preview}>
+      {fields.filter(([field])=>field!=='line'||profile==='item_lines').map(([field,label])=><label key={field}>{label}
+        <select style={{maxWidth:'100%'}} value={mapping[field]??''} disabled={busy||disabled} required
+          onChange={e=>change({[field]:e.target.value===''?null:Number(e.target.value)})}>
+          <option value="">Choose a column</option>
+          {source.headers.map((header,index)=>eligiblePosHeader(header)?<option key={index} value={index}>{header}</option>:null)}
+        </select>
+      </label>)}
+      <label>Exact value for a sale <input value={mapping.saleEvent} maxLength={32} disabled={busy||disabled} required
+        onChange={e=>change({saleEvent:e.target.value})}/></label>
+      <label>Source date format <select value={mapping.dateFormat} disabled={busy||disabled}
+        onChange={e=>change({dateFormat:e.target.value as PosHeaderMap['dateFormat']})}>
+        <option value="utc_date">UTC calendar date: YYYY-MM-DD</option><option value="offset">Timestamp with explicit UTC offset</option>
+      </select></label>
+      <label>Source amount format <select value={mapping.moneyFormat} disabled={busy||disabled}
+        onChange={e=>change({moneyFormat:e.target.value as PosHeaderMap['moneyFormat']})}>
+        <option value="decimal">Unsigned decimal USD (20.01)</option><option value="usd_symbol">Dollar-prefixed USD ($20.01)</option>
+      </select></label>
+      <label>Selected line amount includes tax? <select value={mapping.amountBasis} disabled={busy||disabled}
+        onChange={e=>change({amountBasis:e.target.value as PosHeaderMap['amountBasis']})}>
+        <option value="gross">Tax already included</option><option value="net">Net after discounts, plus separate tax</option>
+      </select></label>
+      <small>Use exact USD item totals after discounts, not unit prices or order totals. Calendar-date files must already use UTC. No grouping, locale parsing or tax inference.</small>
+      <label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)} disabled={busy||disabled}/>
+        I checked the actual source columns, USD basis, one-piece quantity and UTC date convention.</label>
+      <button type="submit" disabled={busy||disabled||!verified} style={buttonStyles.primary}>Preview mapped register rows</button>
+    </form>}
+    {busy&&<p role="status">Reading source evidence locally.</p>}{error&&<p role="alert">{error}</p>}
+  </details>;
+}

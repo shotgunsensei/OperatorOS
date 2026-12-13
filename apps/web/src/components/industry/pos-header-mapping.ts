@@ -1,0 +1,126 @@
+import {HEADER,MAX_BYTES,MAX_ROWS} from './pos-reconciliation';
+export type PosHeaderMap={profile:'item_detail'|'item_lines';transaction:number|null;line:number|null;sku:number|null;
+  date:number|null;amount:number|null;tax:number|null;quantity:number|null;event:number|null;
+  dateFormat:'utc_date'|'offset';moneyFormat:'decimal'|'usd_symbol';amountBasis:'gross'|'net';saleEvent:string};
+type Source={headers:string[];records:string[][]};
+const maxColumns=100;
+const key=/^[A-Za-z0-9._-]{1,64}$/;
+const blocked=/(?:customer|client|e-?mail|phone|address|staff|employee|card|pan\b|bank|account|customer\s*name|notes?|description|item name|product name)/i;
+export function eligiblePosHeader(v:string){
+  return v.length>0&&v.length<=100&&!blocked.test(v)&&!/[\x00-\x1f\x7f@]/.test(v);
+}
+export function inspectMappedPos(bytes:Uint8Array):Source{
+  if(!bytes.length||bytes.length>MAX_BYTES)throw Error('Choose a nonempty UTF-8 CSV no larger than 1,000,000 bytes.');
+  const csv=new TextDecoder('utf-8',{fatal:true}).decode(bytes),records:string[][]=[];
+  let row:string[]=[],field='',mode=0,open=false;
+  const endField=()=>{row.push(field);field='';mode=0;if(row.length>maxColumns)throw Error('This mapping supports at most 100 source columns.');};
+  const endRow=()=>{endField();records.push(row);row=[];open=false;
+    if(records.length>MAX_ROWS+1)throw Error('This mapping supports at most 1,000 data records.');};
+  for(let i=0;i<csv.length;i++){
+    const c=csv[i];open=true;
+    if(mode===1){
+      if(c==='"'){if(csv[i+1]==='"'){field+='"';i++;}else mode=2;}
+      else if(c==='\n'||c==='\r')throw Error('Multiline source fields are unsupported. Original row numbers cannot be remapped safely.');
+      else field+=c;
+      continue;
+    }
+    if(c===','){endField();continue;}
+    if(c==='\r'||c==='\n'){if(c==='\r'&&csv[i+1]==='\n')i++;endRow();continue;}
+    if(mode===2)throw Error('Unexpected data after a CSV quote.');
+    if(c==='"'){if(field)throw Error('Unexpected quote in the source CSV.');mode=1;}else field+=c;
+  }
+  if(mode===1)throw Error('Unclosed CSV quote.');
+  if(open)endRow();
+  const headers=records.shift();
+  if(!headers||!records.length)throw Error('The source needs a header and one or more data rows.');
+  if(new Set(headers.map(h=>h.trim().toLowerCase())).size!==headers.length)throw Error('Duplicate or ambiguous source header names are unsupported.');
+  return {headers,records};
+}
+const hints={transaction:['transaction id','transaction reference','order id','receipt number','source_id'],
+  line:['line id','line item id','lineitem id','line identifier','line_id'],sku:['sku','lineitem sku','item sku','stock sku'],
+  date:['utc timestamp','utc sale date','date','created at','sale date'],amount:['net sales','gross including tax','line total','item amount'],
+  tax:['tax','line tax','item tax'],quantity:['qty','quantity','lineitem quantity'],event:['event type','transaction type','kind','type']};
+export function suggestPosHeaderMap(source:Source,profile:PosHeaderMap['profile']):PosHeaderMap{
+  const find=(name:keyof typeof hints)=>{
+    const found=source.headers.flatMap((h,i)=>hints[name].includes(h.trim().toLowerCase())&&eligiblePosHeader(h)?[i]:[]);
+    return found.length===1?found[0]:null;
+  };
+  const amount=find('amount');
+  return {profile,transaction:find('transaction'),line:profile==='item_lines'?find('line'):null,sku:find('sku'),date:find('date'),
+    amount,tax:find('tax'),quantity:find('quantity'),event:find('event'),saleEvent:profile==='item_detail'?'Payment':'sale',
+    dateFormat:'utc_date',moneyFormat:'decimal',amountBasis:amount!==null&&source.headers[amount].trim().toLowerCase()==='net sales'?'net':'gross'};
+}
+const dateDay=(value:string)=>{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return null;
+  const d=new Date(value+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value?value:null;
+};
+function utc(value:string,format:PosHeaderMap['dateFormat']){
+  if(format==='utc_date')return dateDay(value);
+  const m=/^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d{1,3})?(?: ?)(Z|[+-](?:0\d|1[0-4]):?[0-5]\d)$/.exec(value);
+  if(!m||!dateDay(m[1]))return null;
+  const explicit=m[6].replace(':','');
+  if(/^[+-]14/.test(explicit)&&! /^[+-]1400$/.test(explicit))return null;
+  const zone=m[6].length===5?m[6].slice(0,3)+':'+m[6].slice(3):m[6];
+  const d=new Date(m[1]+'T'+m[2]+':'+m[3]+':'+m[4]+(m[5]??'')+zone);
+  return Number.isFinite(+d)?d.toISOString().slice(0,10):null;
+}
+function amount(value:string,format:PosHeaderMap['moneyFormat']){
+  const v=format==='usd_symbol'?(value.startsWith('$')?value.slice(1):''):value;
+  if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;
+  const [a,b='']=v.split('.'),n=Number(a)*100+Number(b.padEnd(2,'0'));
+  return n<=100_000_000?n:null;
+}
+const dollars=(n:number)=>String(Math.floor(n/100))+'.'+String(n%100).padStart(2,'0');
+export function normalizeMappedPos(source:Source,map:PosHeaderMap){
+  const indices=[map.transaction,map.sku,map.date,map.amount,map.tax,map.quantity,map.event,
+    ...(map.profile==='item_lines'?[map.line]:[])];
+  if(indices.some(i=>typeof i!=='number'||!Number.isSafeInteger(i)||!eligiblePosHeader(source.headers[i]??''))||
+    new Set(indices).size!==indices.length||!map.saleEvent.trim()||map.saleEvent.length>32||
+    !/^[A-Za-z0-9 _-]+$/.test(map.saleEvent))throw Error('Select distinct non-contact columns for all required fields and an exact sales event.');
+  // Exclude known transaction summary/quantity-dependent amounts. The operator
+  // must select the actual one-item line total after discounts, not a unit price.
+  if(/^(?:total|order total|total collected|lineitem price|gross sales|discounts|tip|fees|payment amount)$/i.test(source.headers[map.amount!].trim()))
+    throw Error('Use the final one-item amount after discounts, not an order total, gross sales before discounts or a unit price.');
+  const tzIndex=source.headers.findIndex(h=>['time zone','timezone','tz'].includes(h.trim().toLowerCase()));
+  const currencyIndex=source.headers.findIndex(h=>['currency','currency code'].includes(h.trim().toLowerCase()));
+  const repeats=new Map<string,{count:number;signatures:Set<string>}>();
+  const picked=source.records.map(row=>{
+    const get=(i:number|null)=>i===null?'':row[i]??'';
+    const tx=get(map.transaction),sku=get(map.sku),line=map.profile==='item_detail'?sku:get(map.line);
+    const selected=[tx,line,sku,get(map.date),get(map.amount),get(map.tax),get(map.quantity),get(map.event),row[tzIndex]??'',row[currencyIndex]??''];
+    const shape=row.length===source.headers.length;
+    if(key.test(tx)&&key.test(line)){
+      const g=tx+'/'+line,prior=repeats.get(g)??{count:0,signatures:new Set<string>()};
+      prior.count++;prior.signatures.add(JSON.stringify({selected,shape}));repeats.set(g,prior);
+    }
+    return {selected,shape};
+  });
+  const normalized=picked.map(({selected,shape})=>{
+    const [tx,line,sku,soldOn,g,t,qty,event,tz,currency]=selected;
+    const day=utc(soldOn,map.dateFormat),amountCents=amount(g,map.moneyFormat),taxCents=amount(t,map.moneyFormat);
+    const gross=amountCents!==null&&taxCents!==null?(map.amountBasis==='net'?amountCents+taxCents:amountCents):null;
+    const group=repeats.get(tx+'/'+line);
+    const unproven=!!group&&(group.signatures.size>1||(map.profile==='item_detail'&&group.count>1));
+    // Preserve the same transaction grouping and logical row ordinal even for
+    // invalid data. Repeated derived identities remain a conflict, not a dedup.
+    const valid=shape&&!unproven&&(!currency||currency==='USD')&&
+      (map.dateFormat==='offset'||!tz||['UTC','GMT','+00:00','Z'].includes(tz))&&qty==='1'&&event===map.saleEvent&&day!==null&&gross!==null&&gross<=100_000_000&&
+      taxCents!==null&&gross>taxCents&&key.test(tx)&&key.test(line)&&key.test(sku);
+    return [key.test(tx)?tx:'',key.test(line)?line:'',valid?'sale':'unsupported',day??'',key.test(sku)?sku:'',
+      valid?dollars(gross!):'',valid?dollars(taxCents!):'','USD','',''].join(',');
+  });
+  const bytes=new TextEncoder().encode([HEADER,...normalized].join('\n'));
+  return {bytes,normalized,picked};
+}
+async function sha(value:string){
+  const result=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(result),b=>b.toString(16).padStart(2,'0')).join('');
+}
+export async function buildMappedPosCommitment(source:Source,map:PosHeaderMap,mapped:ReturnType<typeof normalizeMappedPos>){
+  // Field names, choices and any unmapped content stay local; the server
+  // receives only commitments and the existing redacted review classifications.
+  const mappingSha256=await sha(JSON.stringify({headers:source.headers,map}));
+  const rowHashes=await Promise.all(mapped.normalized.map((row,i)=>sha(JSON.stringify([mappingSha256,i+2,mapped.picked[i],row]))));
+  const normalizedRowsSha256=await sha(JSON.stringify(rowHashes));
+  return {mappingSha256,normalizedRowsSha256,rowHashes};
+}

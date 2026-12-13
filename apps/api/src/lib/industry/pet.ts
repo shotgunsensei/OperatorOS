@@ -187,6 +187,20 @@ export const petContract = {
         throw new Error('Record the reason only when withdrawing an acknowledged review.');
     },
   },
+  homework_correction:{
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['visitId','visitVersion','handoffId','handoffVersion','editionId','editionVersion','reason','managerVerified']);
+      if(r.managerVerified!==true||r.reason!=='incorrect_practice')throw new Error('PET_PRACTICE_CORRECTION_INVALID');
+      return {visitId:id(r.visitId),visitVersion:homeworkRevision(r.visitVersion),handoffId:id(r.handoffId),
+        handoffVersion:homeworkRevision(r.handoffVersion),editionId:id(r.editionId),editionVersion:homeworkRevision(r.editionVersion),
+        reason:r.reason,managerVerified:true};
+    },
+    validateState(_next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current)throw new Error('Recorded practice corrections cannot be changed.');
+    },
+  },
   homework_edition: {
     managerWriteOnly:true,initial:'approved',transitions:{approved:['retired'],retired:[]},
     parse(raw:unknown):Data{

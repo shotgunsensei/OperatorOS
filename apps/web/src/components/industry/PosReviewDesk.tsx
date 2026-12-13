@@ -5,12 +5,15 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
 import PosSaleAssociation from './PosSaleAssociation';
 import PosUnknownResolution from './PosUnknownResolution';
-import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
+import PosHeaderMapping from './PosHeaderMapping';
+import type {PosHeaderMap} from './pos-header-mapping';
+import {CONSIGNMENT_MAPPED_POS_MAPPING,decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import type {useIndustryRecords} from './useIndustryRecords';
 const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
 const usd=(c:number)=>(c/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
 type Ops=ReturnType<typeof useIndustryRecords>;
+type MappedProof={profile:PosHeaderMap['profile'];sourceSha256:string;mappingSha256:string;normalizedRowsSha256:string;rowHashes:string[]};
 function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];ops:Ops;canEdit:boolean}){
   const data=source.data;
   const [filter,setFilter]=useState('exceptions'),[page,setPage]=useState(0);
@@ -18,7 +21,14 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   try {parsed=decodeConsignmentPosEvidence(data);}catch{return <p role="alert">Saved row evidence cannot be read. Keep the original export for review.</p>;}
   const rows=parsed.lines.filter(row=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(row.flag):row.flag===filter));
   return <div style={box}>
-    <p>Reviewed mapping: Normalized POS CSV v1 (USD). Match the SHA-256 before locating these row numbers in the source export. Raw keys, SKUs and source file are not stored.</p>
+    <p>Reviewed mapping: {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING?
+      (data.sourceProfile==='item_detail'?'Item detail, transaction + SKU':'Item detail, exact line references'):'Normalized POS CSV v1'} (USD).
+      Match the source SHA-256 before locating these row numbers in the export. Raw keys, SKUs and the source file are not stored.</p>
+    {data.mappingVersion===CONSIGNMENT_MAPPED_POS_MAPPING&&<details>
+      <summary>Mapped source commitments</summary>
+      <code style={{overflowWrap:'anywhere'}}>Mapping SHA-256: {String(data.mappingSha256)}</code><br/>
+      <code style={{overflowWrap:'anywhere'}}>Ordered row SHA-256: {String(data.normalizedRowsSha256)}</code>
+    </details>}
     <label>Saved row filter <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>
       <option value="exceptions">Needs attention</option><option value="duplicate">Duplicates</option><option value="reviewed">Matched</option><option value="all">All</option>
     </select></label>
@@ -37,10 +47,20 @@ function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];op
   </div>;
 }
 export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
-  const [state,setState]=useState<{p:Review;hash:string}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
+  const [state,setState]=useState<{p:Review;hash:string;mapping?:MappedProof}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
   const attempt=useRef(0),saving=useRef(false);
   const receipts=ops.records.filter(r=>r.kind==='pos_review'||r.kind==='pos_evidence_review');
   const exists=state&&receipts.some(r=>r.kind==='pos_evidence_review'&&r.data.sourceSha256===state.hash);
+  function clearMappedReview(){
+    if(saving.current)return;
+    ++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(false);
+  }
+  function acceptMapped(bytes:Uint8Array,proof:MappedProof){
+    if(saving.current||!ops.canManage)return;
+    ++attempt.current;setErr('');setPage(0);setFilter('all');setBusy(false);
+    const p=previewPos(bytes,ops.records.filter(r=>r.kind==='stock_item').map(r=>String(r.data.sku)));
+    setState({p,hash:proof.sourceSha256,mapping:proof});
+  }
   async function load(file?:File){
     if(saving.current)return;
     const version=++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(!!file);
@@ -55,7 +75,11 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   }
   async function save(){
     if(!canEdit||!ops.canManage||!state||exists||saving.current)return;
-    saving.current=true;setErr('');try{await ops.create({kind:'pos_evidence_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:evidenceReceiptData(state.p,state.hash)});}
+    saving.current=true;setErr('');
+    const data=evidenceReceiptData(state.p,state.hash),mapping=state.mapping;
+    try{await ops.create({kind:'pos_evidence_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:mapping?
+      {...data,mappingVersion:CONSIGNMENT_MAPPED_POS_MAPPING,sourceProfile:mapping.profile,mappingSha256:mapping.mappingSha256,
+        normalizedRowsSha256:mapping.normalizedRowsSha256}:data});}
     catch(e){setErr(e instanceof Error?e.message:'Review receipt could not be saved.');}finally{saving.current=false;}
   }
   if(!ops.canManage)return null;
@@ -66,8 +90,10 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single inventory tag exactly.</p></details></div>
     <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
     <div style={box}><strong>3. Save a review receipt</strong><p>Save the confirmed standard mapping, file fingerprint, row numbers, classifications, and matched amounts. Managers can reopen that evidence without uploading the raw file.</p></div></div>
+    <PosHeaderMapping disabled={!canEdit||ops.working} onReset={clearMappedReview} onPreview={acceptMapped}/>
     {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}
     {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>
+      {state.mapping&&<p>Mapped one-item sales. Changing the source column selections clears this preview; confirm them again before saving.</p>}
       <div style={grid}><div><small>REVIEWED SALES BASIS</small><h3>{usd(p.saleBasisCents)}</h3></div><div><small>REVIEWED REFUNDS BASIS</small><h3>{usd(-p.refundBasisCents)}</h3></div><div><small>NET REVIEWED BASIS · NOT POSTED</small><h3>{usd(p.saleBasisCents-p.refundBasisCents)}</h3></div></div>
       {allocation&&allocation.allocatedItems>0&&<section style={box} aria-label="Estimated consignor allocation">
         <strong>Estimated split on matched items</strong>
@@ -81,7 +107,8 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       <div className={styles.resultBar} aria-hidden="true"><span className={styles.matched} style={{width:(p.reviewed/p.lines.length*100)+'%'}}/><span className={styles.repeated} style={{width:(p.duplicate/p.lines.length*100)+'%'}}/><span className={styles.attention} style={{flex:1}}/></div>
       <p>{p.reviewed} matched · {p.duplicate} repeated · {p.conflict} conflicting · {p.invalid} invalid · {p.unresolved} unresolved. Amounts exclude all exceptions and duplicate copies.</p>
       <label>Show rows <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>{[['all','All'],['exceptions','Needs attention'],['duplicate','Duplicates'],['reviewed','Matched']].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
-      <ol style={{listStyle:'none',padding:0,display:'grid',gap:space.sm}}>{rows.slice(page*20,page*20+20).map(l=><li key={l.line} style={box}><strong>Row {l.line} · {l.flag}</strong><span>{l.key||'No valid key'} · {l.sku||'No valid SKU'}{l.flag==='reviewed'?' · '+usd(l.basis):''}</span><small>{l.detail}</small></li>)}</ol>
+      <ol style={{listStyle:'none',padding:0,display:'grid',gap:space.sm}}>{rows.slice(page*20,page*20+20).map(l=><li key={l.line} style={box}><strong>Row {l.line} · {l.flag}</strong><span>{state.mapping?'Mapped source row':l.key||'No valid key'} · {l.sku||'No valid SKU'}{l.flag==='reviewed'?' · '+usd(l.basis):''}</span>
+        {state.mapping&&<small>Row fingerprint {state.mapping.rowHashes[l.line-2]?.slice(0,16)}</small>}<small>{l.detail}</small></li>)}</ol>
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}

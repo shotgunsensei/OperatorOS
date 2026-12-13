@@ -121,6 +121,7 @@ import { ensureFoodCateringCostPlan, verifyFoodCateringCostPlan } from './indust
 import { ensureFoodCateringDepositPlan, verifyFoodCateringDepositPlan } from './industry/food-catering-deposit-plan.js';
 import { ensureFoodStopStockCap, verifyFoodStopStockCap } from './industry/food-stop-stock-cap.js';
 import { ensureFoodCashRefundSplit, verifyFoodCashRefundSplit } from './industry/food-cash-refund-split.js';
+import { applyPropertyOperationsBlockerSchema, verifyPropertyOperationsBlockerSchema } from './industry/property-operations-blockers.js';
 import { applyPropertyPreventiveWorkOrderSchema, verifyPropertyPreventiveWorkOrderSchema } from './industry/property-preventive-work-order.js';
 import { applyPropertyPeriodEvidenceSchema, verifyPropertyPeriodEvidenceSchema } from './industry/property-period-evidence.js';
 import { ensureFoodVoidReview, verifyFoodVoidReview } from './industry/food-void-review.js';
@@ -271,6 +272,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_private_cash_refund_category_evidence: ensureFoodCashRefundSplit,
   hoa_private_verified_period_evidence_packets: () => applyPropertyPeriodEvidenceSchema(databasePool),
   hoa_private_preventive_work_order_receipts: () => applyPropertyPreventiveWorkOrderSchema(databasePool),
+  hoa_private_operations_blockers: () => applyPropertyOperationsBlockerSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -917,6 +919,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodCashRefundSplit();
   await verifyPropertyPeriodEvidenceSchema(databasePool);
   await verifyPropertyPreventiveWorkOrderSchema(databasePool);
+  await verifyPropertyOperationsBlockerSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

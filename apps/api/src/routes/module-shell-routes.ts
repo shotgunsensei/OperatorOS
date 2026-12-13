@@ -10,6 +10,7 @@ import { registerPropertyPolicyRecordsRoutes } from './property-policy-records-r
 import { mountPropertyAdvisoryPollIfEnabled } from '../lib/industry/property-advisory-poll-integration.js';
 import { mountPropertyBudgetPlanIfEnabled } from '../lib/industry/property-budget-plan-integration.js';
 import { mountPropertyHistoricalVendorRefIfEnabled } from '../lib/industry/property-vendor-historical-ref-integration.js';
+import { mountPropertyOperationsBlockerIfEnabled } from './property-operations-blocker-routes.js';
 import { mountPropertyPreventiveWorkOrderIfEnabled } from './property-preventive-work-order-routes.js';
 import { mountPropertyPreventiveExceptionsIfEnabled } from '../lib/industry/property-preventive-exceptions-integration.js';
 import { mountPropertyVendorVisitProposalsIfEnabled } from '../lib/industry/property-vendor-visit-proposal-integration.js';
@@ -688,6 +689,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   await mountPropertyVendorVisitProposalsIfEnabled(app,environment);
   await mountPropertyPreventiveExceptionsIfEnabled(app,environment);
   await mountPropertyPreventiveWorkOrderIfEnabled(app,environment);
+  await mountPropertyOperationsBlockerIfEnabled(app,environment);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);
