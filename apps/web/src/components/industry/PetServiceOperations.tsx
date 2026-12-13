@@ -63,6 +63,47 @@ function VisitReportFields() {
   </fieldset>;
 }
 
+function PetEligibilityReview({ pet, store, ready, canWrite }: {
+  pet: Row; store: ReturnType<typeof useIndustryRecords>; ready: boolean; canWrite: boolean;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [decision, setDecision] = useState('cleared');
+  const reviews = store.records.filter(row => row.kind === 'eligibility_review' && row.data.petId === pet.id)
+    .sort((a,b) => s(b,'effectiveFrom').localeCompare(s(a,'effectiveFrom')));
+  if (!store.canManage) return null;
+  async function save(event: FormEvent<HTMLFormElement>) {
+    const f = fields(event);
+    try {
+      await store.create({kind:'eligibility_review',title:'Eligibility review',status:'recorded',data:{
+        petId:pet.id,decision,effectiveFrom:get(f,'effectiveFrom'),validThrough:decision==='cleared'?get(f,'validThrough'):null,
+        reviewNote:get(f,'reviewNote'),
+      }});
+      setAdding(false);
+    } catch { /* Keep the review draft for correction. */ }
+  }
+  return <details>
+    <summary>Private eligibility reviews</summary>
+    <div style={css.day}>
+      <p style={css.quiet}>The first review requires clearance for the booked date. A hold wins over a clearance on the same date and stays in effect until a later-dated review replaces it. Save only the decision and a short reference, not documents or medical details.</p>
+      {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding} onClick={()=>setAdding(!adding)}>Add eligibility review</button></div>}
+      {canWrite && adding && <form style={css.day} aria-label="Record eligibility review" onSubmit={event=>void save(event)}>
+        <div style={css.fields}>
+          <Field label="Eligibility decision"><select name="decision" style={css.input} value={decision} onChange={event=>setDecision(event.target.value)}><option value="cleared">Clear for visits</option><option value="hold">Place on hold</option></select></Field>
+          <Field label="Effective date"><input type="date" name="effectiveFrom" style={css.input} required /></Field>
+          {decision==='cleared' && <Field label="Clear through (inclusive)"><input type="date" name="validThrough" style={css.input} required /></Field>}
+        </div>
+        <Field label="Private review note"><textarea name="reviewNote" maxLength={500} style={css.input} required /></Field>
+        <div><button style={buttonStyles.primary} disabled={!ready}>Save eligibility review</button></div>
+      </form>}
+      {reviews.length===0 && <p style={css.quiet}>No reviews recorded yet.</p>}
+      {reviews.map(review=><article key={review.id} style={css.appointment}>
+        <strong>{s(review,'decision')==='cleared'?'Cleared':'On hold'} from {s(review,'effectiveFrom')}{review.data.validThrough?' through '+s(review,'validThrough'):''}</strong>
+        <p style={css.quiet}>{s(review,'reviewNote')}</p>
+      </article>)}
+    </div>
+  </details>;
+}
+
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
@@ -268,6 +309,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {householdPets.length > 0 && <div style={css.row}>{householdPets.map(row => <button key={row.id} type="button" style={buttonStyles.secondary} aria-pressed={pet?.id === row.id} onClick={() => { setPetId(row.id); setEditingProfile(null); }}>{row.title}</button>)}</div>}
           {pet ? <div style={css.appointment}><strong>{pet.title} · {s(pet, 'species')}</strong><p style={css.quiet}>{s(pet, 'handling') || 'No handling handoff recorded.'}</p>
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
+            <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
             <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} store={store} canWrite={canWrite}/>
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>

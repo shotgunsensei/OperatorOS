@@ -20,3 +20,15 @@ test('a service report is accepted only at completion and leaves legacy visits r
   assert.throws(() => spec.parse({...visit, careOutcome:'as_planned'}), /PET_RECORD_INVALID/);
   assert.throws(() => spec.parse({...visit, ownerSummary:'outcome missing'}), /PET_RECORD_INVALID/);
 });
+
+test('eligibility reviews require valid inclusive dates and cannot be edited', () => {
+  const spec = petContract.eligibility_review;
+  const clear = { petId: visit.petId, decision: 'cleared', effectiveFrom: '2027-01-01', validThrough: '2027-01-09', reviewNote: 'Reviewed the current intake requirements.' };
+  assert.equal(spec.managerOnly, true);
+  assert.equal(spec.parse(clear).validThrough, visit.date);
+  assert.throws(() => spec.parse({...clear, validThrough:'2026-12-31'}), /PET_ELIGIBILITY_DATES_INVALID/);
+  assert.throws(() => spec.parse({...clear, decision:'hold'}), /PET_ELIGIBILITY_DATES_INVALID/);
+  const hold = spec.parse({...clear, decision:'hold', validThrough:null});
+  assert.doesNotThrow(() => spec.validateState({status:'recorded',data:hold}));
+  assert.throws(() => spec.validateState({status:'recorded',data:hold},{status:'recorded',data:hold}), /cannot be changed/);
+});

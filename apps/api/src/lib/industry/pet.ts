@@ -60,6 +60,23 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  eligibility_review: {
+    managerOnly: true, initial: 'recorded', transitions: { recorded: [] },
+    parent: { kind: 'pet_profile', field: 'petId' },
+    parse(raw: unknown): Data {
+      const r = exact(raw, ['petId','decision','effectiveFrom','validThrough','reviewNote']);
+      if (r.decision !== 'cleared' && r.decision !== 'hold') throw new Error('PET_ELIGIBILITY_DECISION_INVALID');
+      const effectiveFrom = date(r.effectiveFrom);
+      const validThrough = r.validThrough === null ? null : date(r.validThrough);
+      if (r.decision === 'cleared' ? (!validThrough || validThrough < effectiveFrom) : validThrough !== null) {
+        throw new Error('PET_ELIGIBILITY_DATES_INVALID');
+      }
+      return { petId: id(r.petId), decision: r.decision, effectiveFrom, validThrough, reviewNote: string(r.reviewNote, 500) };
+    },
+    validateState(_next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if (current) throw new Error('Recorded reviews cannot be changed. Add a new review with its own effective date.');
+    },
+  },
   service_booking: {
     initial: 'booked', transitions: { booked: ['arrived', 'cancelled', 'no_show'], arrived: ['completed'], completed: [], cancelled: [], no_show: [] },
     parent: { kind: 'pet_profile', field: 'petId' },

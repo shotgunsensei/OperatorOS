@@ -150,6 +150,27 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,n,{status:'no_show'}),200);
     check(await post(pet,using('17:00',penalized.id)),409);
     assert.deepEqual(check(await list(pet, other), 200).records, []);
+    const review = (effectiveFrom:string, validThrough:string|null, decision:'cleared'|'hold'='cleared') => ({
+      kind:'eligibility_review',title:'Eligibility review',data:{petId:profile.id,effectiveFrom,validThrough,decision,reviewNote:'Manager-only synthetic reference.'},
+    });
+    check(await post(pet,review('2027-05-01','2027-05-03'),staff),403);
+    check(await post(pet,review('2027-05-01','2027-05-03'),other),404);
+    const clear = check(await post(pet,review('2027-05-01','2027-05-03')),201);
+    check(await post(pet,review('2027-05-01','2027-05-07')),409);
+    check(await patch(pet,clear,{data:{reviewNote:'Rewrite'}}),409);
+    check(await patch(pet,clear,{data:{reviewNote:'Discover'}} ,staff),404);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='eligibility_review'),false);
+    const future = (date:string,startTime='15:00')=>({...visit,data:{...visit.data,date,startTime}});
+    check(await post(pet,future('2027-04-30'),staff),409);
+    check(await post(pet,future('2027-05-04'),staff),409);
+    const allowed = check(await post(pet,future('2027-05-03'),staff),201);
+    check(await patch(pet,allowed,{data:{date:'2027-05-04'}},staff),409);
+    check(await post(pet,review('2027-05-01',null,'hold')),201);
+    check(await patch(pet,allowed,{status:'arrived'},staff),409);
+    check(await post(pet,review('2027-05-03','2027-05-03')),201);
+    check(await patch(pet,allowed,{status:'arrived'},staff),200);
+    check(await post(pet,future('2027-05-04'),staff),409);
+
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

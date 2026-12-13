@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
+import { enforcePetEligibility } from './pet-eligibility.js';
 
 type Data = Record<string, string | number | boolean | null>;
 type Item = typeof rows.$inferSelect;
@@ -41,6 +42,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
       if (prior) throw badState('Your acknowledgement has already been recorded for this edition.');
     }
   }
+  if (slug === 'pet-service-manager') await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
   if (slug === 'pet-service-manager' && kind === 'service_booking' && next.data.packageId) {
     const pack = await one('visit_package', next.data.packageId);
     if (pack.data.petId !== next.data.petId) throw badState('This package does not belong to the selected pet.');
