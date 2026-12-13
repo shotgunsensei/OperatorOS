@@ -105,6 +105,45 @@ test('signed private closeout routes isolate tenants, replay one version and pre
     assert.deepEqual(expectStatus(await call(owner,'GET',path+'?before=2'),200).packets.map((row:{serial:number})=>row.serial),[1]);
     const loaded=expectStatus(await call(owner,'GET','/industry-operations'),200).records as Array<{id:string}>;
     assert.ok(!loaded.some(row=>row.id===first.id||row.id===second.id));
+    const correctionPath='/projects/'+project.id+'/inspection-corrections';
+    const step=(id:string,version:number,status:string,changes:Record<string,string>={})=>
+      call(owner,'PATCH','/industry-operations/'+id,{expectedVersion:version,status,data:changes});
+    const permit=expectStatus(await add('permit','Synthetic permit',{projectId:project.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-01',note:''}),201);
+    const sent=expectStatus(await step(permit.id,permit.version,'submitted'),200);
+    expectStatus(await step(permit.id,sent.version,'issued',{number:'PERMIT-23'}),200);
+    const inspection=expectStatus(await add('inspection','Synthetic inspection',{permitId:permit.id,date:'2026-12-01',inspector:'',result:''}),201);
+    const failData={inspectionId:inspection.id,occurred:'2026-12-01',inspector:'Synthetic inspector',outcome:'corrections_required',
+      findings:'Repair the equipment bracket',correctionDue:'2026-12-05',reference:'SYN-FAILED'};
+    const failed=expectStatus(await add('inspection_attempt','Synthetic failed visit',failData),201);
+    const assign={action:'assign',failureId:failed.id,assigneeId:staff.id,instructions:'Secure the bracket'};
+    expectStatus(await call(staff,'POST',correctionPath,assign),403);
+    expectStatus(await call(owner,'POST',correctionPath,{...assign,assigneeId:other.id}),409);
+    expectStatus(await call(owner,'POST','/projects/'+neighborJob.id+'/inspection-corrections',assign),404);
+    const duplicate=await Promise.all([call(owner,'POST',correctionPath,assign),call(owner,'POST',correctionPath,assign)]);
+    assert.deepEqual(duplicate.map(r=>r.statusCode).sort(),[201,409],duplicate.map(r=>r.body).join(' / '));
+    const created=duplicate.find(r=>r.statusCode===201)!.json().record;
+    assert.equal(created.data.assigneeId,staff.id);
+    expectStatus(await call(other,'PATCH',correctionPath+'/'+created.id,{action:'submit',expectedVersion:created.version,evidenceId:failed.id}),404);
+    assert.equal(expectStatus(await call(staff,'GET',correctionPath),200).records.length,1);
+    const proofData={inspectionId:inspection.id,observed:'2026-12-02',category:'correction',observation:'Synthetic repair complete',reference:'SYN-PROOF'};
+    const falseProof=expectStatus(await add('inspection_evidence','Evidence by wrong actor',proofData),201);
+    const action=(evidenceId:string)=>({action:'submit',expectedVersion:created.version,evidenceId});
+    expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(falseProof.id)),409);
+    const proof=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof',data:proofData}),201);
+    const submitted=expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,action(proof.id)),200).record;
+    assert.equal(submitted.data.submittedBy,staff.id);
+    const passed=expectStatus(await add('inspection_attempt','Synthetic passing reinspection',{...failData,occurred:'2026-12-03',
+      outcome:'passed',findings:'Repair inspected',correctionDue:'',reference:'SYN-PASSED'}),201);
+    expectStatus(await call(owner,'GET',path+'/review'),409);
+    const verify={action:'verify',expectedVersion:submitted.version,reinspectionId:passed.id};
+    expectStatus(await call(staff,'PATCH',correctionPath+'/'+created.id,verify),403);
+    const verified=expectStatus(await call(owner,'PATCH',correctionPath+'/'+created.id,verify),200).record;
+    assert.equal(verified.data.verifiedBy,owner.id);
+    assert.equal(verified.data.reinspectionId,passed.id);
+    expectStatus(await call(owner,'PATCH',correctionPath+'/'+created.id,{...verify,expectedVersion:verified.version}),409);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+created.id,{title:'Rewrite verification',expectedVersion:verified.version}),404);
+    const readiness=expectStatus(await call(owner,'GET',path+'/review'),200);
+    assert.ok(JSON.stringify(readiness).includes(created.id));
     // Corrupt only a disposable synthetic row and verify it never downloads.
     const [fake]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
       eq(moduleWorkflowItems.id,second.id))).limit(1);

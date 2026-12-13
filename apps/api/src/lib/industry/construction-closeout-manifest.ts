@@ -34,6 +34,9 @@ export function buildConstructionCloseout(scope:ConstructionPacketScope,records:
   const inspections=linked('inspection','permitId',ids(permits));
   const attempts=linked('inspection_attempt','inspectionId',ids(inspections));
   const evidence=linked('inspection_evidence','inspectionId',ids(inspections));
+  const corrections=linked('assigned_correction','projectId',job);
+  if(corrections.some(row=>row.status!=='verified'||!get(row,'verifiedBy')||!get(row,'evidenceId')||!get(row,'reinspectionId')))
+    throw new Error('Verify assigned inspection corrections before attesting closeout.');
   const signoffs=linked('closeout','projectId',job);
   const crew=linked('crew_milestone','projectId',job);
   if(!signoffs.length||signoffs.some(row=>row.status!=='signed'||!get(row,'signedBy'))) {
@@ -53,6 +56,8 @@ export function buildConstructionCloseout(scope:ConstructionPacketScope,records:
     ...attempts.map(row=>({kind:'inspection_attempt',id:row.id,title:row.title,rowVersion:row.version,
       outcome:get(row,'outcome'),reference:get(row,'reference')})),
     ...evidence.map(row=>({kind:'inspection_evidence',id:row.id,title:row.title,rowVersion:row.version,reference:get(row,'reference')})),
+    ...corrections.map(row=>({kind:'verified_correction',id:row.id,title:row.title,rowVersion:row.version,
+      reference:get(row,'reinspectionId')})),
     ...signoffs.map(row=>({kind:'turnover_signoff',id:row.id,title:row.title,rowVersion:row.version,recordedSigner:get(row,'signedBy'),
       reference:get(row,'note')})),
     ...crew.map(row=>({kind:'crew_proof',id:row.id,title:row.title,rowVersion:row.version,reference:get(row,'proofRef')})),

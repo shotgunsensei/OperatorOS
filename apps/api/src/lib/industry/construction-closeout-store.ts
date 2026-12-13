@@ -63,7 +63,7 @@ async function records(tx:Tx,s:Scope) {
     ), job_inspections AS (
       SELECT id FROM scoped WHERE item_type='industry_v1:inspection' AND data->>'permitId' IN (SELECT id FROM job_permits)
     )
-    SELECT id, tenant_id AS "tenantId", substring(item_type from 13) AS kind, title,status,version,
+    SELECT id, tenant_id AS "tenantId", CASE WHEN item_type='construction_inspection_correction_v1' THEN 'assigned_correction' ELSE substring(item_type from 13) END AS kind, title,status,version,
       to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",data
     FROM scoped WHERE
       (item_type='industry_v1:project' AND id=${s.projectId}) OR
@@ -71,7 +71,7 @@ async function records(tx:Tx,s:Scope) {
       (item_type='industry_v1:inspection' AND id IN (SELECT id FROM job_inspections)) OR
       (item_type IN ('industry_v1:inspection_attempt','industry_v1:inspection_evidence')
         AND data->>'inspectionId' IN (SELECT id FROM job_inspections)) OR
-      (item_type IN ('industry_v1:closeout','industry_v1:crew_milestone') AND data->>'projectId'=${s.projectId})
+      (item_type IN ('industry_v1:closeout','industry_v1:crew_milestone','construction_inspection_correction_v1') AND data->>'projectId'=${s.projectId})
     ORDER BY id LIMIT 801`);
   if(result.rows.length>800)throw new ConstructionCloseoutError('NOT_READY','This job has too many rows for one closeout packet.');
   return result.rows;
