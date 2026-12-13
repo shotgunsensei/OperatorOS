@@ -171,6 +171,7 @@ export async function registerChurchSmallGroupJoinRoutes(app:FastifyInstance) {
           (input.action!=='approve'||row.data.approvedRosterId===input.expectedRosterId&&row.data.approvedGroupVersion===input.expectedGroupVersion))
           return {requestId:row.id,status:row.status,version:row.version};
         if(row.status!=='pending'||row.version!==input.expectedVersion)throw conflict('This request changed. Refresh before deciding.');
+        let approvedMembershipId:string|null=null;
         if(input.action==='approve') {
           if(selected?.data.joinRequests!=='on')throw conflict('This group is no longer accepting approvals.');
           const roster=row.createdByUserId?await approvedRoster(tx,actor,row.createdByUserId):null;
@@ -183,12 +184,13 @@ export async function registerChurchSmallGroupJoinRoutes(app:FastifyInstance) {
           const [count]=await tx.select({total:sql<number>`count(*)::int`}).from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
             eq(items.status,'assigned'),eq(field('groupId'),groupId)));
           if((count?.total??0)>=200)throw conflict('This group reached its adult roster limit.');
-          await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
-            itemType:'industry_v1:church_small_group_member',title:'Group roster assignment',status:'assigned',data:{groupId,volunteerId:roster.id}});
+          const [membership]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+            itemType:'industry_v1:church_small_group_member',title:'Group roster assignment',status:'assigned',data:{groupId,volunteerId:roster.id}}).returning({id:items.id});
+          approvedMembershipId=membership.id;
         }
         const [saved]=await tx.update(items).set({status:target,version:row.version+1,updatedAt:new Date(),
           data:{...row.data,decisionActor:actor.userId,...(input.action==='approve'?{
-            approvedRosterId:input.expectedRosterId,approvedGroupVersion:input.expectedGroupVersion}: {})}}).where(eq(items.id,row.id)).returning();
+            approvedRosterId:input.expectedRosterId,approvedGroupVersion:input.expectedGroupVersion,approvedMembershipId}: {})}}).where(eq(items.id,row.id)).returning();
         await recordAudit(tx,actor,row.id,'church_small_group_join_'+target);
         return {requestId:saved.id,status:saved.status,version:saved.version};
       });
