@@ -1,0 +1,218 @@
+import { sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../../db.js';
+
+type Scope={tenant:string;station:string;actor:string};
+type Executor=Pick<typeof db,'execute'>;
+const max=999_999_999;
+const bounded=(maxLength:number)=>z.string().trim().min(1).max(maxLength)
+  .refine(text=>![...text].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127));
+export const stockId=z.string().uuid().transform(input=>input.toLowerCase());
+export const recipeKey=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
+export const ingredientInput=z.object({
+  name:bounded(80),unit:z.enum(['g','mL','each']),lowStockAt:z.number().int().min(0).max(max).nullable(),
+}).strict();
+export const stockMovementInput=z.object({
+  kind:z.enum(['count','receive','waste']),quantity:z.number().int().min(0).max(max),
+  revision:z.number().int().min(0).max(2_147_483_646),reason:bounded(200),
+}).strict().refine(command=>command.kind==='count'||command.quantity>0);
+export const recipeInput=z.object({
+  baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
+  ingredients:z.array(z.object({ingredientId:stockId,quantity:z.number().int().min(1).max(max)}).strict())
+    .min(1).max(25).refine(lines=>new Set(lines.map(line=>line.ingredientId)).size===lines.length),
+}).strict();
+
+type IngredientInput=z.infer<typeof ingredientInput>;
+type Ingredient=IngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
+type MovementInput=z.infer<typeof stockMovementInput>;
+type Movement=MovementInput & {id:string;delta:number;onHand:number;recordedBy:string|null;recordedAt:Date|string};
+type RecipeInput=z.infer<typeof recipeInput>;
+type Recipe=Omit<RecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;
+  publishedAt:Date|string;ingredients:Array<RecipeInput['ingredients'][number] & Pick<IngredientInput,'name'|'unit'>>};
+
+type Refusal='REGISTER_STOCK_NOT_FOUND'|'REGISTER_STOCK_MANAGER_REQUIRED'|'REGISTER_INGREDIENT_CONFLICT'|
+  'REGISTER_STOCK_CONFLICT'|'REGISTER_STOCK_CHANGED'|'REGISTER_STOCK_INITIAL_COUNT_REQUIRED'|'REGISTER_STOCK_TOO_LOW'|
+  'REGISTER_STOCK_LIMIT'|'REGISTER_RECIPE_MENU_CHANGED'|'REGISTER_RECIPE_CONFLICT'|'REGISTER_RECIPE_CHANGED';
+export class RegisterStockError extends Error {
+  constructor(readonly code:Refusal){super(code);}
+}
+
+const scoped=(s:Scope)=>sql`tenant_id=${s.tenant} AND station_id=${s.station}`;
+const ingredientColumns=sql`i.id,i.name,i.unit,i.low_stock_at AS "lowStockAt",i.on_hand AS "onHand",i.revision,i.created_by AS "createdBy"`;
+const movementColumns=sql`m.id,m.kind,m.quantity,m.delta,m.on_hand AS "onHand",m.revision,m.reason,
+  m.recorded_by AS "recordedBy",m.recorded_at AS "recordedAt"`;
+const recipeColumns=sql`r.id,r.menu_id AS "menuId",r.item_id AS "itemId",r.variant_id AS "variantId",r.revision,
+  r.base_recipe_id AS "baseRecipeId",r.published_by AS "publishedBy",r.published_at AS "publishedAt",
+  (SELECT jsonb_agg(jsonb_build_object('ingredientId',c.ingredient_id,'quantity',c.quantity,
+      'name',c.ingredient_name,'unit',c.ingredient_unit) ORDER BY c.ingredient_id)
+    FROM food_register_recipe_ingredients c
+    WHERE c.tenant_id=r.tenant_id AND c.station_id=r.station_id AND c.recipe_id=r.id) AS ingredients`;
+const movementValue=(m:Movement)=>({...m,recordedAt:new Date(m.recordedAt).toISOString()});
+const recipeValue=(r:Recipe)=>({...r,publishedAt:new Date(r.publishedAt).toISOString()});
+const notFound=()=>new RegisterStockError('REGISTER_STOCK_NOT_FOUND');
+
+// The mounted route uses central entitlement and write checks; money/stock
+// roles are rechecked in the write transaction against current membership.
+async function authorize(tx:Executor,s:Scope,lock:boolean){
+  const station=(await tx.execute<{role:string}>(sql`
+    SELECT m.role FROM food_register_stations st
+    JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
+    JOIN users u ON u.id=m.user_id AND u.status='active'
+    WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND m.role IN ('owner','admin','member')
+    ${lock?sql`FOR UPDATE OF st FOR SHARE OF m,u`:sql``}`)).rows[0];
+  if(!station)throw notFound();
+  if(!['owner','admin'].includes(station.role)){
+    const grant=await tx.execute(sql`SELECT a.id FROM tenant_user_module_access a
+      JOIN modules mod ON mod.id=a.module_id AND mod.slug='food-truck-ops' AND mod.archived_at IS NULL
+      WHERE a.tenant_id=${s.tenant} AND a.user_id=${s.actor} AND a.access_level IN ('manager','module_admin')
+      ${lock?sql`FOR SHARE OF a`:sql``}`);
+    if(!grant.rows.length)throw new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED');
+  }
+}
+
+export async function createIngredient(s:Scope,id:string,input:IngredientInput) {
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const prior=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
+      WHERE ${scoped(s)} AND id=${id}::uuid`)).rows[0];
+    if(prior){
+      if(prior.name!==input.name||prior.unit!==input.unit||prior.lowStockAt!==input.lowStockAt||prior.createdBy!==s.actor)
+        throw new RegisterStockError('REGISTER_INGREDIENT_CONFLICT');
+      // Return the original create response, not a later counted balance.
+      return {created:false,value:{...prior,onHand:null,revision:0}};
+    }
+    const inserted=(await tx.execute<Ingredient>(sql`INSERT INTO food_register_ingredients AS i
+      (tenant_id,station_id,id,name,unit,low_stock_at,created_by)
+      VALUES (${s.tenant},${s.station},${id}::uuid,${input.name},${input.unit},${input.lowStockAt},${s.actor})
+      ON CONFLICT DO NOTHING RETURNING ${ingredientColumns}`)).rows[0];
+    if(!inserted)throw new RegisterStockError('REGISTER_INGREDIENT_CONFLICT');
+    return {created:true,value:inserted};
+  });
+}
+
+export async function listIngredients(s:Scope,after?:string) {
+  await authorize(db,s,false);
+  const cursor=after??null;
+  if(cursor&&!(await db.execute(sql`SELECT 1 FROM food_register_ingredients WHERE ${scoped(s)} AND id=${cursor}::uuid`)).rows.length)
+    throw notFound();
+  const result=await db.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
+    WHERE ${scoped(s)} AND (${cursor}::uuid IS NULL OR id>${cursor}::uuid) ORDER BY id LIMIT 26`);
+  const ingredients=result.rows.slice(0,25);
+  return {ingredients,nextCursor:result.rows.length>25?ingredients.at(-1)?.id??null:null};
+}
+
+export async function recordStockMovement(s:Scope,ingredient:string,id:string,input:MovementInput) {
+  return db.transaction(async tx=>{
+    await authorize(tx,s,true);
+    const current=(await tx.execute<Ingredient>(sql`SELECT ${ingredientColumns} FROM food_register_ingredients i
+      WHERE ${scoped(s)} AND id=${ingredient}::uuid FOR UPDATE`)).rows[0];
+    if(!current)throw notFound();
+    const saved=(await tx.execute<Movement>(sql`SELECT ${movementColumns} FROM food_register_stock_movements m
+      WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid AND id=${id}::uuid`)).rows[0];
+    if(saved){
+      if(saved.recordedBy!==s.actor||saved.revision!==input.revision+1||saved.kind!==input.kind||saved.quantity!==input.quantity||
+          saved.reason!==input.reason)throw new RegisterStockError('REGISTER_STOCK_CONFLICT');
+      return {created:false,value:movementValue(saved)};
+    }
+    if(current.revision!==input.revision)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+    if(input.kind!=='count'&&current.onHand===null)throw new RegisterStockError('REGISTER_STOCK_INITIAL_COUNT_REQUIRED');
+    const previous=current.onHand??0;
+    const onHand=input.kind==='count'?input.quantity:previous+(input.kind==='receive'?input.quantity:-input.quantity);
+    if(onHand<0)throw new RegisterStockError('REGISTER_STOCK_TOO_LOW');
+    if(onHand>max)throw new RegisterStockError('REGISTER_STOCK_LIMIT');
+    const updated=await tx.execute(sql`UPDATE food_register_ingredients SET on_hand=${onHand},revision=revision+1
+      WHERE ${scoped(s)} AND id=${ingredient}::uuid AND revision=${input.revision} RETURNING revision`);
+    if(!updated.rows.length)throw new RegisterStockError('REGISTER_STOCK_CHANGED');
+    const movement=(await tx.execute<Movement>(sql`INSERT INTO food_register_stock_movements AS m
+      (tenant_id,station_id,ingredient_id,id,kind,quantity,delta,on_hand,revision,reason,recorded_by)
+      VALUES (${s.tenant},${s.station},${ingredient}::uuid,${id}::uuid,${input.kind},${input.quantity},${onHand-previous},
+        ${onHand},${input.revision+1},${input.reason},${s.actor}) RETURNING ${movementColumns}`)).rows[0];
+    if(!movement)throw new Error('Food Truck stock movement did not commit');
+    return {created:true,value:movementValue(movement)};
+  });
+}
+
+export async function listStockMovements(s:Scope,ingredient:string,after?:string) {
+  await authorize(db,s,false);
+  if(!(await db.execute(sql`SELECT 1 FROM food_register_ingredients WHERE ${scoped(s)} AND id=${ingredient}::uuid`)).rows.length)
+    throw notFound();
+  let revision:number|null=null;
+  if(after){
+    const anchor=(await db.execute<{revision:number}>(sql`SELECT revision FROM food_register_stock_movements
+      WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid AND id=${after}::uuid`)).rows[0];
+    if(!anchor)throw notFound();
+    revision=anchor.revision;
+  }
+  const page=await db.execute<Movement>(sql`SELECT ${movementColumns} FROM food_register_stock_movements m
+    WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid AND (${revision}::int IS NULL OR revision<${revision}::int)
+    ORDER BY revision DESC LIMIT 26`);
+  const movements=page.rows.slice(0,25).map(movementValue);
+  return {movements,nextCursor:page.rows.length>25?movements.at(-1)?.id??null:null};
+}
+
+const forVariant=(menu:string,item:string,variant:string)=>sql`r.menu_id=${menu} AND r.item_id=${item} AND r.variant_id=${variant}`;
+const componentKey=(lines:RecipeInput['ingredients'])=>JSON.stringify(lines.map(line=>[line.ingredientId,line.quantity])
+  .sort((left,right)=>String(left[0]).localeCompare(String(right[0]))));
+export async function publishRegisterRecipe(s:Scope,menu:string,id:string,input:RecipeInput) {
+  return db.transaction(async tx=>{
+    // Same station lock as menu publication, and no live balance updates.
+    await authorize(tx,s,true);
+    const prior=(await tx.execute<Recipe>(sql`SELECT ${recipeColumns} FROM food_register_recipes r
+      WHERE ${scoped(s)} AND r.id=${id}::uuid`)).rows[0];
+    if(prior){
+      if(prior.publishedBy!==s.actor||prior.menuId!==menu||prior.itemId!==input.itemId||prior.variantId!==input.variantId||
+          prior.baseRecipeId!==input.baseRecipeId||componentKey(prior.ingredients)!==componentKey(input.ingredients))
+        throw new RegisterStockError('REGISTER_RECIPE_CONFLICT');
+      return {created:false,value:recipeValue(prior)};
+    }
+    const active=(await tx.execute<{id:string;hasVariant:boolean}>(sql`
+      SELECT m.id,EXISTS(SELECT 1 FROM jsonb_array_elements(m.definition->'items') item
+        CROSS JOIN LATERAL jsonb_array_elements(item->'variants') v
+        WHERE item->>'id'=${input.itemId} AND v->>'id'=${input.variantId}) AS "hasVariant"
+      FROM food_register_menus m WHERE ${scoped(s)} AND m.effective_at<=statement_timestamp()
+      ORDER BY effective_at DESC LIMIT 1`)).rows[0];
+    if(active?.id!==menu)throw new RegisterStockError('REGISTER_RECIPE_MENU_CHANGED');
+    if(!active.hasVariant)throw notFound();
+    const latest=(await tx.execute<{id:string;revision:number}>(sql`SELECT r.id,r.revision FROM food_register_recipes r
+      WHERE ${scoped(s)} AND ${forVariant(menu,input.itemId,input.variantId)} ORDER BY revision DESC LIMIT 1`)).rows[0];
+    if((latest?.id??null)!==input.baseRecipeId||(latest?.revision??0)>=2_147_483_647)
+      throw new RegisterStockError('REGISTER_RECIPE_CHANGED');
+    const payload=JSON.stringify(input.ingredients);
+    const registered=await tx.execute(sql`SELECT i.id FROM food_register_ingredients i
+      JOIN jsonb_to_recordset(${payload}::jsonb) AS x("ingredientId" uuid,quantity int) ON x."ingredientId"=i.id
+      WHERE ${scoped(s)}`);
+    if(registered.rows.length!==input.ingredients.length)throw notFound();
+    await tx.execute(sql`INSERT INTO food_register_recipes
+      (tenant_id,station_id,id,menu_id,item_id,variant_id,revision,base_recipe_id,published_by)
+      VALUES (${s.tenant},${s.station},${id}::uuid,${menu},${input.itemId},${input.variantId},
+        ${(latest?.revision??0)+1},${input.baseRecipeId}::uuid,${s.actor})`);
+    await tx.execute(sql`INSERT INTO food_register_recipe_ingredients
+      (tenant_id,station_id,recipe_id,ingredient_id,quantity,ingredient_name,ingredient_unit)
+      SELECT i.tenant_id,i.station_id,${id}::uuid,i.id,x.quantity,i.name,i.unit
+      FROM food_register_ingredients i JOIN jsonb_to_recordset(${payload}::jsonb)
+        AS x("ingredientId" uuid,quantity int) ON x."ingredientId"=i.id
+      WHERE ${scoped(s)}`);
+    const created=(await tx.execute<Recipe>(sql`SELECT ${recipeColumns} FROM food_register_recipes r
+      WHERE ${scoped(s)} AND r.id=${id}::uuid`)).rows[0];
+    if(!created)throw new Error('Food Truck recipe did not publish');
+    return {created:true,value:recipeValue(created)};
+  });
+}
+
+export async function listRegisterRecipes(s:Scope,menu:string,item:string,variant:string,after?:string) {
+  await authorize(db,s,false);
+  const menuFound=await db.execute(sql`SELECT 1 FROM food_register_menus WHERE ${scoped(s)} AND id=${menu}`);
+  if(!menuFound.rows.length)throw notFound();
+  let revision:number|null=null;
+  if(after){
+    const anchor=(await db.execute<{revision:number}>(sql`SELECT r.revision FROM food_register_recipes r
+      WHERE ${scoped(s)} AND ${forVariant(menu,item,variant)} AND r.id=${after}::uuid`)).rows[0];
+    if(!anchor)throw notFound();
+    revision=anchor.revision;
+  }
+  const page=await db.execute<Recipe>(sql`SELECT ${recipeColumns} FROM food_register_recipes r
+    WHERE ${scoped(s)} AND ${forVariant(menu,item,variant)} AND
+      (${revision}::int IS NULL OR r.revision<${revision}::int) ORDER BY r.revision DESC LIMIT 26`);
+  const recipes=page.rows.slice(0,25).map(recipeValue);
+  return {recipes,nextCursor:page.rows.length>25?recipes.at(-1)?.id??null:null};
+}

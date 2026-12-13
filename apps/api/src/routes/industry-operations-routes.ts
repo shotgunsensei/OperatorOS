@@ -8,6 +8,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
+import { enforceChurchResourceReservation } from '../lib/industry/church-resource-reservations.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
@@ -78,6 +79,7 @@ const invalid = (error: string) => new IndustryError(400, 'INDUSTRY_RECORD_INVAL
 const notFound = () => new IndustryError(404, 'INDUSTRY_RECORD_NOT_FOUND', 'Record not found.');
 const badState = (error: string) => new IndustryError(409, 'INDUSTRY_STATE_CONFLICT', error);
 const managerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can review a substitution.');
+const resourceManagerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can decide a resource reservation.');
 
 function respond(reply: FastifyReply, error: unknown) {
   if (error instanceof IndustryError) return reply.code(error.status).send({ code: error.code, error: error.message });
@@ -267,6 +269,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
+          await enforceChurchResourceReservation({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:resourceManagerRequired});
           if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
             // Uses the same per-tenant/module transaction lock as intake and
             // updates, so agreement activation and intake cannot race.
@@ -436,6 +439,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current, hasManagerAccess(request));
           await enforceChurchSubstitution({tx,tenantId,slug,kind,actorId:userId,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired});
+          await enforceChurchResourceReservation({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:resourceManagerRequired});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

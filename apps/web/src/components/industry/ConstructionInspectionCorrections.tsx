@@ -1,0 +1,128 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,space} from '@/lib/design-tokens';
+
+type Fields=Record<string,string|number|boolean|null>;
+type Source={id:string;title:string;data:Fields};
+type Correction={id:string;status:'assigned'|'submitted'|'verified';version:number;data:Fields;canSubmit?:boolean};
+type Member={id:string;name:string};
+class ReplyError extends Error{constructor(readonly status:number,message:string){super(message);}}
+const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
+const gray=(e:unknown)=>e instanceof Error?e.message:'The correction request could not be confirmed.';
+function endpoint(tenantId:string,projectId:string) {
+  const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspection-corrections';
+  return async <T,>(path='',init:RequestInit={}):Promise<T>=>{
+    const check=()=>{if(getActiveTenantId()!==tenantId)throw new ReplyError(409,'Your organization changed. Reopen this job.');};
+    check();
+    const r=await fetch(base+path,{...init,credentials:'include',cache:'no-store',
+      headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId}});
+    const data=await r.json().catch(()=>null);
+    check();
+    if(!r.ok)throw new ReplyError(r.status,typeof data?.error==='string'?data.error:'Correction records could not be loaded.');
+    if(!data||typeof data!=='object')throw new Error('The correction response is unavailable.');
+    return data as T;
+  };
+}
+const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
+const field=(f:FormData,key:string)=>String(f.get(key)??'');
+
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];
+}){
+  const [corrections,setCorrections]=useState<Correction[]>();
+  const [team,setTeam]=useState<Member[]>();
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [working,setWorking]=useState(false);
+  const request=useRef<AbortController>();
+  const inFlight=useRef(false);
+  const api=endpoint(tenantId,projectId);
+
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setWorking(false);inFlight.current=false;
+    const get=endpoint(tenantId,projectId);
+    void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
+      if(!ctrl.signal.aborted)setCorrections(v.records);
+    },e=>{if(!ctrl.signal.aborted)setError(gray(e));});
+    if(canManage&&canWrite)void get<{team:Member[]}>('/team',{signal:ctrl.signal}).then(v=>{
+      if(!ctrl.signal.aborted)setTeam(v.team);
+    },e=>{if(!ctrl.signal.aborted)setError(gray(e));});
+    return ()=>ctrl.abort();
+  },[tenantId,projectId,canManage,canWrite]);
+
+  async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
+    payload:(f:FormData)=>Record<string,string|number>,message:string){
+    event.preventDefault();
+    if(inFlight.current||!request.current)return;
+    const form=event.currentTarget,fields=new FormData(form),{signal}=request.current;
+    inFlight.current=true;setWorking(true);setError('');setNotice('');
+    try{
+      await api(url,{signal,method,body:JSON.stringify(payload(fields))});
+      const current=await api<{records:Correction[]}>('',{signal});
+      if(!signal.aborted){setCorrections(current.records);setNotice(message);form.reset();}
+    }catch(e){
+      if(!signal.aborted){
+        setError(gray(e));
+        if(e instanceof ReplyError&&(e.status===403||e.status===404)){setCorrections(undefined);setTeam(undefined);}
+        try{const v=await api<{records:Correction[]}>('',{signal});if(!signal.aborted)setCorrections(v.records);}catch{/* Do not guess whether a write completed. */}
+      }
+    }finally{
+      if(!signal.aborted){inFlight.current=false;setWorking(false);}
+    }
+  }
+  if(!canManage&&corrections?.length===0&&!error)return null;
+  const assigned=new Set(corrections?.map(item=>item.data.failureId));
+  const unresolved=attempts.filter(a=>a.data.outcome==='corrections_required'&&!assigned.has(a.id));
+  return <section aria-label="Assigned inspection corrections" style={formStyle}>
+    <h4>Assigned inspection corrections</h4>
+    <small>Internal work log only. Record the actual authority result in the inspection history; this does not book or submit an inspection.</small>
+    {error&&<p role="alert">{error}</p>}
+    {notice&&<p role="status">{notice}</p>}
+    {!corrections&&!error&&<p>Loading correction assignments…</p>}
+    {corrections?.length===0&&<p>No active or verified assignments for this job yet.</p>}
+    {canManage&&canWrite&&!!corrections&&!!team?.length&&!!unresolved.length&&
+      <form style={formStyle} onSubmit={e=>void change(e,'','POST',f=>({action:'assign',failureId:field(f,'failure'),
+        assigneeId:field(f,'assignee'),instructions:field(f,'instructions')}),'Correction assigned.')}>
+        <label>Failed inspection visit <select name="failure" defaultValue="" required><option value="" disabled>Select a visit</option>
+          {unresolved.map(a=><option key={a.id} value={a.id}>{String(a.data.occurred)} · {a.title}</option>)}</select></label>
+        <label>Accountable team member <select name="assignee" defaultValue="" required><option value="" disabled>Select a person</option>
+          {team.map(user=><option key={user.id} value={user.id}>{user.name}</option>)}</select></label>
+        <label>Repair instructions <textarea name="instructions" required maxLength={750}/></label>
+        <button type="submit" disabled={working} style={buttonStyles.secondary}>Assign correction</button>
+      </form>}
+    {corrections?.map(item=>{
+      const fail=attempts.find(a=>a.id===item.data.failureId);
+      const matches=(a:Source)=>!!fail&&a.data.inspectionId===fail.data.inspectionId;
+      const proof=evidence.find(e=>e.id===item.data.evidenceId);
+      const proofChoices=evidence.filter(e=>matches(e)&&e.data.reference&&e.data.category!=='field_note'&&
+        String(e.data.observed)>=String(fail?.data.occurred));
+      const passes=attempts.filter(a=>matches(a)&&a.data.outcome==='passed'&&a.data.reference&&
+        !!proof&&String(a.data.occurred)>=String(proof.data.observed));
+      const managerTeamMember=team?.find(m=>m.id===item.data.assigneeId);
+      return <article key={item.id} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
+        <strong>{fail?.title??'Inspection correction'} · {statusLabels[item.status]}</strong>
+        {canManage&&managerTeamMember&&<small>Assigned to {managerTeamMember.name}</small>}
+        <small>Due {String(item.data.due)}</small>
+        <p>{String(item.data.instructions)}</p>
+        {proof&&<small>Submitted reference: {proof.title} · {String(proof.data.reference)}</small>}
+        {item.status==='verified'&&<small>Verified {new Date(String(item.data.verifiedAt)).toLocaleDateString()} · {attempts.find(a=>a.id===item.data.reinspectionId)?.title??'Recorded reinspection'}</small>}
+        {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
+          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.')}>
+          <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
+            {proofChoices.map(e=><option key={e.id} value={e.id}>{e.title} · {String(e.data.reference)}</option>)}</select></label>
+          <button type="submit" disabled={working} style={buttonStyles.secondary}>Submit repair proof</button>
+        </form>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
+        {canWrite&&canManage&&item.status==='submitted'&&(passes.length?<form style={formStyle}
+          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'verify',expectedVersion:item.version,reinspectionId:field(f,'pass')}),'Correction verified against the recorded reinspection.')}>
+          <label>Passing reinspection <select name="pass" defaultValue="" required><option value="" disabled>Select a recorded pass</option>
+            {passes.map(a=><option key={a.id} value={a.id}>{a.title} · {String(a.data.reference)}</option>)}</select></label>
+          <button type="submit" disabled={working} style={buttonStyles.secondary}>Verify repair &amp; reinspection</button>
+          <small>A manager other than the assigned worker must verify.</small>
+        </form>:<p>Record a passing reinspection with an authority reference after the repair proof before verifying.</p>)}
+      </article>;
+    })}
+  </section>;
+}

@@ -6,6 +6,7 @@ import {
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError } from '../lib/industry/food-register-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
+import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
@@ -91,6 +92,7 @@ function invalid(reply: FastifyReply) {
 }
 
 export async function registerFoodRegisterStationRoutes(app: FastifyInstance): Promise<void> {
+  await registerFoodRegisterStockRoutes(app);
   const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control','no-store'); };
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess('food-truck-ops')] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess], bodyLimit: 2048 };

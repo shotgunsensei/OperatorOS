@@ -3348,6 +3348,15 @@ export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
   id:string; actorName:string|null; actorId:string|null; movedAt:string;
 }
 
+export type FoodStockUnit='g'|'mL'|'each';
+export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
+export type FoodStockIngredient=FoodStockIngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
+export type FoodStockMovementInput={kind:'count'|'receive'|'waste';quantity:number;revision:number;reason:string};
+export type FoodStockMovement=FoodStockMovementInput & {id:string;delta:number;onHand:number;recordedBy:string|null;recordedAt:string};
+export type FoodRecipeLine={ingredientId:string;quantity:number};
+export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[]};
+export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;
+  ingredients:Array<FoodRecipeLine & {name:string;unit:FoodStockUnit}>};
 export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPrepLane};
 export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
@@ -3368,6 +3377,10 @@ function foodRegisterFetch<T>(tenant: string, path: string, method = 'GET', body
     return value as T;
   });
 }
+const stockPath=(station:string)=>'/stations/'+encodeURIComponent(station)+'/stock';
+const stockIngredients=(station:string)=>stockPath(station)+'/ingredients';
+const stockIngredient=(station:string,ingredient:string)=>stockIngredients(station)+'/'+encodeURIComponent(ingredient);
+const stockRecipes=(station:string,menu:string)=>stockPath(station)+'/menus/'+encodeURIComponent(menu)+'/recipes';
 const registerDrawer = (id: string) => '/drawers/' + encodeURIComponent(id);
 const registerOrder = (drawer: string,order: string) => registerDrawer(drawer) + '/orders/' + encodeURIComponent(order);
 export const foodRegisterApi = {
@@ -3384,6 +3397,20 @@ export const foodRegisterApi = {
   assignKitchen:(tenant:string,station:string,lane:FoodRegisterPrepLane,command:FoodKitchenAssignment & {commandId:string})=>
     foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','PUT',command),
 
+  stockIngredients:(tenant:string,station:string,after?:string)=>
+    foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
+  saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>
+    foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
+  stockMovements:(tenant:string,station:string,ingredient:string,after?:string)=>
+    foodRegisterFetch<{movements:FoodStockMovement[];nextCursor:string|null}>(tenant,
+      stockIngredient(station,ingredient)+'/movements'+registerParams(after)),
+  saveStockMovement:(tenant:string,station:string,ingredient:string,id:string,command:FoodStockMovementInput)=>
+    foodRegisterFetch<FoodStockMovement>(tenant,stockIngredient(station,ingredient)+'/movements/'+encodeURIComponent(id),'PUT',command),
+  recipes:(tenant:string,station:string,menu:string,itemId:string,variantId:string,after?:string)=>
+    foodRegisterFetch<{recipes:FoodRecipe[];nextCursor:string|null}>(tenant,
+      stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
+  publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
+    foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
   stations: (tenant: string, after?: string, signal?: AbortSignal) =>
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>

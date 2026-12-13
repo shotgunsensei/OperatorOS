@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
@@ -280,6 +281,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             })}</ul> : <p>No open corrections from recorded attempts.</p>}
             <small>As recorded in the latest completed visit for each inspection.</small>
           </aside>
+          {selected&&history&&<ConstructionInspectionCorrections key={tenantId+':'+selected.id}
+            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}
+            attempts={history.attempts} evidence={history.evidence}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>

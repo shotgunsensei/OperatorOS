@@ -10,6 +10,7 @@ import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+import FoodTruckStock from './FoodTruckStock';
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -99,6 +100,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
+      {canWrite&&canManage&&<FoodTruckStock key={tenantId+station.id} tenant={tenantId} station={station.id}/>}
       <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
       {station.assignedToYou&&canWrite
         ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch}/>

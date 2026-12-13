@@ -33,6 +33,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterCashRefunds();
   await ensureFoodRegisterCashRefunds();
   await verifyFoodRegisterCashRefunds();
+  const {ensureFoodRegisterStock,verifyFoodRegisterStock}=await import('../src/lib/industry/food-register-stock-schema.js');
+  await ensureFoodRegisterStock();
+  await ensureFoodRegisterStock();
+  await verifyFoodRegisterStock();
   await ensureFoodRegisterMovements();
   await ensureFoodRegisterKitchenTickets();
   await ensureFoodRegisterKitchenTickets();
@@ -240,6 +244,60 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(available,{itemId:'taco',soldOut:false,revision:2});
     assert.deepEqual(check(await call('PUT',availability,manager,winning),200),soldState);
     assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[available]);
+    const stock=spot+'/stock', beansId=randomUUID(), coldId=randomUUID(), foreignId=randomUUID();
+    const beans=stock+'/ingredients/'+beansId, coldIngredient=stock+'/ingredients/'+coldId;
+    const ingredient={name:'Prepared beans',unit:'g',lowStockAt:500};
+    check(await call('PUT',beans,cashier,ingredient),403);
+    check(await call('GET',stock+'/ingredients',outsider,undefined,outsider.currentTenantId),404);
+    const createdIngredient=check(await call('PUT',beans,manager,ingredient),201);
+    assert.deepEqual(check(await call('PUT',beans,manager,ingredient),200),createdIngredient);
+    assert.equal(createdIngredient.revision,0);
+    assert.equal(createdIngredient.onHand,null);
+    check(await call('PUT',beans,manager,{...ingredient,unit:'mL'}),409);
+    check(await call('PUT',stock+'/ingredients/'+randomUUID(),manager,{...ingredient,name:'prepared BEANS'}),409);
+    check(await call('PUT',coldIngredient,manager,{name:'Cold salsa',unit:'mL',lowStockAt:null}),201);
+    check(await call('PUT',second+'/stock/ingredients/'+foreignId,manager,{name:'Other station beans',unit:'g',lowStockAt:0}),201);
+    const move=(path:string,id=randomUUID())=>path+'/movements/'+id;
+    const countPath=move(beans), wastePath=move(beans), receivePath=move(beans);
+    const countStock={kind:'count',quantity:1200,revision:0,reason:'Opening shelf count'};
+    const waste={kind:'waste',quantity:300,revision:1,reason:'Dropped container'};
+    check(await call('PUT',wastePath,manager,{...waste,revision:0}),409);
+    check(await call('PUT',countPath,manager,{...countStock,quantity:1.5}),400);
+    const countRecorded=check(await call('PUT',countPath,manager,countStock),201);
+    assert.equal(countRecorded.delta,1200);
+    assert.equal(countRecorded.onHand,1200);
+    const wastePair=await Promise.all([call('PUT',wastePath,manager,waste),call('PUT',wastePath,manager,waste)]);
+    assert.deepEqual(wastePair.map(r=>r.statusCode).sort(),[200,201]);
+    const wasteRecorded=wastePair[0].json();
+    assert.deepEqual(wastePair[1].json(),wasteRecorded);
+    assert.equal(wasteRecorded.delta,-300);
+    assert.equal(wasteRecorded.onHand,900);
+    assert.equal(wasteRecorded.recordedBy,manager.id);
+    check(await call('PUT',wastePath,manager,{...waste,quantity:301}),409);
+    assert.equal(check(await call('PUT',move(beans),manager,{...waste,revision:2,quantity:901}),409).code,'REGISTER_STOCK_TOO_LOW');
+    const receive={kind:'receive',quantity:250,revision:2,reason:'Commissary delivery'};
+    assert.equal(check(await call('PUT',receivePath,manager,receive),201).onHand,1150);
+    assert.equal(check(await call('PUT',move(beans),manager,{...receive,revision:1}),409).code,'REGISTER_STOCK_CHANGED');
+    assert.deepEqual(check(await call('GET',beans+'/movements',manager),200).movements.map((entry:{delta:number})=>entry.delta),[250,-300,1200]);
+    assert.deepEqual(check(await call('PUT',countPath,manager,countStock),200),countRecorded);
+    check(await call('GET',beans+'/movements?after='+randomUUID(),manager),404);
+    check(await call('GET',beans+'/movements',cashier),403);
+    const recipeId=randomUUID(), recipePath=stock+'/menus/'+next+'/recipes';
+    const recipe={baseRecipeId:null,itemId:'taco',variantId:'regular',
+      ingredients:[{ingredientId:beansId,quantity:120},{ingredientId:coldId,quantity:45}]};
+    check(await call('PUT',recipePath+'/'+recipeId,cashier,recipe),403);
+    check(await call('PUT',stock+'/menus/'+v1+'/recipes/'+recipeId,manager,recipe),409);
+    check(await call('PUT',recipePath+'/'+recipeId,manager,{...recipe,variantId:'unpublished'}),404);
+    check(await call('PUT',recipePath+'/'+recipeId,manager,{...recipe,ingredients:[{ingredientId:foreignId,quantity:120}]}),404);
+    const firstRecipe=check(await call('PUT',recipePath+'/'+recipeId,manager,recipe),201);
+    assert.equal(firstRecipe.revision,1);
+    assert.deepEqual(check(await call('PUT',recipePath+'/'+recipeId,manager,{...recipe,ingredients:[...recipe.ingredients].reverse()}),200),firstRecipe);
+    check(await call('PUT',recipePath+'/'+recipeId,manager,{...recipe,ingredients:[{ingredientId:beansId,quantity:130}]}),409);
+    const secondRecipe=check(await call('PUT',recipePath+'/'+randomUUID(),manager,
+      {...recipe,baseRecipeId:recipeId,ingredients:[{ingredientId:beansId,quantity:130}]}),201);
+    assert.equal(secondRecipe.revision,2);
+    assert.equal(check(await call('PUT',recipePath+'/'+randomUUID(),manager,{...recipe,baseRecipeId:recipeId}),409).code,'REGISTER_RECIPE_CHANGED');
+    assert.deepEqual(check(await call('GET',recipePath+'?itemId=taco&variantId=regular',manager),200).recipes,[secondRecipe,firstRecipe]);
     const receipts = '/drawers/'+d+'/receipts';
     const closePath = '/drawers/'+d+'/close', countInput = { countedCents:5550 };
     check(await call('GET',closePath,cashier),404);
@@ -301,6 +359,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const [result, replay] = await Promise.all([call('POST',orderPath+'/cash',cashier,finish),call('POST',orderPath+'/cash',cashier,finish)]);
     const final = check(result,200);
     assert.deepEqual(check(replay,200),final);
+    const manualBalances=check(await call('GET',stock+'/ingredients',manager),200).ingredients;
+    assert.equal(manualBalances.find((i:{id:string})=>i.id===beansId).onHand,1150,'sales never deduct pilot stock');
+    assert.equal(manualBalances.find((i:{id:string})=>i.id===coldId).onHand,null,'unmeasured stock stays unknown');
     assert.deepEqual((await prep()).rows,[
       {lane:'cold',lines:[{name:'Cold salsa',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]},
       {lane:'hot',lines:[{name:'Taco combo',variantName:'Regular',quantity:1,allergyNotes:'Contains wheat',modifiers:['Beans']}]},

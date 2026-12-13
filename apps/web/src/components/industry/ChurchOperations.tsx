@@ -6,6 +6,7 @@ import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchRosterImport from './ChurchRosterImport';
+import ChurchResources from './ChurchResources';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -21,7 +22,7 @@ const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Sat
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const { records, loading, error, working, canManage, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
-  const [view, setView] = useState<'services' | 'roster'>('services');
+  const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
   const [assignments, setAssignments] = useState<Record<string, string>>({});
@@ -113,6 +114,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <nav aria-label="Church workspaces" style={line}>
         <button type="button" aria-pressed={view === 'services'} style={view === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
         <button type="button" aria-pressed={view === 'roster'} style={view === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
+        <button type="button" aria-pressed={view==='resources'} style={view==='resources'?buttonStyles.primary:buttonStyles.secondary}
+          onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
         <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </nav>
     </header>
@@ -159,7 +162,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Role notes <textarea name="notes" maxLength={300} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add to roster</button>
       </form>}
-    </div> : <>
+    </div> : view==='resources' ? <ChurchResources key={tenantId} records={records} today={today} canWrite={canWrite}
+      canManage={canManage} disabled={disabled||!!error} create={create} update={update} run={handle}/> : <>
       <div style={line}>
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
