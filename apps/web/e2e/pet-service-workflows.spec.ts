@@ -184,6 +184,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
       const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
       const old=rows[at];expect(body.expectedVersion).toBe(old.version);
       const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      if(saved.kind==='service_booking'&&body.data?.applyRequestReviewId){
+        const review=rows.find(row=>row.id===body.data.applyRequestReviewId&&row.kind==='request_slot_review')!;
+        expect(body.data.applyRequestReviewVersion).toBe(review.version);
+        expect(body.data.date).toBe(review.data.checkedDate);
+        delete saved.data.applyRequestReviewId;delete saved.data.applyRequestReviewVersion;
+        rows.push(row('new-apply-receipt','request_slot_apply_receipt','Internal timing move','recorded',{
+          requestId:review.data.requestId,originalDate:old.data.date,originalTime:old.data.startTime,newDate:saved.data.date,newTime:saved.data.startTime}));
+      }
       if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.trainingGoalId){
         const goal=rows.find(r=>r.id===body.data.trainingGoalId&&r.kind==='training_goal');
         if(goal)Object.assign(saved.data,{goalLabelSnapshot:goal.data.goalLabel,targetPercentSnapshot:goal.data.targetPercent,
@@ -1511,4 +1519,40 @@ test('Pet manager saves and downloads minimal verified-time evidence on a phone'
   expect(writes).toEqual(['POST']);
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await expect(exportDesk).toHaveCount(0);
+});
+
+
+test('Pet manager explicitly applies one exact reviewed timing option on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('house','household','Synthetic Household','active',{handoff:'Private household'}),
+    row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+    row('booking','service_booking','Existing appointment','booked',{petId:'pet',date:'2027-06-10',startTime:'09:00',duration:30,
+      staff:'Private worker',location:'Private address',instruction:'Private notes',followUp:'',workerQualificationId:'assigned',roomId:'room'}),
+    row('intake','staff_request_intake','Staff request','pending',{householdId:'house',petId:'pet',visitId:'booking',visitVersion:1,
+      requestType:'alternate_time',source:'in_person_verified',staffVerified:true,preferredDate:'2027-06-12',preferredWindow:'afternoon',
+      originalDate:'2027-06-10',originalTime:'09:00'}),
+    row('review','request_slot_review','Verified check','recorded',{requestId:'intake',requestVersion:1,visitId:'booking',visitVersion:1,
+      checkedDate:'2027-06-12',checkedAt:'2027-06-10T12:00:00.000Z',results:JSON.stringify([
+        {time:'13:00',verdict:'blocked',blocked:['room_blocked'],unknown:[]},{time:'14:00',verdict:'recorded_checks_passed',blocked:[],unknown:[]}])}),
+  ];
+  const actions:{method:string;data:unknown}[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')actions.push({method:request.method(),data:request.postDataJSON()});});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Staff-recorded Pet requests');
+  await desk.getByText('Staff-recorded visit requests',{exact:true}).click();
+  const check=desk.getByRole('region',{name:'Check requested timing alternatives'});
+  await expect(check.getByRole('article',{name:'13:00 candidate'}).getByRole('button')).toHaveCount(0);
+  const choice=check.getByRole('article',{name:'14:00 candidate'});
+  await choice.getByRole('button',{name:'Select this timing option'}).click();
+  await expect(choice.getByText(/does not confirm client acceptance or send a message/)).toBeVisible();
+  expect(actions).toEqual([]);
+  await choice.getByRole('button',{name:'Apply internal appointment move'}).click();
+  await expect(check.getByText(/Internal move recorded: 2027-06-10 at 09:00 → 2027-06-12 at 14:00/)).toBeVisible();
+  await expect(check.getByRole('button',{name:'Apply internal appointment move'})).toHaveCount(0);
+  expect(actions).toEqual([{method:'PATCH',data:{expectedVersion:1,data:{
+    date:'2027-06-12',startTime:'14:00',applyRequestReviewId:'review',applyRequestReviewVersion:1}}}]);
+  expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:2,data:{date:'2027-06-12',startTime:'14:00'}});
+  expect(records.find(row=>row.id==='intake')).toMatchObject({status:'pending',version:1});
+  expect(await check.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 });

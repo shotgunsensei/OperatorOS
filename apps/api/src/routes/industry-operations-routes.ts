@@ -612,6 +612,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             try {applyConsignmentStockHold({status,data},current,userId,Date.now());}
             catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
+          if(slug==='pet-service-manager'&&kind==='service_booking'&&Object.hasOwn(data,'applyRequestReviewId')&&input.title!==undefined)
+            throw badState('Apply the reviewed timing option without changing the appointment title.');
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current, hasManagerAccess(request));
           await enforceChurchSubstitution({tx,tenantId,slug,kind,actorId:userId,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired});
           await enforceChurchResourceReservation({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:resourceManagerRequired});
