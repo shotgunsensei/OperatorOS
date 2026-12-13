@@ -1,0 +1,170 @@
+import {expect,test,type Page} from '@playwright/test';
+import {createHash,randomInt,randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
+const {Client}=createRequire(import.meta.url)('pg') as {Client:new(options:{connectionString:string})=>{
+  connect():Promise<void>;end():Promise<void>;
+  query<T=unknown>(sql:string,parameters:unknown[]):Promise<{rows:T[];rowCount:number|null}>;
+}};
+
+const slug='permit-warranty';
+const app='https://app.operatoros.net';
+const auth='https://auth.operatoros.net';
+const workspace='/app/apps/'+slug;
+const operations='/api/modules/'+slug+'/industry-operations';
+const rawPort=process.env.E2E_PROXY_PORT??'443';
+const proxyPort=/^\d{1,5}$/.test(rawPort)?Number(rawPort):0;
+if(proxyPort<1||proxyPort>65535)throw new Error('Invalid isolated exact-host TLS proxy port');
+
+// Canonical hostnames resolve only to the guarded local proxy; no production traffic.
+test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,viewport:{width:390,height:844},launchOptions:{
+  executablePath:process.env.OPOS_TEST_CHROMIUM||undefined,
+  args:['--no-proxy-server','--disable-background-networking','--ignore-certificate-errors',
+    '--host-resolver-rules=MAP operatoros.net 127.0.0.1:'+proxyPort+', MAP *.operatoros.net 127.0.0.1:'+proxyPort+', EXCLUDE localhost'],
+}});
+
+async function json<T>(page:Page,tenant:string,path:string,method:'GET'|'POST'='GET',body?:object) {
+  const result=await page.evaluate(async({tenant,path,method,body})=>{
+    const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+    return {status:response.status,text:await response.text(),cache:response.headers.get('cache-control')};
+  },{tenant,path,method,body});
+  expect(result.status,result.text).toBe(method==='POST'?201:200);
+  return {data:JSON.parse(result.text) as T,cache:result.cache};
+}
+type Permit={id:string;title:string;status:string;version:number;data:{authority:string;number:string;note:string;projectId:string;nextDate:string}};
+type Desk={packets:Array<{id:string;serial:number;recordedAt:string;digest:string;manifest:Record<string,unknown>;
+  receipt:null|{packetId:string;packetDigest:string;externalReference:string;recordedBy:string;submittedOn:string;method:string}}>};
+
+test('Permit exact-host signed manager verifies readiness and logs an actual reference without changing authority status',async({page,context,request})=>{
+  test.setTimeout(90_000);
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const allowed=new Set([rootUrl,app,auth]);
+  // Only network containment: allowed requests and responses are not mocked.
+  await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+  const errors:string[]=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const suffix=randomUUID().slice(0,12);
+  const email='permit-readiness-'+suffix+'@example.test';
+  const password='Disposable-Permit-Readiness-94!';
+  const authorityReference='SYN-RECEIPT-'+suffix;
+  const register=await request.post(apiUrl+'/v1/auth/register',{maxRedirects:0,headers:{host:'auth.operatoros.net',
+    'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':'10.88.35.'+randomInt(10,230)},
+    data:{email,password,name:'Synthetic Permit Manager'}});
+  expect(register.status(),await register.text()).toBe(202);
+  const pg=new Client({connectionString:database.url});
+  await pg.connect();
+  let promoted:string|undefined;
+  try {
+    const identity=await pg.query<{id:string;tenant_id:string}>('SELECT id,current_tenant_id AS tenant_id FROM users WHERE email=$1',[email]);
+    expect(identity.rows).toHaveLength(1);
+    const manager=identity.rows[0],tenant=manager.tenant_id;
+    const module=await pg.query<{id:string;status:string}>(`SELECT id,status FROM modules
+      WHERE slug=$1 AND base_url=$2 AND archived_at IS NULL AND entitlement_webhook_url IS NULL`,[slug,workspace]);
+    expect(module.rows).toHaveLength(1);
+    const moduleId=module.rows[0].id;
+    if(module.rows[0].status==='coming_soon'){
+      const updated=await pg.query<{id:string}>("UPDATE modules SET status='beta' WHERE id=$1 AND status='coming_soon' RETURNING id",[moduleId]);
+      promoted=updated.rows[0]?.id;
+      expect(promoted).toBe(moduleId);
+    }else expect(['beta','live','active']).toContain(module.rows[0].status);
+    await pg.query(`INSERT INTO tenant_modules (tenant_id,module_id,status,source,allow_all_members)
+      VALUES ($1,$2,'enabled','admin',false) ON CONFLICT (tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=false`,
+      [tenant,moduleId]);
+    const access=await pg.query("INSERT INTO tenant_user_module_access (tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'manager')",
+      [tenant,manager.id,moduleId]);
+    expect(access.rowCount).toBe(1);
+
+    await page.goto(rootUrl+'/app');
+    await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+    expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
+    await page.getByTestId('input-email').fill(email);
+    await page.getByTestId('input-password').fill(password);
+    await page.getByTestId('button-login').click();
+    await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+    await expect.poll(async()=>(await context.cookies(app)).find(cookie=>cookie.name==='operatoros_session'))
+      .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
+    await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+    expect(new URL(page.url()).origin).toBe(app);
+
+    const date=new Date(Date.now()+14*86_400_000).toISOString().slice(0,10);
+    const job=await json<{id:string}>(page,tenant,operations,'POST',{kind:'project',title:'Synthetic permit readiness job',
+      data:{site:'Synthetic north worksite',owner:'Synthetic client',targetDate:date}});
+    const opened=await json<Permit>(page,tenant,operations,'POST',{kind:'permit',title:'Synthetic building permit',
+      data:{projectId:job.data.id,authority:'Synthetic County Permit Office',number:'',nextDate:date,note:'Authority status baseline'}});
+    const permit=opened.data;
+    expect(permit.status).toBe('pending');
+    const listing=await json<{capabilities:{manager:boolean};records:Permit[]}>(page,tenant,operations);
+    expect(listing.data.capabilities.manager).toBe(true);
+    expect(listing.data.records.find(row=>row.id===permit.id)).toEqual(permit);
+
+    await page.goto(app+workspace);
+    await expect(page).toHaveURL(app+workspace);
+    await expect(page.getByRole('heading',{name:'Project Control Desk'})).toBeVisible();
+    const permitCard=page.locator('article').filter({has:page.getByRole('heading',{name:'Synthetic building permit',exact:true})});
+    await expect(permitCard.getByText('Pending',{exact:true})).toBeVisible();
+    await permitCard.getByRole('button',{name:'Jurisdiction packet and receipts'}).click();
+    const panel=permitCard.getByRole('region',{name:'Jurisdiction submission desk'});
+    const packetPath='/api/modules/'+slug+'/projects/'+job.data.id+'/permits/'+permit.id+'/submission-packets';
+
+    await panel.getByLabel('Document 1 label',{exact:true}).fill('Site diagram');
+    await panel.getByRole('button',{name:'Add required document'}).click();
+    await panel.getByLabel('Document 2 label',{exact:true}).fill('Inspection scope');
+    await panel.getByLabel('Document 2 reference',{exact:true}).fill('SYN-SCOPE-1');
+    await panel.getByRole('button',{name:'Save document checklist'}).click();
+    await expect(panel.getByText('Missing required references: Site diagram')).toBeVisible();
+    await expect(panel.getByRole('button',{name:'Mark packet internally ready'})).toHaveCount(0);
+
+    await panel.getByLabel('Document 1 reference',{exact:true}).fill('SYN-DIAGRAM-1');
+    await panel.getByRole('button',{name:'Save document checklist'}).click();
+    const freeze=panel.getByRole('button',{name:'Mark packet internally ready'});
+    await expect(freeze).toBeDisabled();
+    await panel.getByRole('checkbox',{name:/I reviewed this exact required-reference/}).check();
+    const [frozen]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===packetPath+'/ready'&&res.request().method()==='POST'),freeze.click()]);
+    expect(frozen.status()).toBe(201);
+    await expect(panel.getByText('Packet marked internally ready. Nothing was submitted.')).toBeVisible();
+    const index=await json<Desk>(page,tenant,packetPath);
+    expect(index.cache).toContain('no-store');
+    expect(index.data.packets).toHaveLength(1);
+    const packet=index.data.packets[0];
+    expect(packet).toMatchObject({serial:1,receipt:null,manifest:{projectId:job.data.id,permitId:permit.id,
+      recordedBy:manager.id,requirements:[{label:'Site diagram',reference:'SYN-DIAGRAM-1'},{label:'Inspection scope',reference:'SYN-SCOPE-1'}]}});
+    const [readyDownload]=await Promise.all([page.waitForEvent('download'),
+      panel.getByRole('button',{name:'Download verified readiness manifest'}).click()]);
+    expect(readyDownload.suggestedFilename()).toBe('permit-readiness-v1.json');
+    const bytes=await readFile((await readyDownload.path())!);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(packet.digest);
+    expect(JSON.parse(bytes.toString('utf8'))).toEqual(packet.manifest);
+
+    const today=packet.recordedAt.slice(0,10);
+    await panel.getByLabel('Authority receipt reference',{exact:true}).fill(authorityReference);
+    await panel.getByLabel('Actual submission date',{exact:true}).fill(today);
+    const record=panel.getByRole('button',{name:'Record actual submission receipt'});
+    await expect(record).toBeDisabled();
+    // The reference is a deliberately fictional record of an outside action.
+    // The UI must store it without performing or simulating any regulator action.
+    await panel.getByRole('checkbox',{name:/I already submitted this exact version/}).check();
+    const [logged]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===packetPath+'/'+packet.id+'/receipt'
+      &&res.request().method()==='POST'),record.click()]);
+    expect(logged.status()).toBe(201);
+    await expect(panel.getByText('Actual submission recorded: '+today+' · '+authorityReference)).toBeVisible();
+    await expect(permitCard.getByText('Pending',{exact:true})).toBeVisible();
+
+    await page.reload({waitUntil:'domcontentloaded'});
+    await permitCard.getByRole('button',{name:'Jurisdiction packet and receipts'}).click();
+    await panel.getByRole('button',{name:'Version 1 · Receipt recorded'}).click();
+    await expect(panel.getByText('Actual submission recorded: '+today+' · '+authorityReference)).toBeVisible();
+    const persisted=await json<Desk>(page,tenant,packetPath);
+    expect(persisted.data.packets).toHaveLength(1);
+    expect(persisted.data.packets[0]).toMatchObject({digest:packet.digest,manifest:packet.manifest,
+      receipt:{packetId:packet.id,packetDigest:packet.digest,externalReference:authorityReference,recordedBy:manager.id,submittedOn:today,method:'authority_portal'}});
+    const updated=await json<{records:Permit[]}>(page,tenant,operations);
+    expect(updated.data.records.find(row=>row.id===permit.id)).toEqual(permit);
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    expect(errors).toEqual([]);
+  } finally {
+    try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
+    finally{await pg.end();}
+  }
+});

@@ -1,0 +1,60 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError} from '../lib/industry/construction-submission-packets.js';
+
+const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
+const uuid=z.string().uuid().transform(value=>value.toLowerCase());
+const path=z.object({projectId:uuid,permitId:uuid}).strict();
+const receiptPath=path.extend({id:uuid});
+const empty=z.object({}).strict();
+const index=z.object({before:z.string().regex(/^[1-9][0-9]{0,14}$/).transform(Number).optional()}).strict();
+const checklist=z.object({expectedVersion:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),requirements:z.array(z.object({
+  label:z.string().trim().min(1).max(160),reference:z.string().trim().max(240),
+}).strict()).min(1).max(14)}).strict();
+const freeze=z.object({requestId:uuid,reviewToken:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const parsed=new Date(s+'T00:00:00Z');return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===s;
+});
+const receipt=z.object({requestId:uuid,externalReference:z.string().trim().min(2).max(240),
+  submittedOn:date,method:z.enum(['authority_portal','in_person','mail','other'])}).strict();
+const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_SUBMISSION_REQUEST_INVALID',error:'Check the permit packet request.'});
+const hidden=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_SUBMISSION_PACKET_NOT_FOUND',error:'Permit or submission packet not found.'});
+function failure(reply:FastifyReply,e:unknown){
+  if(!(e instanceof SubmissionPacketError))throw e;
+  return reply.code(e.status).send({code:'PERMIT_SUBMISSION_PACKET_REJECTED',error:e.message});
+}
+export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager:(request:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')],write=[...read,requireTenantModuleWriteAccess];
+  const scope=(request:FastifyRequest,p:z.output<typeof path>)=>{
+    const actor=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+    return {...p,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};
+  };
+  app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=path.safeParse(r.params),q=index.safeParse(r.query);
+    if(!p.success||!q.success)return invalid(reply);
+    try{return reply.send(await getSubmissionDesk(scope(r,p.data),q.data.before));}catch(e){return failure(reply,e);}
+  });
+  app.put(base+'/draft',{onRequest:noStore,preHandler:write,bodyLimit:16384},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=path.safeParse(r.params),c=checklist.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({review:await saveSubmissionDraft(scope(r,p.data),c.data)});}catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/ready',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=path.safeParse(r.params),c=freeze.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{const result=await freezeSubmissionReadiness(scope(r,p.data),c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/receipt',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=receiptPath.safeParse(r.params),c=receipt.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{const {id,...parent}=p.data;const result=await logActualSubmission(scope(r,parent),id,c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+}

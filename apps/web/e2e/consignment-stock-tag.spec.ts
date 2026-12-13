@@ -55,6 +55,16 @@ async function start(page:Page,path:string,rows:Row[]){
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
+    if(d.kind==='cycle_count'){
+      expect(d.data.reviewed).toBe(true);
+      expect(d.data.reference).toBe('COUNT-ISSUE-071');
+      expect(JSON.parse(d.data.selection)).toEqual(rows.map((item,i)=>[item.id,item.version,i?'missing':'seen']));
+      const record=row('fixture-cycle-071','cycle_count','Inventory cycle count','recorded',{
+        reference:d.data.reference,discrepancy:d.data.discrepancy,expectedCount:2,seenCount:1,missingCount:1,
+        lines:JSON.stringify(rows.map((item,i)=>({id:item.id,sku:item.data.sku,title:item.title,version:item.version,observation:i?'missing':'seen'}))),
+      });
+      rows.push(record);return r.fulfill({status:201,json:record});
+    }
     if(d.kind==='recorded_cart'){
       expect(d.data.tenderReference).toBe('OUTSIDE-070');
       expect(d.data.externalTaxCents).toBe(125);
@@ -109,6 +119,43 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager seals a phone spot count with exact scan and a missing-item correction reference',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+   row('10000000-0000-4000-8000-000000000001','stock_item','Dish','on_floor',{sku:'COUNT-DISH',askingPriceCents:1100,consignorShareBps:6000}),
+   row('10000000-0000-4000-8000-000000000002','stock_item','Vase','on_floor',{sku:'COUNT-VASE',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ const expected=[...rows];
+ await start(page,'cycle-count',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const region=page.getByRole('region',{name:'Inventory cycle count'});
+ await region.getByRole('checkbox',{name:'COUNT-DISH · Dish',exact:true}).check();
+ await region.getByRole('checkbox',{name:'COUNT-VASE · Vase',exact:true}).check();
+ await region.getByRole('button',{name:'Begin selected count'}).click();
+ const scan=region.getByRole('textbox',{name:'Scan exact count tag'});
+ await scan.fill('not-a-tag');await scan.press('Enter');
+ await expect(region.getByRole('alert')).toHaveText('Unknown tag. No item was counted.');
+ await scan.fill('count-dish');await scan.press('Enter');
+ await expect(region.getByText('Dish counted.',{exact:true})).toBeVisible();
+ await scan.fill('COUNT-DISH');await scan.press('Enter');
+ await expect(region.getByText('Tag already counted.',{exact:true})).toBeVisible();
+ const seal=region.getByRole('button',{name:'Seal reviewed count'});
+ await expect(seal).toBeDisabled();
+ await region.getByRole('button',{name:'Mark missing: Vase'}).click();
+ await expect(region.getByText('Expected 2 · Present 1 · Missing 1',{exact:true})).toBeVisible();
+ await region.getByRole('textbox',{name:'Correction work reference'}).fill('COUNT-ISSUE-071');
+ await region.getByRole('textbox',{name:'Discrepancy or follow-up note'}).fill('Vase not found by fitting room; assigned for recheck.');
+ await region.getByRole('checkbox',{name:/reviewed each selected item/}).check();
+ await seal.click();
+ await expect(region.getByText('Count recorded. No inventory or balances were changed.')).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ await region.getByText('COUNT-ISSUE-071 · Expected 2 · Present 1 · Missing 1',{exact:true}).click();
+ await expect(region.getByText('COUNT-VASE · Vase · Missing',{exact:true})).toBeVisible();
+ await expect(region.getByText('Vase not found by fitting room; assigned for recheck.')).toBeVisible();
+ expect(rows.filter(record=>record.kind==='stock_item')).toEqual(expected);
+});
 
 test('manager reviews a closed payout worksheet and records exact existing external evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});
