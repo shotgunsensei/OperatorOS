@@ -67,6 +67,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCatering();
   await ensureFoodCatering();
   await verifyFoodCatering();
+  const {isDisposableCateringAcceptancePilot}=await import('../src/routes/food-catering-routes.js');
+  assert.equal(isDisposableCateringAcceptancePilot({ ...process.env,OPERATOROS_FOOD_CATERING_ACCEPTANCE_EVIDENCE_PILOT:'0' }),false);
+  assert.equal(isDisposableCateringAcceptancePilot({ ...process.env,DATABASE_URL:'postgresql://example.test/operatoros_ft17_test' }),false);
+  assert.equal(isDisposableCateringAcceptancePilot(),true);
+  const {ensureFoodCateringAcceptance,verifyFoodCateringAcceptance}=await import('../src/lib/industry/food-catering-acceptance-schema.js');
+  await ensureFoodCateringAcceptance(); await ensureFoodCateringAcceptance(); await verifyFoodCateringAcceptance();
   const {ensureFoodCateringReadiness,verifyFoodCateringReadiness}=await import('../src/lib/industry/food-catering-readiness-schema.js');
   await ensureFoodCateringReadiness();
   await ensureFoodCateringReadiness();
@@ -209,6 +215,28 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(cateringRead.quote.subtotalCents,4536);
     assert.deepEqual(cateringRead.prepBrief,{reference:inq.reference,headcount:48,serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,
       lines:[{item:'Bean trays',lane:'hot',quantity:3},{item:'Iced tea carafes',lane:'cold',quantity:2}]});
+    await(async()=>{
+      const path=catPath+'/quotes/'+approval.requestId+'/acceptance-evidence', id=randomUUID();
+      await db.execute(sql`SELECT pg_sleep(0.005)`);
+      const sampled=(await db.execute<{receivedAt:string}>(sql`SELECT date_trunc('milliseconds',statement_timestamp())::text AS "receivedAt"`)).rows[0];
+      const cmd={sourceRef:'SYN-ACCEPT-7',receivedAt:new Date(sampled.receivedAt).toISOString(),term:'as_quoted_no_changes',
+        approvedSubtotalCents:4536,managerAttested:true};
+      assert.deepEqual(check(await call('GET',path,manager),200),{evidence:null});
+      check(await call('GET',path,cashier),403);
+      check(await call('PUT',path+'/'+id,cashier,cmd),403);
+      check(await call('PUT',path+'/'+id,outsider,cmd,outsider.currentTenantId),404);
+      check(await call('PUT',catPath+'/quotes/'+randomUUID()+'/acceptance-evidence/'+id,manager,cmd),404);
+      check(await call('PUT',path+'/'+id,manager,{...cmd,sourceRef:'someone@example.invalid'}),400);
+      check(await call('PUT',path+'/'+id,manager,{...cmd,approvedSubtotalCents:4535}),409);
+      check(await call('PUT',path+'/'+id,manager,{...cmd,receivedAt:'2089-01-01T00:00:00.000Z'}),409);
+      const race=await Promise.all([call('PUT',path+'/'+id,manager,cmd),call('PUT',path+'/'+id,manager,cmd)]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);
+      assert.deepEqual(race[0].json(),race[1].json());
+      assert.deepEqual(check(await call('GET',path,manager),200),{evidence:race[0].json()});
+      check(await call('PUT',path+'/'+id,manager,{...cmd,sourceRef:'SYN-ACCEPT-9'}),409);
+      check(await call('PUT',path+'/'+randomUUID(),manager,cmd),409);
+      assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+    })();
     const readinessPath=catPath+'/quotes/'+approval.requestId+'/prep-readiness', shortRef=readinessPath+'/2/'+randomUUID();
     const shortInput={state:'shortage',shortfall:1,revision:0};
     const unreviewedFood=check(await call('GET',readinessPath,manager),200);
