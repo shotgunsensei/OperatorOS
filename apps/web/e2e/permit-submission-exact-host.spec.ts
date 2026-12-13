@@ -24,7 +24,7 @@ test.use({ignoreHTTPSErrors:true,serviceWorkers:'block',acceptDownloads:true,vie
     '--host-resolver-rules=MAP operatoros.net 127.0.0.1:'+proxyPort+', MAP *.operatoros.net 127.0.0.1:'+proxyPort+', EXCLUDE localhost'],
 }});
 
-async function json<T>(page:Page,tenant:string,path:string,method:'GET'|'POST'='GET',body?:object) {
+async function json<T>(page:Page,tenant:string,path:string,method:'GET'|'POST'|'PATCH'='GET',body?:object) {
   const result=await page.evaluate(async({tenant,path,method,body})=>{
     const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
@@ -184,6 +184,42 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     await expect(schedule.getByText(new RegExp('Preserved authority record: '+priorRef))).toBeVisible();
     const afterMove=await json<{records:Permit[]}>(page,tenant,operations);
     expect(afterMove.data.records.find(row=>row.id===permit.id)).toEqual(permit);
+    type Versioned={id:string;version:number};
+    const estimate=(await json<Versioned>(page,tenant,operations,'POST',{kind:'job_estimate',title:'Synthetic accepted comparison baseline',
+      data:{projectId:job.data.id,scope:'Synthetic scope only',laborCents:'65000',materialCents:'25000',allowanceCents:'10000',
+        validThrough:day(7),presentedOn:'',decidedOn:'',decisionBy:'',approvalRef:''}})).data;
+    const shown=(await json<Versioned>(page,tenant,operations+'/'+estimate.id,'PATCH',{expectedVersion:estimate.version,
+      status:'presented',data:{presentedOn:today}})).data;
+    await json<Versioned>(page,tenant,operations+'/'+estimate.id,'PATCH',{expectedVersion:shown.version,status:'accepted',
+      data:{decidedOn:today,decisionBy:'Synthetic external approver',approvalRef:'SYN-ACCEPTED-COMPARE'}});
+    const drafted=(await json<Versioned>(page,tenant,operations,'POST',{kind:'change_order_plan',title:'Synthetic ready comparison proposal',
+      data:{estimateId:estimate.id,scope:'Synthetic documented scope change',costDeltaCents:'12550',scheduleDeltaDays:'2',reason:'Synthetic evidence'}})).data;
+    await json<Versioned>(page,tenant,operations+'/'+drafted.id,'PATCH',{expectedVersion:drafted.version,status:'ready_for_review'});
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'Job estimates',exact:true}).click();
+    const cost=page.getByRole('region',{name:'Accepted estimate cost controls',exact:true});
+    await page.getByRole('button',{name:'Estimate vs trade costs',exact:true}).click();
+    await cost.getByText('Compare and record written change approval',{exact:true}).click();
+    const proposalChoice=cost.getByRole('combobox',{name:'Exact change-order proposal',exact:true});
+    await expect(proposalChoice).toBeVisible();
+    await proposalChoice.selectOption({label:'Synthetic ready comparison proposal'});
+    await expect(proposalChoice).toHaveValue(drafted.id);
+    const comparison=cost.getByRole('region',{name:'Exact change comparison',exact:true});
+    await expect(comparison.getByText('$1,000.00',{exact:true})).toBeVisible();
+    await expect(comparison.getByText('$1,125.50',{exact:true})).toBeVisible();
+    await expect(comparison.getByText('None on file',{exact:true})).toBeVisible();
+    await expect(comparison.getByText(/SYN-ACCEPTED-COMPARE/)).toBeVisible();
+    const approve=comparison.getByRole('button',{name:'Record written approval',exact:true});
+    await expect(approve).toBeDisabled();
+    await comparison.getByLabel('External approver name',{exact:true}).fill('Synthetic external approver');
+    await comparison.getByLabel('Written approval reference',{exact:true}).fill('SYN-WRITTEN-COMPARE');
+    await comparison.getByLabel('Approval date',{exact:true}).fill(today);
+    await comparison.getByRole('checkbox',{name:/I reviewed the exact comparison/}).check();
+    await approve.click();
+    await expect(cost.getByText('Written approval recorded against the exact compared figures.',{exact:true})).toBeVisible();
+    await expect(cost.getByText(/Recorded authorized total: \$1,000.00 → \$1,125.50/)).toBeVisible();
+    await expect(cost.getByText(/SYN-WRITTEN-COMPARE/)).toBeVisible();
+    expect((await json<{records:Permit[]}>(page,tenant,operations)).data.records.find(row=>row.id===permit.id)).toEqual(permit);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {

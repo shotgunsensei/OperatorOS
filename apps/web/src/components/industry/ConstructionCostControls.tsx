@@ -9,6 +9,10 @@ import {estimateDollarsToCents} from './field-service-reports';
 type Fields=Record<string,string|number|boolean|null>;
 type Entry={id:string;title:string;data:Fields;actualCents?:number};
 type Plan={id:string;title:string;version:number;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
+type Comparison={sha256:string;estimate:{id:string;version:number;recordedAcceptanceDate:string;recordedAcceptanceReference:string};
+  proposal:{id:string;version:number;title:string;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
+  beforeAuthorizedCents:number;projectedAuthorizedCents:number;beforeRecordedDays:number|null;projectedRecordedDays:number;
+  approvals:{id:string;reference:string;occurredOn:string;costDeltaCents:number;scheduleDeltaDays:number}[]};
 type Ledger={estimateTitle:string;estimateVersion:number;baselineCents:number;changeCents:number;budgetCents:number;committedCents:number;
   actualCents:number;exposureCents:number;budgetLeftCents:number;approvals:Entry[];commitments:Entry[];actual:Entry[];unapprovedPlans:Plan[]};
 const form={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -28,6 +32,8 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
 }){
   const [ledgerRevision,setLedgerRevision]=useState(0);
   const [ledger,setLedger]=useState<Ledger>();
+  const [comparison,setComparison]=useState<Comparison>();
+  const [comparisonError,setComparisonError]=useState('');
   const [planId,setPlanId]=useState('');
   const [error,setError]=useState('');
   const [status,setStatus]=useState('');
@@ -38,8 +44,8 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   const retry=useRef<{key:string;id:string}>();
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/cost-controls';
   function assertTenant(){if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the estimate.');}
-  async function api<T>(options:RequestInit={}){
-    assertTenant();const response=await fetch(base,{...options,cache:'no-store',credentials:'include',
+  async function api<T>(options:RequestInit={},suffix=''){
+    assertTenant();const response=await fetch(base+suffix,{...options,cache:'no-store',credentials:'include',
       headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const body=await response.json();assertTenant();
     if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not confirm the cost request.');
@@ -60,6 +66,16 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
     }
     void start();return()=>c.abort();
   },[base,tenantId]);
+  useEffect(()=>{
+    setComparison(undefined);setComparisonError('');setConfirmed(false);
+    if(!planId)return;
+    const abort=new AbortController();
+    void api<{comparison:Comparison}>({signal:abort.signal},'/changes/'+encodeURIComponent(planId)+'/comparison').then(v=>{
+      if(!abort.signal.aborted)setComparison(v.comparison);
+    }).catch(e=>{if(!abort.signal.aborted)setComparisonError(e instanceof Error?e.message:'The comparison could not load.');});
+    return ()=>abort.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[tenantId,base,planId,ledgerRevision]);
   async function refresh(signal:AbortSignal){
     const next=await api<Ledger>({signal});
     if(!signal.aborted){setLedger(next);setLedgerRevision(n=>n+1);}
@@ -106,22 +122,42 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
       <h5>Written change approvals</h5>
       {!ledger.approvals.length&&<p>No written change approvals recorded. Internally ready proposals do not change the budget.</p>}
       <ul>{ledger.approvals.map(row=><li key={row.id}><strong>{row.title}</strong> · {money(Number(row.data.costDeltaCents))}
-        {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}</li>)}</ul>
-      {canWrite&&ledger.unapprovedPlans.length>0&&<details><summary>Record externally approved change</summary>
-        <form style={form} onSubmit={event=>{
-          if(!confirmed||!plan){event.preventDefault();return;}
-          save(event,f=>({action:'approve_change',planId:plan.id,expectedPlanVersion:plan.version,approvedBy:field(f,'approvedBy'),
-            approvalReference:field(f,'approvalReference'),occurredOn:field(f,'occurredOn')}),'Written approval recorded. Budget updated without changing the accepted estimate.');
-        }}>
-          <label>Exact change-order proposal <select value={planId} onChange={e=>{setPlanId(e.target.value);setConfirmed(false);}} required>
-            <option value="" disabled>Choose a ready proposal</option>{ledger.unapprovedPlans.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>
-          {plan&&<p>{plan.scope} · {money(plan.costDeltaCents)} · {plan.scheduleDeltaDays} planned days. No schedule automatically changes.</p>}
-          <label>External approver name <input name="approvedBy" minLength={2} maxLength={120} required/></label>
-          <label>Written approval reference <input name="approvalReference" minLength={2} maxLength={240} required/></label>
-          <label>Approval date <input type="date" name="occurredOn" defaultValue={today()} max={today()} required/></label>
-          <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact proposal and verified the external written approval.</label>
-          <button style={buttonStyles.secondary} disabled={!confirmed||!plan||working} type="submit">Record written approval</button>
-        </form>
+        {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}
+        {typeof row.data.beforeAuthorizedCents==='number'&&typeof row.data.afterAuthorizedCents==='number'&&
+          <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
+      </li>)}</ul>
+      {ledger.unapprovedPlans.length>0&&<details><summary>Compare and record written change approval</summary>
+        <label>Exact change-order proposal <select value={planId} onChange={e=>{setPlanId(e.target.value);setConfirmed(false);setComparison(undefined);}} required>
+          <option value="" disabled>Choose a ready proposal</option>{ledger.unapprovedPlans.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>
+        {planId&&!comparison&&!comparisonError&&<p>Checking exact accepted estimate and prior written approvals…</p>}
+        {comparisonError&&<p role="alert">{comparisonError}</p>}
+        {comparison&&plan&&comparison.proposal.id===plan.id&&<section aria-label="Exact change comparison" style={{overflowWrap:'anywhere'}}>
+          <p>Estimate version {comparison.estimate.version} was recorded accepted on {comparison.estimate.recordedAcceptanceDate}
+            {' · '}{comparison.estimate.recordedAcceptanceReference}. Proposal version {comparison.proposal.version}: {comparison.proposal.scope}</p>
+          <dl>
+            <dt>Previously authorized total</dt><dd>{money(comparison.beforeAuthorizedCents)}</dd>
+            <dt>Projected authorized total if written approval is recorded</dt><dd>{money(comparison.projectedAuthorizedCents)}</dd>
+            <dt>Previously recorded approved planned day changes</dt><dd>{comparison.beforeRecordedDays===null?'None on file':comparison.beforeRecordedDays}</dd>
+            <dt>Proposal’s recorded planned day change</dt><dd>{comparison.proposal.scheduleDeltaDays}</dd>
+            <dt>Projected cumulative recorded planned day changes</dt><dd>{comparison.projectedRecordedDays}</dd>
+          </dl>
+          <p>These are recorded day offsets, not calendar dates or a confirmed schedule. The comparison alone changes nothing.</p>
+          {!!comparison.approvals.length&&<details><summary>Prior written approval references</summary>
+            <ul>{comparison.approvals.map(a=><li key={a.id}>{a.occurredOn} · {a.reference} · {money(a.costDeltaCents)} · {a.scheduleDeltaDays} planned days</li>)}</ul>
+          </details>}
+          {canWrite&&<form key={comparison.sha256} style={form} onSubmit={event=>{
+            if(!confirmed){event.preventDefault();return;}
+            save(event,f=>({action:'approve_change',planId:plan.id,expectedPlanVersion:comparison.proposal.version,expectedComparisonSha256:comparison.sha256,
+              approvedBy:field(f,'approvedBy'),approvalReference:field(f,'approvalReference'),occurredOn:field(f,'occurredOn')}),
+            'Written approval recorded against the exact compared figures.');
+          }}>
+            <label>External approver name <input name="approvedBy" minLength={2} maxLength={120} required/></label>
+            <label>Written approval reference <input name="approvalReference" minLength={2} maxLength={240} required/></label>
+            <label>Approval date <input type="date" name="occurredOn" defaultValue={today()} max={today()} required/></label>
+            <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact comparison and verified the external written approval.</label>
+            <button style={buttonStyles.secondary} disabled={!confirmed||working} type="submit">Record written approval</button>
+          </form>}
+        </section>}
       </details>}
       <h5>Trade commitments and actual costs</h5>
       {canWrite&&<details><summary>Record a trade commitment</summary>
