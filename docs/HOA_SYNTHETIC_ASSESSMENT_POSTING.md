@@ -1,0 +1,7 @@
+# HOA-07 synthetic assessment activation
+
+Unregistered rehearsal adapter, not production authority or a statement. The preexisting confirmed review is only an internal review. Explicit PUT activation against its existing digest requires a current unfenced HOA manager different from its author, confirmer, and every represented account. Source must be clearly labeled Synthetic and have reached its effective date. Revalidates exact original active units, designated owners, and ownership-receipt IDs at the effective date under unit locks shared with the existing ownership ledger. Refuses stale or ambiguous pins, unconfirmed or changed source, wrong tenant, and fenced roles. One activation per review, one nonnegative exact-cent row per reviewed unit, atomic header and lines, actor-scoped replay while source remains exact. Receipt excludes account/owner/line identities.
+
+The registrar defaults to disabled and admits only explicit synthetic training with a verified disposable loopback Postgres target and schema. No registration, schema numbering, activation wiring, real inputs, liability claims, resident statements, deliveries, fees, payment, income or export. The underlying real production posting authority is still missing; this disposable example cannot fill the production statement readiness contract in #160.
+
+Signed test: `apps/api/test/disposable/property-assessment-posting-http.test.ts` on a verified isolated loopback test database. No phone desk, deliberately.
