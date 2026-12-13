@@ -178,6 +178,19 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),true);
     assert.equal(app.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),true);
+    const {disposableFullComp,ensureDisposableFullComp}=await import('./fixtures/food-full-comp-disposable.js');
+    const {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess}=await import('../src/lib/tenant-auth.js');
+    const fullCompRoute=base+'/stations/:stationId/drawers/:drawerId/orders/:orderId/__full-comp-disposable-proof';
+    assert.equal(app.hasRoute({method:'PUT',url:fullCompRoute}),false);
+    app.put<{Params:{stationId:string;drawerId:string;orderId:string}}>(fullCompRoute,{
+      preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
+      onRequest:async(_r,reply)=>{reply.header('Cache-Control','no-store');},bodyLimit:4096,
+    },async request=>{
+      const {tenantContext,user}=request as typeof request & {tenantContext:{tenantId:string;viaPlatformRole:boolean};user:{id:string}};
+      if(tenantContext.viaPlatformRole)return {status:'unavailable'};
+      return disposableFullComp({tenant:tenantContext.tenantId,actor:user.id,station:request.params.stationId,
+        drawer:request.params.drawerId,order:request.params.orderId},request.body);
+    });
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
       app.inject({ method, url: base + path, payload, headers: {
@@ -718,7 +731,56 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
 
     const abandonedId = randomUUID(), abandoned = orderBase+'/'+abandonedId;
     const voidRoute = abandoned+'/void', reason = { expectedVersion:1, reason:'Customer canceled' };
-    check(await call('PUT',abandoned,cashier,{...orderInput,expectedMenuId:next}),201);
+    const abandonedOrder=check(await call('PUT',abandoned,cashier,{...orderInput,expectedMenuId:next}),201);
+    const proofPath=(ticket:string)=>spot+'/drawers/'+d+'/orders/'+ticket+'/__full-comp-disposable-proof';
+    const withCompProof=async(work:()=>Promise<void>)=>{
+      process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
+      process.env.OPERATOROS_FOOD_FULL_COMP_PROOF='1';
+      try{await work();}finally{
+        delete process.env.OPERATOROS_FOOD_FULL_COMP_PROOF;
+        delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
+      }
+    };
+    const proposal={action:'propose',key:randomUUID(),proposalId:randomUUID(),
+      evidence:{expectedVersion:1,intent:'full_comp_proposal_only',reference:'SYN-COMP-01'}};
+    assert.equal(check(await call('PUT',proofPath(abandonedId),manager,proposal),200).status,'unavailable');
+    await withCompProof(async()=>{
+      await ensureDisposableFullComp(t);
+      assert.equal(check(await call('PUT',proofPath(abandonedId),cashier,proposal),200).status,'unavailable');
+      assert.equal(check(await call('PUT',proofPath(abandonedId),outsider,proposal,outsider.currentTenantId),200).status,'unavailable');
+      assert.equal(check(await call('PUT',proofPath(abandonedId),manager,{...proposal,evidence:{...proposal.evidence,expectedVersion:2}}),200).status,'stale');
+      assert.equal(check(await call('PUT',proofPath(abandonedId).replace(s,randomUUID()),manager,proposal),200).status,'unavailable');
+      const proposals=await Promise.all([call('PUT',proofPath(abandonedId),manager,proposal),call('PUT',proofPath(abandonedId),manager,proposal)]);
+      const responses=proposals.map(r=>check(r,200));
+      assert.deepEqual(responses.map(x=>x.status).sort(),['proposed','replay']);
+      const proof=responses[0].proof;
+      assert.deepEqual(proof,responses[1].proof);
+      assert.equal(proof.originalTotalCents,abandonedOrder.quote.totalCents);
+      assert.equal(proof.originalTaxCents,abandonedOrder.quote.taxCents);
+      assert.equal(proof.taxDisposition,'unknown');
+      assert.deepEqual(proof.frozenLines.map((r:{itemId:string})=>r.itemId),orderInput.lines.map(x=>x.itemId));
+      const approval={action:'approve',key:randomUUID(),proposalId:proposal.proposalId,basis:proof.basis};
+      assert.equal(check(await call('PUT',proofPath(abandonedId),manager,approval),200).status,'independent-required');
+      await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+      try{
+        assert.equal(check(await call('PUT',proofPath(abandonedId),coworker,{...approval,basis:'a'.repeat(64)}),200).status,'stale');
+        const reviews=(await Promise.all([call('PUT',proofPath(abandonedId),coworker,approval),call('PUT',proofPath(abandonedId),coworker,approval)]))
+          .map(r=>check(r,200));
+        assert.deepEqual(reviews.map(x=>x.status).sort(),['approved_proposal','replay']);
+        assert.equal(reviews[0].approvedAt,reviews[1].approvedAt);
+        assert.equal(reviews[0].proof.cashAppliedCents,0);
+        assert.equal(reviews[0].proof.receiptIssued,false);
+        assert.equal(reviews[0].proof.prep,'not_dispatched');
+        assert.equal(reviews[0].proof.inventory,'unchanged');
+        assert.equal(check(await call('PUT',proofPath(abandonedId),coworker,{...approval,key:randomUUID()}),200).status,'conflict');
+      }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
+      assert.deepEqual(check(await call('GET',abandoned,cashier),200),abandonedOrder);
+      for(const table of ['food_register_cash_postings','food_register_kitchen_tickets','food_register_sale_stock_usage']){
+        const rows=(await db.execute(sql`SELECT 1 FROM ${sql.identifier(table)} WHERE tenant_id=${t} AND drawer_id=${d}
+          AND order_id=${abandonedId}`)).rows;
+        assert.deepEqual(rows,[]);
+      }
+    });
     check(await call('PUT',voidRoute,coworker,reason),404);
     check(await call('PUT',voidRoute,outsider,reason,outsider.currentTenantId),404);
     check(await call('PUT',voidRoute,cashier,{...reason,reason:' '}),400);
@@ -742,6 +804,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual((await prep()).rows,[]);
     const pendingCash = check(await call('POST',orderPath+'/cash',cashier,{ operationId:'first-cash', expectedVersion:1, receivedCents:200 }),200);
     assert.equal(pendingCash.receiptId,null);
+    await withCompProof(async()=>{
+      assert.equal(check(await call('PUT',proofPath(orderId),manager,{...proposal,key:randomUUID(),proposalId:randomUUID(),
+        evidence:{...proposal.evidence,expectedVersion:2}}),200).status,'not-untouched');
+    });
     assert.equal(check(await call('PUT',orderPath+'/void',cashier,{...reason,expectedVersion:2}),409).code,'REGISTER_ORDER_HAS_TENDER');
     check(await call('PUT',closePath,cashier,countInput),409);
     assert.deepEqual(check(await call('GET',receipts+'?orderId='+orderId,cashier),200),{ receipts:[], nextCursor:null });
