@@ -592,6 +592,64 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const retryView=await checked('GET',inventory);
     assert.equal(retryView.records.find((r:IndustryRow)=>r.id===stalePayout.p2.id).status,'sold');
     assert(!retryView.records.some((r:IndustryRow)=>r.data.externalPayoutRef==='SYNTH-NO-PARTIAL'));
+    // Dedicated disposable tenant isolates exact cohort totals from older fixtures.
+    const reportDay=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const reportNow=reportDay(0),reportFrom=reportDay(-61),reportThrough=reportDay(-30);
+    const setDate=(day:string)=>new Date(day+'T12:00:00Z');
+    const reportSeed=async(sku:string,status:string,intake:string,data:Record<string,string|number|null>={},
+      scope:{slug?:string;kind?:string;deletedAt?:Date}={})=>{
+      const [record]=await db.insert(moduleWorkflowItems).values({
+        tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:scope.slug??'consignment',
+        itemType:scope.kind??'industry_v1:stock_item',status,title:sku,createdAt:setDate(intake),
+        deletedAt:scope.deletedAt,data:{sku,...data},version:2,
+      }).returning({id:moduleWorkflowItems.id});
+      return record.id;
+    };
+    const ageOnly=await reportSeed('REPORT-OLDER','held',reportDay(-110));
+    const floorSource=await reportSeed('REPORT-FLOOR','on_floor',reportDay(-45),{binCode:'SHOP/REPORT'});
+    const soldSource=await reportSeed('REPORT-SOLD','sold',reportDay(-40),{saleDate:reportDay(-18),saleCents:2001});
+    await reportSeed('REPORT-FULL-RETURN','sale_returned',reportDay(-42),{
+      saleDate:reportDay(-20),saleCents:1001,returnDate:reportDay(-19),refundedItemCents:1001,
+      saleReceiptReference:'REPORT-SALE',refundReceiptReference:'REPORT-RETURN',
+    });
+    await reportSeed('REPORT-DONATED','donated',reportDay(-50));
+    await reportSeed('REPORT-LEGACY','sold',reportDay(-45),{saleDate:reportDay(-18),saleCents:9000},{kind:'legacy_intake'});
+    await reportSeed('REPORT-OTHER-MODULE','on_floor',reportDay(-45),{},{slug:'church-ops'});
+    await reportSeed('REPORT-DELETED','on_floor',reportDay(-45),{},{deletedAt:new Date()});
+    const reportPath=inventory+'/stock-report?from='+reportFrom+'&through='+reportThrough;
+    const cleanReport=await call('GET',reportPath,undefined,outsider);
+    assert.equal(cleanReport.statusCode,200,cleanReport.body);
+    assert.equal(cleanReport.headers['cache-control'],'no-store');
+    const cleanReportData=cleanReport.json();
+    assert.deepEqual(cleanReportData.sellThrough,{sold:1,intake:4});
+    assert.deepEqual(cleanReportData.agingCounts,{'0 to 29 days':0,'30 to 59 days':1,'60 to 89 days':0,'90+ days':1,'Unknown intake date':0});
+    assert.equal(cleanReportData.counts.reversed,1);
+    assert.equal(cleanReportData.lines.length,5);
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===soldSource).saleCents,2001);
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===floorSource).bin,'SHOP/REPORT');
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===ageOnly).inCohort,false);
+    assert.equal((await call('GET',reportPath,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',reportPath,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    const otherReport=await call('GET',reportPath);
+    assert.equal(otherReport.statusCode,200,otherReport.body);
+    assert(!otherReport.json().lines.some((line:{id:string})=>line.id===soldSource));
+    assert.equal((await call('GET',reportPath+'&through='+reportNow,undefined,outsider)).statusCode,400);
+    assert.equal((await call('GET',reportPath+'&unsupported=1',undefined,outsider)).statusCode,400);
+    const unresolvedSource=await reportSeed('REPORT-UNRESOLVED','sold',reportDay(-45),{saleCents:1001});
+    const unknownCohortSource=await reportSeed('REPORT-FUTURE','on_floor',reportDay(2));
+    const unresolvedReport=await call('GET',reportPath,undefined,outsider);
+    assert.equal(unresolvedReport.statusCode,200,unresolvedReport.body);
+    const unresolvedData=unresolvedReport.json();
+    assert.equal(unresolvedData.sellThrough,null);
+    assert.equal(unresolvedData.counts.verifiedSold,1);
+    assert.equal(unresolvedData.counts.unresolved,1);
+    assert.equal(unresolvedData.counts.unknownCohort,1);
+    assert.equal(unresolvedData.lines.find((line:{id:string})=>line.id===unresolvedSource).saleCents,null);
+    assert.equal(unresolvedData.lines.find((line:{id:string})=>line.id===unknownCohortSource).outcome,'Unresolved');
+    const [unchangedReportSource]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,soldSource));
+    assert.equal(unchangedReportSource.version,2);
+    assert.equal(unchangedReportSource.data.saleCents,2001);
+
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{

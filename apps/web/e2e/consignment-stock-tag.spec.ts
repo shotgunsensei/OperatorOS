@@ -50,6 +50,13 @@ async function start(page:Page,path:string,rows:Row[]){
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
   }
+  if(u.pathname.endsWith('/industry-operations/stock-report')){
+    expect(r.request().method()).toBe('GET');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(u.searchParams.get('from')).toBe('2026-11-15');
+    expect(u.searchParams.get('through')).toBe('2026-11-30');
+    return r.fulfill({json:{"asOf":"2026-12-12T13:00:00.000Z","range":{"start":"2026-11-15","end":"2026-11-30"},"agingCounts":{"0 to 29 days":1,"30 to 59 days":0,"60 to 89 days":0,"90+ days":0,"Unknown intake date":0},"counts":{"cohortIntake":3,"verifiedSold":1,"reversed":0,"unsoldActive":1,"unsoldExited":0,"unresolved":1,"unknownCohort":0},"sellThrough":null,"lines":[{"bin":"SHOP/A1","intake":"2026-11-20","ageDays":22,"ageBucket":"0 to 29 days","inCohort":true,"saleOn":null,"saleCents":null,"checkoutReceiptId":null,"tenderReference":null,"refundReference":null,"id":"stock-source-01","sku":"REPORT-LAMP","title":"Desk Lamp","version":2,"stage":"on_floor","outcome":"Unsold active","evidence":null},{"bin":null,"intake":"2026-11-20","ageDays":null,"ageBucket":null,"inCohort":true,"saleOn":"2026-11-22","saleCents":2001,"checkoutReceiptId":"receipt-synthetic","tenderReference":"TENDER-REPORT-1","refundReference":null,"id":"stock-source-02","sku":"REPORT-DESK","title":"Desk","version":4,"stage":"sold","outcome":"Verified sold","evidence":"Native checkout-linked sale fact. No provider was contacted."},{"bin":null,"intake":"2026-11-20","ageDays":null,"ageBucket":null,"inCohort":true,"saleOn":null,"saleCents":null,"checkoutReceiptId":null,"tenderReference":null,"refundReference":null,"id":"stock-source-03","sku":"REPORT-VASE","title":"Vase","version":3,"stage":"sold","outcome":"Unresolved","evidence":"Missing or inconsistent recorded stage, sale date, proceeds, checkout linkage or reversal evidence."}]}});
+  }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
@@ -145,6 +152,30 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager runs the phone stock report and drills into unresolved and receipt-linked evidence',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await start(page,'stock-report',[]);
+ await page.getByRole('button',{name:'Stock report',exact:true}).click();
+ const report=page.getByRole('region',{name:'Stock aging and sell-through',exact:true});
+ const run=report.getByRole('form',{name:'Run stock report'});
+ await run.getByLabel('Intake cohort starts (UTC)').fill('2026-11-15');
+ await run.getByLabel('Intake cohort through (UTC)').fill('2026-11-30');
+ await run.getByRole('button',{name:'Run stock report'}).click();
+ await expect(report.getByRole('region',{name:'Aging totals'}).getByText('0 to 29 days: 1',{exact:true})).toBeVisible();
+ await expect(report.getByRole('region',{name:'Sell-through totals'}).getByText('Sell-through unavailable until unresolved evidence is reviewed.')).toBeVisible();
+ const sources=report.getByRole('region',{name:'Report stock sources'});
+ await sources.getByRole('combobox',{name:'Show source records'}).selectOption('Unresolved');
+ await expect(sources.getByText(/REPORT-DESK · Desk/)).toHaveCount(0);
+ await sources.getByText('REPORT-VASE · Vase · Unresolved',{exact:true}).click();
+ await expect(sources.getByText('Stock record stock-source-03 · Version 3 · sold',{exact:true})).toBeVisible();
+ await expect(sources.getByText('Missing or inconsistent recorded stage, sale date, proceeds, checkout linkage or reversal evidence.')).toBeVisible();
+ await sources.getByRole('combobox',{name:'Show source records'}).selectOption('Intake cohort');
+ await sources.getByRole('searchbox',{name:'Find source by item, tag, bin or ID'}).fill('report-desk');
+ await sources.getByText('REPORT-DESK · Desk · Verified sold',{exact:true}).click();
+ await expect(sources.getByText('Recorded proceeds: $20.01 · 2026-11-22 UTC',{exact:true})).toBeVisible();
+ await expect(sources.getByText('Linked checkout receipt-synthetic · Recorded external reference TENDER-REPORT-1',{exact:true})).toBeVisible();
+});
 
 test('manager scans, assigns and transfers a physical bin; inventory can find the current bin after reload',async({page})=>{
  await page.setViewportSize({width:390,height:844});
