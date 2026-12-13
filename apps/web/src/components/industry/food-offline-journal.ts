@@ -155,7 +155,8 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
       // Accept only the JSON from the successful same-origin enrollment call.
       confirm:grant=>use(async()=>{
         const e=await required();
-        const menu=registerMenuDefinition.safeParse(grant.definition);
+        // Keep the launcher CSP intact: validate without generated JavaScript.
+        const menu=registerMenuDefinition.safeParse(grant.definition,{jitless:true});
         if(grant.grantId!==e.enrollment.grantId||grant.menuId!==e.enrollment.expectedMenuId||
           !UUID.test(grant.stationId)||grant.stationId!==e.stationId||!menu.success||
           !Array.isArray(grant.soldOutItemIds)||grant.soldOutItemIds.length>60||
