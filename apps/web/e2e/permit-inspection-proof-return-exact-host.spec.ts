@@ -70,7 +70,18 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor){
   await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
   await expect.poll(async()=>(await context.cookies(app)).find(c=>c.name==='operatoros_session'))
     .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
+  // The callback can issue a cookie and remove its code before its final redirect.
+  // Wait for the destination and open the genuine signed shell before any API call.
+  await expect(page).toHaveURL(app+'/');
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+  const nav=page.getByTestId('nav-my-apps');
+  if(!(await nav.isVisible()))await page.getByTestId('button-open-sidebar').click();
+  await nav.click();
+  await expect(page.getByTestId('page-my-apps')).toBeVisible();
+  const settled=new URL(page.url());
+  expect(settled.origin).toBe(app);
+  expect(settled.pathname).not.toBe('/sso');
+  expect(settled.searchParams.has('code')).toBe(false);
 }
 
 test('signed Permit worker replaces returned exact inspection proof while authority history is preserved',async({browser,request},testInfo)=>{
