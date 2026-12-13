@@ -1,4 +1,5 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
@@ -8,9 +9,9 @@ const slug='permit-warranty';
 const type='construction_inspection_correction_v1'; // Deliberately not exposed by the generic API.
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
-type Command={action:'assign';failureId:string;assigneeId:string;instructions:string}|{action:'submit';expectedVersion:number;evidenceId:string}|{action:'verify';expectedVersion:number;reinspectionId:string};
+type Command={action:'return';requestId:string;expectedVersion:number;expectedEvidenceId:string;expectedEvidenceVersion:number;reason:string}|{action:'assign';failureId:string;assigneeId:string;instructions:string}|{action:'submit';expectedVersion:number;evidenceId:string}|{action:'verify';expectedVersion:number;reinspectionId:string};
 type Row=typeof items.$inferSelect;
-type Source=CorrectionEvidence & { createdAt:number };
+type Source=CorrectionEvidence & { createdAt:number;version:number };
 const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const correctionScope=(s:Scope)=>and(scoped(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`);
 const display=(r:Row)=>({id:r.id,status:r.status,version:r.version,data:r.data});
@@ -25,7 +26,7 @@ async function ensureProject(tx:Tx,s:Scope) {
 }
 async function source(tx:Tx,s:Scope,id:string):Promise<Source> {
   const result=await tx.execute<Source>(sql`
-    SELECT source.id,substring(source.item_type from 13) AS kind,source.data, source.created_by_user_id AS creator, (extract(epoch FROM source.created_at)*1000000)::double precision AS "createdAt"
+    SELECT source.id,substring(source.item_type from 13) AS kind,source.version,source.data, source.created_by_user_id AS creator, (extract(epoch FROM source.created_at)*1000000)::double precision AS "createdAt"
     FROM module_workflow_items source
     JOIN module_workflow_items inspection ON inspection.id::text=source.data->>'inspectionId'
     JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
@@ -45,7 +46,11 @@ export async function listConstructionCorrections(s:Scope) {
     const rows=await tx.select().from(items).where(and(correctionScope(s),
       s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`)).orderBy(items.createdAt,items.id).limit(201);
     if(rows.length>200)throw blocked('This job exceeds the correction review limit.');
-    return rows.map(row=>({...display(row),canSubmit:row.status==='assigned'&&row.data.assigneeId===s.actorId}));
+    const history=await tx.select().from(items).where(and(returnScope(s),
+      s.manager?undefined:sql`${items.data}->>'workerId'=${s.actorId}`)).orderBy(desc(items.createdAt),desc(items.id)).limit(201);
+    if(history.length>200)throw blocked('This job exceeds the correction return history limit.');
+    return rows.map(row=>({...display(row),canSubmit:row.status==='assigned'&&row.data.assigneeId===s.actorId,
+      returns:history.filter(h=>h.data.correctionId===row.id).map(returnView)}));
   });
 }
 
@@ -88,6 +93,38 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
     if(!id)throw missing();
     const [r]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
     if(!r||(!s.manager&&r.data.assigneeId!==s.actorId))throw missing();
+    if(c.action==='return'){
+      if(r.data.assigneeId===s.actorId)throw new CorrectionError(403,'A manager other than the assigned worker must return proof.');
+      const inputHash=hash(JSON.stringify(c));
+      const [prior]=await tx.select().from(items).where(and(returnScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+      if(prior){
+        if(prior.createdByUserId!==s.actorId||prior.data.inputSha256!==inputHash||prior.data.correctionId!==id)
+          throw blocked('This proof return request already recorded different evidence.');
+        return {...display(r),returned: returnView(prior)};
+      }
+      const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${returnScope(s)}`);
+      if((count.rows[0]?.total??0)>=200)throw blocked('This job reached the correction return history limit.');
+      if(r.version!==c.expectedVersion||r.status!=='submitted'||r.data.evidenceId!==c.expectedEvidenceId||r.data.submittedBy!==r.data.assigneeId)
+        throw blocked('Review the latest submitted proof and exact correction version.');
+      const e=await source(tx,s,c.expectedEvidenceId),f=await source(tx,s,String(r.data.failureId));
+      if(e.version!==c.expectedEvidenceVersion)throw blocked('The current proof version changed. Reopen the assignment.');
+      try{assertWorkerProof(f,e,String(r.data.assigneeId));}catch(err){throw blocked((err as Error).message);}
+      const at=new Date(),returnedAt=at.toISOString();
+      const payload=JSON.stringify({projectId:s.projectId,correctionId:r.id,workerId:r.data.assigneeId,managerId:s.actorId,
+        oldVersion:r.version,returnedVersion:r.version+1,evidenceId:e.id,evidenceVersion:e.version,submittedAt:r.data.submittedAt,
+        evidenceSha256:hash(JSON.stringify(e.data)),reason:c.reason,returnedAt,previousReturnId:r.data.lastReturnId??null});
+      const [returned]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:returnType,
+        title:'Internal inspection proof returned',status:'recorded',createdByUserId:s.actorId,
+        data:{projectId:s.projectId,correctionId:r.id,workerId:r.data.assigneeId,requestId:c.requestId,inputSha256:inputHash,payload,sha256:hash(payload)}}).returning();
+      const next:Row['data']={...r.data,lastReturnId:returned.id,returnedAt,returnedEvidenceId:e.id};
+      delete next.evidenceId;delete next.submittedBy;delete next.submittedAt;
+      const [updated]=await tx.update(items).set({status:'assigned',data:next,version:r.version+1,updatedAt:at})
+        .where(and(correctionScope(s),eq(items.id,id),eq(items.version,r.version))).returning();
+      if(!updated)throw blocked('The exact correction changed.');
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:returnType,entityId:returned.id,
+        action:'permit_inspection_proof_returned',metadata:{projectId:s.projectId,correctionId:r.id,version:updated.version}});
+      return {...display(updated),returned:returnView(returned)};
+    }
     if(r.version!==c.expectedVersion)throw blocked('Someone changed this correction. Reload before retrying.');
     const f=await source(tx,s,String(r.data.failureId));
     const worker=String(r.data.assigneeId);
@@ -97,6 +134,16 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
       if(r.status!=='assigned')throw blocked('This correction already has submitted proof.');
       const e=await source(tx,s,c.evidenceId);
       try{assertWorkerProof(f,e,worker);}catch(err){throw blocked((err as Error).message);}
+      if(data.lastReturnId){
+        // Compare both durable insert times inside the same database clock and precision.
+        // The API process timestamp is for display only and can be ahead of PostgreSQL.
+        const boundary=await tx.execute<{createdAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "createdAt"
+          FROM ${items} WHERE ${returnScope(s)} AND ${items.id}=${String(data.lastReturnId)}
+          AND ${items.data}->>'correctionId'=${r.id} AND ${items.data}->>'workerId'=${worker}`);
+        const returnedAt=boundary.rows[0]?.createdAt;
+        if(e.id===data.returnedEvidenceId||!Number.isFinite(returnedAt)||e.createdAt<=returnedAt)
+          throw blocked('Record a new dated proof reference after the manager returned the prior evidence.');
+      }
       if(e.createdAt<=f.createdAt)throw blocked('Record repair proof after the failed inspection was recorded.');
       Object.assign(data,{evidenceId:e.id,submittedBy:s.actorId,submittedAt:new Date().toISOString()});
     }else{
@@ -113,4 +160,16 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
       action:'permit_inspection_correction_'+status,metadata:{projectId:s.projectId,version:updated.version}});
     return display(updated);
   });
+}
+
+const returnType='construction_inspection_proof_return_v1';
+const returnScope=(s:Scope)=>and(scoped(s),eq(items.itemType,returnType),sql`${items.data}->>'projectId'=${s.projectId}`);
+const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
+function returnView(r:Row){
+  const {payload,sha256}=r.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||hash(payload)!==sha256)throw blocked('The saved proof return could not be verified.');
+  const f=JSON.parse(payload);
+  if(!f||f.projectId!==r.data.projectId||f.correctionId!==r.data.correctionId||f.workerId!==r.data.workerId||f.managerId!==r.createdByUserId)
+    throw blocked('The saved proof return could not be verified.');
+  return {id:r.id,evidenceId:f.evidenceId as string,evidenceVersion:f.evidenceVersion as number,reason:f.reason as string,returnedAt:f.returnedAt as string};
 }

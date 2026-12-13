@@ -15,6 +15,7 @@ import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
+import ChurchCoverageShortlist from './ChurchCoverageShortlist';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
@@ -42,6 +43,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
+  const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -393,6 +395,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&slot.status==='confirmed'&&
               <ChurchRoleBrief key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot} tenantId={tenantId} disabled={disabled||!!error}/>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&typeof selected.data.recurringCampusId==='string'&&
+              <ChurchCoverageShortlist key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot}
+                tenantId={tenantId} roster={activeVolunteers} disabled={disabled||!!error}
+                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
+            {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
             {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
               create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
