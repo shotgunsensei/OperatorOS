@@ -1957,3 +1957,35 @@ test('Pet manager verifies source and records an exact dated eligibility renewal
   expect(records[0]).toMatchObject({status:'booked',version:1});
   expect(await queue.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
+
+test('Pet assigned worker explicitly reveals one contact purpose and does not retain it on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('visit-contacts-sample','service_booking','Synthetic contact visit','arrived',{petId:'pet',date:'2027-05-02',
+    startTime:'10:00',duration:30,staff:'Synthetic worker',location:'Synthetic room',workerQualificationId:'qualification',
+    actualArrivedAt:'2027-05-02T14:00:00.000Z',actualArrivalWorkerId:'worker-sample'})];
+  await openFixture(page,'pet',records,{userId:'worker-sample',manager:false});
+  const commands:unknown[]=[];
+  await page.route('**/industry-operations/visit-contacts',async route=>{
+    const req=route.request();
+    expect(req.method()).toBe('POST');
+    expect(req.headers()['x-tenant-id']).toBe('tenant-sample');
+    const body=req.postDataJSON();commands.push(body);
+    return route.fulfill({json:{purpose:body.purpose,phone:body.purpose==='pickup'?'+12025550101':'+12025550100',visibleMs:30000}});
+  });
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByRole('button',{name:'Show all dates',exact:true}).click();
+  const contacts=agenda.getByRole('region',{name:'As-needed visit contacts'});
+  await expect(contacts).toBeVisible();
+  await expect(page.getByLabel('Private visit contact authorizations')).toHaveCount(0);
+  await contacts.getByRole('button',{name:'Authorized pickup contact',exact:true}).click();
+  expect(commands).toHaveLength(0);
+  await contacts.getByRole('button',{name:'Reveal for this purpose now'}).click();
+  await expect(contacts.getByText('+12025550101',{exact:true})).toBeVisible();
+  await expect(contacts.getByText('+12025550100',{exact:true})).toHaveCount(0);
+  await expect(contacts.locator('a[href^="tel:"]')).toHaveCount(0);
+  await contacts.getByRole('button',{name:'Hide number'}).click();
+  await expect(contacts.getByText('+12025550101',{exact:true})).toHaveCount(0);
+  expect(await page.evaluate(()=>JSON.stringify({local:{...localStorage},session:{...sessionStorage}}))).not.toMatch(/1202555010/);
+  expect(commands).toEqual([{action:'reveal',visitId:'visit-contacts-sample',expectedVersion:1,purpose:'pickup',neededNow:true}]);
+  expect(await contacts.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
