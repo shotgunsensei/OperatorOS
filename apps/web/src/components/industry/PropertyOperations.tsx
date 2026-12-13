@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
 import PropertyHandoff from './PropertyHandoff';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -137,6 +138,8 @@ export default function PropertyOperations({tenantId,canWrite}:{tenantId:string;
             <label style={field}>Review outcome or rework needed<textarea name="note" required maxLength={1000} rows={3}/></label>
             <div style={cluster}><button disabled={!canEdit} value="accept" style={buttonStyles.primary}>Accept completed work</button><button disabled={!canEdit} value="return" style={buttonStyles.secondary}>Send back for rework</button></div>
           </form>}
+          {ops.canManage&&canWrite&&typeof record.data.unitId==='string'&&<PropertyOperationsBlockerDesk
+            key={tenantId+':'+record.id+':'+record.version} tenantId={tenantId} unitId={record.data.unitId} workId={record.id}/>}
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected('')}>Close work order</button>
         </section>}
         {canWrite&&<form style={panel} onSubmit={e=>void submit(e,form=>ops.create({kind:'maintenance',status:'reported',title:value(form,'title'),data:{
