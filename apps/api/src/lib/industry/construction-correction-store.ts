@@ -134,9 +134,16 @@ export async function commandConstructionCorrection(s:Scope,id:string|undefined,
       if(r.status!=='assigned')throw blocked('This correction already has submitted proof.');
       const e=await source(tx,s,c.evidenceId);
       try{assertWorkerProof(f,e,worker);}catch(err){throw blocked((err as Error).message);}
-      if(data.lastReturnId&&(e.id===data.returnedEvidenceId||typeof data.returnedAt!=='string'||!Number.isFinite(Date.parse(data.returnedAt))||
-        e.createdAt<=Date.parse(data.returnedAt)*1000))
-        throw blocked('Record a new dated proof reference after the manager returned the prior evidence.');
+      if(data.lastReturnId){
+        // Compare both durable insert times inside the same database clock and precision.
+        // The API process timestamp is for display only and can be ahead of PostgreSQL.
+        const boundary=await tx.execute<{createdAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "createdAt"
+          FROM ${items} WHERE ${returnScope(s)} AND ${items.id}=${String(data.lastReturnId)}
+          AND ${items.data}->>'correctionId'=${r.id} AND ${items.data}->>'workerId'=${worker}`);
+        const returnedAt=boundary.rows[0]?.createdAt;
+        if(e.id===data.returnedEvidenceId||!Number.isFinite(returnedAt)||e.createdAt<=returnedAt)
+          throw blocked('Record a new dated proof reference after the manager returned the prior evidence.');
+      }
       if(e.createdAt<=f.createdAt)throw blocked('Record repair proof after the failed inspection was recorded.');
       Object.assign(data,{evidenceId:e.id,submittedBy:s.actorId,submittedAt:new Date().toISOString()});
     }else{

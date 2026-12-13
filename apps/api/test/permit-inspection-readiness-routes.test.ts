@@ -97,6 +97,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).current.id,receipt.id);
     const unchanged=expectStatus(await call(owner,'GET','/industry-operations'),200);
     assert.ok(JSON.stringify(unchanged).includes('SYN-FAILED'));
+    const earlierAlternative=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Earlier worker alternative',
+      data:{...proofData,reference:'SYN-OLD-ALTERNATIVE'}}),201);
     const correction=correctionPath+'/'+created.id;
     const returnedInput={action:'return',requestId:randomUUID(),expectedVersion:submitted.version,expectedEvidenceId:proof.id,
       expectedEvidenceVersion:proof.version,reason:'The recorded reference needs a clearer repair document.'};
@@ -118,6 +120,7 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const afterReturn=expectStatus(await call(owner,'GET',readiness),200);
     assert.equal(afterReturn.state,'proof_required');assert.equal(afterReturn.current,null);assert.equal(afterReturn.history[0].id,receipt.id);
     expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:proof.id}),409);
+    expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:earlierAlternative.id}),409);
     const replacement=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Worker repair proof revision',
       data:{...proofData,reference:'SYN-REVISED-PROOF'}}),201);
     const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
