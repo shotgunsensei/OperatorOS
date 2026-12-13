@@ -1780,12 +1780,50 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',allocationPlan+'/stock-plans/'+randomUUID(),manager,{...planCap,countRevision:2,quantity:2}),409);
       assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_stop_stock_caps WHERE tenant_id=${t}
         AND stop_id=${allocationStop}`)).rows,[{n:1}]);
+
+      // Signed native cap/count/void/release preconditions; candidate itself has no HTTP mount.
+      const {ensureDisposableStopStockSuccessor,recordDisposableStopStockSuccessor,stopStockSuccessorInput}=
+        await import('../src/lib/industry/food-stop-stock-cap.js');
+      await ensureDisposableStopStockSuccessor();
+      const s={tenant:t,station:allocationStation,stop:allocationStop,actor:manager.id,manager:true};
+      const draft=stopStockSuccessorInput.parse({...planCap,countRevision:2,quantity:2,priorCapId:capId,priorBasisDigest:changed.basisDigest});
+      const reject=(p:Promise<unknown>,code:string)=>assert.rejects(p,{code});
+      await reject(recordDisposableStopStockSuccessor({...s,actor:cashier.id,manager:false},randomUUID(),draft),'STOP_STOCK_NOT_FOUND');
+      await reject(recordDisposableStopStockSuccessor({...s,tenant:outsider.currentTenantId!},randomUUID(),draft),'STOP_STOCK_NOT_FOUND');
+      await reject(recordDisposableStopStockSuccessor(s,randomUUID(),{...draft,priorBasisDigest:'0'.repeat(64)}),'STOP_STOCK_STALE');
+      await reject(recordDisposableStopStockSuccessor(s,randomUUID(),{...draft,menuId:randomUUID()}),'STOP_STOCK_STALE');
+      await reject(recordDisposableStopStockSuccessor(s,randomUUID(),{...draft,countRevision:1}),'STOP_STOCK_STALE');
+      await reject(recordDisposableStopStockSuccessor(s,randomUUID(),draft),'STOP_STOCK_CONFLICT');
+      const held=(await db.execute<{id:string;orderId:string;version:number}>(sql`
+        SELECT e.id,e.order_id AS "orderId",o.version FROM food_stop_stock_events e JOIN food_register_orders o
+          ON o.tenant_id=e.tenant_id AND o.drawer_id=e.drawer_id AND o.id=e.order_id
+        WHERE e.tenant_id=${t} AND e.cap_id=${capId}::uuid AND e.action='claim'
+          AND NOT EXISTS(SELECT 1 FROM food_stop_stock_events r WHERE r.tenant_id=e.tenant_id
+            AND r.cap_id=e.cap_id AND r.claim_id=e.id AND r.action='release')`)).rows[0];
+      assert.ok(held);
+      // Capture signed terminal refusal before and after proof; the successor cannot make the old cap claimable.
+      check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
+      const beforePaid=check(await call('GET',allocationOrders+orderIds[2],cashier),200);
+      check(await call('PUT',stockClaim(held.orderId),cashier,
+        {action:'release',capId,orderVersion:held.version,claimId:held.id}),201);
+      const releaseFacts=await db.execute(sql`SELECT action,quantity FROM food_stop_stock_events WHERE tenant_id=${t} AND cap_id=${capId}::uuid ORDER BY id`);
+      const key=randomUUID();
+      const accepted=await Promise.all([recordDisposableStopStockSuccessor(s,key,draft),recordDisposableStopStockSuccessor(s,key,draft)]);
+      assert.deepEqual(accepted.map(q=>q.created).sort(),[false,true]);
+      assert.deepEqual(accepted[0].value,accepted[1].value);
+      assert.equal(accepted[0].value.usableForClaims,false);
+      await reject(recordDisposableStopStockSuccessor(s,randomUUID(),draft),'STOP_STOCK_CONFLICT');
+      await reject(recordDisposableStopStockSuccessor(s,key,{...draft,quantity:1}),'STOP_STOCK_CONFLICT');
+      check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId:key,orderVersion:1,allocationRevision:1}),404);
+      assert.deepEqual(check(await call('GET',allocationOrders+orderIds[2],cashier),200),beforePaid);
+      assert.deepEqual((await db.execute(sql`SELECT action,quantity FROM food_stop_stock_events WHERE tenant_id=${t} AND cap_id=${capId}::uuid ORDER BY id`)).rows,releaseFacts.rows);
+      assert.equal(check(await call('GET',why,manager),200).outstanding.total,'0');
     })();
     check(await call('PUT',allocationPlan+'/'+randomUUID(),manager,{...allocationInput,baseRevision:1,paused:true}),201);
     const pausedEvidence=check(await call('GET',why,manager),200);
     assert.ok(pausedEvidence.reasons.includes('paused'));
     assert.equal(pausedEvidence.latestObservedCount,null);
-    assert.equal(pausedEvidence.outstanding.total,'1');
+    assert.equal(pausedEvidence.outstanding.total,'0');
     assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[]);
     check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
 

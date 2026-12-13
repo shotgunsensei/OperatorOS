@@ -73,6 +73,80 @@ export async function verifyFoodStopStockCap(pool:Pick<Pool,'query'>=databasePoo
       AND c.conrelid=to_regclass('food_stop_stock_events') AND c.contype='u' AND c.convalidated) AS ok`)).rows[0];
   if(!row?.ok)throw new Error('Stop stock reservation schema incomplete');
 }
+// Unmounted candidate: write only a successor planning witness, never enable stock or checkout.
+export const stopStockSuccessorInput=stopStockCapInput.extend({
+  priorCapId:id,priorBasisDigest:z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+type SuccessorIn=z.infer<typeof stopStockSuccessorInput>;
+type Successor={id:string;priorCapId:string;menuId:string;itemId:string;planRevision:number;countRevision:number;quantity:number;
+  date:string;countAt:Date|string;recordedAt:Date|string;basis:string;actor:string|null};
+const successorFields=sql`id,root_cap_id AS "priorCapId",menu_id AS "menuId",item_id AS "itemId",
+  plan_revision AS "planRevision",count_revision AS "countRevision",quantity,
+  to_char(local_date,'YYYY-MM-DD') AS date,count_at AS "countAt",recorded_at AS "recordedAt",basis_digest AS basis,actor_id AS actor`;
+const witnessView=({actor:_,basis:__,...x}:Successor)=>({...x,countAt:iso(x.countAt),recordedAt:iso(x.recordedAt),
+  planningOnly:true as const,usableForClaims:false as const});
+const capBasis=(s:Scope,c:Cap & {exactAt:string})=>createHash('sha256').update(JSON.stringify([
+  s.tenant,s.stop,s.station,c.id,c.menuId,c.itemId,c.planRevision,c.countRevision,c.quantity,c.date,c.exactAt,
+])).digest('hex');
+
+// Disposable installation only, after base tables. No runtime initialization/route gate.
+export async function ensureDisposableStopStockSuccessor(pool:Pick<Pool,'query'>=databasePool){
+  await pool.query(`CREATE TABLE IF NOT EXISTS food_stop_stock_successor_proposals (
+    tenant_id varchar(36) NOT NULL,stop_id varchar(36) NOT NULL,station_id varchar(36) NOT NULL,
+    item_id varchar(48) NOT NULL,root_cap_id uuid NOT NULL,id uuid NOT NULL,menu_id varchar(36) NOT NULL,
+    plan_revision integer NOT NULL,count_revision integer NOT NULL,quantity integer NOT NULL,
+    local_date date NOT NULL,count_at timestamptz NOT NULL,basis_digest char(64) NOT NULL,
+    actor_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY(tenant_id,id),UNIQUE(tenant_id,root_cap_id),UNIQUE(tenant_id,station_id,item_id,count_revision),
+    FOREIGN KEY(tenant_id,root_cap_id) REFERENCES food_stop_stock_caps(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(tenant_id,stop_id,station_id,plan_revision)
+      REFERENCES food_pickup_capacity_plans(tenant_id,stop_id,station_id,revision) ON DELETE CASCADE,
+    CHECK(plan_revision>0 AND count_revision>0 AND quantity BETWEEN 1 AND 10000 AND basis_digest ~ '^[a-f0-9]{64}$')
+  )`);
+}
+export async function recordDisposableStopStockSuccessor(s:Scope,commandId:string,input:SuccessorIn){
+  if(!s.manager)throw fail('STOP_STOCK_NOT_FOUND');
+  if(!id.safeParse(commandId).success)throw fail('STOP_STOCK_CONFLICT');
+  return db.transaction(async tx=>{
+    // Exclusive pickup tenant lock serializes every existing cap/claim writer; station SHARE
+    // conflicts with native availability/menu/offline writers acquiring FOR NO KEY UPDATE.
+    const p=await site(tx,s,true);
+    const existing=(await tx.execute<Successor>(sql`SELECT ${successorFields} FROM food_stop_stock_successor_proposals
+      WHERE ${spot(s)} AND id=${commandId}::uuid`)).rows[0];
+    if(existing){
+      if(existing.actor!==s.actor||existing.priorCapId!==input.priorCapId||existing.basis!==input.priorBasisDigest||
+        existing.menuId!==input.menuId||existing.itemId!==input.itemId||existing.planRevision!==input.planRevision||
+        existing.countRevision!==input.countRevision||existing.quantity!==input.quantity)throw fail('STOP_STOCK_CONFLICT');
+      return {created:false,value:witnessView(existing)};
+    }
+    const prior=(await tx.execute<Cap & {exactAt:string}>(sql`SELECT ${caps},
+      to_char(count_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') AS "exactAt"
+      FROM food_stop_stock_caps WHERE ${spot(s)} AND id=${input.priorCapId}::uuid`)).rows[0];
+    if(!prior)throw fail('STOP_STOCK_NOT_FOUND');
+    if(prior.itemId!==input.itemId||capBasis(s,prior)!==input.priorBasisDigest||!p.available||
+      input.countRevision<=prior.countRevision)throw fail('STOP_STOCK_STALE');
+    const basis=await liveCap(tx,s,input);
+    const saved=(await tx.execute<Successor>(sql`INSERT INTO food_stop_stock_successor_proposals
+      (tenant_id,stop_id,station_id,item_id,root_cap_id,id,menu_id,plan_revision,count_revision,
+       quantity,local_date,count_at,basis_digest,actor_id)
+      SELECT ${s.tenant},${s.stop},${s.station},${input.itemId},${prior.id}::uuid,${commandId}::uuid,${input.menuId},
+        ${input.planRevision},a.revision,${input.quantity},${basis.date}::date,a.recorded_at,${input.priorBasisDigest},${s.actor}
+      FROM food_register_availability a
+      WHERE a.tenant_id=${s.tenant} AND a.station_id=${s.station} AND a.item_id=${input.itemId}
+        AND a.revision=${input.countRevision} AND a.menu_id=${input.menuId} AND NOT a.sold_out AND a.counted_units>=${input.quantity}
+        AND NOT EXISTS(SELECT 1 FROM food_stop_stock_caps c WHERE c.tenant_id=a.tenant_id AND c.station_id=a.station_id
+          AND c.item_id=a.item_id AND c.count_revision=a.revision)
+        AND NOT EXISTS(SELECT 1 FROM food_stop_stock_events e WHERE e.tenant_id=${s.tenant} AND e.cap_id=${prior.id}::uuid
+          AND e.action='claim' AND NOT EXISTS(SELECT 1 FROM food_stop_stock_events r WHERE r.tenant_id=e.tenant_id
+            AND r.cap_id=e.cap_id AND r.action='release' AND r.claim_id=e.id AND r.drawer_id=e.drawer_id
+            AND r.order_id=e.order_id AND r.quantity=e.quantity AND r.stop_id=e.stop_id AND r.station_id=e.station_id
+            AND r.allocation_revision=e.allocation_revision))
+      ON CONFLICT DO NOTHING RETURNING ${successorFields}`)).rows[0];
+    if(!saved)throw fail('STOP_STOCK_CONFLICT');
+    return {created:true,value:witnessView(saved)};
+  });
+}
+
 async function site(tx:Tx,s:Scope,write:boolean){
   try{return await readLockedPickupCapacity(tx,s,write,true);}
   catch(e){if(e instanceof PickupCapacityError)throw fail('STOP_STOCK_NOT_FOUND');throw e;}
@@ -242,9 +316,7 @@ export async function readStopStockReplan(s:Scope,capId:string){
     }
     if(claims.total!=='0')reasons.push('unreleased_claims');
     const {exactAt,...capFacts}=cap;
-    return {prior:capWire(capFacts),basisDigest:createHash('sha256').update(JSON.stringify([
-      s.tenant,s.stop,s.station,cap.id,cap.menuId,cap.itemId,cap.planRevision,cap.countRevision,cap.quantity,cap.date,exactAt,
-    ])).digest('hex'),currentPlanRevision:p.row?.revision??0,reviewedMenuId:active,
+    return {prior:capWire(capFacts),basisDigest:capBasis(s,{...capFacts,exactAt}),currentPlanRevision:p.row?.revision??0,reviewedMenuId:active,
       latestObservedCount:count&&active&&count.menuId===active&&count.units!==null?
         {revision:count.revision,units:count.units,countAt:iso(count.at),markedSoldOut:count.markedSoldOut}:null,
       outstanding:claims,reasons,successorSupported:false as const};
