@@ -6,7 +6,7 @@ type Scope={tenant:string;actor:string};
 type Tx=Pick<typeof db,'execute'>;
 type Inquiry=CateringInquiry & {id:string;createdBy:string|null;createdAt:string|Date};
 type Quote=CateringApproval & {approvedBy:string|null;approvedAt:Date|string;subtotalCents:number};
-type Failure='CATERING_UNAVAILABLE'|'CATERING_CONFLICT'|'CATERING_TIMING'|'CATERING_TOTAL';
+type Failure='CATERING_UNAVAILABLE'|'CATERING_CONFLICT'|'CATERING_TIMING'|'CATERING_TOTAL'|'CATERING_ACCEPTANCE_CONFLICT'|'CATERING_ACCEPTANCE_TIME';
 export class FoodCateringError extends Error{
   constructor(readonly code:Failure){super(code);}
 }
