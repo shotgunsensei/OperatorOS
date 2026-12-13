@@ -8,6 +8,20 @@ type Fields=Record<string,string|number|boolean|null>;
 type Milestone={id:string;title:string;status:string;data:Fields};
 type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean};
 type Team={id:string;name:string};
+type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;
+  overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
+  milestone:{title:string;stage:string;planning:{start:string;due:string}|null}};
+const windowStatus={
+  recorded_overlap:'Recorded internal overlap for this worker',
+  no_recorded_overlap:'No overlap found in recorded internal work',
+  unknown:'Conflict status unknown: some recorded sources could not be verified',
+};
+const milestoneStatus:Record<string,string>={
+  not_dispatchable:'Milestone is blocked or complete',
+  occupied:'Milestone already has an active appointment',
+  available_for_internal_review:'Milestone has recorded planned days',
+  unknown_planning_dates:'Milestone planning dates are unverified',
+};
 const stack={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 const field=(f:FormData,key:string)=>String(f.get(key)??'').trim();
@@ -28,6 +42,10 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
+  const [windowResult,setWindowResult]=useState<{key:string;report:WindowReview}>();
+  const [windowError,setWindowError]=useState<{key:string;message:string}>();
+  const [checking,setChecking]=useState<string>();
+  const checkGeneration=useRef(0);
   const ctrl=useRef<AbortController>();
   const busy=useRef(false);
   const lastRequest=useRef<{key:string;id:string}>();
@@ -44,6 +62,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   }
   useEffect(()=>{
     const abort=new AbortController();ctrl.current=abort;busy.current=false;lastRequest.current=undefined;
+    checkGeneration.current++;setWindowResult(undefined);setWindowError(undefined);setChecking(undefined);
     setAppointments(undefined);setTeam([]);setError('');setNotice('');setWorking(false);
     async function load(){
       async function get<T>(path:string):Promise<T>{
@@ -84,9 +103,30 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       if(!signal.aborted){setError(e instanceof Error?e.message:'Could not confirm the crew update.');try{await refresh();}catch{/* Keep last confirmed state. */}}
     }finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
   }
+  function clearPreflight(key:string){
+    if(checking===key||windowResult?.key===key||windowError?.key===key){
+      checkGeneration.current++;setWindowResult(undefined);setWindowError(undefined);setChecking(undefined);
+    }
+  }
+  async function checkWindow(target:HTMLFormElement|null,prior?:Appointment){
+    if(!canManage||!target||!ctrl.current)return;
+    const key=prior?.id??'new';
+    const attempt=++checkGeneration.current;setWindowResult(undefined);setWindowError(undefined);setChecking(key);
+    const {signal}=ctrl.current;
+    try{
+      const f=new FormData(target),milestoneId=prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId=field(f,'assignee');
+      if(!milestoneId||!assigneeId)throw new Error('Select the exact milestone and named worker first.');
+      const report=await api<WindowReview>('/crew-dispatch/preflight',{signal,method:'POST',body:JSON.stringify({milestoneId,assigneeId,
+        startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),
+        ...(prior?{replacing:{id:prior.id,expectedVersion:prior.version}}:{})})});
+      if(!signal.aborted&&attempt===checkGeneration.current)setWindowResult({key,report});
+    }catch(e){if(!signal.aborted&&attempt===checkGeneration.current)setWindowError({key,message:e instanceof Error?e.message:'Could not verify this window.'});}
+    finally{if(!signal.aborted&&attempt===checkGeneration.current)setChecking(undefined);}
+  }
   function schedule(e:FormEvent<HTMLFormElement>,prior?:Appointment){
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
+    clearPreflight(prior?.id??'new');
     void write(prior?'/'+prior.id+'/replace':'','POST',()=>({
       milestoneId:prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId:field(f,'assignee'),
       startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),assignmentNote:field(f,'note'),
@@ -102,7 +142,8 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   const available=milestones.filter(row=>['scheduled','in_progress'].includes(row.status)&&!scheduled.has(row.id));
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
   function slot(prior?:Appointment){
-    return <form style={stack} onSubmit={e=>schedule(e,prior)}>
+    const key=prior?.id??'new',review=windowResult?.key===key?windowResult.report:undefined;
+    return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
       {!prior&&<label>Open crew milestone <select name="milestone" required defaultValue=""><option value="" disabled>Choose a milestone</option>
         {available.map(x=><option key={x.id} value={x.id}>{x.title} · {String(x.data.workArea)}</option>)}</select></label>}
       <label>Assigned worker <select name="assignee" defaultValue={String(prior?.data.assigneeId??'')} required>
@@ -111,6 +152,19 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
       <label>{prior?'New local end time':'Local end time'} <input type="datetime-local" name="end" required/></label>
       <label>Assignment note <textarea name="note" defaultValue={String(prior?.data.assignmentNote??'')} maxLength={750}/></label>
       {prior&&<label>Reason for rescheduling <textarea name="reason" required maxLength={750}/></label>}
+      <button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
+        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work…':'Check worker and window'}</button>
+      {windowError?.key===key&&<p role="alert">{windowError.message}</p>}
+      {review&&<section aria-label="Crew window preflight" style={panel}>
+        <strong>{windowStatus[review.windowStatus]}</strong>
+        <p>Checked internal window: {stamp(review.startsAt)} to {stamp(review.endsAt)}.</p>
+        {review.overlaps.length>0&&<ul>{review.overlaps.map(x=><li key={x.id}>
+          {x.kind==='crew'?'Crew dispatch':'Warranty service'} · {x.sameJob?'This job':x.projectTitle} · {x.workTitle} · {stamp(x.startsAt)} to {stamp(x.endsAt)}
+        </li>)}</ul>}
+        {review.unverifiedSources>0&&<p>{review.limited?'Some recorded assignments were outside this bounded check. ':'Some source records could not be verified. '}Do not treat this as availability.</p>}
+        <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
+        <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
+      </section>}
       <button type="submit" disabled={working} style={buttonStyles.secondary}>{prior?'Replace appointment':'Schedule crew appointment'}</button>
     </form>;
   }

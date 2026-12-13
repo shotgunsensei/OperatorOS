@@ -159,6 +159,8 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await review.click();
     await expect(packageAudit.getByText('Future records are unknown. Choose a period that ends today or earlier.',{exact:true})).toBeVisible();
     expect((await current()).find(row=>row.id===original.id)).toMatchObject({version:original.version,data:{credits:3}});
+    await post('service_booking','Synthetic separate Pet visit on requested day',{petId:p.id,date:date(5),startTime:'13:00',
+      duration:30,staff:'Separate legacy worker',location:'Unmanaged address',instruction:'Do not expose private schedule notes',followUp:''});
     const scheduled=await post('service_booking','Synthetic exact Pet visit',{petId:p.id,date:date(4),startTime:'09:00',
       duration:30,staff:'Private schedule staff',location:'Private address',instruction:'Private note',followUp:''});
     await page.reload({waitUntil:'domcontentloaded'});
@@ -174,6 +176,20 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await intakeForm.getByRole('button',{name:'Record as pending',exact:true}).click();
     const requestCard=intake.getByRole('article',{name:'Alternate timing request',exact:true});
     await expect(requestCard.getByText(/Pending staff review/)).toBeVisible();
+    const alternative=requestCard.getByRole('region',{name:'Check requested timing alternatives',exact:true});
+    await alternative.getByLabel('First candidate time',{exact:true}).fill('13:15');
+    await alternative.getByLabel('Second candidate time (optional)',{exact:true}).fill('14:00');
+    await alternative.getByRole('button',{name:'Record slot check',exact:true}).click();
+    await expect(alternative.getByRole('article',{name:'13:15 candidate',exact:true})).toContainText('Blocked');
+    await expect(alternative.getByRole('article',{name:'14:00 candidate',exact:true})).toContainText('Unknown');
+    await expect(alternative.getByText(/Do not expose private schedule notes/)).toHaveCount(0);
+    const checkedSlots=(await current()).filter(row=>row.kind==='request_slot_review');
+    expect(checkedSlots).toHaveLength(1);
+    expect(JSON.parse(String(checkedSlots[0].data.results))).toMatchObject([
+      {time:'13:15',verdict:'blocked',blocked:['schedule_conflict']},
+      {time:'14:00',verdict:'unknown',unknown:expect.arrayContaining(['named_worker_only','unmanaged_location'])},
+    ]);
+    expect((await current()).find(row=>row.id===scheduled.id)).toMatchObject({status:'booked',version:scheduled.version});
     await requestCard.getByRole('combobox',{name:/Review outcome/}).selectOption('follow_up_reviewed');
     await requestCard.getByRole('button',{name:'Record review outcome',exact:true}).click();
     await expect(requestCard.getByText(/Reviewed: staff follow-up needed/)).toBeVisible();

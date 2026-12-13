@@ -10,7 +10,7 @@ const workspacePath = '/app/apps/consignment';
 const operationsPath = '/api/modules/consignment/industry-operations';
 type InventoryRecord = { id: string; version: number; status: string };
 
-test('Consignment exact-host cashier records scanned basket and reopens persisted receipt', async ({ page, context, request }) => {
+test('Consignment exact-host cashier records scanned basket and reopens persisted receipt', async ({ page, context, request, browser }) => {
   test.setTimeout(90_000);
   const { database, apiUrl, rootUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const suffix = randomUUID().slice(0, 12);
@@ -225,6 +225,60 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       expect(proof.rows.find(row => row.id === id)).toMatchObject({ status: 'sold',
         data: { saleCents: cents, consignorShareBps: 6000, checkoutReceiptId: created.id, checkoutTenderRef: reference } });
     }
+    const ownerContext=await browser.newContext({viewport:{width:390,height:844}});
+    try{
+      await ownerContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?
+        route.continue({headers:{...route.request().headers(),'x-forwarded-for':'10.79.28.14'}}):route.abort());
+      const ownerPage=await ownerContext.newPage();
+      await ownerPage.goto(rootUrl+'/app');
+      await expect(ownerPage).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+      await ownerPage.getByTestId('input-email').fill(ownerEmail);
+      await ownerPage.getByTestId('input-password').fill(password);
+      await ownerPage.getByTestId('button-login').click();
+      await expect(ownerPage).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+      await expect.poll(async()=>(await ownerContext.cookies(appOrigin)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
+      await ownerPage.goto(appOrigin+workspacePath);
+      const today=new Date().toISOString().slice(0,10);
+      const receivingTag='INTAKE-'+suffix.toUpperCase(), batchReference='SYN-BATCH-'+suffix.toUpperCase();
+      const postNative=async(kind:string,title:string,data:Record<string,unknown>)=>ownerPage.evaluate(async value=>{
+        const res=await fetch(value.path,{method:'POST',cache:'no-store',credentials:'same-origin',
+          headers:{'Content-Type':'application/json','X-Tenant-Id':value.tenant},body:JSON.stringify(value.payload)});
+        return {status:res.status,data:await res.json()};
+      },{path:operationsPath,tenant,payload:{kind,title,data}});
+      const terms=await postNative('consignor_agreement','Synthetic intake agreement',{consignorId,effectiveOn:today,consignorShareBps:6000});
+      expect(terms.status,JSON.stringify(terms.data)).toBe(201);
+      const batch=await postNative('batch_intake','Exact native sealed batch',{
+        consignorId,reference:batchReference,consignorShareBps:6000,verified:true,rowsB:'[]',
+        rowsA:JSON.stringify([{title:'Synthetic receiving item',sku:receivingTag,askingCents:2780,condition:'excellent',category:'Home'}]),
+      });
+      expect(batch.status,JSON.stringify(batch.data)).toBe(201);
+      const [received]=JSON.parse(batch.data.data.receiptRows);
+      await ownerPage.reload({waitUntil:'domcontentloaded'});
+      await ownerPage.getByRole('button',{name:'Batch intake',exact:true}).click();
+      const intakeReceipts=ownerPage.getByRole('region',{name:'Batch intake receipts',exact:true});
+      const batchReceipt=intakeReceipts.locator('summary').filter({hasText:batchReference});
+      await batchReceipt.click();
+      await intakeReceipts.getByText('Review physical intake handoff',{exact:true}).click();
+      const form=intakeReceipts.getByRole('form',{name:'Review physical intake handoff',exact:true});
+      await form.getByRole('combobox',{name:new RegExp('^'+receivingTag)}).selectOption('tag_mismatch');
+      await form.getByLabel('Handoff evidence reference',{exact:true}).fill('SYN-EXACT-HANDOFF');
+      await form.getByRole('checkbox').check();
+      const [handoffWrite]=await Promise.all([
+        ownerPage.waitForResponse(response=>new URL(response.url()).pathname===operationsPath&&response.request().method()==='POST'),
+        form.getByRole('button',{name:'Seal intake handoff',exact:true}).click(),
+      ]);
+      expect(handoffWrite.status(),await handoffWrite.text()).toBe(201);
+      await ownerPage.reload({waitUntil:'domcontentloaded'});
+      await ownerPage.getByRole('button',{name:'Batch intake',exact:true}).click();
+      await batchReceipt.click();
+      const handoff=intakeReceipts.getByRole('region',{name:'Sealed intake handoff',exact:true});
+      await expect(handoff).toContainText(receivingTag+': Tag does not match');
+      const [status]=await pg.query("SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2",[tenant,received.id]).then(x=>x.rows);
+      expect(status).toMatchObject({status:'received',version:1,data:{sku:receivingTag,askingPriceCents:2780}});
+      const cashierListing=await api('GET',operationsPath);
+      expect(cashierListing.status).toBe(200);
+      expect(JSON.parse(cashierListing.body).records.some((row:{kind:string})=>row.kind==='intake_review')).toBe(false);
+    }finally{await ownerContext.close();}
   } finally {
     try {
       if (promotedId) await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND slug='consignment' AND status='beta'", [promotedId]);

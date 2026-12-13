@@ -220,6 +220,40 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     await expect(cost.getByText(/Recorded authorized total: \$1,000.00 → \$1,125.50/)).toBeVisible();
     await expect(cost.getByText(/SYN-WRITTEN-COMPARE/)).toBeVisible();
     expect((await json<{records:Permit[]}>(page,tenant,operations)).data.records.find(row=>row.id===permit.id)).toEqual(permit);
+    const crew=(title:string)=>json<Versioned>(page,tenant,operations,'POST',{kind:'crew_milestone',title,data:{
+      projectId:job.data.id,crew:'Synthetic electrical crew',workArea:'North bay',start:day(8),due:day(12),
+      blocker:'',completed:'',completionNote:'',proofRef:'',
+    }});
+    const occupiedCrew=(await crew('Recorded occupied milestone')).data;
+    const proposedCrew=(await crew('Exact proposed milestone')).data;
+    const crewPath='/api/modules/'+slug+'/projects/'+job.data.id+'/crew-dispatch';
+    const occupied=(await json<{appointment:Versioned}>(page,tenant,crewPath,'POST',{
+      requestId:randomUUID(),milestoneId:occupiedCrew.id,assigneeId:manager.id,startsAt:day(9)+'T13:00:00.000Z',
+      endsAt:day(9)+'T15:00:00.000Z',assignmentNote:'Synthetic internal work',
+    })).data.appointment;
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'Crew milestones',exact:true}).click();
+    const board=page.getByRole('region',{name:'Crew dispatch board',exact:true});
+    await board.getByText('Schedule a crew appointment',{exact:true}).click();
+    await board.getByRole('combobox',{name:/^Open crew milestone/}).selectOption(proposedCrew.id);
+    await board.getByRole('combobox',{name:/^Assigned worker/}).selectOption(manager.id);
+    const localField=(iso:string)=>page.evaluate(value=>{
+      const d=new Date(value);const local=new Date(d.getTime()-d.getTimezoneOffset()*60_000);return local.toISOString().slice(0,16);
+    },iso);
+    await board.getByLabel('Local start time',{exact:true}).fill(await localField(day(9)+'T14:00:00.000Z'));
+    await board.getByLabel('Local end time',{exact:true}).fill(await localField(day(9)+'T16:00:00.000Z'));
+    const [crewWindow]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===crewPath+'/preflight'),
+      board.getByRole('button',{name:'Check worker and window',exact:true}).click()]);
+    expect(crewWindow.status()).toBe(200);
+    expect(crewWindow.headers()['cache-control']).toContain('no-store');
+    expect(await crewWindow.json()).toMatchObject({windowStatus:'recorded_overlap',overlaps:[{id:occupied.id,kind:'crew'}]});
+    const checkWindow=board.getByRole('region',{name:'Crew window preflight',exact:true});
+    await expect(checkWindow).toContainText('Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.');
+    await board.getByLabel('Local start time',{exact:true}).fill(await localField(day(9)+'T15:00:00.000Z'));
+    await expect(checkWindow).toHaveCount(0);
+    expect((await json<{appointments:Versioned[]}>(page,tenant,crewPath)).data.appointments).toEqual([
+      expect.objectContaining({id:occupied.id,version:occupied.version}),
+    ]);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {

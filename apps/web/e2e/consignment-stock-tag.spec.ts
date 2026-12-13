@@ -210,6 +210,18 @@ async function start(page:Page,path:string,rows:Row[]){
       });
       rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='intake_review'){
+      const batch=rows.find(record=>record.id===d.data.batchId)!;
+      expect(d.data.batchVersion).toBe(batch.version);
+      const observed=JSON.parse(String(d.data.observationsA));
+      expect(observed.map((line:{result:string})=>line.result)).toEqual(['present','damaged']);
+      const original=JSON.parse(String(batch.data.receiptRows));
+      const receipt=row('fixture-handoff-review','intake_review','Reviewed intake handoff','recorded',
+        {...d.data,discrepancies:1,recordedRows:JSON.stringify(observed.map((line:{id:string;result:string})=>({
+          ...line,sku:original.find((item:{id:string})=>item.id===line.id).sku,
+        })))});
+      rows.push(receipt);return r.fulfill({status:201,json:receipt});
+    }
     if(d.kind==='pos_unknown_resolution'){
       expect(d.data).toMatchObject({sourceId:'unknown-fingerprint-phone',sourceSha256:'9'.repeat(64),rowNumber:3,
         stockId:'unknown-tag-resolved',expectedVersion:1,observedSku:'NEW-EXACT-TAG',reference:'UNKNOWN-PHONE-007',reviewed:true});
@@ -582,6 +594,21 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
  await scan.fill('BATCH-PHONE-A');await scan.press('Enter');
  await expect(page.getByText('Intake: excellent · Home',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Batch intake',exact:true}).click();
+ const batchDetails=receipts.getByText(/BATCH-PHONE-007 · 2 received/);
+ await batchDetails.click();
+ await receipts.getByText('Review physical intake handoff',{exact:true}).click();
+ const handoff=receipts.getByRole('form',{name:'Review physical intake handoff'});
+ await handoff.getByRole('combobox',{name:/^BATCH-PHONE-A/}).selectOption('present');
+ await handoff.getByRole('combobox',{name:/^BATCH-PHONE-B/}).selectOption('damaged');
+ await handoff.getByLabel('Handoff evidence reference').fill('SYNTH-HANDOFF-PHONE');
+ await handoff.getByRole('checkbox').check();
+ await handoff.getByRole('button',{name:'Seal intake handoff'}).click();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Batch intake',exact:true}).click();
+ await batchDetails.click();
+ await expect(receipts.getByRole('region',{name:'Sealed intake handoff'})).toContainText('BATCH-PHONE-B: Damaged');
+ expect(rows.filter(item=>item.kind==='intake_review')).toHaveLength(1);
  expect(rows.filter(item=>item.kind==='batch_intake')).toHaveLength(1);
 });
 

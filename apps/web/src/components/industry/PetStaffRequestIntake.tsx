@@ -2,6 +2,7 @@
 
 import {useState,type FormEvent,type CSSProperties} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetRequestSlotReview} from './PetRequestSlotReview';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 type Store=ReturnType<typeof useIndustryRecords>;
 const css={
@@ -93,6 +94,7 @@ export function PetStaffRequestIntake({store,canWrite}:{store:Store;canWrite:boo
         <strong>{pet?.title??'Existing pet'} · {requestLabel(row.data.requestType)}</strong>
         <p>{labels[row.status]} · original visit {row.data.originalDate} at {row.data.originalTime}</p>
         {row.data.preferredDate&&<p>Requested: {row.data.preferredDate} · {row.data.preferredWindow}</p>}
+        {row.data.requestType==='alternate_time'&&<PetRequestSlotReview request={row} store={store} current={current} canWrite={canWrite}/>}
         {row.status==='pending'&&canWrite&&<Review row={row} store={store} current={current}/>}
         {row.status!=='pending'&&<p style={css.quiet}>No appointment or billing change was made by this review.</p>}
       </article>;

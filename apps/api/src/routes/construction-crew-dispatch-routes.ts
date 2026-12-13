@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changeCrew,DispatchError,listCrewDispatch,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
+import {changeCrew,DispatchError,listCrewDispatch,previewCrewWindow,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -16,6 +16,7 @@ const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const reason=z.string().trim().min(1).max(750);
 const appointment=z.object({requestId:uuid,milestoneId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,
   assignmentNote:z.string().trim().max(750)}).strict();
+const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version}).strict().optional()});
 const replacement=appointment.extend({expectedVersion:version,reason});
 const stage=z.discriminatedUnion('action',[
   z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
@@ -43,6 +44,16 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await scheduleCrew(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/preflight',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=preflight.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await previewCrewWindow(scope(r,p.data.projectId),c.data));}
+    catch(e){
+      if(e instanceof DispatchError)return failure(reply,e);
+      r.log.error('Unexpected error checking the protected Permit dispatch preflight.');
+      return reply.code(500).send({code:'PERMIT_CREW_PREFLIGHT_UNAVAILABLE',error:'The recorded window could not be checked.'});
+    }
   });
   app.post(base+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=path.safeParse(r.params),c=replacement.safeParse(r.body);
