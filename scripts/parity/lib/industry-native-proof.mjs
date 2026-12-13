@@ -16,9 +16,9 @@ export const industryNativeProofCases = Object.freeze([
 const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const industryNativeProofGrep = industryNativeProofCases.map(({ title }) => regexEscape(title) + '$').join('|');
 
-export function auditIndustryNativeProof(observed) {
-  const expected = new Set(industryNativeProofCases.map(({ file, title }) => file + '\n' + title));
-  const results = industryNativeProofCases.map(({ id, file, title }) => {
+export function auditIndustryNativeProof(observed, cases = industryNativeProofCases) {
+  const expected = new Set(cases.map(({ file, title }) => file + '\n' + title));
+  const results = cases.map(({ id, file, title }) => {
     const matches = observed.filter((test) => test.file === file && test.title === title);
     return {
       id,
@@ -30,4 +30,22 @@ export function auditIndustryNativeProof(observed) {
   });
   const unexpected = observed.filter(({ file, title }) => !expected.has(file + '\n' + title)).length;
   return { expected: results.length, unexpected, results, passed: unexpected === 0 && results.every(({ result }) => result === 'passed') };
+}
+
+// Every real login shares the normal persisted 10-request budget in the worst
+// case. Keep headroom, and never depend on synthetic forwarded client addresses.
+export const industryNativeProofGroups = Object.freeze([
+  Object.freeze({ id: 'coverage-stock', authentications: 8, ids: Object.freeze([
+    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'consignment-clerk-return', 'shared-sign-in',
+  ]) }),
+  Object.freeze({ id: 'inspection-care-property', authentications: 5, ids: Object.freeze([
+    'permit-warranty', 'pet', 'hoa', 'permit-proof-return', 'pet-care-handoff',
+  ]) }),
+]);
+
+export function nativeProofGroup(id) {
+  const group = industryNativeProofGroups.find((candidate) => candidate.id === id);
+  if (!group) throw new Error('Unrecognized native proof group');
+  const cases = industryNativeProofCases.filter((entry) => group.ids.includes(entry.id));
+  return { ...group, cases, grep: cases.map(({title}) => regexEscape(title) + '$').join('|') };
 }

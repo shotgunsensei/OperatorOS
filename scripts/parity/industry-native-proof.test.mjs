@@ -35,3 +35,12 @@ test('missing, duplicate, unexpected, skipped or retried native browser cases ca
     assert.equal(auditIndustryNativeProof([{...baseline[0], ...overrides}, ...baseline.slice(1)]).passed, false);
   }
 });
+
+test('native acceptance uses a complete, duplicate-free split below the real shared login budget',async()=>{
+  const {industryNativeProofGroups}=await import('./lib/industry-native-proof.mjs');
+  const ids=industryNativeProofGroups.flatMap(group=>group.ids);
+  assert.equal(ids.length,industryNativeProofCases.length);
+  assert.deepEqual([...new Set(ids)].sort(),industryNativeProofCases.map(({id})=>id).sort());
+  assert.equal(industryNativeProofGroups.length,2);
+  for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);
+});

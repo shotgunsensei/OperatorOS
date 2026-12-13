@@ -38,11 +38,26 @@ async function login(page:Page,root:string,email:string,password:string){
   expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
   await page.getByTestId('input-email').fill(email);
   await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
+  const [submitted]=await Promise.all([
+    page.waitForResponse(response=>response.request().method()==='POST'
+      &&response.url()==='https://auth.operatoros.net/api/auth/login',{timeout:15_000}),
+    page.getByTestId('button-login').click(),
+  ]);
+  expect(submitted.status(),submitted.status()===429
+    ?'Exact-host login returned 429; this disposable shard exhausted the shared sign-in budget.'
+    :'Exact-host sign-in must return HTTP 200 before S256 redirect.').toBe(200);
   await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
   await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>
     cookie.name==='operatoros_session'&&cookie.domain==='app.operatoros.net'&&cookie.secure&&cookie.httpOnly&&cookie.sameSite==='Lax')).toBe(true);
+  // The SSO callback can remove its query code before its final redirect.
+  // Wait for the actual signed shell before using its same-origin workspace API.
+  await expect(page).toHaveURL(app+'/');
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+  const nav=page.getByTestId('nav-my-apps');
+  if(!(await nav.isVisible()))await page.getByTestId('button-open-sidebar').click();
+  await nav.click();
+  await expect(page.getByTestId('page-my-apps')).toBeVisible();
+  expect(new URL(page.url()).pathname).not.toBe('/sso');
 }
 
 test('Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report',async({browser,request})=>{

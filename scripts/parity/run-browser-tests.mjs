@@ -7,7 +7,8 @@ import {
   stripExternalProviderEnvironment,
 } from './lib/database.mjs';
 import { runCaptured, spawnLogged, stopChild, waitForHttp, waitForPort } from './lib/process.mjs';
-import { industryNativeProofCases, industryNativeProofGrep } from './lib/industry-native-proof.mjs';
+import { nativeProofGroup } from './lib/industry-native-proof.mjs';
+import { runNativeProofs } from './lib/industry-native-runner.mjs';
 
 const suiteIndex = process.argv.indexOf('--suite');
 const suite = suiteIndex >= 0 ? process.argv[suiteIndex + 1] : 'all';
@@ -18,7 +19,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -67,6 +68,15 @@ const browserEnv = {
   OUTCALL_URL: 'https://outcall.operatoros.net',
 };
 assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
+if (suite === 'industry-native-ops') process.exit(await runNativeProofs(browserEnv));
+const proofGroupIndex = process.argv.indexOf('--proof-group');
+const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
+  ? nativeProofGroup(process.argv[proofGroupIndex + 1]) : null;
+if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$/.test(browserEnv.OPERATOROS_NATIVE_PROOF_RUN ?? '') ||
+    !new RegExp('^/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_[12]$').test(new URL(browserEnv.DATABASE_URL).pathname))) {
+  throw new Error('Native proof group requires its own fresh disposable database');
+}
+
 // Allocate per run only after proving the harness uses a disposable DB and
 // the guarded local exact-host proxy. Test identities create this tenant;
 // never arm an inherited tenant from a developer shell or hosted deploy.
@@ -95,14 +105,14 @@ try {
   runtime = spawnLogged(process.execPath, ['scripts/start-unified-runtime.mjs'], {
     cwd: REPOSITORY_ROOT,
     env: runtimeEnv,
-    logPath: join(BUILD_ROOT, 'runtime.log'),
+    logPath: join(BUILD_ROOT, nativeProof ? 'runtime-' + nativeProof.id + '.log' : 'runtime.log'),
     mirrorToParent: false,
   });
   await waitForHttp('http://127.0.0.1:5000/api/health', runtime, 180_000);
   proxy = spawnLogged(process.execPath, ['apps/web/e2e/production-host-proxy.mjs'], {
     cwd: REPOSITORY_ROOT,
     env: runtimeEnv,
-    logPath: join(BUILD_ROOT, 'exact-host-proxy.log'),
+    logPath: join(BUILD_ROOT, nativeProof ? 'exact-host-proxy-' + nativeProof.id + '.log' : 'exact-host-proxy.log'),
     mirrorToParent: false,
   });
   await waitForPort(proxyPort, '127.0.0.1', 30_000, proxy);
@@ -190,14 +200,12 @@ try {
     });
     exitCode = browserResult.status;
   }
-  if (suite === 'industry-native-ops' || (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim())) {
-    // Keep an explicit exact-case witness in the ordinary release contract.
-    // Missing, skipped, duplicated, or retried evidence must not pass.
-    const cases = industryNativeProofCases.map(({ file }) => 'e2e/' + file);
+  if (nativeProof) {
+    const cases = nativeProof.cases.map(({ file }) => 'e2e/' + file);
     const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
-      '--reporter=line,./e2e/industry-native-proof-reporter.ts', '--grep', industryNativeProofGrep, ...cases],
-      { cwd: webRoot, env: runtimeEnv });
-    if (exitCode === 0) exitCode = proof.status;
+      '--output=test-results/native-' + nativeProof.id, '--reporter=line,./e2e/industry-native-proof-reporter.ts', '--grep', nativeProof.grep, ...cases],
+      { cwd: webRoot, env: { ...runtimeEnv, OPERATOROS_NATIVE_PROOF_GROUP: nativeProof.id } });
+    exitCode = proof.status;
   }
   if (suite === 'visual' || suite === 'all') {
     const visualArgs = ['test', '--config', 'playwright.visual.config.ts'];
@@ -220,5 +228,11 @@ try {
     for (const result of failed) console.error(result.reason instanceof Error ? result.reason.message : String(result.reason));
     if (exitCode === 0) exitCode = 1;
   }
+}
+// Restart the exact runtime after the ordinary suite, but also use a fresh
+// database per native group: the real limiter is persisted, not in memory.
+if (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim()) {
+  const proofCode = await runNativeProofs(browserEnv);
+  if (exitCode === 0) exitCode = proofCode;
 }
 process.exitCode = exitCode;
