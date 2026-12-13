@@ -1,0 +1,102 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47881';
+const root='/api/modules/hoa-property-management/board-followthrough';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyBoardFollowthrough from './PropertyBoardFollowthrough';
+      createRoot(document.getElementById('root')!).render(<PropertyBoardFollowthrough tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px follow-through desk records a separately assigned action and keeps superseded history',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Officer'};
+  const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Shared gate follow-through',
+    decision:'recorded',sourceOwnerId:officer.id,sourceDueOn:'2026-12-10',sourceAction:'Arrange a fictional gate inspection.',
+    signedAt:'2026-12-11T00:00:00.000Z',sourceDigest:'a'.repeat(64)};
+  type Track={id:string;revision:number;officerId:string;dueOn:string;directive:string;acknowledgment:string|null;acknowledgedAt:string|null};
+  let tracking:Track|null=null;
+  let superseded=false;
+  let assignedViewer=false;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET'){
+      return {status:200,body:{officers:[officer],superseded:superseded?[tracking]:[],current:[
+        superseded?{...source,revision:2,sourceDigest:'b'.repeat(64),sourceDueOn:'2026-12-28',followthrough:null,canAcknowledge:false,timing:'upcoming'}:
+          {...source,followthrough:tracking,canAcknowledge:assignedViewer&&Boolean(tracking&&!tracking.acknowledgedAt),
+            timing:tracking?.acknowledgedAt?'acknowledged':'overdue'}]}};
+    }
+    if(method==='PUT'&&!path.endsWith('/acknowledge')){
+      expect(body).toEqual({meetingId:source.meetingId,revision:1,itemId:source.itemId,sourceDigest:source.sourceDigest,officerId:officer.id,
+        dueOn:'2026-12-22',directive:'Record the synthetic follow-through.'});
+      tracking={id:path.slice(1),revision:1,officerId:officer.id,dueOn:'2026-12-22',directive:'Record the synthetic follow-through.',
+        acknowledgment:null,acknowledgedAt:null};
+      return {status:201,body:tracking};
+    }
+    if(method==='PUT'&&path.endsWith('/acknowledge')&&tracking){
+      expect(assignedViewer).toBe(true);
+      expect(body).toEqual({sourceDigest:source.sourceDigest,notes:'Logged the fictional follow-through.'});
+      tracking={...tracking,acknowledgment:'Logged the fictional follow-through.',acknowledgedAt:'2026-12-13T04:00:00.000Z'};
+      return {status:200,body:tracking};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await expect(page.getByText(/Original due 2026-12-10/)).toBeVisible();
+  await page.getByRole('combobox',{name:'Follow-through officer',exact:true}).selectOption(officer.id);
+  await page.getByLabel('Next due date',{exact:true}).fill('2026-12-22');
+  await page.getByLabel('Next step',{exact:true}).fill('Record the synthetic follow-through.');
+  await page.getByRole('button',{name:'Assign follow-through',exact:true}).click();
+  await expect(page.getByText(/Follow-through due 2026-12-22/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true})).toHaveCount(0);
+  assignedViewer=true;
+  await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
+  await page.getByLabel('Acknowledgment notes',{exact:true}).fill('Logged the fictional follow-through.');
+  await page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true}).click();
+  await expect(page.getByText(/Officer acknowledgment: Logged the fictional/)).toBeVisible();
+  superseded=true;
+  await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
+  await expect(page.getByText(/Original due 2026-12-28/)).toBeVisible();
+  await expect(page.getByRole('region',{name:'Superseded follow-through history'})).toContainText('Logged the fictional follow-through.');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
