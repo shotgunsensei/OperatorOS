@@ -10,9 +10,14 @@ test.beforeAll(async()=>{
  import React from 'react';import {createRoot} from 'react-dom/client';
  import Pet from './src/components/industry/PetServiceOperations';
  import AuthProvider from './src/components/AuthProvider';
+ import {PetHouseholdProjection} from './src/components/industry/PetHouseholdProjection';
  const App=Pet;localStorage.setItem('activeTenantId','tenant-sample');
  const widget=<App tenantId="tenant-sample" canWrite={true}/>;
- createRoot(document.getElementById('root')).render(location.search==='?signed=1'?<AuthProvider>{widget}</AuthProvider>:widget);
+ createRoot(document.getElementById('root')).render(location.search==='?signed=1'?<AuthProvider>{widget}</AuthProvider>:
+   location.search==='?staged-owner-fixture=1'?<PetHouseholdProjection appointments={[
+     {pet:'Synthetic Moss',date:'2027-01-13',localTime:'09:00',status:'booked'},
+     {pet:'Synthetic appointment companion with a deliberately long name',date:'2027-01-08',localTime:'13:30',status:'completed'}
+   ]}/>:widget);
  `},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],bundle:true,write:false,outfile:'pet-service-browser-fixture.js',
  format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -20,7 +25,7 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean},projectionFixture=false){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -129,7 +134,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
    }
    return r.abort();
  });
- await page.goto('http://daily.invalid/'+app+(session?'?signed=1':''));await page.addScriptTag({content:bundle});
+ await page.goto('http://daily.invalid/'+app+(projectionFixture?'?staged-owner-fixture=1':session?'?signed=1':''));await page.addScriptTag({content:bundle});
 }
 test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
  await page.setViewportSize({width:1024,height:768});
@@ -918,4 +923,20 @@ test('pet authenticated staff without manager capability cannot open the migrati
     {userId:'synthetic-worker',manager:false});
   await expect(page.getByRole('button',{name:'Book service',exact:true})).toBeVisible();
   await expect(page.getByLabel('Private Pet migration preview')).toHaveCount(0);
+});
+
+test('unmounted pet household projection renders only safe appointment facts at phone width',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  let apiCalls=0;
+  page.on('request',request=>{if(request.url().includes('/api/'))apiCalls++;});
+  await openFixture(page,'pet',[],undefined,true);
+  const projection=page.getByRole('region',{name:'My pet appointments'});
+  await expect(projection.getByText('Synthetic Moss',{exact:true})).toBeVisible();
+  await expect(projection.getByText('2027-01-13 at 09:00',{exact:true})).toBeVisible();
+  await expect(projection.getByText('Scheduled',{exact:true})).toBeVisible();
+  await expect(projection.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(projection.getByRole('button')).toHaveCount(0);
+  await expect(projection.getByRole('link')).toHaveCount(0);
+  expect(await projection.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  expect(apiCalls).toBe(0);
 });
