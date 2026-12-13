@@ -155,31 +155,43 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
       ORDER BY h.occurred_on,h.evidence_id LIMIT 26
     `,[actor.tenantId,unitId,bounds.from,bounds.endBefore])).rows;
     if(viable.length>25)throw conflict();
+    const currentSources=new Map<string,Source>();
     const sources:Array<{id:string;date:string;cents:number;receipt:string}>=[];
     for(const item of viable){
-      try{const v=await vendorSource(db,actor,unitId,item.id);sources.push({id:item.id,date:v.date,cents:v.cents,receipt:v.receipt});}
+      try{const v=await vendorSource(db,actor,unitId,item.id);currentSources.set(item.id,v);sources.push({id:item.id,date:v.date,cents:v.cents,receipt:v.receipt});}
       catch(error){if(!(error instanceof PropertyCaseError)||error.code==='HOA_MANAGER_REQUIRED')throw error;}
     }
     const packets=(await db.query<Packet>(`SELECT ${fields} FROM hoa_period_evidence_packets WHERE tenant_id=$1 AND unit_key=$2
        AND assessment_id=$3 AND period_start=$4::date ORDER BY authored_at DESC,packet_id LIMIT 26`,
       [actor.tenantId,unitId,assessmentId,bounds.from])).rows;
     if(packets.length>25)throw conflict();
-    return {assessment,sources:sources.filter(source=>!packets.some(packet=>packet.vendor_id===source.id)),packets:packets.map(p=>({
-      id:p.packet_id,createdAt:p.authored_at,reviewedAt:p.reviewed_at,
-      vendorDate:p.sources.vendor.date,vendorCents:p.sources.vendor.cents,
-    })),onlySelectedEvidence:true as const};
+    const unused=sources.filter(source=>!packets.some(packet=>packet.vendor_id===source.id));
+    return {assessment,sources:unused,coverage:unused.length?'ready-to-record':sources.length?'already-in-packets':'no-current-verified-vendor',
+      packets:packets.map(p=>{
+        const vendor=currentSources.get(p.vendor_id);
+        const current=vendor&&JSON.stringify(evidenceKey({assessment,vendor}))===JSON.stringify(evidenceKey(p.sources));
+        return {id:p.packet_id,createdAt:p.authored_at,reviewedAt:p.reviewed_at,
+          vendorDate:p.sources.vendor.date,vendorCents:p.sources.vendor.cents,
+          reviewState:!current?'source-changed':p.review_hash?'reviewed':p.authored_by===actor.userId?'independent-manager-needed':'ready-for-review'};
+      }),onlySelectedEvidence:true as const};
    });
   },
   read(actor:PropertyActor,unitId:string,id:string){
    return managed(actor,async db=>{
     const row=await readPacket(db,actor,unitId,id);
     if(!row)throw missing();
+    // Deny the represented owner even after their formerly valid source becomes stale.
+    const represented=(await db.query<{owner_key:string}>(`SELECT owner_key FROM hoa_receivable_source_attestations
+      WHERE tenant_id=$1 AND unit_key=$2 AND review_id=$3`,[actor.tenantId,unitId,row.assessment_id])).rows[0];
+    if(!represented)throw missing();
+    if(represented.owner_key===actor.userId)throw noManager();
     let current=false;
     try{
       const pinned=await source(db,actor,unitId,row.assessment_id,row.vendor_id);
       current=JSON.stringify(evidenceKey(pinned))===JSON.stringify(evidenceKey(row.sources));
     }catch(error){if(!(error instanceof PropertyCaseError)||error.code==='HOA_MANAGER_REQUIRED')throw error;}
-    return {...view(row),sourceCurrent:current,canReview:current&&!row.review_hash&&row.authored_by!==actor.userId};
+    return {...view(row),sourceCurrent:current,vendorSourceId:current?row.vendor_id:null,
+      canReview:current&&!row.review_hash&&row.authored_by!==actor.userId};
    });
   },
   propose(actor:PropertyActor,unitId:string,id:string,month:string,assessmentId:string,vendorId:string,assessmentSeal:string,vendorSeal:string){
