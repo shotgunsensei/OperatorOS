@@ -1,0 +1,71 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {changeCrew,DispatchError,listCrewDispatch,previewCrewWindow,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
+
+const slug='permit-warranty';
+const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
+const uuid=z.string().uuid().transform(s=>s.toLowerCase());
+const project=z.object({projectId:uuid}).strict();
+const path=project.extend({id:uuid});
+const query=z.object({}).strict();
+const instant=z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/).refine(s=>{
+  const d=new Date(s);return Number.isFinite(d.getTime())&&d.toISOString()===s;
+});
+const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const reason=z.string().trim().min(1).max(750);
+const appointment=z.object({requestId:uuid,milestoneId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,
+  assignmentNote:z.string().trim().max(750)}).strict();
+const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version}).strict().optional()});
+const replacement=appointment.extend({expectedVersion:version,reason});
+const stage=z.discriminatedUnion('action',[
+  z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
+  z.object({action:z.literal('cancel'),expectedVersion:version,reason}).strict(),
+]);
+const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_CREW_DISPATCH_INVALID',error:'Check the crew appointment request.'});
+function failure(reply:FastifyReply,e:unknown){
+  if(!(e instanceof DispatchError))throw e;
+  return reply.code(e.status).send({code:'PERMIT_CREW_DISPATCH_REJECTED',error:e.message});
+}
+export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  const scope=(r:FastifyRequest,projectId:string)=>{
+    const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+    return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r),projectId};
+  };
+  app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({appointments:await listCrewDispatch(scope(r,p.data.projectId))});}catch(e){return failure(reply,e);}
+  });
+  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=appointment.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await scheduleCrew(scope(r,p.data.projectId),c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/preflight',{onRequest:noStore,preHandler:read,bodyLimit:4096},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=preflight.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await previewCrewWindow(scope(r,p.data.projectId),c.data));}
+    catch(e){
+      if(e instanceof DispatchError)return failure(reply,e);
+      r.log.error('Unexpected error checking the protected Permit dispatch preflight.');
+      return reply.code(500).send({code:'PERMIT_CREW_PREFLIGHT_UNAVAILABLE',error:'The recorded window could not be checked.'});
+    }
+  });
+  app.post(base+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=replacement.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const {expectedVersion,reason,...data}=c.data;
+      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,reason});
+      return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+  app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=stage.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({appointment:await changeCrew(scope(r,p.data.projectId),p.data.id,c.data)});}catch(e){return failure(reply,e);}
+  });
+}

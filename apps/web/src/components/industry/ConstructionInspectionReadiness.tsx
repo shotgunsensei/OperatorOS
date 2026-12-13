@@ -1,0 +1,85 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Ref={reference:string;date:string;detail:string};
+type Receipt={id:string;reviewedAt:string;note:string;proofReference:string};
+type Preview={state:string;sha256:string|null;failure:Ref|null;proof:Ref|null;assignment:{instructions:string}|null;
+  current:Receipt|null;history:Receipt[]};
+const messages:Record<string,string>={
+  no_failure:'No failed authority visit is recorded for this inspection.',
+  authority_outcome_recorded:'A later authority pass is recorded. This separate readiness review is no longer current.',
+  assignment_required:'A manager must assign this exact failed attempt to a named worker.',
+  assignment_inactive:'The named correction worker is no longer an active eligible team member.',
+  proof_required:'The assigned worker must submit a dated repair reference for this failed attempt.',
+  independent_reviewer_required:'A different Permit manager must review this proof.',
+  reviewable:'The named worker submitted proof. Review all three checks before signing.',
+};
+export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId,canWrite}:{
+  tenantId:string;projectId:string;inspectionId:string;canWrite:boolean;
+}){
+  const [opened,setOpened]=useState(false),[loading,setLoading]=useState(false),[working,setWorking]=useState(false);
+  const [review,setReview]=useState<Preview>(),[error,setError]=useState(''),[message,setMessage]=useState('');
+  const [seq,setSeq]=useState(0);
+  const pending=useRef<{id:string;key:string}>();
+  const busy=useRef(false);
+  const url='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/internal-readiness';
+  async function api<T>(options:RequestInit={}):Promise<T>{
+    if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the inspection.');
+    const response=await fetch(url,{...options,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const body=await response.json();
+    if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the inspection.');
+    if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'The readiness review could not be confirmed.');
+    return body as T;
+  }
+  useEffect(()=>{
+    if(!opened)return;
+    const ctrl=new AbortController();setLoading(true);setError('');setReview(undefined);
+    void api<Preview>({signal:ctrl.signal}).then(value=>{if(!ctrl.signal.aborted)setReview(value);})
+      .catch(err=>{if(!ctrl.signal.aborted)setError(err instanceof Error?err.message:'Readiness did not load.');})
+      .finally(()=>{if(!ctrl.signal.aborted)setLoading(false);});
+    return ()=>ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[opened,seq,url,tenantId]);
+  async function sign(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!canWrite||busy.current||!review?.sha256||review.state!=='reviewable'||review.current)return;
+    const form=new FormData(e.currentTarget),note=String(form.get('note')??'').trim();
+    const checks={failureScope:form.has('failureScope'),proofMatches:form.has('proofMatches'),correctionAddressed:form.has('correctionAddressed')};
+    if(Object.values(checks).some(value=>!value))return;
+    const input={expectedSha256:review.sha256,checks,note};
+    const key=JSON.stringify(input);
+    if(pending.current?.key!==key)pending.current={id:crypto.randomUUID(),key};
+    busy.current=true;setWorking(true);setError('');setMessage('');
+    try{
+      const r=await api<{receipt:Receipt}>({method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
+      pending.current=undefined;setMessage('Internal review recorded at '+r.receipt.reviewedAt+'. No authority action was taken.');
+      setSeq(n=>n+1);
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the review. Reload or retry the same request.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  return <details style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
+    <summary>Internal reinspection readiness</summary>
+    <p>This review does not book a visit, close the correction or record that an authority passed it.</p>
+    <button type="button" style={buttonStyles.secondary} disabled={working||loading} onClick={()=>setSeq(n=>n+1)}>Reload readiness</button>
+    {loading&&<p>Checking the named correction and submitted proof…</p>}
+    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {review&&<>
+      <p>{review.current?'An independent manager signed the current internal source.':messages[review.state]}</p>
+      {review.failure&&<p><strong>Latest failed visit:</strong> {review.failure.date} · {review.failure.reference} · {review.failure.detail}</p>}
+      {review.assignment&&<p><strong>Assigned correction:</strong> {review.assignment.instructions}</p>}
+      {review.proof&&<p><strong>Submitted repair reference:</strong> {review.proof.reference} · {review.proof.date} · {review.proof.detail}</p>}
+      {canWrite&&!review.current&&review.state==='reviewable'&&<form key={review.sha256} style={{display:'grid',gap:space.sm}} onSubmit={e=>void sign(e)}>
+        <label><input name="failureScope" type="checkbox" required/> I checked the latest failure and the named assignment.</label>
+        <label><input name="proofMatches" type="checkbox" required/> The submitted reference matches this inspection and repair.</label>
+        <label><input name="correctionAddressed" type="checkbox" required/> The referenced proof addresses the documented correction.</label>
+        <label>Supervisor review note <textarea name="note" required minLength={4} maxLength={750}/></label>
+        <button style={buttonStyles.primary} disabled={working}>Sign exact internal review</button>
+      </form>}
+      {review.history.length>0&&<details><summary>Previous readiness reviews ({review.history.length})</summary>
+        <ol>{review.history.map(r=><li key={r.id}>{r.reviewedAt} · {r.id===review.current?.id?'Current internal review':'Historical · no longer current'} · {r.proofReference} · {r.note}</li>)}</ol>
+      </details>}
+    </>}
+  </details>;
+}

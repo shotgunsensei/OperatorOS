@@ -1,0 +1,181 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Requirement={label:string;reference:string};
+type Review={requirements:Requirement[];draftVersion:number;missing:string[];readyForReview:boolean;alreadyReady:boolean;reviewToken:string|null;authority:string};
+type Receipt={externalReference:string;submittedOn:string;method:string};
+type Packet={id:string;serial:number;digest:string;recordedAt:string;manifest:{requirements:Requirement[]};receipt?:Receipt|null};
+type Desk={review:Review;packets:Packet[];nextBefore:number|null};
+const stack={display:'grid',gap:space.sm};
+const panel={...cardStyle,padding:space.md,...stack};
+const empty=()=>[{label:'',reference:''}];
+const value=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+const digested=(digest:ArrayBuffer)=>[...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,'0')).join('');
+
+export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWrite}:{
+  tenantId:string;projectId:string;permitId:string;canWrite:boolean;
+}){
+  const [index,setIndex]=useState<Desk>();
+  const [docs,setDocs]=useState<Requirement[]>(empty);
+  const [selected,setSelected]=useState('');
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [working,setWorking]=useState(false);
+  const [confirmed,setConfirmed]=useState(false);
+  const [receiptConfirmed,setReceiptConfirmed]=useState(false);
+  const abort=useRef<AbortController>();
+  const inFlight=useRef(false);
+  const prior=useRef<{key:string;id:string}>();
+  const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/permits/'+encodeURIComponent(permitId)+'/submission-packets';
+
+  function exact(){
+    if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this permit.');
+  }
+  async function request<T>(suffix:string,init:RequestInit={}) {
+    exact();
+    const response=await fetch(base+suffix,{...init,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const body=await response.json();
+    exact();
+    if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'The permit packet request failed.');
+    return body as T;
+  }
+  function setSnapshot(desk:Desk){
+    setIndex(desk);setDocs(desk.review.requirements.length?desk.review.requirements:empty());setConfirmed(false);
+  }
+  useEffect(()=>{
+    const ctrl=new AbortController();abort.current=ctrl;
+    setIndex(undefined);setDocs(empty());setSelected('');setError('');setNotice('');setWorking(false);setConfirmed(false);setReceiptConfirmed(false);
+    inFlight.current=false;prior.current=undefined;
+    async function load(){
+      try{
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this permit.');
+        const response=await fetch(base,{cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId},signal:ctrl.signal});
+        const result=await response.json();
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this permit.');
+        if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not load this permit packet.');
+        if(!ctrl.signal.aborted)setSnapshot(result as Desk);
+      }catch(e){if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Could not load this permit packet.');}
+    }
+    void load();
+    return ()=>ctrl.abort();
+  },[base,tenantId]);
+  async function run(op:(signal:AbortSignal)=>Promise<void>){
+    if(inFlight.current||!abort.current)return;
+    const {signal}=abort.current;
+    inFlight.current=true;setWorking(true);setError('');setNotice('');
+    try{await op(signal);}
+    catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'The request could not be confirmed.');}
+    finally{if(!signal.aborted){inFlight.current=false;setWorking(false);}}
+  }
+  async function refresh(signal:AbortSignal){
+    const desk=await request<Desk>('',{signal});if(!signal.aborted)setSnapshot(desk);
+  }
+  function remember(key:string){
+    if(prior.current?.key!==key)prior.current={key,id:crypto.randomUUID()};
+    return prior.current.id;
+  }
+  function onChecklist(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!index)return;
+    const draft={expectedVersion:index.review.draftVersion,requirements:docs.map(d=>({label:d.label.trim(),reference:d.reference.trim()}))};
+    void run(async signal=>{
+      await request('/draft',{signal,method:'PUT',body:JSON.stringify(draft)});
+      await refresh(signal);
+      if(!signal.aborted)setNotice('Document checklist saved.');
+    });
+  }
+  function freeze(){
+    const reviewToken=index?.review.reviewToken;
+    if(!reviewToken||!confirmed)return;
+    void run(async signal=>{
+      const data=await request<{packet:Packet}>('/ready',{signal,method:'POST',
+        body:JSON.stringify({reviewToken,requestId:remember('ready:'+reviewToken)})});
+      if(signal.aborted)return;
+      setSelected(data.packet.id);setReceiptConfirmed(false);
+      await refresh(signal);
+      if(!signal.aborted)setNotice('Packet marked internally ready. Nothing was submitted.');
+    });
+  }
+  function logReceipt(e:FormEvent<HTMLFormElement>,packet:Packet){
+    e.preventDefault();
+    if(!receiptConfirmed)return;
+    const f=new FormData(e.currentTarget);
+    const data={externalReference:value(f,'authorityRef'),submittedOn:value(f,'sentOn'),method:value(f,'method')};
+    void run(async signal=>{
+      await request('/'+packet.id+'/receipt',{signal,method:'POST',
+        body:JSON.stringify({...data,requestId:remember('receipt:'+packet.id+':'+JSON.stringify(data))})});
+      await refresh(signal);
+      if(!signal.aborted){setReceiptConfirmed(false);setNotice('Actual submission receipt recorded for version '+packet.serial+'. No authority status changed.');}
+    });
+  }
+  async function download(packet:Packet,signal:AbortSignal){
+    const content=JSON.stringify(packet.manifest);
+    if(digested(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content)))!==packet.digest)
+      throw new Error('The stored packet does not match its verified fingerprint.');
+    exact();
+    if(signal.aborted)return;
+    const url=URL.createObjectURL(new Blob([content],{type:'application/json;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='permit-readiness-v'+packet.serial+'.json';
+    document.body.append(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  function edit(i:number,key:keyof Requirement,value:string){
+    setDocs(old=>old.map((doc,n)=>n===i?{...doc,[key]:value}:doc));setConfirmed(false);
+  }
+  const dirty=JSON.stringify(docs)!==JSON.stringify(index?.review.requirements);
+  const packet=index?.packets.find(p=>p.id===selected);
+  const saveable=!!docs.length&&docs.every(d=>d.label.trim());
+  return <section aria-label="Jurisdiction submission desk" style={panel}>
+    <h4>Jurisdiction submission desk</h4>
+    <p>Internal readiness is not submission or an authority decision. This desk stores references, not original documents, and never files anything.</p>
+    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(refresh)}>Reload packet desk</button>
+    {index&&<>
+      <p><strong>{index.review.authority}</strong> · Checklist revision {index.review.draftVersion||'not saved'}</p>
+      <h5>Required document checklist</h5>
+      {canWrite?<form style={stack} onSubmit={onChecklist}>
+        {docs.map((doc,i)=><fieldset key={i} style={{...stack,minWidth:0}}>
+          <legend>Required document {i+1}</legend>
+          <label>Document label <input aria-label={'Document '+(i+1)+' label'} value={doc.label} onChange={e=>edit(i,'label',e.target.value)} required maxLength={160}/></label>
+          <label>Existing reference <input aria-label={'Document '+(i+1)+' reference'} value={doc.reference} onChange={e=>edit(i,'reference',e.target.value)} maxLength={240}/></label>
+          {docs.length>1&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setConfirmed(false);setDocs(current=>current.filter((_,n)=>n!==i));}}>Remove document {i+1}</button>}
+        </fieldset>)}
+        <button type="button" style={buttonStyles.secondary} disabled={docs.length>=14||working}
+          onClick={()=>{setConfirmed(false);setDocs(prev=>[...prev,...empty()]);}}>Add required document</button>
+        <button type="submit" style={buttonStyles.secondary} disabled={!dirty||!saveable||working}>Save document checklist</button>
+      </form>:<ul>{index.review.requirements.map(d=><li key={d.label}>{d.label}: {d.reference||'Missing reference'}</li>)}</ul>}
+      {index.review.missing.length>0&&<p>Missing required references: {index.review.missing.join(', ')}</p>}
+      {index.review.alreadyReady&&!dirty&&<p>This exact checklist has an internally ready version below.</p>}
+      {canWrite&&index.review.readyForReview&&!index.review.alreadyReady&&!dirty&&<>
+        <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed this exact required-reference checklist. Mark ready internally only.</label>
+        <button type="button" style={buttonStyles.secondary} disabled={!confirmed||working} onClick={freeze}>Mark packet internally ready</button>
+      </>}
+      <h5>Ready versions and recorded receipts</h5>
+      {!index.packets.length&&<p>No ready packet versions yet.</p>}
+      <ul>{index.packets.map(p=><li key={p.id}><button type="button" style={buttonStyles.secondary} aria-pressed={selected===p.id}
+        onClick={()=>{setSelected(p.id);setReceiptConfirmed(false);}}>Version {p.serial} · {p.receipt?'Receipt recorded':'Internally ready only'}</button></li>)}</ul>
+      {index.nextBefore&&<button type="button" style={buttonStyles.secondary} disabled={working}
+        onClick={()=>void run(async signal=>{
+          const earlier=await request<Desk>('?before='+String(index.nextBefore),{signal});
+          if(!signal.aborted)setIndex(old=>old?{...old,packets:[...old.packets,...earlier.packets],nextBefore:earlier.nextBefore}:old);
+        })}>Load earlier versions</button>}
+      {packet&&<article aria-label="Selected permit packet" style={stack}>
+        <h5>Version {packet.serial}</h5>
+        <small style={{overflowWrap:'anywhere'}}>SHA-256: {packet.digest}</small>
+        <ul>{packet.manifest.requirements.map(row=><li key={row.label}>{row.label}: {row.reference}</li>)}</ul>
+        <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(signal=>download(packet,signal))}>Download verified readiness manifest</button>
+        {packet.receipt?<p>Actual submission recorded: {packet.receipt.submittedOn} · {packet.receipt.externalReference}</p>:
+          canWrite&&<form style={stack} onSubmit={e=>logReceipt(e,packet)}>
+            <label>Authority receipt reference <input name="authorityRef" required minLength={2} maxLength={240}/></label>
+            <label>Actual submission date <input name="sentOn" type="date" min={packet.recordedAt.slice(0,10)} max={new Date().toISOString().slice(0,10)} required/></label>
+            <label>How it was submitted <select name="method"><option value="authority_portal">Authority portal</option>
+              <option value="in_person">In person</option><option value="mail">Mail</option><option value="other">Other</option></select></label>
+            <label><input type="checkbox" checked={receiptConfirmed} onChange={e=>setReceiptConfirmed(e.target.checked)}/> I already submitted this exact version outside OperatorOS and have the authority receipt.</label>
+            <button type="submit" style={buttonStyles.secondary} disabled={!receiptConfirmed||working}>Record actual submission receipt</button>
+          </form>}
+      </article>}
+    </>}
+  </section>;
+}

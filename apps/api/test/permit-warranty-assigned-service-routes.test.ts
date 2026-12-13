@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
+
+test('signed named warranty service preserves arrival, repair and acknowledgment evidence when reopened',async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const actors:Actor[]=[];
+  const memberships:{tenantId:string;userId:string}[]=[];
+  let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty';
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(u:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>
+    app.inject({method,url:base+path,headers:auth(u),payload});
+  const expectStatus=(r:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(r.statusCode,status,r.body);return r.json();
+  };
+  try{
+    const owner=await createTestUser();actors.push(owner);
+    const other=await createTestUser();actors.push(other);
+    const staffAccount=await createTestUser();actors.push(staffAccount);
+    const staff={...staffAccount,currentTenantId:owner.currentTenantId};
+    const unrelatedAccount=await createTestUser();actors.push(unrelatedAccount);
+    const unassigned={...unrelatedAccount,currentTenantId:owner.currentTenantId};
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id});
+    fixtureModule=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values([owner,other].map(u=>({
+      tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUsers).values(memberships.map(m=>({...m,role:'member' as const})));
+    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:'user' as const})));
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    // The root registration passes its existing effective manager resolver.
+    if(!app.hasRoute({method:'POST',url:base+'/projects/:projectId/closeout-packets'})){
+      registerConstructionCloseoutRoutes(app,(raw:unknown)=>{
+        const request=raw as {tenantModuleAccessLevel?:string;tenantContext?:{role:string}};
+        return request.tenantModuleAccessLevel==='manager'||(request.tenantModuleAccessLevel==='user'&&
+          ['owner','admin'].includes(request.tenantContext?.role??''));
+      });
+    }
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>)=>call(owner,'POST','/industry-operations',{kind,title,data});
+    const today=new Date().toISOString().slice(0,10),h=3600_000;
+    const offset=(ms:number)=>new Date(Date.now()+ms).toISOString();
+    const target=offset(7*24*h).slice(0,10);
+    const project=(title:string)=>add('project',title,{site:'Synthetic site',owner:'Synthetic contact',targetDate:target});
+    const job=expectStatus(await project('Synthetic service job'),201);
+    const neighbor=expectStatus(await project('Second service job'),201);
+    const claim=(projectId:string,title:string)=>add('warranty',title,{projectId,reported:today,due:target,
+      contact:'Synthetic customer is not exposed to the service API',note:'Private generic claim note',resolution:''});
+    const original=expectStatus(await claim(job.id,'Synthetic warranty issue'),201);
+    const separate=expectStatus(await claim(neighbor.id,'Other warranty issue'),201);
+    const path=(p:string,c:string)=>'/projects/'+p+'/warranty/'+c+'/service-dispatch';
+    const scope=path(job.id,original.id),outside=path(neighbor.id,separate.id);
+    const data={requestId:randomUUID(),assigneeId:staff.id,startsAt:offset(-h),endsAt:offset(h),workNote:'Inspect the synthetic work area.'};
+    expectStatus(await call(other,'GET',scope),404);
+    expectStatus(await call(staff,'POST',scope,data),403);
+    expectStatus(await call(owner,'POST',path(neighbor.id,original.id),data),404);
+    expectStatus(await call(owner,'POST',scope,{...data,assigneeId:other.id}),409);
+    expectStatus(await call(owner,'POST',scope,{...data,endsAt:data.startsAt}),409);
+    const assigned=expectStatus(await call(owner,'POST',scope,data),201).visit;
+    assert.deepEqual(expectStatus(await call(owner,'POST',scope,data),200).visit,assigned);
+    expectStatus(await call(owner,'POST',outside,{...data,requestId:randomUUID()}),409);
+    const list=await call(staff,'GET',scope);
+    assert.equal(list.headers['cache-control'],'private, no-store');
+    assert.equal(expectStatus(list,200).visits[0].canArrive,true);
+    assert.doesNotMatch(list.body,/Synthetic customer|Private generic claim note/);
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',scope),200).visits,[]);
+    const firstPath=scope+'/'+assigned.id;
+    expectStatus(await call(unassigned,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),404);
+    expectStatus(await call(owner,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),403);
+    expectStatus(await call(owner,'PATCH',outside+'/'+assigned.id,{action:'arrive',expectedVersion:assigned.version}),404);
+    expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:assigned.version,
+      repairSummary:'Synthetic repaired bracket',proofReference:'TOO-EARLY'}),409);
+    const arrived=expectStatus(await call(staff,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),200).visit;
+    assert.equal(arrived.data.arrivedBy,staff.id);
+    assert.match(arrived.data.arrivedAt,/^\d{4}-\d{2}-\d{2}T/);
+    expectStatus(await call(staff,'PATCH',firstPath,{action:'arrive',expectedVersion:assigned.version}),409);
+    const proof=expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:arrived.version,
+      repairSummary:'Synthetic repaired bracket',proofReference:'REPAIR-REFERENCE-1'}),200).visit;
+    assert.equal(proof.data.proofSubmittedBy,staff.id);
+    assert.equal(proof.data.proofReference,'REPAIR-REFERENCE-1');
+    const accept={action:'accept',expectedVersion:proof.version,ackDate:String(proof.data.proofSubmittedAt).slice(0,10),ackReference:'RECORDED-ACK-1'};
+    expectStatus(await call(staff,'PATCH',firstPath,accept),403);
+    expectStatus(await call(owner,'PATCH',firstPath,{...accept,ackDate:'2000-01-01'}),409);
+    const accepted=expectStatus(await call(owner,'PATCH',firstPath,accept),200).visit;
+    assert.equal(accepted.data.acceptedBy,owner.id);
+    assert.equal(accepted.data.ackReference,'RECORDED-ACK-1');
+    expectStatus(await call(owner,'POST',scope,{...data,requestId:randomUUID()}),409);
+    expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:accepted.version,
+      repairSummary:'Rewrite attempted',proofReference:'FORBIDDEN'}),409);
+    const reopen={...data,requestId:randomUUID(),assigneeId:unassigned.id,startsAt:offset(24*h),endsAt:offset(25*h),
+      reason:'A separate concern needs a follow-up.',expectedVersion:accepted.version};
+    expectStatus(await call(staff,'POST',firstPath+'/reopen',reopen),403);
+    expectStatus(await call(owner,'POST',firstPath+'/reopen',{...reopen,expectedVersion:proof.version}),409);
+    const simultaneous=await Promise.all([call(owner,'POST',firstPath+'/reopen',reopen),call(owner,'POST',firstPath+'/reopen',reopen)]);
+    assert.deepEqual(simultaneous.map(r=>r.statusCode).sort(),[200,201],simultaneous.map(r=>r.body).join(' / '));
+    const followUp=simultaneous[0].json().visit;
+    assert.deepEqual(simultaneous[1].json().visit,followUp);
+    assert.equal(followUp.data.reopensVisitId,accepted.id);
+    assert.equal(followUp.data.assigneeId,unassigned.id);
+    assert.equal(followUp.data.proofReference,undefined);
+    const prior=expectStatus(await call(owner,'GET',scope),200).visits.find((r:{id:string})=>r.id===accepted.id);
+    assert.equal(prior.status,'reopened');
+    assert.equal(prior.data.successorId,followUp.id);
+    assert.equal(prior.data.arrivedAt,accepted.data.arrivedAt);
+    assert.equal(prior.data.proofReference,'REPAIR-REFERENCE-1');
+    assert.equal(prior.data.ackReference,'RECORDED-ACK-1');
+    assert.deepEqual(expectStatus(await call(staff,'GET',scope),200).visits.map((r:{id:string})=>r.id),[accepted.id]);
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',scope),200).visits.map((r:{id:string})=>r.id),[followUp.id]);
+    expectStatus(await call(unassigned,'PATCH',scope+'/'+followUp.id,{action:'arrive',expectedVersion:1}),409);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+prior.id,{title:'Rewrite visit',expectedVersion:prior.version}),404);
+    const current=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
+    assert.deepEqual(current,original);
+  }finally{
+    await app.close();
+    for(const membership of memberships){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
+    }
+    const ids=actors.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...actors].reverse())await cleanupUser(user.id);
+    if(fixtureModule)await cleanupModule(fixtureModule.id);
+  }
+});

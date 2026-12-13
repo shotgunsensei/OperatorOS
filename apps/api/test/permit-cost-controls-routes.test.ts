@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
+
+test('signed cost ledger uses only written change approvals and exactly accounts committed versus incurred cents',async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const actors:Actor[]=[];
+  let membership:{tenantId:string;userId:string}|undefined;
+  let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty';
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(u:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>
+    app.inject({method,url:base+path,headers:auth(u),payload});
+  const expectStatus=(r:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(r.statusCode,status,r.body);return r.json();
+  };
+  try{
+    const owner=await createTestUser();actors.push(owner);
+    const other=await createTestUser();actors.push(other);
+    const staffAccount=await createTestUser();actors.push(staffAccount);
+    const staff={...staffAccount,currentTenantId:owner.currentTenantId};
+    membership={tenantId:owner.currentTenantId,userId:staff.id};
+    fixtureModule=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values([owner,other].map(u=>({
+      tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUsers).values({...membership,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    // The root registration passes its existing effective manager resolver.
+    if(!app.hasRoute({method:'POST',url:base+'/projects/:projectId/closeout-packets'})){
+      registerConstructionCloseoutRoutes(app,(raw:unknown)=>{
+        const request=raw as {tenantModuleAccessLevel?:string;tenantContext?:{role:string}};
+        return request.tenantModuleAccessLevel==='manager'||(request.tenantModuleAccessLevel==='user'&&
+          ['owner','admin'].includes(request.tenantContext?.role??''));
+      });
+    }
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>)=>call(owner,'POST','/industry-operations',{kind,title,data});
+    const p={site:'Synthetic cost worksite',owner:'Synthetic contractor',targetDate:'2026-12-23'};
+    const project=expectStatus(await add('project','Synthetic cost job',p),201);
+    const sibling=expectStatus(await add('project','Synthetic neighboring job',p),201);
+    const today=new Date().toISOString().slice(0,10);
+    const future=new Date(Date.now()+7*86_400_000).toISOString().slice(0,10);
+    const baseEstimate=(projectId:string)=>add('job_estimate','Accepted scope baseline',{projectId,scope:'Synthetic work',laborCents:'65000',
+      materialCents:'25000',allowanceCents:'10000',validThrough:future,presentedOn:'',decidedOn:'',decisionBy:'',approvalRef:''});
+    async function acceptBaseline(projectId:string){
+      const draft=expectStatus(await baseEstimate(projectId),201);
+      const presented=expectStatus(await call(owner,'PATCH','/industry-operations/'+draft.id,{expectedVersion:draft.version,status:'presented',data:{presentedOn:today}}),200);
+      return expectStatus(await call(owner,'PATCH','/industry-operations/'+draft.id,{expectedVersion:presented.version,status:'accepted',
+        data:{decidedOn:today,decisionBy:'Synthetic customer',approvalRef:'BASE-CUSTOMER-1'}}),200);
+    }
+    const estimate=await acceptBaseline(project.id),alternate=await acceptBaseline(sibling.id);
+    const cost='/projects/'+project.id+'/estimates/'+estimate.id+'/cost-controls';
+    const foreign='/projects/'+sibling.id+'/estimates/'+alternate.id+'/cost-controls';
+    expectStatus(await call(other,'GET',cost),404);
+    expectStatus(await call(staff,'GET',cost),404);
+    expectStatus(await call(owner,'GET','/projects/'+sibling.id+'/estimates/'+estimate.id+'/cost-controls'),404);
+    async function seedPlan(estimateId:string,title:string,status:string,delta:string){
+      const data={estimateId,scope:'Synthetic scope variation',costDeltaCents:delta,scheduleDeltaDays:'2',reason:'Synthetic scope change'};
+      const response=await add('change_order_plan',title,data);
+      if(response.statusCode===201){
+        const draft=response.json();
+        return status==='draft'?draft:expectStatus(await call(owner,'PATCH','/industry-operations/'+draft.id,
+          {expectedVersion:draft.version,status}),200);
+      }
+      // The independent Permit draft has not mounted the central kind; the joined signed run must use the real native create above.
+      expectStatus(response,400);
+      assert.match(response.body,/correct record type and starting stage/);
+      const [row]=await db.insert(moduleWorkflowItems).values({
+        tenantId:owner.currentTenantId,createdByUserId:owner.id,moduleSlug:'permit-warranty',itemType:'industry_v1:change_order_plan',
+        title,status,data,
+      }).returning();
+      return row;
+    }
+    const ready=await seedPlan(estimate.id,'Ready, not yet approved','ready_for_review','12550');
+    const unsent=await seedPlan(estimate.id,'Internal unfinished proposal','draft','99999');
+    const elsewhere=await seedPlan(alternate.id,'Unrelated ready proposal','ready_for_review','4500');
+    const baseline=expectStatus(await call(owner,'GET',cost),200);
+    assert.equal(baseline.budgetCents,100000);
+    assert.equal(baseline.approvals.length,0);
+    assert.equal(baseline.unapprovedPlans.length,1);
+    const comparison=(id:string)=>(cost+'/changes/'+id+'/comparison');
+    expectStatus(await call(staff,'GET',comparison(ready.id)),404);
+    expectStatus(await call(other,'GET',comparison(ready.id)),404);
+    expectStatus(await call(owner,'GET',comparison(elsewhere.id)),404);
+    expectStatus(await call(owner,'GET',comparison(unsent.id)),409);
+    const reviewed=expectStatus(await call(owner,'GET',comparison(ready.id)),200).comparison;
+    assert.equal(reviewed.estimate.id,estimate.id);
+    assert.equal(reviewed.estimate.version,estimate.version);
+    assert.equal(reviewed.estimate.recordedAcceptanceReference,'BASE-CUSTOMER-1');
+    assert.equal(reviewed.beforeAuthorizedCents,100000);
+    assert.equal(reviewed.projectedAuthorizedCents,112550);
+    assert.equal(reviewed.beforeRecordedDays,null);
+    assert.equal(reviewed.proposal.scheduleDeltaDays,2);
+    const discount=await seedPlan(estimate.id,'Credit approved separately','ready_for_review','-505');
+    const stale=expectStatus(await call(owner,'GET',comparison(discount.id)),200).comparison;
+    assert.equal(stale.projectedAuthorizedCents,99495);
+    const approval={action:'approve_change',requestId:randomUUID(),planId:ready.id,expectedPlanVersion:ready.version,
+      approvedBy:'Synthetic reviewer',approvalReference:'WRITTEN-CHANGE-1',occurredOn:today,expectedComparisonSha256:reviewed.sha256};
+    expectStatus(await call(staff,'POST',cost,approval),404);
+    expectStatus(await call(owner,'POST',cost,{...approval,planId:elsewhere.id}),404);
+    expectStatus(await call(owner,'POST',cost,{...approval,planId:unsent.id}),409);
+    expectStatus(await call(owner,'POST',cost,{...approval,expectedPlanVersion:ready.version+1}),409);
+    const approves=await Promise.all([call(owner,'POST',cost,approval),call(owner,'POST',cost,approval)]);
+    assert.deepEqual(approves.map(r=>r.statusCode).sort(),[200,201],approves.map(r=>r.body).join(' / '));
+    const approved=approves[0].json().record;
+    assert.equal(approved.data.costDeltaCents,12550);
+    assert.equal(approved.data.scheduleDeltaDays,2);
+    assert.equal(approved.data.approvalReference,'WRITTEN-CHANGE-1');
+    assert.equal(approved.data.beforeAuthorizedCents,100000);
+    assert.equal(approved.data.afterAuthorizedCents,112550);
+    assert.equal(approved.data.comparisonSha256,reviewed.sha256);
+    assert.equal(JSON.parse(approved.data.reviewedComparison).estimate.id,estimate.id);
+    const credit={...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,approvalReference:'WRITTEN-CREDIT-2'};
+    expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:stale.sha256}),409);
+    const nextComparison=expectStatus(await call(owner,'GET',comparison(discount.id)),200).comparison;
+    assert.equal(nextComparison.beforeAuthorizedCents,112550);
+    assert.equal(nextComparison.projectedAuthorizedCents,112045);
+    assert.equal(nextComparison.beforeRecordedDays,2);
+    assert.equal(nextComparison.projectedRecordedDays,4);
+    assert.equal(nextComparison.approvals[0].reference,'WRITTEN-CHANGE-1');
+    const creditSaved=expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:nextComparison.sha256}),201).record;
+    assert.equal(creditSaved.data.afterAuthorizedCents,112045);
+    assert.equal(creditSaved.data.approvalReference,'WRITTEN-CREDIT-2');
+
+    const commitment={action:'commit_cost',requestId:randomUUID(),trade:'Electrical',description:'Synthetic trade work',
+      amountCents:80000,sourceReference:'PO-SYN-1',occurredOn:today};
+    expectStatus(await call(owner,'POST',cost,{...commitment,amountCents:10.5}),400);
+    const obligation=expectStatus(await call(owner,'POST',cost,commitment),201).record;
+    expectStatus(await call(owner,'POST',cost,{...commitment,requestId:randomUUID(),sourceReference:'po-syn-1'}),409);
+    const unknown=expectStatus(await call(owner,'POST',foreign,{...commitment,requestId:randomUUID()}),201).record;
+    const incurred={action:'record_actual',requestId:randomUUID(),commitmentId:obligation.id,amountCents:90050,sourceReference:'INVOICE-SYN-1',occurredOn:today};
+    expectStatus(await call(owner,'POST',cost,{...incurred,commitmentId:unknown.id}),404);
+    const paid=expectStatus(await call(owner,'POST',cost,incurred),201).record;
+    expectStatus(await call(owner,'POST',cost,incurred),200);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+paid.id,{title:'Rewrite cost evidence',expectedVersion:1}),404);
+    const result=expectStatus(await call(owner,'GET',cost),200);
+    assert.equal(result.baselineCents,100000);
+    assert.equal(result.changeCents,12045);
+    assert.equal(result.budgetCents,112045);
+    assert.equal(result.committedCents,80000);
+    assert.equal(result.actualCents,90050);
+    assert.equal(result.exposureCents,90050);
+    assert.equal(result.budgetLeftCents,21995);
+    assert.equal(result.commitments[0].actualCents,90050);
+    assert.equal(result.unapprovedPlans.length,0);
+    const records=expectStatus(await call(owner,'GET','/industry-operations'),200).records as Array<{id:string;status:string;version:number}>;
+    assert.equal(records.find(x=>x.id===estimate.id)?.version,estimate.version);
+    assert.equal(records.find(x=>x.id===estimate.id)?.status,'accepted');
+    assert.ok(!records.some(x=>[approved.id,obligation.id,paid.id].includes(x.id)));
+  }finally{
+    await app.close();
+    if(membership){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
+    }
+    const ids=actors.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...actors].reverse())await cleanupUser(user.id);
+    if(fixtureModule)await cleanupModule(fixtureModule.id);
+  }
+});

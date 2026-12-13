@@ -1,0 +1,102 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {assessConstructionCloseout,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
+
+import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
+import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
+import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
+import {registerConstructionJurisdictionDeadlines} from './construction-jurisdiction-deadline-routes.js';
+import {registerConstructionReadinessRoutes} from './construction-inspection-readiness-routes.js';
+import {registerConstructionEquipmentWarrantyRoutes} from './construction-equipment-warranty-routes.js';
+import {registerConstructionWorkOrderRoutes} from './construction-subcontractor-work-order-routes.js';
+import {registerConstructionWarrantyAssignedServiceRoutes} from './construction-warranty-assigned-service-routes.js';
+import {registerConstructionUnitPriceRoutes} from './construction-unit-price-routes.js';
+import {registerConstructionEstimateRevisionRoutes} from './construction-estimate-revision-routes.js';
+import {registerConstructionExceptionRoutes} from './construction-exception-desk-routes.js';
+import {registerConstructionCostRoutes} from './construction-cost-control-routes.js';
+import {registerConstructionCrewDispatchRoutes} from './construction-crew-dispatch-routes.js';
+import {registerConstructionSubmissionRoutes} from './construction-submission-packet-routes.js';
+import {registerConstructionPunchRoutes} from './construction-punch-list-routes.js';
+import {registerConstructionIntakeRoutes} from './construction-job-intake-routes.js';
+import {registerConstructionCorrectionRoutes} from './construction-correction-routes.js';
+
+const base='/v1/modules/permit-warranty/projects/:projectId/closeout-packets';
+const projectPath=z.object({projectId:z.string().uuid()}).strict();
+const packetPath=projectPath.extend({packetId:z.string().uuid()});
+const attestation=z.object({expectedVersion:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),expectedSourceSha256:z.string().regex(/^[a-f0-9]{64}$/),expectedPreviousSha256:z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),requestId:z.string().uuid()}).strict();
+const listQuery=z.object({before:z.string().regex(/^[1-9][0-9]{0,14}$/).transform(Number).optional()}).strict();
+const noQuery=z.object({}).strict();
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CLOSEOUT_REQUEST_INVALID',error:'Check the closeout request.'});
+const noStore=async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+function failure(reply:FastifyReply,error:unknown) {
+  if(!(error instanceof ConstructionCloseoutError))throw error;
+  const status=error.code==='PROJECT_NOT_FOUND'?404:409;
+  return reply.code(status).send({code:error.code,error:error.message});
+}
+function scope(request:FastifyRequest,projectId:string) {
+  const actor=request as unknown as {user:{id:string};tenantContext:{tenantId:string}};
+  return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,projectId};
+}
+
+/** Mount only with the existing industry effective-manager resolver. */
+export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  registerConstructionCorrectionRoutes(app,hasManagerAccess);
+  registerConstructionIntakeRoutes(app,hasManagerAccess);
+  registerConstructionPunchRoutes(app,hasManagerAccess);
+  registerConstructionSubmissionRoutes(app,hasManagerAccess);
+  registerConstructionCrewDispatchRoutes(app,hasManagerAccess);
+  registerConstructionCostRoutes(app,hasManagerAccess);
+  registerConstructionExceptionRoutes(app,hasManagerAccess);
+  registerConstructionEstimateRevisionRoutes(app,hasManagerAccess);
+  registerConstructionUnitPriceRoutes(app,hasManagerAccess);
+  registerConstructionWarrantyAssignedServiceRoutes(app,hasManagerAccess);
+  registerConstructionWorkOrderRoutes(app,hasManagerAccess);
+  registerConstructionEquipmentWarrantyRoutes(app,hasManagerAccess);
+  registerConstructionReadinessRoutes(app,hasManagerAccess);
+  registerConstructionJurisdictionDeadlines(app,hasManagerAccess);
+  registerConstructionDeadlineCollisions(app,hasManagerAccess);
+  registerConstructionWarrantyDuplicateRoutes(app,hasManagerAccess);
+  registerConstructionInspectionScheduleMoves(app,hasManagerAccess);
+  const read=[requireTenantMember,requireTenantModuleAccess('permit-warranty')];
+  app.post(base,{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(403).send({code:'CLOSEOUT_MANAGER_REQUIRED',error:'A manager must attest this packet.'});
+    const path=projectPath.safeParse(request.params),payload=attestation.safeParse(request.body);
+    if(!path.success||!payload.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{
+      const result=await attestConstructionCloseout(scope(request,path.data.projectId),{
+        expectedVersion:payload.data.expectedVersion,expectedSourceSha256:payload.data.expectedSourceSha256,
+        expectedPreviousSha256:payload.data.expectedPreviousSha256,requestId:payload.data.requestId.toLowerCase(),
+      });
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(error){return failure(reply,error);}
+  });
+  app.get(base,{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=projectPath.safeParse(request.params),query=listQuery.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return reply.send(await listConstructionCloseout(scope(request,path.data.projectId),query.data.before));}
+    catch(error){return failure(reply,error);}
+  });
+  app.get(base+'/applicability',{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=projectPath.safeParse(request.params);
+    if(!path.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{return reply.send(await assessConstructionCloseout(scope(request,path.data.projectId)));}
+    catch(error){return failure(reply,error);}
+  });
+  app.get(base+'/review',{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=projectPath.safeParse(request.params);
+    if(!path.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{return reply.send(await reviewConstructionCloseout(scope(request,path.data.projectId)));}
+    catch(error){return failure(reply,error);}
+  });
+  app.get(base+'/:packetId',{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=packetPath.safeParse(request.params);
+    if(!path.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{return reply.send({packet:await readConstructionCloseout(scope(request,path.data.projectId),path.data.packetId)});}
+    catch(error){return failure(reply,error);}
+  });
+}

@@ -1,0 +1,201 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Fields=Record<string,string|number|boolean|null>;
+type Milestone={id:string;title:string;status:string;data:Fields};
+type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean};
+type Team={id:string;name:string};
+type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;
+  overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
+  milestone:{title:string;stage:string;planning:{start:string;due:string}|null}};
+const windowStatus={
+  recorded_overlap:'Recorded internal overlap for this worker',
+  no_recorded_overlap:'No overlap found in recorded internal work',
+  unknown:'Conflict status unknown: some recorded sources could not be verified',
+};
+const milestoneStatus:Record<string,string>={
+  not_dispatchable:'Milestone is blocked or complete',
+  occupied:'Milestone already has an active appointment',
+  available_for_internal_review:'Milestone has recorded planned days',
+  unknown_planning_dates:'Milestone planning dates are unverified',
+};
+const stack={display:'grid',gap:space.sm,maxWidth:'38rem'};
+const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
+const field=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+const stamp=(s:unknown)=>new Date(String(s)).toLocaleString(undefined,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
+function exactTime(value:string){
+  const d=new Date(value);
+  const z=(n:number)=>String(n).padStart(2,'0');
+  const roundTrip=d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+'T'+z(d.getHours())+':'+z(d.getMinutes());
+  if(!Number.isFinite(d.getTime())||roundTrip!==value)throw new Error('Choose a valid local date and time.');
+  return d.toISOString();
+}
+
+export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];
+}){
+  const [appointments,setAppointments]=useState<Appointment[]>();
+  const [team,setTeam]=useState<Team[]>([]);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [working,setWorking]=useState(false);
+  const [windowResult,setWindowResult]=useState<{key:string;report:WindowReview}>();
+  const [windowError,setWindowError]=useState<{key:string;message:string}>();
+  const [checking,setChecking]=useState<string>();
+  const checkGeneration=useRef(0);
+  const ctrl=useRef<AbortController>();
+  const busy=useRef(false);
+  const lastRequest=useRef<{key:string;id:string}>();
+  const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId);
+  function assertTenant(){if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the project.');}
+  async function api<T>(suffix:string,init:RequestInit={}) {
+    assertTenant();
+    const response=await fetch(base+suffix,{...init,cache:'no-store',credentials:'include',
+      headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId}});
+    const data=await response.json();
+    assertTenant();
+    if(!response.ok)throw new Error(typeof data.error==='string'?data.error:'Could not confirm the crew request.');
+    return data as T;
+  }
+  useEffect(()=>{
+    const abort=new AbortController();ctrl.current=abort;busy.current=false;lastRequest.current=undefined;
+    checkGeneration.current++;setWindowResult(undefined);setWindowError(undefined);setChecking(undefined);
+    setAppointments(undefined);setTeam([]);setError('');setNotice('');setWorking(false);
+    async function load(){
+      async function get<T>(path:string):Promise<T>{
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the project.');
+        const response=await fetch(base+path,{signal:abort.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
+        const data=await response.json();
+        if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the project.');
+        if(!response.ok)throw new Error(typeof data.error==='string'?data.error:'Could not load crew dispatch.');
+        return data as T;
+      }
+      try{
+        const index=await get<{appointments:Appointment[]}>('/crew-dispatch');
+        if(!abort.signal.aborted)setAppointments(index.appointments);
+        if(canManage&&canWrite){
+          const roster=await get<{team:Team[]}>('/inspection-corrections/team');
+          if(!abort.signal.aborted)setTeam(roster.team);
+        }
+      }catch(e){if(!abort.signal.aborted)setError(e instanceof Error?e.message:'Could not load crew dispatch.');}
+    }
+    void load();return()=>abort.abort();
+  },[base,tenantId,canManage,canWrite]);
+  async function write(suffix:string,method:'POST'|'PATCH',data:()=>Record<string,string|number>,message:string,reset?:HTMLFormElement){
+    if(busy.current||!ctrl.current)return;
+    const {signal}=ctrl.current;busy.current=true;setWorking(true);setError('');setNotice('');
+    const refresh=async()=>{const current=await api<{appointments:Appointment[]}>('/crew-dispatch',{signal});
+      if(!signal.aborted)setAppointments(current.appointments);};
+    try{
+      let payload=data();
+      if(method==='POST'){
+        const key=suffix+JSON.stringify(payload);
+        if(lastRequest.current?.key!==key)lastRequest.current={key,id:crypto.randomUUID()};
+        payload={...payload,requestId:lastRequest.current.id};
+      }
+      await api('/crew-dispatch'+suffix,{signal,method,body:JSON.stringify(payload)});
+      if(signal.aborted)return;
+      lastRequest.current=undefined;reset?.reset();setNotice(message);await refresh();
+    }catch(e){
+      if(!signal.aborted){setError(e instanceof Error?e.message:'Could not confirm the crew update.');try{await refresh();}catch{/* Keep last confirmed state. */}}
+    }finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
+  }
+  function clearPreflight(key:string){
+    if(checking===key||windowResult?.key===key||windowError?.key===key){
+      checkGeneration.current++;setWindowResult(undefined);setWindowError(undefined);setChecking(undefined);
+    }
+  }
+  async function checkWindow(target:HTMLFormElement|null,prior?:Appointment){
+    if(!canManage||!target||!ctrl.current)return;
+    const key=prior?.id??'new';
+    const attempt=++checkGeneration.current;setWindowResult(undefined);setWindowError(undefined);setChecking(key);
+    const {signal}=ctrl.current;
+    try{
+      const f=new FormData(target),milestoneId=prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId=field(f,'assignee');
+      if(!milestoneId||!assigneeId)throw new Error('Select the exact milestone and named worker first.');
+      const report=await api<WindowReview>('/crew-dispatch/preflight',{signal,method:'POST',body:JSON.stringify({milestoneId,assigneeId,
+        startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),
+        ...(prior?{replacing:{id:prior.id,expectedVersion:prior.version}}:{})})});
+      if(!signal.aborted&&attempt===checkGeneration.current)setWindowResult({key,report});
+    }catch(e){if(!signal.aborted&&attempt===checkGeneration.current)setWindowError({key,message:e instanceof Error?e.message:'Could not verify this window.'});}
+    finally{if(!signal.aborted&&attempt===checkGeneration.current)setChecking(undefined);}
+  }
+  function schedule(e:FormEvent<HTMLFormElement>,prior?:Appointment){
+    e.preventDefault();
+    const target=e.currentTarget,f=new FormData(target);
+    clearPreflight(prior?.id??'new');
+    void write(prior?'/'+prior.id+'/replace':'','POST',()=>({
+      milestoneId:prior?String(prior.data.milestoneId):field(f,'milestone'),assigneeId:field(f,'assignee'),
+      startsAt:exactTime(field(f,'start')),endsAt:exactTime(field(f,'end')),assignmentNote:field(f,'note'),
+      ...(prior?{expectedVersion:prior.version,reason:field(f,'reason')}:{}),
+    }),prior?'Appointment replaced; prior assignment kept in history.':'Crew appointment scheduled. No notifications sent.',target);
+  }
+  function cancel(e:FormEvent<HTMLFormElement>,r:Appointment){
+    e.preventDefault();
+    const target=e.currentTarget,why=field(new FormData(target),'reason');
+    void write('/'+r.id,'PATCH',()=>({action:'cancel',expectedVersion:r.version,reason:why}),'Crew appointment cancelled.',target);
+  }
+  const scheduled=new Set(appointments?.filter(r=>r.canChange).map(r=>r.data.milestoneId));
+  const available=milestones.filter(row=>['scheduled','in_progress'].includes(row.status)&&!scheduled.has(row.id));
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function slot(prior?:Appointment){
+    const key=prior?.id??'new',review=windowResult?.key===key?windowResult.report:undefined;
+    return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
+      {!prior&&<label>Open crew milestone <select name="milestone" required defaultValue=""><option value="" disabled>Choose a milestone</option>
+        {available.map(x=><option key={x.id} value={x.id}>{x.title} · {String(x.data.workArea)}</option>)}</select></label>}
+      <label>Assigned worker <select name="assignee" defaultValue={String(prior?.data.assigneeId??'')} required>
+        <option value="" disabled>Choose a worker</option>{team.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+      <label>{prior?'New local start time':'Local start time'} <input type="datetime-local" name="start" required/></label>
+      <label>{prior?'New local end time':'Local end time'} <input type="datetime-local" name="end" required/></label>
+      <label>Assignment note <textarea name="note" defaultValue={String(prior?.data.assignmentNote??'')} maxLength={750}/></label>
+      {prior&&<label>Reason for rescheduling <textarea name="reason" required maxLength={750}/></label>}
+      <button type="button" disabled={working||checking===key} style={buttonStyles.secondary}
+        onClick={e=>void checkWindow(e.currentTarget.form,prior)}>{checking===key?'Checking recorded work…':'Check worker and window'}</button>
+      {windowError?.key===key&&<p role="alert">{windowError.message}</p>}
+      {review&&<section aria-label="Crew window preflight" style={panel}>
+        <strong>{windowStatus[review.windowStatus]}</strong>
+        <p>Checked internal window: {stamp(review.startsAt)} to {stamp(review.endsAt)}.</p>
+        {review.overlaps.length>0&&<ul>{review.overlaps.map(x=><li key={x.id}>
+          {x.kind==='crew'?'Crew dispatch':'Warranty service'} · {x.sameJob?'This job':x.projectTitle} · {x.workTitle} · {stamp(x.startsAt)} to {stamp(x.endsAt)}
+        </li>)}</ul>}
+        {review.unverifiedSources>0&&<p>{review.limited?'Some recorded assignments were outside this bounded check. ':'Some source records could not be verified. '}Do not treat this as availability.</p>}
+        <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
+        <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
+      </section>}
+      <button type="submit" disabled={working} style={buttonStyles.secondary}>{prior?'Replace appointment':'Schedule crew appointment'}</button>
+    </form>;
+  }
+  if(!canManage&&appointments?.length===0&&!error)return null;
+  return <section aria-label="Crew dispatch board" style={panel}>
+    <h3>Crew dispatch board</h3>
+    <p>Time and date are shown in your device’s local time zone ({zone}). This schedules internal work only; no appointment messages are sent.</p>
+    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {appointments?.length===0&&<p>No crew appointments for this job yet.</p>}
+    {canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?
+      <details><summary>Schedule a crew appointment</summary>{slot()}</details>:
+      <p>Add an open crew milestone or reschedule an active appointment below.</p>)}
+    {appointments?.map(r=>{
+      const member=team.find(person=>person.id===r.data.assigneeId);
+      return <article key={r.id} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
+        <h4>{r.title} · {r.status.charAt(0).toUpperCase()+r.status.slice(1)}</h4>
+        <p>{stamp(r.data.startsAt)} to {stamp(r.data.endsAt)}</p>
+        <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
+        {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
+        {r.data.cancellationReason&&<small>Cancelled: {String(r.data.cancellationReason)}</small>}
+        {r.data.replacementReason&&<small>Replaced: {String(r.data.replacementReason)}</small>}
+        {canWrite&&r.canAcknowledge&&<button type="button" disabled={working} style={buttonStyles.secondary}
+          onClick={()=>void write('/'+r.id,'PATCH',()=>({action:'acknowledge',expectedVersion:r.version}),'Appointment acknowledged.')}>Acknowledge crew appointment</button>}
+        {canWrite&&r.canChange&&<>
+          <details><summary>Reschedule appointment</summary>{slot(r)}</details>
+          <details><summary>Cancel appointment</summary><form style={stack} onSubmit={e=>cancel(e,r)}>
+            <label>Reason for cancellation <textarea name="reason" required maxLength={750}/></label>
+            <button type="submit" disabled={working} style={buttonStyles.secondary}>Confirm cancellation</button>
+          </form></details>
+        </>}
+      </article>;
+    })}
+  </section>;
+}

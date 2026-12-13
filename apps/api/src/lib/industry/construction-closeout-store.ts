@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { db } from '../../db.js';
+import { activityFeed, moduleWorkflowItems as items } from '../../schema.js';
+import { buildConstructionCloseout, verifyConstructionCloseoutV2, type ConstructionPacketRow } from './construction-closeout-manifest.js';
+
+const slug='permit-warranty';
+const type='construction_closeout_manifest_v1'; // Not a generic industry kind; no generic write registration.
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenantId:string;projectId:string;actorId:string};
+type Snapshot=typeof items.$inferSelect;
+const scope=(tenantId:string,projectId:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
+  eq(items.itemType,type),eq(items.status,'attested'),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${projectId}`);
+export class ConstructionCloseoutError extends Error {
+  constructor(readonly code:'PROJECT_NOT_FOUND'|'VERSION_CONFLICT'|'BAD_PACKET'|'NOT_READY',message:string){super(message);}
+}
+const missing=()=>new ConstructionCloseoutError('PROJECT_NOT_FOUND','Project or packet not found.');
+async function lock(tx:Tx,s:Scope) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+}
+const serialSort=sql`(${items.data}->>'serial')::bigint`;
+
+function fields(row:Snapshot) {
+  const {digest,manifest,attestedBy,serial,previousDigest}=row.data;
+  if(typeof digest!=='string'||!/^[0-9a-f]{64}$/.test(digest)||typeof manifest!=='string'||
+    typeof attestedBy!=='string'||typeof serial!=='number'||!Number.isSafeInteger(serial)||serial<1||
+    (previousDigest!==null&&(typeof previousDigest!=='string'||!/^[0-9a-f]{64}$/.test(previousDigest)))) {
+    throw new ConstructionCloseoutError('BAD_PACKET','The stored packet could not be verified.');
+  }
+  let payload;
+  try {payload=JSON.parse(manifest);}
+  catch{throw new ConstructionCloseoutError('BAD_PACKET','The stored packet could not be verified.');}
+  if(createHash('sha256').update(manifest,'utf8').digest('hex')!==digest||!payload||payload.tenantId!==row.tenantId||
+    payload.projectId!==row.data.projectId||payload.attestedBy!==attestedBy||payload.version!==serial||
+    payload.previousSha256!==previousDigest||attestedBy!==row.createdByUserId||!verifyConstructionCloseoutV2(payload)) {
+    throw new ConstructionCloseoutError('BAD_PACKET','The stored packet could not be verified.');
+  }
+  return {id:row.id,digest,manifest,attestedBy,serial,previousDigest,attestedAt:row.createdAt.toISOString(),format:payload.format as string};
+}
+
+async function readOwnedProject(tx:Pick<Tx,'execute'>,s:Scope) {
+  const found=await tx.execute(sql`SELECT 1 FROM module_workflow_items
+    WHERE tenant_id=${s.tenantId} AND module_slug=${slug} AND item_type='industry_v1:project'
+      AND id=${s.projectId} AND deleted_at IS NULL`);
+  if(!found.rows.length)throw missing();
+}
+
+async function latestPacket(tx:Tx,s:Scope) {
+  const [latest]=await tx.select().from(items).where(scope(s.tenantId,s.projectId)).orderBy(desc(serialSort)).limit(1);
+  return latest?fields(latest):undefined;
+}
+function metadata(p:ReturnType<typeof fields>) {
+  return {id:p.id,digest:p.digest,attestedBy:p.attestedBy,attestedAt:p.attestedAt,serial:p.serial,previousDigest:p.previousDigest,format:p.format};
+}
+
+async function records(tx:Tx,s:Scope) {
+  const result=await tx.execute<ConstructionPacketRow>(sql`
+    WITH scoped AS (
+      SELECT * FROM module_workflow_items WHERE tenant_id=${s.tenantId}
+        AND module_slug=${slug} AND deleted_at IS NULL
+    ), job_permits AS (
+      SELECT id FROM scoped WHERE item_type='industry_v1:permit' AND data->>'projectId'=${s.projectId}
+    ), job_inspections AS (
+      SELECT id FROM scoped WHERE item_type='industry_v1:inspection' AND data->>'permitId' IN (SELECT id FROM job_permits)
+    )
+    SELECT id, tenant_id AS "tenantId", CASE WHEN item_type='construction_inspection_correction_v1' THEN 'assigned_correction' WHEN item_type='construction_field_punch_v1' THEN 'field_punch' WHEN item_type='construction_punch_review_v1' THEN 'field_punch_review' ELSE substring(item_type from 13) END AS kind, title,status,version,
+      to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",created_by_user_id AS "createdBy",data
+    FROM scoped WHERE
+      (item_type='industry_v1:project' AND id=${s.projectId}) OR
+      (item_type='industry_v1:permit' AND id IN (SELECT id FROM job_permits)) OR
+      (item_type='industry_v1:inspection' AND id IN (SELECT id FROM job_inspections)) OR
+      (item_type IN ('industry_v1:inspection_attempt','industry_v1:inspection_evidence')
+        AND data->>'inspectionId' IN (SELECT id FROM job_inspections)) OR
+      (item_type IN ('industry_v1:closeout','industry_v1:crew_milestone','construction_inspection_correction_v1','construction_field_punch_v1','construction_punch_review_v1') AND data->>'projectId'=${s.projectId})
+    ORDER BY id LIMIT 801`);
+  if(result.rows.length>800)throw new ConstructionCloseoutError('NOT_READY','This job has too many rows for one closeout packet.');
+  return result.rows;
+}
+
+function preview(s:Scope,at:Date,source:ConstructionPacketRow[],last?:ReturnType<typeof fields>) {
+  try{
+    return buildConstructionCloseout({...s,attestedBy:s.actorId,attestedAt:at.toISOString()},source,
+      last?{tenantId:s.tenantId,projectId:s.projectId,version:last.serial,sha256:last.digest}:undefined);
+  }catch(error){
+    throw new ConstructionCloseoutError('NOT_READY',error instanceof Error?error.message:'Closeout not ready.');
+  }
+}
+
+type Proposal=ReturnType<typeof preview>;
+type Delta={id:string;title:string;entryKind:string;kind:'added'|'changed'|'removed';beforeSha256:string|null;afterSha256:string|null};
+type Comparison={state:'none'|'matches'|'changed'|'legacy_unverified';projectChanged:boolean;changes:Delta[]};
+function compareCloseout(last:ReturnType<typeof fields>|undefined,next:Proposal):Comparison{
+  if(!last)return {state:'none',projectChanged:false,changes:[]};
+  if(last.format!=='operatoros-permit-closeout-v2')return {state:'legacy_unverified',projectChanged:false,changes:[]};
+  const saved=JSON.parse(last.manifest) as Proposal['packet'];
+  if(saved.sourceSha256===next.sourceSha256)return {state:'matches',projectChanged:false,changes:[]};
+  const key=(entry:Proposal['packet']['entries'][number])=>entry.kind+':'+entry.id;
+  const before=new Map(saved.entries.map(e=>[key(e),e])),after=new Map(next.packet.entries.map(e=>[key(e),e]));
+  const changes:Delta[]=[];
+  for(const id of [...new Set([...before.keys(),...after.keys()])].sort()){
+    const old=before.get(id),current=after.get(id);
+    if(old?.entrySha256===current?.entrySha256)continue;
+    const entry=current??old;if(!entry)continue;
+    changes.push({id:entry.id,title:entry.title,entryKind:entry.kind,kind:old?current?'changed':'removed':'added',
+      beforeSha256:old?.entrySha256??null,afterSha256:current?.entrySha256??null});
+  }
+  return {state:'changed',projectChanged:saved.projectVersion!==next.packet.projectVersion||saved.projectTitle!==next.packet.projectTitle,changes};
+}
+async function verifiedLatest(tx:Tx,s:Scope){
+  const current=await latestPacket(tx,s);
+  return current?readConstructionCloseout(s,current.id,tx):undefined;
+}
+export async function assessConstructionCloseout(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await readOwnedProject(tx,s);
+    const latest=await verifiedLatest(tx,s);
+    const meta=latest?metadata(latest):null;
+    try{
+      const proposal=preview(s,new Date(),await records(tx,s),latest);
+      return {...compareCloseout(latest,proposal),latest:meta};
+    }catch(error){
+      if(error instanceof ConstructionCloseoutError&&error.code==='NOT_READY')
+        return {state:'blocked' as const,latest:meta,reason:error.message,projectChanged:false,changes:[] as Delta[]};
+      throw error;
+    }
+  });
+}
+export async function reviewConstructionCloseout(s:Scope) {
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await readOwnedProject(tx,s);
+    const last=await verifiedLatest(tx,s);
+    const proposal=preview(s,new Date(),await records(tx,s),last);
+    return {expectedVersion:last?.serial??0,sourceSha256:proposal.sourceSha256,
+      expectedPreviousSha256:last?.digest??null,reconciliation:compareCloseout(last,proposal),
+      projectTitle:proposal.packet.projectTitle,entries:proposal.packet.entries,coverage:proposal.packet.coverage};
+  });
+}
+
+export async function listConstructionCloseout(s:Scope,beforeVersion?:number) {
+  await readOwnedProject(db,s);
+  const rows=await db.select().from(items).where(and(scope(s.tenantId,s.projectId),
+    beforeVersion===undefined?undefined:sql`${serialSort}<${beforeVersion}`)).orderBy(desc(serialSort)).limit(21);
+  const packets=rows.slice(0,20).map(row=>metadata(fields(row)));
+  return {packets,nextBefore:rows.length>20?packets.at(-1)?.serial??null:null};
+}
+
+/** Caller must enforce manager access using current tenant authorization. This is not an HTTP surface. */
+export async function attestConstructionCloseout(s:Scope,command:{expectedVersion:number;expectedSourceSha256:string;expectedPreviousSha256?:string|null;requestId:string}) {
+  if(!Number.isSafeInteger(command.expectedVersion)||command.expectedVersion<0||!/^[a-f0-9]{64}$/.test(command.expectedSourceSha256)||
+    (command.expectedPreviousSha256!=null&&!/^[a-f0-9]{64}$/.test(command.expectedPreviousSha256))||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(command.requestId)) {
+    throw new ConstructionCloseoutError('BAD_PACKET','Check the closeout request.');
+  }
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await readOwnedProject(tx,s);
+    const [retry]=await tx.select().from(items).where(and(scope(s.tenantId,s.projectId),
+      sql`${items.data}->>'requestId'=${command.requestId}`)).limit(1);
+    if(retry){
+      if(retry.data.expectedVersion!==command.expectedVersion||retry.data.expectedSourceSha256!==command.expectedSourceSha256||
+        (retry.data.expectedPreviousSha256??null)!==(command.expectedPreviousSha256??null)||retry.createdByUserId!==s.actorId)
+        throw new ConstructionCloseoutError('VERSION_CONFLICT','This closeout request does not match its original.');
+      return {packet:fields(retry),replayed:true};
+    }
+    const last=await verifiedLatest(tx,s);
+    if((last?.serial??0)!==command.expectedVersion||(last?.digest??null)!==(command.expectedPreviousSha256??null))
+      throw new ConstructionCloseoutError('VERSION_CONFLICT','Reload the latest closeout packet before attesting.');
+    const at=new Date();
+    const snapshot=preview(s,at,await records(tx,s),last);
+    if(snapshot.sourceSha256!==command.expectedSourceSha256)
+      throw new ConstructionCloseoutError('VERSION_CONFLICT','Job records changed. Review the current evidence before attesting.');
+    if(compareCloseout(last,snapshot).state==='matches')
+      throw new ConstructionCloseoutError('VERSION_CONFLICT','These exact internal records are already attested. Download the existing packet.');
+    const [packet]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,
+      createdByUserId:s.actorId,title:'Attested job closeout',status:'attested',createdAt:at,updatedAt:at,
+      data:{projectId:s.projectId,requestId:command.requestId,expectedVersion:command.expectedVersion,expectedSourceSha256:command.expectedSourceSha256,
+        expectedPreviousSha256:command.expectedPreviousSha256??null,digest:snapshot.sha256,manifest:snapshot.canonical,attestedBy:s.actorId,
+        serial:snapshot.packet.version,previousDigest:snapshot.packet.previousSha256},
+    }).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,action:'permit-warranty_closeout_attested',
+      entityType:type,entityId:packet.id,metadata:{projectId:s.projectId,sha256:snapshot.sha256,serial:snapshot.packet.version}});
+    return {packet:fields(packet),replayed:false};
+  });
+}
+
+/** Manager guard and session revalidation are mandatory at the caller. */
+export async function readConstructionCloseout(s:Scope,packetId:string,reader:Pick<Tx,'select'|'execute'>=db) {
+  await readOwnedProject(reader,s);
+  const [packet]=await reader.select().from(items).where(and(scope(s.tenantId,s.projectId),eq(items.id,packetId))).limit(1);
+  if(!packet)throw missing();
+  const result=fields(packet);
+  if(result.format==='operatoros-permit-closeout-v2'&&result.serial>1){
+    const [older]=await reader.select().from(items).where(and(scope(s.tenantId,s.projectId),sql`${serialSort}=${result.serial-1}`)).limit(1);
+    if(!older||fields(older).digest!==result.previousDigest)
+      throw new ConstructionCloseoutError('BAD_PACKET','The packet predecessor could not be verified.');
+  }
+  return result;
+}

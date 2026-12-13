@@ -3,6 +3,13 @@ import type { IndustryRecord } from './useIndustryRecords';
 type Row = IndustryRecord;
 const val = (r: Row, k: string) => String(r.data[k] ?? '');
 const field = (r: Row, k: string) => val(r,k) || 'Not recorded';
+export function estimateDollarsToCents(value:string) {
+  const match=/^(0|[1-9]\d{0,6})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if(!match) throw new Error('Use dollars and up to two decimal places, for example 125.50.');
+  return String(Number(match[1])*100+Number((match[2]??'').padEnd(2,'0')));
+}
+export const estimateTotalCents=(data:Row['data'])=>['laborCents','materialCents','allowanceCents']
+  .reduce((sum,key)=>sum+Number(data[key]),0);
 const stage = (s: string) => s.replaceAll('_',' ');
 const order = (a: Row,b: Row) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
 
@@ -44,6 +51,20 @@ export function churchReadiness(service: Row, records: Row[], instant: string): 
   ].join('\n');
 }
 
+const byAttempt = (a: Row,b: Row) => val(a,'occurred').localeCompare(val(b,'occurred')) ||
+  a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id);
+
+/** An older failed attempt cannot reopen a correction after a later pass. */
+export function outstandingInspectionCorrections(attempts: readonly Row[]) {
+  const last = new Map<string,Row>();
+  for (const attempt of [...attempts].sort(byAttempt)) {
+    const inspection=val(attempt,'inspectionId');
+    if (attempt.kind==='inspection_attempt' && inspection) last.set(attempt.tenantId+':'+inspection,attempt);
+  }
+  return [...last.values()].filter(attempt=>val(attempt,'outcome')==='corrections_required')
+    .sort((a,b)=>val(a,'correctionDue').localeCompare(val(b,'correctionDue')) || order(a,b));
+}
+
 export function projectSource(project: Row, records: Row[]) {
   const same = records.filter(r => r.tenantId === project.tenantId);
   const children = (kind: string, key: string, ids: Set<string>) => same.filter(r => r.kind === kind && ids.has(val(r,key))).sort(order);
@@ -52,7 +73,10 @@ export function projectSource(project: Row, records: Row[]) {
   const permits = children('permit','projectId',projectId);
   const inspections = children('inspection','permitId',idsOf(permits));
   const evidence = children('inspection_evidence','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'observed').localeCompare(val(b,'observed')) || order(a,b));
-  return { permits, inspections, evidence, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
+  const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort(byAttempt);
+  const claims = children('warranty','projectId',projectId);
+  const visits = children('warranty_visit','claimId',idsOf(claims));
+  return { permits, inspections, evidence, attempts, visits, milestones: children('crew_milestone','projectId',projectId).sort((a,b)=>val(a,'due').localeCompare(val(b,'due')) || order(a,b)), estimates: children('job_estimate','projectId',projectId), turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
 }
 
 export function turnoverPacket(project: Row, records: Row[], instant: string): string {
@@ -67,16 +91,31 @@ export function turnoverPacket(project: Row, records: Row[], instant: string): s
       ...src.inspections.filter(i => i.data.permitId === p.id).flatMap(i => [
         '  ' + field(i,'date') + ' | ' + i.title + ' | ' + stage(i.status) + ' | Inspector: ' + field(i,'inspector'),
         '    Latest inspection result: ' + field(i,'result'),
+        ...src.attempts.filter(a => a.data.inspectionId === i.id).map(a =>
+          '    Attempt: ' + field(a,'occurred') + ' | ' + a.title + ' | ' + stage(val(a,'outcome')) + ' | Inspector: ' + field(a,'inspector') + ' | Findings: ' + field(a,'findings') +
+          (val(a,'correctionDue') ? ' | Corrections due: ' + val(a,'correctionDue') : '') + (val(a,'reference') ? ' | Authority reference: ' + val(a,'reference') : '')),
         ...src.evidence.filter(e => e.data.inspectionId === i.id).map(e =>
           '    ' + field(e,'observed') + ' | ' + stage(val(e,'category')) + ' | ' + e.title + ': ' + field(e,'observation') + (val(e,'reference') ? ' | Reference: ' + val(e,'reference') : '')),
       ]), '',
     ]) : ['No permits recorded.']),
+    '', 'CREW MILESTONES',
+    ...(src.milestones.length ? src.milestones.map(m=>m.title+' | '+stage(m.status)+' | Crew: '+field(m,'crew')+
+       ' | Area: '+field(m,'workArea')+' | Planned: '+field(m,'start')+' through '+field(m,'due')+
+       (val(m,'blocker')?' | Last hold: '+field(m,'blocker'):'')+
+       (m.status==='complete'?' | Finished: '+field(m,'completed')+' | Work: '+field(m,'completionNote')+' | Proof: '+field(m,'proofRef'):''))
+      : ['No crew milestones entered.']),
     '', 'OWNER HANDOFF',
     ...(src.turnover.length ? src.turnover.map(r => r.title + ' | ' + stage(r.status) + ' | Due: ' + field(r,'due') + ' | Sign-off: ' + field(r,'signedBy') + ' | Note: ' + field(r,'note')) : ['No turnover items recorded.']),
     '', 'WARRANTY TERMS ON FILE',
     ...(src.terms.length ? src.terms.map(t => t.title + ' | ' + field(t,'starts') + ' through ' + field(t,'expires') + ' | ' + field(t,'provider') + ' | ' + field(t,'reference') + ' | ' + field(t,'terms')) : ['No warranty terms recorded.']),
     '', 'WARRANTY CALLBACKS',
-    ...(src.claims.length ? src.claims.map(r => r.title + ' | ' + stage(r.status) + ' | Reported: ' + field(r,'reported') + ' | Follow up: ' + field(r,'due') + ' | Contact: ' + field(r,'contact') + ' | Issue: ' + field(r,'note') + ' | Resolution: ' + field(r,'resolution')) : ['No warranty callbacks recorded.']),
+    ...(src.claims.length ? src.claims.flatMap(r => [
+      r.title + ' | ' + stage(r.status) + ' | Reported: ' + field(r,'reported') + ' | Follow up: ' + field(r,'due') + ' | Contact: ' + field(r,'contact') + ' | Issue: ' + field(r,'note') + ' | Resolution: ' + field(r,'resolution'),
+      ...src.visits.filter(v=>v.data.claimId===r.id).map(v=>
+        '  Repair visit: ' + v.title + ' | ' + stage(v.status) + ' | Assigned: ' + field(v,'assignee') +
+        ' | Appointment: ' + field(v,'appointment') + ' | Arrival: ' + field(v,'arrival') + ' | Completion: ' + field(v,'completed') +
+        ' | Work: ' + field(v,'summary') + ' | Evidence: ' + field(v,'evidence')),
+    ]) : ['No warranty callbacks recorded.']),
     '', 'This is a dated copy of the current register, not an inspection certificate. Document and photo references identify originals; files are not embedded.',
   ];
   return sections.join('\n');
