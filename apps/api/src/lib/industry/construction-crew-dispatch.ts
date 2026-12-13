@@ -122,3 +122,76 @@ export async function changeCrew(s:Scope,id:string,c:Action){
     return view(saved,s);
   });
 }
+
+type Preflight={milestoneId:string;assigneeId:string;startsAt:string;endsAt:string;replacing?:{id:string;expectedVersion:number}};
+type PreflightRow={id:string;version:number;kind:'crew'|'warranty_service';status:string;projectId:string|null;projectTitle:string|null;
+  workTitle:string|null;startsAt:string|null;endsAt:string|null};
+const actualInstant=(v:unknown):v is string=>{
+  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v))return false;
+  const dt=new Date(v);return Number.isFinite(+dt)&&dt.toISOString()===v;
+};
+const calendar=(v:unknown):v is string=>{
+  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
+  const day=new Date(v+'T00:00:00Z');return Number.isFinite(+day)&&day.toISOString().slice(0,10)===v;
+};
+/** Reads only the same worker's exact internally recorded assignments; never reserves a window or verifies authority visits. */
+export async function previewCrewWindow(s:Scope,c:Preflight){
+  if(!s.manager)throw missing();
+  timeBounds(c.startsAt,c.endsAt);
+  await db.transaction(tx=>checkProject(tx,s));
+  const allowed=await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug);
+  if(!allowed.hasAccess||!['user','manager'].includes(allowed.accessLevel))throw blocked('Choose an eligible Permit team member.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await checkProject(tx,s);
+    const tenant=matchTenant(s);
+    const [source]=await tx.select().from(items).where(and(tenant,eq(items.id,c.milestoneId),eq(items.itemType,'industry_v1:crew_milestone'),
+      sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+    if(!source)throw missing();
+    const present=await tx.execute(sql`SELECT 1 FROM tenant_users roster JOIN users worker ON worker.id=roster.user_id
+      WHERE roster.tenant_id=${s.tenantId} AND roster.user_id=${c.assigneeId} AND roster.role<>'viewer'
+      AND worker.status='active' AND worker.deleted_at IS NULL`);
+    if(!present.rows.length)throw blocked('Choose an active and eligible Permit team member.');
+    const replacing=c.replacing?await getAppointment(tx,s,c.replacing.id):undefined;
+    if(replacing&&(!active(replacing.status)||replacing.version!==c.replacing?.expectedVersion||replacing.data.milestoneId!==source.id))
+      throw blocked('The exact appointment being replaced changed. Reload the current dispatch.');
+    const [occupied]=await tx.select({id:items.id}).from(items).where(and(matchDispatch(s),
+      sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'milestoneId'=${source.id}`,
+      replacing?sql`${items.id}<>${replacing.id}`:undefined)).limit(1);
+    const rows=await tx.execute<PreflightRow>(sql`
+      SELECT assignment.id,assignment.version,assignment.status,job.id AS "projectId",job.title AS "projectTitle",
+        CASE WHEN work.id IS NULL THEN NULL WHEN assignment.item_type='construction_warranty_service_v1' THEN 'Warranty service visit' ELSE work.title END AS "workTitle",
+        CASE WHEN assignment.item_type=${type} THEN 'crew' ELSE 'warranty_service' END AS kind,
+        assignment.data->>'startsAt' AS "startsAt",assignment.data->>'endsAt' AS "endsAt"
+      FROM module_workflow_items assignment
+      LEFT JOIN module_workflow_items job ON job.id::text=assignment.data->>'projectId' AND job.tenant_id=assignment.tenant_id
+        AND job.module_slug=assignment.module_slug AND job.item_type='industry_v1:project' AND job.deleted_at IS NULL
+      LEFT JOIN module_workflow_items work ON work.tenant_id=assignment.tenant_id AND work.module_slug=assignment.module_slug
+        AND work.deleted_at IS NULL AND work.data->>'projectId'=job.id::text AND
+        ((assignment.item_type=${type} AND work.id::text=assignment.data->>'milestoneId' AND work.item_type='industry_v1:crew_milestone')
+          OR (assignment.item_type='construction_warranty_service_v1' AND work.id::text=assignment.data->>'claimId' AND work.item_type='industry_v1:warranty'))
+      WHERE assignment.tenant_id=${s.tenantId} AND assignment.module_slug=${slug} AND assignment.deleted_at IS NULL
+        AND assignment.data->>'assigneeId'=${c.assigneeId}
+        AND ((assignment.item_type=${type} AND assignment.status IN ('scheduled','acknowledged')) OR
+          (assignment.item_type='construction_warranty_service_v1' AND assignment.status IN ('assigned','arrived','proof_submitted')))
+        ${replacing?sql`AND assignment.id<>${replacing.id}`:sql``}
+      ORDER BY assignment.data->>'startsAt',assignment.id LIMIT 301`);
+    const limited=rows.rows.length>300;
+    let uncertain=limited?1:0;
+    const overlaps=[];
+    for(const row of rows.rows.slice(0,300)){
+      if(!row.projectId||!row.projectTitle||!row.workTitle||!actualInstant(row.startsAt)||!actualInstant(row.endsAt)||row.startsAt>=row.endsAt){
+        uncertain++;continue;
+      }
+      if(row.startsAt<c.endsAt&&row.endsAt>c.startsAt)overlaps.push({...row,sameJob:row.projectId===s.projectId});
+    }
+    const {start,due}=source.data;
+    const planning=calendar(start)&&calendar(due)&&start<=due?{start,due}:null;
+    return {checkedAt:new Date().toISOString(),startsAt:c.startsAt,endsAt:c.endsAt,assigneeId:c.assigneeId,
+      windowStatus:overlaps.length?'recorded_overlap':uncertain?'unknown':'no_recorded_overlap',
+      overlaps,unverifiedSources:uncertain,limited,
+      milestone:{id:source.id,title:source.title,version:source.version,planning,
+        stage:!['scheduled','in_progress'].includes(source.status)?'not_dispatchable':occupied?'occupied':planning?'available_for_internal_review':'unknown_planning_dates'},
+      authority:{status:'unverified',appointmentVerified:false,dependencyVerified:false}};
+  });
+}

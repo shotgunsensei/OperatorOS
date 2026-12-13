@@ -111,6 +111,38 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
     assert.equal(history.data.startsAt,winningRequest.startsAt);
     assert.equal(history.data.replacementId,replacement.id);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+winning.id,{title:'Overwrite dispatch receipt',expectedVersion:3}),404);
+    const warranty=expectStatus(await add('warranty','Synthetic callback',{projectId:jobB.id,reported:'2026-12-10',due:'2026-12-20',
+      contact:'Private callback contact',note:'Private warranty note',resolution:''}),201);
+    const visit=expectStatus(await call(owner,'POST','/projects/'+jobB.id+'/warranty/'+warranty.id+'/service-dispatch',{
+      requestId:randomUUID(),assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('16:00'),workNote:'Private synthetic visit work notes',
+    }),201).visit;
+    const c='/projects/'+jobA.id+'/crew-dispatch/preflight';
+    const preflight={milestoneId:m3.id,assigneeId:staff.id,startsAt:time('14:00'),endsAt:time('14:30')};
+    const got=await call(owner,'POST',c,preflight);
+    assert.equal(got.headers['cache-control'],'private, no-store');
+    const report=expectStatus(got,200);
+    assert.equal(report.windowStatus,'recorded_overlap');
+    assert.equal(report.authority.status,'unverified');
+    assert.equal(report.authority.appointmentVerified,false);
+    assert.equal(report.milestone.stage,'occupied');
+    assert.deepEqual(report.overlaps.map((x:{id:string})=>x.id).sort(),[replacement.id,visit.id].sort());
+    assert.ok(!JSON.stringify(report).match(/Private callback contact|Private warranty note|Private synthetic visit work notes/));
+    assert.ok(report.overlaps.some((r:{id:string;kind:string;projectId:string})=>r.id===visit.id&&r.kind==='warranty_service'&&r.projectId===jobB.id));
+    expectStatus(await call(staff,'POST',c,preflight),404);
+    expectStatus(await call(other,'POST',c,preflight),404);
+    expectStatus(await call(owner,'POST',c,{...preflight,milestoneId:m2.id}),404);
+    expectStatus(await call(owner,'POST',c,{...preflight,assigneeId:other.id}),409);
+    const exactBoundary=expectStatus(await call(owner,'POST',c,{...preflight,startsAt:time('16:00'),endsAt:time('17:00')}),200);
+    assert.equal(exactBoundary.windowStatus,'no_recorded_overlap');
+    const replacementSource=winningIndex===0?m1:m2;
+    const releaseOwn=expectStatus(await call(owner,'POST',winningPath+'/preflight',{...preflight,milestoneId:replacementSource.id,
+      startsAt:time('13:00'),endsAt:time('13:59'),
+      replacing:{id:replacement.id,expectedVersion:replacement.version}}),200);
+    assert.equal(releaseOwn.windowStatus,'no_recorded_overlap');
+    expectStatus(await call(owner,'POST',winningPath+'/preflight',{...preflight,milestoneId:replacementSource.id,
+      replacing:{id:replacement.id,expectedVersion:replacement.version+1}}),409);
+    const afterPreview=expectStatus(await call(owner,'GET',winningPath),200).appointments;
+    assert.equal(afterPreview.find((r:{id:string})=>r.id===replacement.id)?.version,replacement.version);
     const cancelled=expectStatus(await call(owner,'PATCH',a+'/'+following.id,{action:'cancel',expectedVersion:following.version,reason:'Synthetic cancellation'}),200).appointment;
     assert.equal(cancelled.status,'cancelled');
     assert.equal(cancelled.data.cancellationReason,'Synthetic cancellation');
