@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { databasePool, db } from '../../src/db.js';
 import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
@@ -35,19 +35,19 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<6;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider,replacement]=users;
+    for(let index=0;index<7;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,replacement,readOnly]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor,replacement].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,replacement,readOnly].map(user=>({
       tenantId:tenant,userId:user.id,role:user===reviewer?'admin' as const:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,replacement].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,replacement,readOnly].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -78,10 +78,16 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     const work='/v1/modules/'+slug+'/vendor-work';
     const task=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>)=>
       api.inject({method,url:work+path,payload,headers:signed(user)});
-    for(const person of [vendor,replacement]){
+    for(const person of [vendor,replacement,readOnly]){
       const fenced=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+person.id,headers:signed(manager),payload:{}});
       assert.equal(fenced.statusCode,200,fenced.body);
     }
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,readOnly.id),eq(tenantUserModuleAccess.moduleId,module.id)));
+    const directory=await call('GET','/management',manager);
+    assert.equal(directory.statusCode,200,directory.body);
+    assert.deepEqual(directory.json().vendors.map((v:{id:string})=>v.id).sort(),[vendor.id,replacement.id].sort());
+    assert.ok(directory.json().vendors.every((v:object)=>Object.keys(v).sort().join(',')==='id,name'));
+    assert.equal((await call('GET','/management',vendor)).statusCode,403);
     const id=randomUUID(),path='/'+id;
     const workBody={unitId:unit.id,vendorId:vendor.id,instructions:'Synthetic work: inspect a shared exterior latch.'};
     assert.deepEqual((await call('GET','/vendor/access',vendor)).json(),{enabled:true});
@@ -121,6 +127,10 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     assert.equal((await reassign(randomUUID(),vendor,move)).statusCode,403);
     assert.equal((await reassign(randomUUID(),manager,{...move,nextVendorId:resident.id})).statusCode,409);
     assert.equal((await reassign(randomUUID(),manager,{...move,declineHash:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await reassign(randomUUID(),manager,{...move,nextVendorId:readOnly.id})).statusCode,409);
+    const ownRetry=await response(id,declineKey,vendor,decline);
+    assert.equal(ownRetry.statusCode,200,ownRetry.body);
+    assert.deepEqual(ownRetry.json(),declined.json());
     const routes=await Promise.all([1,2].map(()=>reassign(randomUUID(),manager,move)));
     assert.deepEqual(routes.map(r=>r.statusCode).sort(),[201,409],routes.map(r=>r.body).join('\n'));
     const nextOffer=(await call('GET','/mine',replacement)).json().offers[0];
@@ -128,8 +138,8 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     assert.notEqual(nextOffer.digest,offer.digest);
     assert.equal((await task('GET','/mine',replacement)).json().work[0].dispatchedAt,originalTime);
     const existingDecline=await response(id,declineKey,vendor,decline);
-    assert.equal(existingDecline.statusCode,200,existingDecline.body);
-    assert.deepEqual(existingDecline.json(),declined.json());
+    assert.equal(existingDecline.statusCode,404,existingDecline.body);
+    assert.equal(existingDecline.json().receiptHash,undefined);
     assert.equal((await response(id,randomUUID(),vendor,decline)).statusCode,404);
     const ackKey=randomUUID(),ack={revision:2,offerDigest:nextOffer.digest,decision:'acknowledged',reason:null};
     const acknowledgments=await Promise.all([1,2].map(()=>response(id,ackKey,replacement,ack)));
@@ -144,6 +154,11 @@ test('Vendor offer decline blocks old assignment and preserves a manager-routed 
     assert.equal((await task('PUT',manualPath+'/revoke',manager,{})).statusCode,200);
     assert.equal((await call('GET','/management'+manualPath,manager)).json().canReassign,false);
     assert.equal((await task('PUT',path+'/proof',replacement,{proof:'Fictional completion evidence by the current vendor.'})).statusCode,200);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,replacement.id),eq(tenantUserModuleAccess.moduleId,module.id)));
+    const revokedRetry=await response(id,ackKey,replacement,ack);
+    assert.ok([403,404].includes(revokedRetry.statusCode),revokedRetry.body);
+    assert.equal(revokedRetry.json().receiptHash,undefined);
+    assert.deepEqual((await call('GET','/management',manager)).json().vendors.map((v:{id:string})=>v.id),[vendor.id]);
   } finally {
     await app?.close();
     if(tenants.length){
