@@ -9,6 +9,7 @@ import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
+import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
@@ -137,6 +138,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>

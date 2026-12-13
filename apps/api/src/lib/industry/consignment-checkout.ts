@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {and,desc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {assertConsignmentCashShift} from './consignment-cash-shift.js';
 import {applyConsignmentStockHold,consignmentContract,readConsignmentCheckoutLines,validateRecordedConsignmentTender} from './consignment.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -19,13 +20,15 @@ export async function recordConsignmentCheckout(
   const [prior]=await tx.select().from(items).where(and(...lane,eq(items.itemType,receiptType),
     sql`lower(${items.data} ->> 'tenderReference') = lower(${data.tenderReference})`)).limit(1);
   if(prior){
-    if(prior.createdByUserId===actorId&&Object.keys(data).every(key=>prior.data[key]===data[key]))
+    if(prior.createdByUserId===actorId&&(prior.data.drawerShiftId??null)===(data.drawerShiftId??null)&&
+      Object.keys(data).every(key=>prior.data[key]===data[key]))
       return {record:prior,replay:true};
     throw badState('This external tender reference is already recorded. Refresh receipts and do not record it again.');
   }
 
   const now=new Date(),today=now.toISOString().slice(0,10);
   if(data.recordedOn!==today)throw badState('This cart is for a different UTC date. Review the actual tender before continuing.');
+  if(typeof data.drawerShiftId==='string')await assertConsignmentCashShift(tx,{tenantId,actorId},data.drawerShiftId,today,badState);
   const requested=readConsignmentCheckoutLines(data.itemRefs);
   const rows=await tx.select().from(items).where(and(...lane,eq(items.itemType,stockType),inArray(items.id,requested.map(x=>x.id))));
   if(rows.length!==requested.length)throw notFound();
@@ -70,7 +73,7 @@ export async function recordConsignmentCheckout(
     title:'Recorded checkout',status:'recorded',data:{...data,proceedsCents:proceeds,itemCount:prepared.length,receiptLines:JSON.stringify(receiptLines)},
   }).returning();
   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_checkout_recorded',
-    entityType:receiptType,entityId:receiptId,metadata:{moduleSlug,itemCount:prepared.length,recordedTenderCents:data.recordedTenderCents},
+    entityType:receiptType,entityId:receiptId,metadata:{moduleSlug,itemCount:prepared.length,recordedTenderCents:data.recordedTenderCents,drawerShiftId:data.drawerShiftId??null},
   });
   return {record,replay:false};
 }

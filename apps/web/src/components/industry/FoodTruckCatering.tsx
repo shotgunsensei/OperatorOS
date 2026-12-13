@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
+import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:10,padding:'clamp(10px,3vw,20px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -124,6 +125,8 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <p>Prep due {time(selected.prepBrief.dueAt)}</p>
         <ul>{selected.prepBrief.lines.map((line,i)=><li key={i}>{laneName[line.lane]}: {line.quantity} × {line.item}</li>)}</ul>
         <p>Planning only. These items were not added to a station kitchen queue.</p>
+        {selected.quote&&<FoodTruckCateringReadiness key={selected.quote.requestId} tenant={tenant}
+          inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
       </section>}
     </article>}
   </section>;

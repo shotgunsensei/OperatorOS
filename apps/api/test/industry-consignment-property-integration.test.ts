@@ -692,6 +692,78 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
     }});
     assert.equal(reportedBack.statusCode,409,reportedBack.body);
+    const drawerPath=inventory+'/cash-shift';
+    const drawerId='d3200000-0000-4000-8000-000000000001';
+    const cashierRequest=(method:'GET'|'POST'|'PATCH',url:string,payload?:Payload)=>call(method,url,payload,coworker,staff.currentTenantId);
+    const opening={shiftId:drawerId,openingCents:1000,verified:true};
+    const openDenied=await call('POST',drawerPath+'/open',opening,viewer,staff.currentTenantId);
+    assert.equal(openDenied.statusCode,403,openDenied.body);
+    const opens=await Promise.all([cashierRequest('POST',drawerPath+'/open',opening),cashierRequest('POST',drawerPath+'/open',opening)]);
+    assert.deepEqual(opens.map(res=>res.statusCode).sort(),[200,201],opens.map(res=>res.body).join(' '));
+    assert.equal(opens[0].json().id,drawerId);
+    assert.equal((await cashierRequest('POST',drawerPath+'/open',{...opening,shiftId:'d3200000-0000-4000-8000-000000000002'})).statusCode,409);
+    const blindState=await cashierRequest('GET',drawerPath);
+    assert.equal(blindState.statusCode,200,blindState.body);
+    assert.equal(blindState.headers['cache-control'],'no-store');
+    assert.deepEqual(blindState.json(),{active:{id:drawerId,shiftOn:today,openingCents:1000},lastClose:null});
+    assert.deepEqual((await call('GET',drawerPath)).json(),{active:null,lastClose:null});
+    async function drawerItem(title:string){
+      const received=await prepareCustody(title);
+      const res=await cashierRequest('PATCH',inventory+'/'+received.id,{expectedVersion:received.version,status:'held'});
+      assert.equal(res.statusCode,200,res.body);
+      return res.json() as IndustryRow;
+    }
+    const linkedStock=await drawerItem('Drawer linked cash');
+    const outsideStock=await drawerItem('Drawer unlinked cash');
+    const cardStock=await drawerItem('Drawer outside card');
+    const lateStock=await drawerItem('Drawer late cash');
+    function taggedTender(item:IndustryRow,reference:string,method='cash',shift:string|null=drawerId){
+      return {kind:'recorded_cart',title:'Cash-shift fixture receipt',data:{
+        tenderReference:reference,tenderMethod:method,recordedOn:today,
+        itemRefs:JSON.stringify([{id:item.id,version:item.version,askingCents:9500}]),
+        externalTaxCents:125,recordedTenderCents:9625,...(shift?{drawerShiftId:shift}:{}),
+      }};
+    }
+    const linkedCash=taggedTender(linkedStock,'DRAWER-CASH-001');
+    assert.equal((await call('POST',inventory,linkedCash)).statusCode,409);
+    const unsafeCard=await cashierRequest('POST',inventory,taggedTender(cardStock,'DRAWER-CARD-001','external_card'));
+    assert.equal(unsafeCard.statusCode,400,unsafeCard.body);
+    for(const command of [linkedCash,taggedTender(outsideStock,'DRAWER-OUTSIDE-001','cash',null),taggedTender(cardStock,'DRAWER-CARD-001','external_card',null)]){
+      const result=await cashierRequest('POST',inventory,command);
+      assert.equal(result.statusCode,201,result.body);
+    }
+    const savedLinked=(await cashierRequest('POST',inventory,linkedCash)).json();
+    assert.equal(savedLinked.data.drawerShiftId,drawerId);
+    const alteredLink=await cashierRequest('POST',inventory,taggedTender(linkedStock,'DRAWER-CASH-001','cash',null));
+    assert.equal(alteredLink.statusCode,409,alteredLink.body);
+    assert.equal((await cashierRequest('GET',drawerPath)).json().active.expectedCents,undefined);
+    const countedDrawer={countedCents:10619,note:'Blind counted cash at shift end.',verified:true};
+    const drawerClosePath=drawerPath+'/'+drawerId+'/close';
+    assert.equal((await call('POST',drawerClosePath,countedDrawer)).statusCode,404);
+    assert.equal((await call('POST',drawerClosePath,countedDrawer,outsider)).statusCode,404);
+    const closeRace=await Promise.all([cashierRequest('POST',drawerClosePath,countedDrawer),cashierRequest('POST',drawerClosePath,countedDrawer)]);
+    assert.deepEqual(closeRace.map(res=>res.statusCode).sort(),[200,201],closeRace.map(res=>res.body).join(' '));
+    const blindClose=closeRace[0].json();
+    assert.equal(blindClose.id,closeRace[1].json().id);
+    assert.equal(blindClose.receiptCount,1);
+    assert.equal(blindClose.recordedCashCents,9625);
+    assert.equal(blindClose.expectedCents,10625);
+    assert.equal(blindClose.countedCents,10619);
+    assert.equal(blindClose.varianceCents,-6);
+    assert.match(blindClose.receiptDigest,/^[a-f0-9]{64}$/);
+    assert.equal((await cashierRequest('POST',drawerClosePath,{...countedDrawer,countedCents:10625})).statusCode,409);
+    assert.equal((await cashierRequest('POST',inventory,taggedTender(lateStock,'DRAWER-LATE-001'))).statusCode,409);
+    assert.equal((await cashierRequest('POST',inventory,linkedCash)).json().id,savedLinked.id);
+    assert.deepEqual((await cashierRequest('GET',drawerPath)).json(),{active:null,lastClose:blindClose});
+    assert.deepEqual((await call('GET',drawerPath)).json(),{active:null,lastClose:null});
+    const drawerAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,blindClose.id),eq(activityFeed.action,'consignment_cash_shift_blind_closed')));
+    assert.equal(drawerAudit.length,1);
+    assert.equal(drawerAudit[0].userId,coworker.id);
+    const [unchangedDrawerSale]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linkedStock.id));
+    assert.equal(unchangedDrawerSale.data.saleCents,9500);
+    assert.equal(unchangedDrawerSale.data.consignorShareBps,linkedStock.data.consignorShareBps);
+
     async function makePayoutFixture(name:string){
       const seller=await checked('POST',inventory,{kind:'consignor',title:name,data:{reference:name}});
       async function forPayout(title:string,cents:number){

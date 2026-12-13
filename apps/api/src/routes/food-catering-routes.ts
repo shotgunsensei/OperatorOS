@@ -2,10 +2,15 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
+import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
 import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
 
 const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
+const readiness=inquiry.extend({quoteId:cateringId});
+const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).transform(Number),commandId:cateringId});
+const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const empty=z.object({}).strict();
 const page=empty.extend({after:cateringId.optional()});
 const failures={
@@ -15,7 +20,16 @@ const failures={
   CATERING_TOTAL:[400,'The quote subtotal must be from 1 cent through $1,000,000.00.'],
 } as const satisfies Record<FoodCateringError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CATERING_INVALID',error:'Check the inquiry reference, UTC times, quantities and integer-cent prices.'});
+const prepFailures={
+  CATERING_PREP_UNAVAILABLE:[404,'This approved catering brief or line is unavailable.'],
+  CATERING_PREP_VERSION:[409,'Readiness changed. Load the current brief before updating.'],
+  CATERING_PREP_REPLAY:[409,'This review reference already belongs to another action.'],
+  CATERING_PREP_QUANTITY:[409,'The shortage cannot exceed the frozen approved quantity.'],
+} as const satisfies Record<CateringReadinessError['code'],readonly [number,string]>;
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof CateringReadinessError){
+    const [status,message]=prepFailures[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof FoodCateringError){
     const [status,message]=failures[error.code];return reply.code(status).send({code:error.code,error:message});
   }
@@ -51,6 +65,23 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{const out=await recordFoodCateringInquiry(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
     catch(e){return fail(request,reply,e);}
+  });
+  app.get(prepPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=readiness.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {id,quoteId}=path.data;
+    try{return await readCateringReadiness({...s,inquiry:id,quote:quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  app.put(prepPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=readinessAction.safeParse(request.params),body=cateringReadiness.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {id,quoteId,lineNo,commandId}=path.data;
+    try{
+      const out=await recordCateringReadiness({...s,inquiry:id,quote:quoteId},lineNo,commandId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id/approval',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);

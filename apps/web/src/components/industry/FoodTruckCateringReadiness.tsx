@@ -1,0 +1,77 @@
+'use client';
+
+import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
+import {foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness} from '@/lib/auth';
+import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+
+const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
+const labels={hot:'Hot prep',cold:'Cold prep',pack:'Packing'} as const;
+const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
+type Work=()=>Promise<void>;
+type Line=FoodCateringReadiness['lines'][number];
+
+export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenant:string;inquiry:string;quote:string}){
+  const [report,setReport]=useState<FoodCateringReadiness|null>(null);
+  const [pending,setPending]=useState<Work|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const lock=useRef(false);
+  const disabled=busy||!!pending;
+  const refresh=async()=>setReport(await api.cateringReadiness(tenant,inquiry,quote));
+  const run=async(work:Work)=>{
+    if(lock.current)return;
+    lock.current=true;setBusy(true);setError('');
+    try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not confirm the prep review.');}
+    finally{lock.current=false;setBusy(false);}
+  };
+  function save(line:Line,action:FoodCateringPrepAction){
+    const command=crypto.randomUUID();
+    const work=async()=>{
+      try{await api.recordCateringReadiness(tenant,inquiry,quote,line.lineNo,command,action);}
+      catch(e){
+        const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+        if(code&&!code.endsWith('_RETRY')){
+          setPending(null);
+          if(code==='CATERING_PREP_VERSION')await refresh();
+        }
+        throw e;
+      }
+      setPending(null);await refresh();
+    };
+    void run(async()=>{setPending(()=>work);await work();});
+  }
+  function shortage(event:FormEvent<HTMLFormElement>,line:Line){
+    event.preventDefault();if(disabled)return;
+    const raw=String(new FormData(event.currentTarget).get('shortfall')??'').trim();
+    if(!/^\d{1,4}$/.test(raw)||Number(raw)<1||Number(raw)>line.quantity){
+      setError('Enter a whole missing quantity between 1 and '+line.quantity+'.');return;
+    }
+    save(line,{state:'shortage',revision:line.review?.revision??0,shortfall:Number(raw)});
+  }
+  return <section aria-label="Manager prep readiness" style={panel}>
+    <h4>Manager prep readiness</h4>
+    <p>Review the frozen approved quantities. These statuses stay with managers; they do not dispatch kitchen work or notify staff.</p>
+    {error&&<p role="alert">{error}</p>}
+    {pending&&<div><p role="status">The review is unconfirmed. Retry the original action before submitting another.</p>
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original prep review</button></div>}
+    <button type="button" style={button} disabled={disabled} onClick={()=>void run(refresh)}>{report?'Refresh prep readiness':'Load prep readiness'}</button>
+    {report&&<>
+      <p>Prep due {utc(report.dueAt)} · Service {utc(report.serviceAt)} · {report.headcount} guests</p>
+      {report.lines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
+        <strong>{line.item}</strong><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
+        <p>{line.review?.state==='ready'?'Ready':line.review?.state==='shortage'?'Shortage: '+line.review.shortfall+' missing':'Needs review'}
+          {line.review&&<> · Revision {line.review.revision}</>}</p>
+        <button type="button" style={button} disabled={disabled||line.review?.state==='ready'}
+          onClick={()=>save(line,{state:'ready',revision:line.review?.revision??0})}>Mark ready</button>
+        {line.review&&line.review.state!=='needs_review'&&<button type="button" style={button} disabled={disabled}
+          onClick={()=>save(line,{state:'needs_review',revision:line.review?.revision??0})}>Return to needs review</button>}
+        <form aria-label={'Report shortage for '+line.item} style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>shortage(e,line)}>
+          <label>Missing quantity<input name="shortfall" inputMode="numeric" maxLength={4} required disabled={disabled}
+            style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
+          <button style={button} disabled={disabled}>Record shortage</button>
+        </form>
+      </article>)}
+    </>}
+  </section>;
+}

@@ -6,6 +6,7 @@ import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCre
 import FoodTruckRegister from './FoodTruckRegister';
 import FoodTruckKitchen from './FoodTruckKitchen';
 import FoodTruckCatering from './FoodTruckCatering';
+import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
 import FoodTruckStopRegisterLedger from './FoodTruckStopRegisterLedger';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -217,6 +218,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         {selected.data.brief && <p style={css.small}>Planning note: {str(selected, 'brief')}</p>}
         <StopCrewDesk stop={selected} store={store} canWrite={canWrite} />
         <StopActuals stop={selected} store={store} canWrite={canWrite} />
+        <FoodTruckPickupCapacity key={tenantId+':'+selected.id+':'+selected.version} tenant={tenantId} stop={selected.id}
+          canManage={canWrite&&store.canManage}/>
         {selected.status==='closed'&&canWrite&&store.canManage&&
           <FoodTruckStopRegisterLedger key={tenantId+':'+selected.id} tenant={tenantId} stop={selected.id}/>}
         {canWrite && allowPrep && <div><button type="button" style={buttonStyles.secondary} aria-expanded={editingStop} disabled={!ready} onClick={() => setEditingStop(v => !v)}>{editingStop ? 'Hide stop changes' : 'Edit stop details'}</button></div>}

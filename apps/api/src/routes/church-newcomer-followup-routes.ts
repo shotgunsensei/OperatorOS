@@ -1,0 +1,82 @@
+import type { FastifyInstance,FastifyReply } from 'fastify';
+import { and,desc,eq,inArray,sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db.js';
+import { activityFeed,moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { requireTenantMember } from '../lib/tenant-auth.js';
+import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import { newcomerScope } from '../lib/industry/church-newcomer-intake.js';
+
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/newcomer-followups';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Actor={tenantId:string;userId:string};
+const id=z.string().uuid();
+const keys=z.object({id});
+const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
+const auth=(request:unknown):Actor=>{
+  const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
+  return {tenantId:tenantContext.tenantId,userId:user.id};
+};
+const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug}, 0))`);
+class Refusal extends Error {constructor(readonly status:number,message:string){super(message);}}
+const missing=()=>new Refusal(404,'No newcomer follow-up is available to this account.');
+const stale=()=>new Refusal(409,'This intake or follow-up changed. Refresh before taking another action.');
+function fail(reply:FastifyReply,e:unknown) {
+  if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});
+  if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the required internal follow-up action fields.'});
+  throw e;
+}
+async function member(tx:Tx,actor:Actor) {
+  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
+  if(!row)throw missing();
+}
+const scope=(actor:Actor)=>[...newcomerScope(actor.tenantId),
+  sql`(${items.data} ->> 'ownerUserId') = ${actor.userId}`];
+function task(row:typeof items.$inferSelect) {
+  return {id:row.id,reference:row.data.reference,alias:row.data.contact==='opted-out'?null:row.data.alias,status:row.status,version:row.version,visitDate:row.data.visitDate,due:row.data.due,contact:row.data.contact,
+    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
+}
+export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance) {
+  const access=async(request:unknown,reply:FastifyReply)=>{
+    const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
+    if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
+      return reply.code(403).send({error:'This session is bound to a different module.'});
+    if(!await tenantHasModuleEntitlement(auth(request).tenantId,slug))
+      return reply.code(404).send({error:'Organization newcomer follow-ups are unavailable.'});
+  };
+  const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,access],bodyLimit:4096};
+
+  app.get(base,opts,async(request,reply)=>{
+    try {
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await member(tx,actor);
+        const rows=await tx.select().from(items).where(and(...scope(actor))).orderBy(desc(items.createdAt),desc(items.id)).limit(200);
+        return {tasks:rows.map(task)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/:id/action',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{id}=keys.parse(request.params),input=mutation.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const [row]=await tx.select().from(items).where(and(...scope(actor),eq(items.id,id))).limit(1);
+        if(!row)throw missing();
+        const status=input.action==='acknowledge'?'acknowledged':'completed',from=input.action==='acknowledge'?'assigned':'acknowledged';
+        if(row.status===status&&row.version===input.expectedVersion+1)return {task:task(row)};
+        if(row.version!==input.expectedVersion||row.status!==from)throw stale();
+        const now=new Date();
+        const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,
+          [input.action==='acknowledge'?'acknowledgedAt':'completedAt']:now.toISOString(),
+        }}).where(and(...scope(actor),eq(items.id,id))).returning();
+        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_newcomer_followup_'+status,
+          entityType:saved.itemType,entityId:id,metadata:{moduleSlug:slug,status,version:saved.version}});
+        return {task:task(saved)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+}

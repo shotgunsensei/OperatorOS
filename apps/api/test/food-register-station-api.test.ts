@@ -41,6 +41,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterSaleUsage();
   await ensureFoodRegisterSaleUsage();
   await verifyFoodRegisterSaleUsage();
+  const {ensureFoodPickupCapacity,verifyFoodPickupCapacity}=await import('../src/lib/industry/food-pickup-capacity-schema.js');
+  await ensureFoodPickupCapacity();
+  await ensureFoodPickupCapacity();
+  await verifyFoodPickupCapacity();
   const {ensureFoodRegisterCostEvidence,verifyFoodRegisterCostEvidence}=await import('../src/lib/industry/food-register-cost-evidence-schema.js');
   await ensureFoodRegisterCostEvidence();
   await ensureFoodRegisterCostEvidence();
@@ -49,6 +53,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCatering();
   await ensureFoodCatering();
   await verifyFoodCatering();
+  const {ensureFoodCateringReadiness,verifyFoodCateringReadiness}=await import('../src/lib/industry/food-catering-readiness-schema.js');
+  await ensureFoodCateringReadiness();
+  await ensureFoodCateringReadiness();
+  await verifyFoodCateringReadiness();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
@@ -180,6 +188,33 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(cateringRead.quote.subtotalCents,4536);
     assert.deepEqual(cateringRead.prepBrief,{reference:inq.reference,headcount:48,serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,
       lines:[{item:'Bean trays',lane:'hot',quantity:3},{item:'Iced tea carafes',lane:'cold',quantity:2}]});
+    const readinessPath=catPath+'/quotes/'+approval.requestId+'/prep-readiness', shortRef=readinessPath+'/2/'+randomUUID();
+    const shortInput={state:'shortage',shortfall:1,revision:0};
+    const unreviewedFood=check(await call('GET',readinessPath,manager),200);
+    assert.deepEqual(unreviewedFood,{serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,headcount:48,
+      lines:[{lineNo:1,item:'Bean trays',lane:'hot',quantity:3,review:null},{lineNo:2,item:'Iced tea carafes',lane:'cold',quantity:2,review:null}]});
+    check(await call('GET',readinessPath,cashier),403);
+    check(await call('PUT',shortRef,cashier,shortInput),403);
+    check(await call('GET',readinessPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',catPath+'/quotes/'+randomUUID()+'/prep-readiness',manager),404);
+    check(await call('PUT',shortRef,manager,{...shortInput,shortfall:3}),409);
+    check(await call('PUT',shortRef,manager,{...shortInput,reason:'Do not carry contact info'}),400);
+    const shortRace=await Promise.all([call('PUT',shortRef,manager,shortInput),call('PUT',shortRef,manager,shortInput)]);
+    assert.deepEqual(shortRace.map(r=>r.statusCode).sort(),[200,201]);
+    assert.deepEqual(shortRace[0].json(),shortRace[1].json());
+    assert.equal('actorId' in shortRace[0].json(),false);
+    check(await call('PUT',shortRef,manager,{...shortInput,shortfall:2}),409);
+    check(await call('PUT',readinessPath+'/2/'+randomUUID(),manager,{state:'ready',revision:0}),409);
+    check(await call('PUT',readinessPath+'/2/'+randomUUID(),manager,{state:'ready',revision:1}),201);
+    check(await call('PUT',readinessPath+'/1/'+randomUUID(),manager,{state:'ready',revision:0}),201);
+    const cateringReady=check(await call('GET',readinessPath,manager),200);
+    assert.deepEqual(cateringReady.lines.map((row:{review:{state:string;revision:number}})=>[row.review.state,row.review.revision]),
+      [['ready',1],['ready',2]]);
+    check(await call('PUT',readinessPath+'/2/'+randomUUID(),manager,{state:'needs_review',revision:2}),201);
+    assert.equal(check(await call('GET',readinessPath,manager),200).lines[1].review.state,'needs_review');
+    assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+    assert.equal((await db.execute(sql`SELECT COUNT(*)::int AS n FROM food_catering_prep_reviews
+      WHERE tenant_id=${t} AND inquiry_id=${catId}::uuid`)).rows[0]?.n,4);
     const cateringPage=check(await call('GET',catering,manager),200);
     assert.deepEqual(cateringPage.entries.map(({id,approved}:{id:string;approved:boolean})=>[id,approved]),[[catId,true]]);
     assert.deepEqual(check(await call('GET',catering+'?after='+catId,manager),200).entries,[]);
@@ -1126,6 +1161,47 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(check(await call('PUT',nextUrl+'/close',cashier,{countedCents:500}),201).varianceCents,0);
 
     } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
+
+    const capacityStop=randomUUID(), capacityDate='2090-10-19', capacityStation=s;
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES (${capacityStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Capacity test stop','planned',
+        ${JSON.stringify({date:capacityDate,startTime:'17:00',location:'Synthetic private service stop',lead:'Fixture staff',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+    const planPath='/stops/'+capacityStop+'/stations/'+capacityStation+'/pickup-plan';
+    const planRef=planPath+'/'+randomUUID();
+    const capacityInput={stopVersion:1,date:capacityDate,timezone:'America/New_York',baseRevision:0,paused:false,reviewed:true,
+      slots:[{start:'17:15',end:'17:30',limit:10},{start:'17:30',end:'18:00',limit:12}]};
+    assert.equal(check(await call('GET',planPath,cashier),200).status,'unplanned');
+    check(await call('PUT',planRef,cashier,capacityInput),403);
+    check(await call('GET',planPath,coworker),404);
+    check(await call('GET',planPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('PUT',planRef,manager,{...capacityInput,date:'2090-10-20'}),409);
+    check(await call('PUT',planRef,manager,{...capacityInput,slots:[{start:'16:00',end:'19:00',limit:10}]}),409);
+    check(await call('PUT',planRef,manager,{...capacityInput,
+      slots:[capacityInput.slots[0],{start:'17:20',end:'17:50',limit:2}]}),400);
+    const planRace=await Promise.all([call('PUT',planRef,manager,capacityInput),call('PUT',planRef,manager,capacityInput)]);
+    assert.deepEqual(planRace.map(response=>response.statusCode).sort(),[200,201]);
+    assert.deepEqual(planRace[0].json(),{revision:1});
+    assert.deepEqual(planRace[0].json(),planRace[1].json());
+    check(await call('PUT',planRef,manager,{...capacityInput,paused:true}),409);
+    const capacityStaff=check(await call('GET',planPath,cashier),200);
+    assert.equal(capacityStaff.status,'reviewed');
+    assert.deepEqual(capacityStaff.plan.slots,capacityInput.slots);
+    assert.equal('reviewedBy' in capacityStaff.plan,false);
+    const pauseRef=planPath+'/'+randomUUID(),pauseInput={...capacityInput,baseRevision:1,paused:true};
+    assert.deepEqual(check(await call('PUT',pauseRef,manager,pauseInput),201),{revision:2});
+    const pickupPaused=check(await call('GET',planPath,cashier),200);
+    assert.equal(pickupPaused.status,'paused');
+    assert.equal(pickupPaused.plan,null);
+    assert.equal(check(await call('GET',planPath,manager),200).plan.slots.length,2);
+    check(await call('PUT',planPath+'/'+randomUUID(),manager,{...pauseInput,paused:false}),409);
+    await db.execute(sql`UPDATE module_workflow_items SET version=version+1,data=jsonb_set(data,'{date}','"2090-10-20"')
+      WHERE id=${capacityStop} AND tenant_id=${t}`);
+    assert.equal(check(await call('GET',planPath,cashier),200).status,'stale');
+    assert.equal(check(await call('GET',planPath,manager),200).plan,null);
+    check(await call('PUT',planPath+'/'+randomUUID(),manager,{...capacityInput,baseRevision:2}),409);
+    assert.deepEqual(check(await call('PUT',pauseRef,manager,pauseInput),200),{revision:2});
+    await db.execute(sql`UPDATE module_workflow_items SET status='cancelled',version=version+1 WHERE id=${capacityStop} AND tenant_id=${t}`);
+    assert.equal(check(await call('GET',planPath,manager),200).status,'closed');
 
     const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
     const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;

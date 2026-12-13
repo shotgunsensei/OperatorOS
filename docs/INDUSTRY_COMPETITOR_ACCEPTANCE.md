@@ -1,6 +1,6 @@
 # OperatorOS industry launch acceptance ledger
 
-This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v103 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
+This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v105 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
 
 - **Verified draft:** the stated operating function has concrete isolated evidence; no claim that the whole app or every integration is ready.
 - **Partial:** meaningful behavior or an authored candidate exists, but an approved workflow or acceptance step remains open.
@@ -9,12 +9,12 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 
 | App | Verified draft | Partial | Not evidenced | Provider/pilot | Total |
 |---|---:|---:|---:|---:|---:|
-| Food Truck Ops | 2 | 13 | 1 | 1 | 17 |
-| Consignment | 2 | 12 | 3 | 1 | 18 |
-| Church Ops | 0 | 12 | 3 | 3 | 18 |
+| Food Truck Ops | 2 | 14 | 0 | 1 | 17 |
+| Consignment | 2 | 13 | 2 | 1 | 18 |
+| Church Ops | 0 | 13 | 2 | 3 | 18 |
 | Permit & Warranty | 1 | 14 | 2 | 1 | 18 |
 | HOA & Small Property | 0 | 11 | 6 | 2 | 19 |
-| Pet Service Business Manager | 1 | 10 | 3 | 4 | 18 |
+| Pet Service Business Manager | 1 | 11 | 2 | 4 | 18 |
 
 ## Food Truck Ops
 
@@ -32,11 +32,11 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | FT-10 | Offline cash continuity. Draft and cash receipt persist through reload; reconnect dedupes, exposes conflicts, and never shows a declined/unconfirmed card as paid. | **Partial**. Real disconnected browser pilot and reconnect/replay passed with synthetic cash; production deliberately off and physical device retention not proved. |
 | FT-11 | Kitchen/expediter screen. Route items by station, show modifiers and allergy notes, bump/recall and mark ready. | **Partial**. Scoped route, ready/recall and explicit offline lane decisions tested; full allergen/expo and device handoff not yet proven. |
 | FT-12 | Sold-out control. One stock decrement or timed cap across till and web; two devices ordering the last item cannot both succeed. | **Partial**. Manual sold-out/restock under tenant/station scope; no inventory quantity or web POS shared cap proven. |
-| FT-13 | Stop-linked QR and preorder. Live menu and pickup window, cap/pause controls, schedule/map and order handoff to kitchen. | **Not evidenced**. No tested stop-linked QR ordering and pickup allocation. |
+| FT-13 | Stop-linked QR and preorder. Live menu and pickup window, cap/pause controls, schedule/map and order handoff to kitchen. | **Partial**. An explicit private plan ties timed limits and pause to the current exact dated stop, station and time zone; stop editing invalidates the plan. No QR ordering, public reservations, menu substitution or kitchen dispatch. |
 | FT-14 | Pickup status. Order number/status by screen or opted-in notification; failures stay visible. | **Partial**. Authorized staff popup shows only anonymous ready codes on a controlled display; default-off selected-tenant pilot with recall/expiry/refund suppression. No public portal, texts or customer account. |
 | FT-15 | Recipe inventory and waste. Ingredient yields, counts, low-stock and cost per portion tied to actual tickets and waste events. | **Partial**. Manual counts, deliveries and waste plus final online cash deduction for the exact frozen supported recipe. Unsupported or insufficient stock produces a separate recorded exception without deducting any ingredient. Manager can additionally review actual station-level waste from the last 168 hours, separately by unit, with counted low-stock context; no auto adjustment, forecasting or unit conversion. A separate paid-receipt estimate uses only explicitly approved exact purchase evidence for every consumed ingredient; incomplete evidence withholds the amount. This is not accounting or stock valuation. |
 | FT-16 | Stop and item contribution. Revenue, taxes, tips, fees, refunds and cost estimates separated; unknown inputs stay unknown. Compare stops and trucks with drill-through. | **Partial**. A manager explicitly reconciles closed drawers to a service stop; exact known cash revenue and direct cost basis produce an internal reviewed contribution. Ambiguous refunds, missing costs and cash discrepancies withhold the margin. No recipe-quantity-derived money or multi-truck report. |
-| FT-17 | Catering workflow. Inquiry → quote → approved deposit → prep → invoice/balance; a deposit reduces amount due only once. | **Partial**. Manager-only private inquiry moves to one immutable internal exact-cent approved quote and a deadlined quantity/lane prep brief, with no contacts or kitchen dispatch. There is no customer acceptance, invoice, deposit, payment or balance due in this slice. |
+| FT-17 | Catering workflow. Inquiry → quote → approved deposit → prep → invoice/balance; a deposit reduces amount due only once. | **Partial**. Manager-only private inquiry moves to one immutable internal exact-cent approved quote and a deadlined quantity/lane prep brief, with no contacts or kitchen dispatch. Managers also track readiness and shortages on exact approved lines without modifying the quote or exposing it to new staff. There is no customer acceptance, invoice, deposit, payment, balance due, or staff dispatch. |
 
 ## Consignment Shop Management
 
@@ -46,7 +46,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | CS-02 | Batch intake with item condition, photos, bins and intake receipt; separate store-owned from consigned. | **Partial**. Single intake with stage/lookup; batch/photo/bin and owner-vs-consigned operating proof missing. |
 | CS-03 | Print/reprint and scan stable barcodes for finding stock and checkout. | **Partial**. Printable Code39 and exact scanner lookup with ambiguity rejection; scan-to-actual checkout still incomplete. |
 | CS-04 | Tablet register with scan/cart/tax/authorized discount and itemized receipt for cash and recorded external tender. | **Partial**. Phone scan/hold and exact recorded external-tender basket with immutable original receipt proven; no native drawer, live tender or internal tax rules. |
-| CS-05 | Drawer float, entries, blind count and clerk close reconciliation. | **Not evidenced**. No proven drawer open-to-blind-close for Consignment. |
+| CS-05 | Drawer float, entries, blind count and clerk close reconciliation. | **Partial**. An authenticated clerk opens a float, explicitly links exact recorded cash receipts to the actor’s own shift and closes with a blind count. No card/untagged inference, cash-drop reconstruction, settlement, payout or balance changes. |
 | CS-06 | Single-item holds/resume/expiration; one-of-one item can be sold once across registers. | **Verified draft**. Exclusive one-of-one hold, release/expiry and conflicting sale exclusion under lock. |
 | CS-07 | Receipt-linked returns with line caps, stock disposition and post-payout adjustments, not rewritten statements. | **Partial**. Original full recorded return quarantines item and reverses exact unpaid share; later adjustments independent, no complete partial/post-payout proof. |
 | CS-08 | Map real POS CSV formats, retain each row, preview exceptions, post once and reconcile imports against local sales. | **Partial**. Existing review matches/dedupes rows; durable row-level resume in development, confirmed once posting to sales not proven. |
@@ -78,7 +78,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | CH-11 | Staffed family/volunteer check-in, scoped kiosks and minimal labels; test printer and attendance dedupe. | **Partial**. Staffed manager check-in for a confirmed adult assignment records one immutable attendance receipt; duplicate, stale, withdrawn and foreign assignments rejected. No family/child check-in, kiosk or printer proof. |
 | CH-12 | Guarded child pickup with short-lived release proof, authorized adults, supervised recovery and no release from stale records. | **Provider/pilot gate**. Child pickup requires explicit safe pilot and role/identity policy; not proven. |
 | CH-13 | Small-group operations with scoped leaders, rosters, attendance, join requests and approved public discovery. | **Partial**. Assigned adult group leaders can close roster-scoped meeting attendance and record exact linked corrections without general module access. Adult organization members may request to join an opted-in group; leader approval binds the exact manager-verified roster link, and does not grant workspace or roster access. No public discovery. |
-| CH-14 | Deduplicated newcomer intake, assigned follow-up, due dates and opt-out handling. | **Not evidenced**. No deduplicated newcomer follow-through evidence. |
+| CH-14 | Deduplicated newcomer intake, assigned follow-up, due dates and opt-out handling. | **Partial**. Manager collects a canonical opaque reference and explicit opt-out with one owner/due follow-up. The assigned owner acknowledges and completes, and opt-out cannot be silently reversed. No address, contact delivery or consent claim. |
 | CH-15 | Consent-aware scheduled announcements and reminders, templates, failure receipts and suppression on unsubscribe. | **Provider/pilot gate**. Manager-only internal drafts bind the exact currently opted-in team and channel and reject stale audience, including same-size substitutions. Nothing is scheduled or sent; provider delivery/failure and suppression after queueing remain open. |
 | CH-16 | Private care/prayer intake, explicit sharing consent, limited-role access and retention. | **Not evidenced**. No private-care permission and retention workflow proven. |
 | CH-17 | Giving ledger for manual/imported batches, fund allocation, independent review, reconciliation and immutable corrections. | **Not evidenced**. No reviewed contributions ledger proof. |
@@ -150,7 +150,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | PET-13 | Visit-linked invoices, discounts, deposits/tips/refunds and tenant Stripe sandbox checkout; idempotent reconciliation. | **Provider/pilot gate**. An internal approved invoice for a completed standalone visit computes exact cents and excludes package-covered service. No sandbox settlement, card funds, refunds or tips proved. |
 | PET-14 | Recurring plans with pause/cancel policy and single issuance of renewal credits. | **Not evidenced**. No subscription renewal pause/single issuance evidence. |
 | PET-15 | Utilization, visits, deferred package balances, money reconciliation, payroll-ready time/mileage and permissioned exports. | **Partial**. A manager can review server-recorded time for the exact assigned visit and worker. Missing, reversed, contradictory or overlapping records are excluded and surfaced; no inferred payroll, mileage or financial export. |
-| PET-16 | Dry-run migration for households/pets/open credits with dedupe, reconciled totals and reversibility. | **Not evidenced**. No deduped household/credit migration proof. |
+| PET-16 | Dry-run migration for households/pets/open credits with dedupe, reconciled totals and reversibility. | **Partial**. Existing managers can validate a bounded local CSV against exact source references, required relationships and opening amounts without uploading or writing. No names-as-identity, automatic merge, posting or rollback claim. |
 | PET-17 | Assigned-time-limited key/access-code custody and auditable check-out and return; no home entry data in generic exports or offline cache. | **Provider/pilot gate**. No residential access-code workflow; out of pilot without strict time/scope and storage proof. |
 | PET-18 | Optional per-service on-duty location proof with consent/visibility controls; no continuous tracking and no service block if GPS is declined. | **Provider/pilot gate**. No location proof pilot; no continuous tracking. |
 

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { registerFoodCateringRoutes } from './food-catering-routes.js';
+import { registerFoodPickupCapacityRoutes } from './food-pickup-capacity-routes.js';
 import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledger-routes.js';
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
@@ -130,6 +131,7 @@ function offlineFailure(request:FastifyRequest,reply:FastifyReply,error:unknown)
 
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
   await registerFoodRegisterStopLedgerRoutes(app);
+  await registerFoodPickupCapacityRoutes(app);
   await registerFoodCateringRoutes(app);
   await registerFoodRegisterDiscountRoutes(app);
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess(slug)] };

@@ -9,6 +9,7 @@ import ConsignmentStockBins from './ConsignmentStockBins';
 import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import ConsignmentCashShift from './ConsignmentCashShift';
 import { useIndustryRecords } from './useIndustryRecords';
 import { consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -60,6 +61,7 @@ function worksheetLines(value:unknown):Array<{id:string;title:string;sku:string;
 export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
   const [tab,setTab]=useState<Tab>('Inventory');
+  const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
   const [markdownNotice,setMarkdownNotice]=useState('');
   const [binNotice,setBinNotice]=useState('');
   const [stageFilter,setStageFilter]=useState('all');
@@ -338,6 +340,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     </div>}
     {!ops.loading&&!ops.error&&tab==='Checkout'&&<div style={grid}>
       <section style={panel} aria-label="Recorded tender checkout">
+        {canWrite&&<ConsignmentCashShift key={tenantId} tenantId={tenantId} canEdit={canEdit} setActive={setCashShift}/>}
         <h2 style={{margin:0}}>Scan and stage a basket</h2>
         <p>Scan an exact SKU in Inventory, then hold and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
         <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Inventory')}>Open inventory scanner</button>
@@ -352,8 +355,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
         {canWrite&&basketReady&&<form style={field} onSubmit={e=>void run(e,async form=>{
+          const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');
+          if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
+            throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');
           const record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:{
-            tenderReference:text(form,'tenderRef'),tenderMethod:text(form,'tenderMethod'),recordedOn:shopDate,
+            tenderReference:text(form,'tenderRef'),tenderMethod,recordedOn:shopDate,
+            ...(attach&&cashShift?{drawerShiftId:cashShift.id}:{}),
             externalTaxCents:checkoutMoney(text(form,'tax'),99_999_999,0),
             recordedTenderCents:checkoutMoney(text(form,'tender'),899_999_991,1),
             itemRefs:JSON.stringify(basket.map(r=>({id:r.id,version:r.version,askingCents:Number(r.data.askingPriceCents)}))),
@@ -364,6 +371,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <label style={field}>External receipt or unique cash drawer reference<input name="tenderRef" required maxLength={90}/></label>
           <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" defaultValue="0.00"/></label>
           <label style={field}>Full tender already accepted (USD)<input name="tender" required inputMode="decimal"/></label>
+          {cashShift?.tenantId===tenantId&&<label><input type="checkbox" name="attachDrawer"/> Link this already accepted cash to my open drawer shift.</label>}
           <label><input type="checkbox" required/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
           <button disabled={!canEdit} style={buttonStyles.primary}>Record checkout and create receipt</button>
         </form>}

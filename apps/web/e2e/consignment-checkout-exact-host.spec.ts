@@ -130,6 +130,15 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const dishId = await seedStock('Dish', skuA, 1100);
     const vaseId = await seedStock('Vase', skuB, 2001);
     await page.reload();
+    await page.getByRole('button',{name:'Checkout',exact:true}).click();
+    const drawerDesk=page.getByRole('region',{name:'Recorded tender checkout'});
+    await drawerDesk.getByText('My cash drawer shift',{exact:true}).click();
+    const open=drawerDesk.getByRole('form',{name:'Open cash shift'});
+    await open.getByLabel('Opening float counted (USD)').fill('10.00');
+    await open.getByRole('checkbox',{name:/counted this drawer opening float/}).check();
+    await open.getByRole('button',{name:'Open counted cash shift'}).click();
+    await expect(drawerDesk.getByText(/Opening float \$10\.00/)).toBeVisible();
+    await page.getByRole('button',{name:'Inventory',exact:true}).click();
     const inventory = page.getByRole('region', { name: 'Stock queue' });
     const scan = inventory.getByRole('textbox', { name: 'Scan or enter a tag' });
     for (const sku of [skuA, skuB]) {
@@ -146,6 +155,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await checkout.getByRole('textbox', { name: 'External receipt or unique cash drawer reference' }).fill(reference);
     await checkout.getByRole('textbox', { name: 'Tax charged externally (USD)' }).fill('1.25');
     await checkout.getByRole('textbox', { name: 'Full tender already accepted (USD)' }).fill('32.26');
+    await checkout.getByRole('checkbox',{name:/Link this already accepted cash/}).check();
     await checkout.getByRole('checkbox', { name: /verified every held item/ }).check();
     const posted = page.waitForResponse(res => new URL(res.url()).origin === appOrigin &&
       new URL(res.url()).pathname === operationsPath && res.request().method() === 'POST');
@@ -157,9 +167,21 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const summary = receipts.locator('summary').filter({ hasText: reference });
     await expect(summary).toContainText('$32.26');
     await expect(receipts.getByText('Receipt ' + created.id + ' · 2 item(s)')).toBeVisible();
+    const blind=checkout.getByRole('form',{name:'Blind close cash shift'});
+    if(!(await blind.isVisible()))await checkout.getByText('My cash drawer shift',{exact:true}).click();
+    await expect(checkout.getByText('Expected: $42.26',{exact:true})).toHaveCount(0);
+    await blind.getByLabel('Independently counted drawer (USD)').fill('42.20');
+    await blind.getByLabel('Count note').fill('Synthetic exact blind cash count.');
+    await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
+    await blind.getByRole('button',{name:'Seal blind cash count'}).click();
+    const sealed=checkout.getByRole('region',{name:'Last sealed cash close'});
+    await expect(sealed.getByText('Expected: $42.26',{exact:true})).toBeVisible();
+    await expect(sealed.getByText('Variance: -$0.06',{exact:true})).toBeVisible();
 
     await page.reload();
     await page.getByRole('button', { name: 'Checkout', exact: true }).click();
+    await checkout.getByText('My cash drawer shift',{exact:true}).click();
+    await expect(sealed.getByText('Counted: $42.20',{exact:true})).toBeVisible();
     await receipts.getByRole('textbox', { name: 'Find exact external reference' }).fill(reference.toLowerCase());
     await expect(summary).toHaveCount(1);
     await summary.click();
@@ -179,7 +201,7 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     expect(proof.rows).toHaveLength(3);
     const receipt = proof.rows.find(row => row.item_type === 'industry_v1:recorded_cart');
     expect(receipt).toMatchObject({ id: created.id, status: 'recorded', created_by_user_id: cashier.id,
-      data: { tenderReference: reference, recordedTenderCents: 3226, proceedsCents: 3101, externalTaxCents: 125, itemCount: 2 } });
+      data: { tenderReference: reference, recordedTenderCents: 3226, proceedsCents: 3101, externalTaxCents: 125, itemCount: 2, drawerShiftId:expect.any(String) } });
     expect(JSON.parse(receipt!.data.receiptLines)).toEqual(expect.arrayContaining([
       { id: dishId, sku: skuA, title: 'Dish', proceedsCents: 1100 },
       { id: vaseId, sku: skuB, title: 'Vase', proceedsCents: 2001 },

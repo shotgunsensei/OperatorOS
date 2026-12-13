@@ -152,12 +152,24 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(prepBrief.getByText('$45.36')).toHaveCount(0);
   await expect(cater.getByText(/Quote subtotal \$45\.36 before tax or fees/)).toBeVisible();
   await expect(cater.getByRole('form',{name:'Approve catering quote'})).toHaveCount(0);
+  const prepReadiness=prepBrief.getByRole('region',{name:'Manager prep readiness'});
+  await prepReadiness.getByRole('button',{name:'Load prep readiness'}).click();
+  const coldReadiness=prepReadiness.getByRole('article',{name:'Iced tea carafes prep readiness'});
+  await expect(coldReadiness.getByText('Cold prep · Planned quantity 2',{exact:true})).toBeVisible();
+  await coldReadiness.getByLabel('Missing quantity').fill('1');
+  await coldReadiness.getByRole('button',{name:'Record shortage',exact:true}).click();
+  await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
+  await coldReadiness.getByRole('button',{name:'Mark ready',exact:true}).click();
+  await expect(coldReadiness.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
+  await expect(prepReadiness.getByText(/\$45\.36/)).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Close catering'}).click();
   await page.getByRole('button',{name:'Open private catering'}).click();
   await cater.getByRole('button',{name:'Load inquiries'}).click();
   await cater.getByRole('button',{name:'SYN-PHONE-CATERING · Approved quote'}).click();
   await expect(prepBrief.getByText('Cold prep: 2 × Iced tea carafes')).toBeVisible();
+  await prepReadiness.getByRole('button',{name:'Load prep readiness'}).click();
+  await expect(coldReadiness.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
   await page.getByRole('button', { name: 'Open register' }).click();
 
   // Seed the station/menu through the real authenticated same-origin API.
@@ -174,6 +186,44 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     expect(result.status, result.body).toBe(201);
   };
   await write(station, { label: 'Exact-host test window', cashierId: actor.id });
+  await page.getByRole('button',{name:'Back to stop schedule'}).click();
+  await page.getByRole('button',{name:'Plan a stop',exact:true}).click();
+  const planningStop=page.getByRole('form',{name:'Plan a stop'});
+  await planningStop.getByLabel('Event name').fill('Exact phone pickup stop');
+  await planningStop.getByLabel('Service date').fill('2090-10-19');
+  await planningStop.getByLabel('Local start time').fill('17:00');
+  await planningStop.getByLabel('Venue or service location').fill('Disposable field');
+  await planningStop.getByLabel('Crew lead').fill('Fixture manager');
+  await planningStop.getByRole('button',{name:'Save planned stop'}).click();
+  const capacitySection=page.getByRole('region',{name:'Selected stop run sheet'});
+  await expect(capacitySection.getByRole('heading',{name:'Exact phone pickup stop'})).toBeVisible();
+  await capacitySection.getByText('Private pickup slot plan',{exact:true}).click();
+  const capacityDesk=capacitySection.getByRole('region',{name:'Private pickup slot plan'});
+  await capacityDesk.getByRole('button',{name:'Load pickup stations'}).click();
+  await capacityDesk.getByLabel('Pickup planning station').selectOption({label:'Exact-host test window'});
+  await capacityDesk.getByRole('button',{name:'View pickup plan',exact:true}).click();
+  const capacityForm=capacityDesk.getByRole('form',{name:'Review pickup slot plan'});
+  await capacityForm.getByLabel('Station time zone').fill('America/New_York');
+  await capacityForm.getByLabel('From (local)').fill('17:15');
+  await capacityForm.getByLabel('To (local)').fill('17:45');
+  await capacityForm.getByLabel('Planned pickup limit').fill('12');
+  await capacityForm.getByLabel(/I reviewed this stop date/).check();
+  await capacityForm.getByRole('button',{name:'Save reviewed pickup plan'}).click();
+  await expect(capacityDesk.getByText('17:15–17:45 · Planned limit 12',{exact:true})).toBeVisible();
+  await expect(capacityDesk.getByText('Revision 1 · America/New_York',{exact:true})).toBeVisible();
+  await capacityForm.getByLabel(/Pause preview/).check();
+  await capacityForm.getByLabel(/I reviewed this stop date/).check();
+  await capacityForm.getByRole('button',{name:'Save reviewed pickup plan'}).click();
+  await expect(capacityDesk.getByText('Revision 2 · America/New_York',{exact:true})).toBeVisible();
+  await expect(capacityDesk.getByText('17:15–17:45 · Planned limit 12',{exact:true})).toHaveCount(0);
+  await expect(capacityDesk.getByText(/Paused\. No pickup windows/)).toBeVisible();
+  await capacityForm.getByLabel(/Pause preview/).uncheck();
+  await capacityForm.getByLabel(/I reviewed this stop date/).check();
+  await capacityForm.getByRole('button',{name:'Save reviewed pickup plan'}).click();
+  await expect(capacityDesk.getByText('Revision 3 · America/New_York',{exact:true})).toBeVisible();
+  await expect(capacityDesk.getByText('17:15–17:45 · Planned limit 12',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('button',{name:'Open register',exact:true}).click();
   await write(station + '/menus/' + randomUUID() + '?base=none', {
     label: 'Exact-host test menu', taxBasisPoints: 0, effectiveAt: null, favoriteItemIds: ['tea'],
     items: [{ id: 'tea', name: 'Iced tea', allergyNotes: 'Prepared in a shared kitchen',

@@ -25,6 +25,7 @@ async function authorize(tx:Tx,s:Scope){
     if(!grant.rows.length)throw unavailable();
   }
 }
+export const authorizeFoodCatering=authorize;
 const inquiryColumns=sql`id,reference,service_at AS "serviceAt",headcount,created_by AS "createdBy",created_at AS "createdAt"`;
 const quoteColumns=sql`command_id AS "requestId",prep_due_at AS "prepDueAt",true AS "managerApproved",line_snapshot AS lines,
   subtotal_cents AS "subtotalCents",approved_at AS "approvedAt",approved_by AS "approvedBy"`;

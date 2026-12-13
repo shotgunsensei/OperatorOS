@@ -183,6 +183,25 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: approved');
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
+    const newcomer=await record('church_newcomer_intake','Newcomer internal intake',{
+      reference:'VC-N4BX2D',alias:'Synthetic alias to hide',visitDate:date,ownerUserId:member.id,due:date,contact:'not-recorded',
+    });
+    const optOut=await requestJson(page,tenant,operational+'/'+newcomer.id,'PATCH',
+      {status:'assigned',expectedVersion:newcomer.version,data:{contact:'opted-out'}});
+    expect(optOut.status,JSON.stringify(optOut.body)).toBe(200);
+    await volunteer.goto(app+'/church-newcomer-followups');
+    await volunteer.getByRole('button',{name:'Load my newcomer tasks',exact:true}).click();
+    await expect(volunteer.getByRole('heading',{name:'VC-N4BX2D',exact:true})).toBeVisible();
+    await expect(volunteer.getByText('Explicit opt-out: do not contact.',{exact:true})).toBeVisible();
+    await expect(volunteer.getByText('Synthetic alias to hide',{exact:true})).toHaveCount(0);
+    await volunteer.getByRole('button',{name:'Review task acknowledgement',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Confirm acknowledge',exact:true}).click();
+    await expect(volunteer.getByRole('status')).toContainText('Internal task acknowledged.');
+    await volunteer.getByRole('button',{name:'Review internal task completion',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Confirm complete',exact:true}).click();
+    await expect(volunteer.getByRole('status')).toContainText('Internal task completed.');
+    expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
+
     const managerView=await requestJson(page,tenant,operational);
     expect(managerView.status,JSON.stringify(managerView.body)).toBe(200);
     expect(managerView.body.records).toEqual(expect.arrayContaining([

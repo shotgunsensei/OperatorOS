@@ -9,6 +9,7 @@ import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
 import { usePetCareDraft } from './usePetCareDraft';
 import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObservations } from './PetCareChecklist';
+import { PetMigrationPreview } from './PetMigrationPreview';
 import { PetReminderReview } from './PetReminderReview';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
@@ -331,6 +332,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
+    <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
     <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
     <PetVisitTimeReview store={store} defaultDay={day}/>
     <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>

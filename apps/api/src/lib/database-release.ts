@@ -4,6 +4,8 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import { ensureFoodCateringReadiness, verifyFoodCateringReadiness } from './industry/food-catering-readiness-schema.js';
+import { ensureFoodPickupCapacity, verifyFoodPickupCapacity } from './industry/food-pickup-capacity-schema.js';
 import { ensureFoodCatering, verifyFoodCatering } from './industry/food-catering-schema.js';
 import { ensureFoodRegisterCostEvidence, verifyFoodRegisterCostEvidence } from './industry/food-register-cost-evidence-schema.js';
 import { applyPropertyBoardFollowthroughSchema, verifyPropertyBoardFollowthroughSchema } from './industry/property-board-followthrough.js';
@@ -214,6 +216,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_cost_evidence: ensureFoodRegisterCostEvidence,
   hoa_private_policy_records: () => applyPropertyPolicyRecordsSchema(databasePool),
   food_private_catering: ensureFoodCatering,
+  food_private_pickup_capacity: ensureFoodPickupCapacity,
+  food_catering_readiness: ensureFoodCateringReadiness,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -831,6 +835,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterCostEvidence();
   await verifyPropertyPolicyRecordsSchema(databasePool);
   await verifyFoodCatering();
+  await verifyFoodPickupCapacity();
+  await verifyFoodCateringReadiness();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

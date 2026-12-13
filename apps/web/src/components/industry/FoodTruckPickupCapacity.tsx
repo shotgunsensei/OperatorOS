@@ -1,0 +1,119 @@
+'use client';
+
+import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
+import {foodRegisterApi as api,type FoodPickupCapacity,type FoodPickupCapacityReview,type FoodRegisterStation} from '@/lib/auth';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+
+const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
+const field={display:'block',width:'100%',minWidth:0,minHeight:44,boxSizing:'border-box',padding:8,borderRadius:5,
+  border:'1px solid '+semantic.border,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
+const text=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+const statusCopy={
+  closed:'This stop is closed or cancelled. No pickup capacity preview is available.',
+  unplanned:'No reviewed plan for this stop and station.',
+  stale:'The stop changed. Window availability is withheld until a manager reviews the new stop details.',
+  paused:'Paused. No pickup windows are currently offered by this plan preview.',
+  reviewed:'Reviewed planning limits. These are not bookings or remaining capacity.',
+} as const;
+type Work=()=>Promise<void>;
+
+export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:string;stop:string;canManage:boolean}){
+  const [stations,setStations]=useState<FoodRegisterStation[]|null>(null);
+  const [next,setNext]=useState<string|null>(null);
+  const [station,setStation]=useState('');
+  const [report,setReport]=useState<FoodPickupCapacity|null>(null);
+  const [rows,setRows]=useState(1);
+  const [epoch,setEpoch]=useState(0);
+  const [pending,setPending]=useState<Work|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const running=useRef(false);
+  const disabled=busy||!!pending;
+  const run=async(work:Work)=>{
+    if(running.current)return;
+    running.current=true;setBusy(true);setError('');
+    try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not confirm this pickup plan.');}
+    finally{running.current=false;setBusy(false);}
+  };
+  const loadStations=(after?:string)=>void run(async()=>{
+    const result=await api.stations(tenant,after);
+    setStations(previous=>after?[...(previous??[]),...result.stations]:result.stations);setNext(result.nextCursor);
+  });
+  async function refresh(stationId:string){
+    setReport(null);
+    const next=await api.pickupCapacity(tenant,stop,stationId);
+    setRows(next.plan?.slots.length??1);setReport(next);setEpoch(value=>value+1);
+  }
+  function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!report||!station||disabled)return;
+    try{
+      const f=new FormData(event.currentTarget),selected=station;
+      const slots=Array.from({length:rows},(_,index)=>{
+        const raw=text(f,'limit'+index);
+        if(!/^\d{1,3}$/.test(raw)||Number(raw)<1||Number(raw)>200)throw new Error('Use a whole limit between 1 and 200.');
+        return {start:text(f,'start'+index),end:text(f,'end'+index),limit:Number(raw)};
+      });
+      if(f.get('reviewed')!=='on')throw new Error('Confirm this is a reviewed internal plan.');
+      const cmd:FoodPickupCapacityReview={stopVersion:report.stop.version,date:report.stop.date,baseRevision:report.revision,
+        timezone:text(f,'timezone'),paused:f.get('paused')==='on',reviewed:true,slots};
+      const commandId=crypto.randomUUID();
+      const work=async()=>{
+        try{await api.reviewPickupCapacity(tenant,stop,selected,commandId,cmd);}
+        catch(e){
+          const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+          if(code&&!code.endsWith('_RETRY')){
+            setPending(null);
+            if(code==='PICKUP_PLAN_CHANGED'||code==='PICKUP_PLAN_SCOPE_CHANGED')await refresh(selected);
+          }
+          throw e;
+        }
+        setPending(null);await refresh(selected);
+      };
+      void run(async()=>{setPending(()=>work);await work();});
+    }catch(e){setError(e instanceof Error?e.message:'Check the pickup windows.');}
+  }
+  return <details>
+    <summary>Private pickup slot plan</summary>
+    <section aria-label="Private pickup slot plan" style={panel}>
+      <p>Internal planning only. This does not open customer ordering, reserve a slot, change a menu, or dispatch a ticket.</p>
+      {error&&<p role="alert">{error}</p>}
+      {pending&&<p role="status">Review unconfirmed. Retry the same review before saving a different plan.</p>}
+      {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void run(pending)}>Retry original pickup plan review</button>}
+      {!stations&&<button type="button" disabled={disabled} style={button} onClick={()=>loadStations()}>Load pickup stations</button>}
+      {stations?.length===0&&<p>No assigned stations are available.</p>}
+      {stations&&stations.length>0&&<label>Pickup planning station
+        <select style={field} value={station} disabled={disabled} onChange={e=>{setStation(e.target.value);setReport(null);setError('');}}>
+          <option value="">Choose station</option>{stations.map(st=> <option key={st.id} value={st.id}>{st.label}</option>)}
+        </select>
+      </label>}
+      {next&&<button type="button" style={button} disabled={disabled} onClick={()=>loadStations(next)}>More pickup stations</button>}
+      {station&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(()=>refresh(station))}>{report?'Refresh pickup plan':'View pickup plan'}</button>}
+      {report&&<>
+        <p>{report.stop.date} · Stop starts {report.stop.startTime} local</p>
+        <p role="status">{statusCopy[report.status]}</p>
+        {report.plan&&<>
+          <p>Revision {report.plan.revision} · {report.plan.timezone}</p>
+          {report.status==='reviewed'&&<ul>{report.plan.slots.map(slot=><li key={slot.start}>
+            {slot.start}–{slot.end} · Planned limit {slot.limit}
+          </li>)}</ul>}
+        </>}
+        {canManage&&report.status!=='closed'&&<form aria-label="Review pickup slot plan" key={epoch} style={panel} onSubmit={submit}>
+          <label>Station time zone<input style={field} name="timezone" required maxLength={64} placeholder="America/New_York"
+            defaultValue={report.plan?.timezone??''} disabled={disabled}/></label>
+          {Array.from({length:rows},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
+            <legend>Pickup window {i+1}</legend>
+            <label>From (local)<input style={field} name={'start'+i} type="time" required defaultValue={report.plan?.slots[i]?.start} disabled={disabled}/></label>
+            <label>To (local)<input style={field} name={'end'+i} type="time" required defaultValue={report.plan?.slots[i]?.end} disabled={disabled}/></label>
+            <label>Planned pickup limit<input style={field} name={'limit'+i} inputMode="numeric" maxLength={3} required defaultValue={report.plan?.slots[i]?.limit} disabled={disabled}/></label>
+          </fieldset>)}
+          <button type="button" style={button} disabled={disabled||rows>=16} onClick={()=>setRows(n=>n+1)}>Add pickup window</button>
+          {rows>1&&<button type="button" style={button} disabled={disabled} onClick={()=>setRows(n=>n-1)}>Remove last pickup window</button>}
+          <label><input name="paused" type="checkbox" defaultChecked={report.plan?.paused??false} disabled={disabled}/> Pause preview for this stop and station</label>
+          <label><input name="reviewed" type="checkbox" required disabled={disabled}/> I reviewed this stop date, time zone, and planned limits.</label>
+          <button style={button} disabled={disabled}>Save reviewed pickup plan</button>
+        </form>}
+      </>}
+    </section>
+  </details>;
+}
