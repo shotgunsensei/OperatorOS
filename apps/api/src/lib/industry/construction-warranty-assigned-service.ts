@@ -31,14 +31,16 @@ function view(row:Row,s:Scope){
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
     canHandBack:['assigned','arrived'].includes(row.status)&&row.data.assigneeId===s.actorId,
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
+    canResolve:row.status==='accepted'&&s.manager&&row.data.assigneeId!==s.actorId,
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
     canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId};
 }
 async function claim(tx:Tx,s:Scope){
   const [job]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
-  const [source]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.claimId),eq(items.itemType,'industry_v1:warranty'),
+  const [source]=await tx.select().from(items).where(and(rootScope(s),eq(items.id,s.claimId),eq(items.itemType,'industry_v1:warranty'),
     sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
   if(!job||!source)throw missing();
+  return source;
 }
 async function visit(tx:Tx,s:Scope,id:string){
   const [row]=await tx.select().from(items).where(and(visitScope(s),eq(items.id,id))).limit(1);
@@ -155,5 +157,58 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
     if(!updated)throw blocked('The service visit changed. Reload before retrying.');
     await audit(tx,s,updated,status);
     return view(updated,s);
+  });
+}
+
+const resolutionType='construction_warranty_service_resolution_v1';
+type Resolve={requestId:string;expectedClaimVersion:number;expectedVisitVersion:number};
+const resolutionScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,resolutionType),sql`${items.data}->>'projectId'=${s.projectId}`,
+  sql`${items.data}->>'claimId'=${s.claimId}`);
+const resolutionFingerprint=(payload:string)=>createHash('sha256').update(payload).digest('hex');
+function storedResolution(row:Row){
+  const {payload,sha256}=row.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||resolutionFingerprint(payload)!==sha256)throw blocked('The saved resolution could not be verified.');
+  const facts=JSON.parse(payload);
+  if(facts.visitId!==row.data.visitId||facts.claimId!==row.data.claimId||facts.projectId!==row.data.projectId||
+    facts.actorId!==row.createdByUserId)throw blocked('The saved resolution could not be verified.');
+  return {id:row.id,visitId:facts.visitId as string,claimVersion:facts.claimVersionAfter as number,recordedAt:row.createdAt.toISOString()};
+}
+/** Record an internal callback closure from already accepted repair evidence, never coverage. */
+export async function resolveWarrantyFromVisit(s:Scope,id:string,c:Resolve){
+  if(!s.manager)throw new WarrantyServiceError(403,'A manager must resolve this callback from reviewed service.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const source=await claim(tx,s),v=await visit(tx,s,id);
+    const commandDigest=resolutionFingerprint(JSON.stringify(c));
+    const [prior]=await tx.select().from(items).where(and(resolutionScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+    if(prior){
+      if(prior.createdByUserId!==s.actorId||prior.data.visitId!==v.id||prior.data.commandDigest!==commandDigest)
+        throw blocked('This resolution request already recorded different evidence.');
+      return {receipt:storedResolution(prior),replayed:true};
+    }
+    const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
+      .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+    if(source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||v.version!==c.expectedVisitVersion||
+      latest?.id!==v.id||v.status!=='accepted'||typeof v.data.proofReference!=='string'||!v.data.proofReference||
+      typeof v.data.ackReference!=='string'||!v.data.ackReference||!v.data.acceptedAt||!v.data.acceptedBy||
+      v.data.acceptedBy===v.data.assigneeId||v.data.assigneeId===s.actorId)
+      throw blocked('Use the current latest independently accepted visit and exact open callback versions.');
+    const [consumed]=await tx.select({id:items.id}).from(items).where(and(resolutionScope(s),sql`${items.data}->>'visitId'=${v.id}`)).limit(1);
+    if(consumed)throw blocked('This accepted visit already resolved an earlier callback edition; use a separately reviewed follow-up.');
+    const at=new Date();
+    const proofSha256=resolutionFingerprint(JSON.stringify([v.id,v.version,v.data.proofReference,v.data.proofSubmittedAt,
+      v.data.ackReference,v.data.ackDate,v.data.acceptedBy,v.data.acceptedAt]));
+    const payload=JSON.stringify({projectId:s.projectId,claimId:s.claimId,visitId:v.id,visitVersion:v.version,proofSha256,
+      actorId:s.actorId,claimVersionBefore:source.version,claimVersionAfter:source.version+1,coverageChanged:false});
+    const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:resolutionType,
+      title:'Internal callback resolved from accepted service',status:'recorded',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,requestId:c.requestId,commandDigest,payload,sha256:resolutionFingerprint(payload)}}).returning();
+    const [updated]=await tx.update(items).set({status:'resolved',version:source.version+1,updatedAt:at,
+      data:{...source.data,resolution:'Resolved from independently accepted service. Receipt '+receipt.id+'.'}})
+      .where(and(rootScope(s),eq(items.id,source.id),eq(items.version,source.version))).returning();
+    if(!updated)throw blocked('The callback changed. Reload before resolving it.');
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:resolutionType,entityId:receipt.id,
+      action:'permit_warranty_callback_resolved_from_service',metadata:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,version:updated.version}});
+    return {receipt:storedResolution(receipt),replayed:false};
   });
 }

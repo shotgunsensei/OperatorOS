@@ -502,7 +502,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <button type="button" style={buttonStyles.secondary} aria-expanded={activeServiceClaim===item.id}
               onClick={()=>setActiveServiceClaim(activeServiceClaim===item.id?'':item.id)}>{activeServiceClaim===item.id?'Hide assigned service':'Assigned service visit'}</button>
             {activeServiceClaim===item.id&&<ConstructionWarrantyAssignedService key={tenantId+':'+item.id} tenantId={tenantId}
-              projectId={selected.id} claimId={item.id} canWrite={canWrite} canManage={canManage}/>}
+              projectId={selected.id} claimId={item.id} canWrite={canWrite} canManage={canManage} claimVersion={item.version}
+              claimStatus={item.status} onResolved={()=>{void reload();}}/>}
             <details className={bench.history}><summary>Earlier reference-only repair visits ({history?.visits.filter(v=>v.data.claimId===item.id).length ?? 0})</summary>
               <p>These earlier visits record a free-text lead and reference only. Use assigned service for current named technicians and separated review. Neither workflow determines coverage.</p>
               {history?.visits.filter(v=>v.data.claimId===item.id).map(v=><article key={v.id}>

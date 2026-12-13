@@ -103,6 +103,23 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     expectStatus(await call(owner,'POST',scope,{...data,requestId:randomUUID()}),409);
     expectStatus(await call(staff,'PATCH',firstPath,{action:'submit_proof',expectedVersion:accepted.version,
       repairSummary:'Rewrite attempted',proofReference:'FORBIDDEN'}),409);
+    const close=firstPath+'/resolve-callback';
+    const command={requestId:randomUUID(),expectedClaimVersion:original.version,expectedVisitVersion:accepted.version};
+    expectStatus(await call(staff,'POST',close,command),403);
+    expectStatus(await call(other,'POST',close,command),404);
+    expectStatus(await call(owner,'POST',outside+'/'+accepted.id+'/resolve-callback',command),404);
+    expectStatus(await call(owner,'POST',close,{...command,expectedVisitVersion:proof.version}),409);
+    const closeResponses=await Promise.all([call(owner,'POST',close,command),call(owner,'POST',close,command)]);
+    assert.deepEqual(closeResponses.map(r=>r.statusCode).sort(),[200,201]);
+    const resolution=closeResponses[0].json().receipt;
+    assert.equal(resolution.id,closeResponses[1].json().receipt.id);
+    assert.equal(resolution.visitId,accepted.id);
+    const resolvedClaim=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
+    assert.equal(resolvedClaim.status,'resolved');assert.equal(resolvedClaim.version,original.version+1);
+    assert.match(resolvedClaim.data.resolution,new RegExp(resolution.id));
+    assert.doesNotMatch(resolvedClaim.data.resolution,/Private generic claim note|RECORDED-ACK-1/);
+    const reopenedClaim=expectStatus(await call(owner,'PATCH','/industry-operations/'+original.id,{expectedVersion:resolvedClaim.version,status:'reported'}),200);
+    expectStatus(await call(owner,'POST',close,{...command,requestId:randomUUID(),expectedClaimVersion:reopenedClaim.version}),409);
     const reopen={...data,requestId:randomUUID(),assigneeId:unassigned.id,startsAt:offset(24*h),endsAt:offset(25*h),
       reason:'A separate concern needs a follow-up.',expectedVersion:accepted.version};
     expectStatus(await call(staff,'POST',firstPath+'/reopen',reopen),403);
@@ -148,7 +165,7 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(history.data.handbackDetail,handback.detail);
     assert.equal(history.data.successorId,successor.id);
     const current=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
-    assert.deepEqual(current,original);
+    assert.deepEqual(current,reopenedClaim);
   }finally{
     await app.close();
     for(const membership of memberships){

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,handbackReasons,listWarrantyService,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -53,6 +53,19 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const {id,...parent}=p.data;return reply.send({visit:await updateWarrantyService(scope(r,parent),id,c.data)});}
     catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/resolve-callback',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    const p=visit.safeParse(r.params);
+    const c=z.object({requestId:uuid,expectedClaimVersion:version,expectedVisitVersion:version}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data;
+      const result=await resolveWarrantyFromVisit(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof WarrantyServiceError)return failure(reply,e);
+      return reply.code(500).send({code:'PERMIT_WARRANTY_RESOLUTION_UNAVAILABLE',error:'The exact callback resolution could not be recorded.'});
+    }
   });
   app.post(base+'/:id/reopen',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=visit.safeParse(r.params),c=reopen.safeParse(r.body);
