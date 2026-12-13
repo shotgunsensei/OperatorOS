@@ -1,5 +1,6 @@
 // Disposable-pilot launcher bridge. The static shell doesn't mount cash controls yet.
 import { withOfflineCashJournal } from './food-offline-journal.js';
+import { sameOfflineSelection, withOfflineSelection, type OfflineSelection } from './food-offline-selection.js';
 
 type Scope=Parameters<typeof withOfflineCashJournal>[0];
 type Journal=Parameters<Parameters<typeof withOfflineCashJournal>[1]>[0];
@@ -47,17 +48,51 @@ async function pilotPut<T>(scope:Scope,operation:'enrollment'|'cash',body:string
   return await response.json() as T;
 }
 
-export function prepareOfflineRegister(scope:Scope,menu:string,station:string,grantId:string) {
-  return withOfflineCashJournal(scope,async journal=>{
+function launcherOnly<T>(task:()=>Promise<T>):Promise<T> {
+  return isLauncher()?task():Promise.reject(new Error('OFFLINE_LAUNCHER_REQUIRED'));
+}
+
+function requireSelection(selection:OfflineSelection|null,scope:Scope) {
+  if(!selection||selection.tenant!==scope.tenant||selection.actor!==scope.actor||selection.drawer!==scope.drawer)
+    throw new Error('OFFLINE_DRAWER_NOT_SELECTED');
+  if(selection.state!=='linked')throw new Error('OFFLINE_ENROLLMENT_UNCONFIRMED');
+}
+
+export function inspectOfflineSelection() {
+  return launcherOnly(()=>withOfflineSelection(async current=>current));
+}
+
+export function prepareOfflineRegister(input:Scope,menu:string,station:string,grantId:string) {
+  const {tenant,actor,drawer}=input;
+  const wanted:OfflineSelection={tenant,actor,drawer,menu,station,grantId,state:'linking'};
+  if(![tenant,actor,drawer,menu,station,grantId].every(id=>uuid.test(id)))
+    return Promise.reject(new Error('OFFLINE_SELECTION_INVALID'));
+  return launcherOnly(()=>withOfflineSelection(async (current,save)=>{
+    if(current&&!sameOfflineSelection(current,wanted))throw new Error('OFFLINE_DRAWER_ALREADY_SELECTED');
     if(!await verifyOfflineRegisterShell())throw new Error('OFFLINE_SHELL_NOT_READY');
-    const request=await journal.prepare(menu,grantId,station);
-    await journal.confirm(await pilotPut<Grant>(scope,'enrollment',JSON.stringify(request)));
-    return journal.readMenu();
-  });
+    // If the server response is lost or the tab closes, the original scope
+    // remains selected with the original grant, and no cash admission.
+    if(!current)await save(wanted);
+    return withOfflineCashJournal({tenant,actor,drawer},async journal=>{
+      const request=await journal.prepare(menu,grantId,station);
+      await journal.confirm(await pilotPut<Grant>(wanted,'enrollment',JSON.stringify(request)));
+      const pinned=await journal.readMenu();
+      if(current?.state!=='linked')await save({...wanted,state:'linked'});
+      return pinned;
+    });
+  }));
+}
+
+function useSelected<T>(input:Scope,task:(journal:Journal)=>Promise<T>):Promise<T> {
+  const scope={tenant:input.tenant,actor:input.actor,drawer:input.drawer};
+  return launcherOnly(()=>withOfflineSelection(async current=>{
+    requireSelection(current,scope);
+    return withOfflineCashJournal(scope,task);
+  }));
 }
 
 export function beginOfflineRegisterHandoff(scope:Scope,sale:Sale) {
-  return withOfflineCashJournal(scope,async journal=>{
+  return useSelected(scope,async journal=>{
     if(!await verifyOfflineRegisterShell())throw new Error('OFFLINE_SHELL_NOT_READY');
     return journal.beginHandoff(sale);
   });
@@ -65,22 +100,34 @@ export function beginOfflineRegisterHandoff(scope:Scope,sale:Sale) {
 
 // The cashier must confirm money changed hands. A pending marker proves neither paid nor unpaid.
 export function recordReceivedOfflineCash(scope:Scope,sale:Sale) {
-  if(!isLauncher())return Promise.reject(new Error('OFFLINE_LAUNCHER_REQUIRED'));
-  return withOfflineCashJournal(scope,journal=>journal.record(sale));
+  return useSelected(scope,journal=>journal.record(sale));
 }
 
 export function inspectOfflineRegister(scope:Scope) {
-  if(!isLauncher())return Promise.reject(new Error('OFFLINE_LAUNCHER_REQUIRED'));
-  return withOfflineCashJournal(scope,journal=>journal.inspect());
+  return useSelected(scope,journal=>journal.inspect());
 }
 
 // No background sync. Freeze the confirmed order list before beginning a request.
-export function syncOfflineRegister(scope:Scope,confirmedOrderIds:readonly string[]) {
-  if(!isLauncher())return Promise.reject(new Error('OFFLINE_LAUNCHER_REQUIRED'));
-  return withOfflineCashJournal(scope,async journal=>{
-    const serialized=await journal.seal(confirmedOrderIds);
+export function syncOfflineRegister(input:Scope,confirmedOrderIds:readonly string[]) {
+  const scope={tenant:input.tenant,actor:input.actor,drawer:input.drawer};
+  const ids=[...confirmedOrderIds];
+  return useSelected(scope,async journal=>{
+    const serialized=await journal.seal(ids);
     const receipt=await pilotPut<Receipt>(scope,'cash',serialized);
     await journal.confirmReceipt(receipt);
     return receipt;
   });
+}
+
+// Forget only the locator, never the journal or receipt. An unresolved
+// selection is kept for attended recovery rather than treating it as empty.
+export function releaseSettledOfflineSelection(input:Scope) {
+  const scope={tenant:input.tenant,actor:input.actor,drawer:input.drawer};
+  return launcherOnly(()=>withOfflineSelection(async (current,save)=>{
+    requireSelection(current,scope);
+    return withOfflineCashJournal(scope,async journal=>{
+      if((await journal.inspect()).state!=='settled')throw new Error('OFFLINE_SETTLEMENT_REQUIRED');
+      await save(null);
+    });
+  }));
 }

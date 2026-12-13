@@ -321,11 +321,62 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       },{path,body,tenant:actor.tenant_id});
       await launcher.goto(appOrigin+launcherPath);
       await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
-      const enrolled=await launcher.evaluate(({scope,menu,stationId,grantId})=>{
+      await expect(launcher.evaluate(async ({scope,menu,stationId,grantId})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        const original=IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put=function(...args:Parameters<IDBObjectStore['put']>){
+          const request=original.apply(this,args);
+          if(this.name==='current')this.transaction.abort();
+          return request;
+        };
+        try {return await foodPilot.prepareOfflineRegister(scope,menu,stationId,grantId);}
+        finally{IDBObjectStore.prototype.put=original;}
+      },{scope,menu,stationId,grantId})).rejects.toThrow('OFFLINE_SELECTION_NOT_SAVED');
+      const premature=await pg.query('SELECT 1 FROM food_register_offline_grants WHERE tenant_id=$1 AND drawer_id=$2',
+        [scope.tenant,drawer]);
+      expect(premature.rowCount).toBe(0);
+      const enrollPath=appOrigin+path+'/offline/enrollment';
+      const enrollmentAttempts:string[]=[];
+      await launcher.route(enrollPath,async route=>{
+        enrollmentAttempts.push(route.request().postData()??'');
+        const response=await route.fetch({url:webUrl+path+'/offline/enrollment',maxRedirects:0,headers:{
+          ...await route.request().allHeaders(),host:'app.operatoros.net',
+          'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+        }});
+        expect(response.status()).toBe(200);
+        await route.abort('failed');
+      },{times:1});
+      const prepare=()=>launcher.evaluate(({scope,menu,stationId,grantId})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.prepareOfflineRegister(scope,menu,stationId,grantId);
       },{scope,menu,stationId,grantId});
+      await expect(prepare()).rejects.toThrow(/fetch/i);
+      const selected=()=>launcher.evaluate(()=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.inspectOfflineSelection();
+      });
+      expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linking'});
+      await expect(launcher.evaluate(({scope,sale})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.beginOfflineRegisterHandoff(scope,sale);
+      },{scope,sale})).rejects.toThrow('OFFLINE_ENROLLMENT_UNCONFIRMED');
+      await launcher.close();
+      launcher=await context.newPage();
+      await launcher.goto(appOrigin+launcherPath);
+      await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
+      expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linking'});
+      await launcher.route(enrollPath,route=>{
+        enrollmentAttempts.push(route.request().postData()??'');
+        return route.continue();
+      },{times:1});
+      const enrolled=await prepare();
       expect(enrolled).toMatchObject({stationId,menuId:menu,soldOutItemIds:[]});
+      expect(enrollmentAttempts).toEqual([enrollmentAttempts[0],enrollmentAttempts[0]]);
+      expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linked'});
+      await expect(launcher.evaluate(({scope,menu,stationId,grantId})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.prepareOfflineRegister({...scope,drawer:crypto.randomUUID()},menu,stationId,grantId);
+      },{scope,menu,stationId,grantId})).rejects.toThrow('OFFLINE_DRAWER_ALREADY_SELECTED');
       const locked=await put(path+'/close',{countedCents:1000});
       expect(locked).toMatchObject({status:409,body:{code:'REGISTER_DRAWER_OFFLINE_PENDING'}});
 
@@ -375,7 +426,14 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       },{scope,orderId});
       await expect(sync()).rejects.toThrow(/fetch/i);
       expect(committed?.sales[0]).toMatchObject({changeCents:50,receiptId:expect.any(String)});
+      const release=()=>launcher.evaluate(({scope})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.releaseSettledOfflineSelection(scope);
+      },{scope});
+      await expect(release()).rejects.toThrow('OFFLINE_SETTLEMENT_REQUIRED');
       expect(await sync()).toEqual(committed);
+      await release();
+      expect(await selected()).toBeNull();
       expect(requests).toEqual([requests[0],requests[0]]);
       const proof=await pg.query(`SELECT
         (SELECT count(*)::int FROM food_register_cash_postings WHERE tenant_id=$1 AND drawer_id=$2 AND order_id=$3) AS cash,
