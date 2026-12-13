@@ -32,6 +32,12 @@ const same=(tenantId:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlu
 const noStore=async (_r:FastifyRequest,res:FastifyReply)=>{res.header('Cache-Control','private, no-store');};
 const reject=(res:FastifyReply,status:number,error:string)=>res.code(status).send({code:'PERMIT_JURISDICTION_DEADLINE_REJECTED',error});
 const missing=(res:FastifyReply)=>reject(res,404,'Jurisdiction deadline or associated job record not found.');
+function failure(request:FastifyRequest,reply:FastifyReply,cause:unknown){
+  if(cause instanceof Conflict)return reject(reply,409,cause.message);
+  // Keep driver messages and bound query values out of the HTTP error and route log.
+  request.log.error('Unexpected error loading or saving the Permit jurisdiction deadline review.');
+  return reply.code(500).send({code:'PERMIT_JURISDICTION_DEADLINE_UNAVAILABLE',error:'Jurisdiction deadline review is temporarily unavailable.'});
+}
 const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
 function expose(r:Row){
   if(r.itemType===deadlineType&&(deadlineHash(r.data)!==r.data.sha256||r.data.recorderId!==r.createdByUserId))
@@ -46,7 +52,7 @@ function sameSource(data:Row['data'],s:Source){
 }
 async function sources(tx:Tx,tenantId:string,sourceIds:string[],projectId?:string){
   if(!sourceIds.length)return [];
-  const ids=sql.join(sourceIds.map(id=>sql`${id}::uuid`),sql`,`);
+  const ids=sql.join(sourceIds.map(id=>sql`${id}::varchar`),sql`,`);
   const result=await tx.execute<Source>(sql`
     SELECT source.id AS "sourceId",source.version AS "sourceVersion",source.title AS "sourceTitle",
       substring(source.item_type from 13) AS "sourceKind", permit.id AS "permitId",permit.version AS "permitVersion",
@@ -108,7 +114,7 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
         }).sort((a,b)=>String(a.edition.data.deadline).localeCompare(String(b.edition.data.deadline))||a.edition.id.localeCompare(b.edition.id));
       });
       return res.send({rows});
-    }catch(e){if(e instanceof Conflict)return reject(res,409,e.message);throw e;}
+    }catch(e){return failure(r,res,e);}
   });
   app.post(base+project,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,res)=>{
     const path=params.safeParse(r.params),body=edit.safeParse(r.body);
@@ -139,7 +145,7 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
       });
       if(!result)return missing(res);
       return res.code(result.replayed?200:201).send(result);
-    }catch(e){if(e instanceof Conflict)return reject(res,409,e.message);throw e;}
+    }catch(e){return failure(r,res,e);}
   });
   app.post(base+project+'/:deadlineId/review',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,res)=>{
     const path=reviewParams.safeParse(r.params),body=command.safeParse(r.body);
@@ -175,6 +181,6 @@ export function registerConstructionJurisdictionDeadlines(app:FastifyInstance,ma
       });
       if(!result)return missing(res);
       return res.code(result.replayed?200:201).send(result);
-    }catch(e){if(e instanceof Conflict)return reject(res,409,e.message);throw e;}
+    }catch(e){return failure(r,res,e);}
   });
 }

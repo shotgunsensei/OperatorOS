@@ -7,7 +7,7 @@ import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUs
 import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
 import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
 
-test('signed jurisdiction deadline queue uses only explicit references, invalidates stale reviews and preserves seen history',async()=>{
+test('signed jurisdiction deadline queue uses only explicit references, invalidates stale reviews and preserves seen history',async(t)=>{
   await ensureSchemaReady();
   const fastify=(await import('fastify')).default;
   const cookie=(await import('@fastify/cookie')).default;
@@ -98,6 +98,14 @@ test('signed jurisdiction deadline queue uses only explicit references, invalida
     assert.equal(row.history[1].edition.id,a.id);
     assert.deepEqual(row.history[1].reviews.map((v:{id:string})=>v.id),[escalated.id,seen.id]);
     assert.deepEqual(expectStatus(await call(other,'GET',desk),200).rows,[]);
+    const simulatedFailure=t.mock.method(db,'transaction',async()=>{throw new Error('Synthetic internal database detail: SELECT PRIVATE_SENTINEL');});
+    try{
+      const failed=await call(owner,'GET',desk);
+      assert.equal(failed.statusCode,500);
+      assert.deepEqual(failed.json(),{code:'PERMIT_JURISDICTION_DEADLINE_UNAVAILABLE',error:'Jurisdiction deadline review is temporarily unavailable.'});
+      assert.doesNotMatch(failed.body,/PRIVATE_SENTINEL|SELECT|parameters|database detail/);
+      assert.equal(failed.headers['cache-control'],'private, no-store');
+    }finally{simulatedFailure.mock.restore();}
   }finally{
     await app.close();
     if(membership){
