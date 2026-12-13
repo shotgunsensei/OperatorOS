@@ -262,6 +262,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
         }
       }
       if(old.kind==='class_series'&&body.status==='published'){
+        if(body.data?.trainerQualificationId){
+          const trainer=rows.find(row=>row.id===body.data.trainerQualificationId);
+          expect(body.data.trainerQualificationVersion).toBe(trainer?.version);
+          Object.assign(saved.data,{initialStaffingCount:old.data.sessions,initialStaffingAt:'2026-12-13T12:00:00.000Z'});
+        }
         for(const entry of JSON.parse(String(old.data.preview))){
           rows.push(row('new-'+rows.length,'group_class',old.title,'open',{...entry,
             classLabel:old.data.classLabel,startTime:old.data.startTime,duration:old.data.duration,
@@ -493,6 +498,34 @@ test('pet manager reviews a weekly series before publishing dated attendance ros
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+
+test('Pet manager publishes every verified class occurrence with a trainer on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10',later='2027-06-17';
+  const records=[
+    row('trainer','worker_qualification','Synthetic trainer','qualified',{workerId:'synthetic',effectiveFrom:date,validThrough:later}),
+    row('course','class_series','Staffed course','draft',{classLabel:'Staffed course',startsOn:date,startTime:'10:00',duration:30,
+      capacity:2,sessions:2,timeZone:'America/New_York',preview:JSON.stringify([{date,startsAtUtc:date+'T14:00:00.000Z'},
+        {date:later,startsAtUtc:later+'T14:00:00.000Z'}])}),
+  ];
+  const writes:unknown[]=[];
+  page.on('request',req=>{if(req.method()==='PATCH'&&req.url().endsWith('/industry-operations/course'))writes.push(req.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByRole('region',{name:'Weekly class series'});
+  const course=desk.getByRole('article',{name:'Staffed course series'});
+  await course.getByRole('button',{name:'Review schedule'}).click();
+  const form=course.getByRole('form',{name:'Publish staffed class series'});
+  await expect(form.getByRole('button',{name:'Publish with trainer'})).toBeDisabled();
+  await form.getByLabel('Trainer for all occurrences').selectOption('trainer');
+  await expect(course.getByRole('button',{name:'Publish all sessions'})).toBeDisabled();
+  expect(records.filter(row=>row.kind==='group_class')).toHaveLength(0);
+  await form.getByRole('button',{name:'Publish with trainer'}).click();
+  await expect(course.getByText(/All 2 sessions had a trainer confirmed at publication/)).toBeVisible();
+  expect(writes).toEqual([{expectedVersion:1,status:'published',data:{trainerQualificationId:'trainer',trainerQualificationVersion:1}}]);
+  expect(records.filter(row=>row.kind==='group_class')).toHaveLength(2);
+  expect(records.some(row=>row.kind==='class_enrollment')).toBe(false);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
 
 test('pet progress can go on an owner report only after an explicit share choice',async({page})=>{
   await page.setViewportSize({width:390,height:844});

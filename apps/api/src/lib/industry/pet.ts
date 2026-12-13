@@ -576,7 +576,9 @@ export const petContract = {
     parse(raw: unknown): Data {
       const hasPrerequisite=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'prerequisiteId');
       const hasPreview=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'preview');
-      const r=exact(raw,['classLabel','startsOn','startTime','duration','capacity','sessions','timeZone',...(hasPreview?['preview']:[]),...(hasPrerequisite?['prerequisiteId']:[])]);
+      const trainer=['trainerQualificationId','trainerQualificationVersion'];
+      const withTrainer=raw!==null&&typeof raw==='object'&&trainer.some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['classLabel','startsOn','startTime','duration','capacity','sessions','timeZone',...(hasPreview?['preview']:[]),...(hasPrerequisite?['prerequisiteId']:[]),...(withTrainer?trainer:[])]);
       if(typeof r.sessions!=='number'||!Number.isInteger(r.sessions)||r.sessions<2||r.sessions>12)
         throw new Error('PET_SERIES_COUNT_INVALID');
       if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
@@ -587,8 +589,11 @@ export const petContract = {
       let timeZone:string;
       try { timeZone=normalizePetClassZone(string(r.timeZone,100)); }
       catch { throw new Error('PET_CLASS_TIME_ZONE_INVALID'); }
+      if(withTrainer&&(typeof r.trainerQualificationVersion!=='number'||!Number.isSafeInteger(r.trainerQualificationVersion)||
+        r.trainerQualificationVersion<1||r.trainerQualificationVersion>=2147483647))throw new Error('PET_CLASS_TRAINER_VERSION_INVALID');
       return {classLabel:string(r.classLabel,100),startsOn:date(r.startsOn),startTime,duration:length,capacity:r.capacity,
-        sessions:r.sessions,timeZone,...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),...(hasPreview?{preview:string(r.preview,1000)}:{})};
+        sessions:r.sessions,timeZone,...(withTrainer?{trainerQualificationId:id(r.trainerQualificationId),
+          trainerQualificationVersion:r.trainerQualificationVersion as number}:{}),...(hasPrerequisite?{prerequisiteId:id(r.prerequisiteId)}:{}),...(hasPreview?{preview:string(r.preview,1000)}:{})};
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='draft'||next.status==='draft'||
