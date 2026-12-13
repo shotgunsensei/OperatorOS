@@ -49,6 +49,7 @@ import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-s
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
+import { recordConsignmentIntakeReview } from '../lib/industry/consignment-intake-review.js';
 import { recordConsignmentPosUnknownResolution } from '../lib/industry/consignment-pos-unknown-resolution.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
@@ -396,6 +397,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='intake_review')return recordConsignmentIntakeReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
           if(slug==='consignment'&&input.kind==='pos_unknown_resolution')return recordConsignmentPosUnknownResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -546,6 +548,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='checkout_line_return')throw badState('A recorded checkout line return cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&Object.hasOwn(input.data,'returnReceiptId'))
             throw invalid('A native return receipt cannot be set directly on a stock line.');
+          if(slug==='consignment'&&kind==='intake_review')throw badState('Intake handoff review is immutable.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
