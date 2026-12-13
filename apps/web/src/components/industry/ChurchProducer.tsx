@@ -4,13 +4,19 @@ import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
 const base='/api/modules/church-ops/industry-operations/producer-control';
-type Control={version:number;status:'offered'|'active'|'released';operatorUserId:string|null};
-type Event={id:string;action:string;actorId:string;operatorUserId?:string;previousOperatorUserId?:string;cueTitle?:string;controlVersion:number;at:string};
+type HoldReason='technical-check'|'crew-not-ready'|'safety-check';
+type ResumeReason='checks-complete'|'crew-ready';
+type ClearReason='manager-verified-safe'|'operator-unavailable';
+type Hold={cueId:string;cueVersion:number;reason:HoldReason};
+const holdLabels:Record<HoldReason,string>={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'};
+type Control={version:number;status:'offered'|'active'|'released';operatorUserId:string|null;hold?:Hold|null;serviceVersion?:number;mayClearHold?:boolean};
+type Event={id:string;action:string;actorId:string;operatorUserId?:string;previousOperatorUserId?:string;cueTitle?:string;reason?:string|null;controlVersion:number;at:string};
 type Service={id:string;title:string;date:string;time:string};
 type Cue={id:string;title:string;version:number;time:string;lead:string;instruction:string};
-type View={service:Service&{version:number};control:Pick<Control,'status'|'version'>;total:number;complete:number;current:Cue|null;next:Cue|null};
+type View={service:Service&{version:number};control:Pick<Control,'status'|'version'|'hold'>;total:number;complete:number;current:Cue|null;next:Cue|null};
 type Step={serviceVersion:number;controlVersion:number;requestKey:string}&(
-  {action:'acknowledge'}|{action:'advance';cueId:string;cueVersion:number}
+  {action:'acknowledge'}|{action:'advance';cueId:string;cueVersion:number}|
+  {action:'hold';cueId:string;cueVersion:number;reason:HoldReason}|{action:'resume';cueId:string;cueVersion:number;reason:ResumeReason}
 );
 class Failure extends Error{constructor(readonly status:number,message:string){super(message);}}
 async function api<T>(tenant:string,path:string,payload?:unknown):Promise<T>{
@@ -40,7 +46,8 @@ export function ChurchProducerCoordinator({tenantId,service,disabled,reload}:{
   const {working,error,notice,setNotice,run}=useProducerWork();
   const [record,setRecord]=useState<{control:Control|null;history:Event[]}|null>(null);
   const [command,setCommand]=useState<{action:'assign';operatorUserId:string;expectedVersion:number|null}|
-    {action:'release';expectedVersion:number}|null>(null);
+    {action:'release';expectedVersion:number}|{action:'clear-hold';expectedVersion:number;serviceVersion:number;cueId:string;cueVersion:number;
+      reason:ClearReason;confirmed:true}|null>(null);
   const key='/manager/'+service.id;
   async function refresh(){setRecord(await api(tenantId,key));}
   function review(event:FormEvent<HTMLFormElement>){
@@ -58,23 +65,40 @@ export function ChurchProducerCoordinator({tenantId,service,disabled,reload}:{
     {record&&<>
       <p>{record.control?'Status: '+record.control.status+' · v'+record.control.version+
         (record.control.operatorUserId?' · account '+record.control.operatorUserId:''):'No named producer control yet.'}</p>
+      {record.control?.hold&&<section aria-label="Exact producer hold oversight">
+        <p>Current cue held: {holdLabels[record.control.hold.reason]}. Clearing does not complete or skip it.</p>
+        {record.control.mayClearHold&&record.control.serviceVersion?<form aria-label="Review producer hold clearance" onSubmit={event=>{
+          event.preventDefault();
+          const exact=record.control,fields=new FormData(event.currentTarget),reason=fields.get('reason');
+          if(!exact?.hold||!exact.serviceVersion||(reason!=='manager-verified-safe'&&reason!=='operator-unavailable'))return;
+          if(exact.hold.reason==='safety-check'&&reason!=='manager-verified-safe')return;
+          setCommand({action:'clear-hold',expectedVersion:exact.version,serviceVersion:exact.serviceVersion,
+            cueId:exact.hold.cueId,cueVersion:exact.hold.cueVersion,reason,confirmed:true});
+        }}>
+          <label>Recorded clearance reason <select required name="reason" defaultValue=""><option value="">Choose verified reason</option>
+            <option value="manager-verified-safe">Independently verified the cue may proceed</option>
+            {record.control.hold.reason!=='safety-check'&&<option value="operator-unavailable">Operator unavailable; clear for desk recovery</option>}
+          </select></label>
+          <button type="submit" disabled={disabled||working||!!command}>Review exact hold clearance</button>
+        </form>:<p>A different authorized manager must clear a hold they did not place.</p>}
+      </section>}
       {service.status==='planned'&&<>
         <form aria-label="Assign or transfer producer" onSubmit={review}>
           <label>Verified organization operator account ID <input name="operatorId" required maxLength={36}/></label>
           <label><input type="checkbox" name="verified" required/> I verified this account belongs to the intended adult producer.</label>
           <button type="submit" disabled={disabled||working||!!command}>Review producer handoff</button>
         </form>
-        {record.control&&record.control.status!=='released'&&<button type="button" disabled={disabled||working||!!command}
+        {record.control&&record.control.status!=='released'&&!record.control.hold&&<button type="button" disabled={disabled||working||!!command}
           onClick={()=>setCommand({action:'release',expectedVersion:record.control!.version})}>Review release to normal cue editing</button>}
       </>}
       {record.history.length>0&&<ol aria-label="Saved producer actions">{record.history.map(row=><li key={row.id}>
-        {row.action} · version {row.controlVersion} · {row.cueTitle??'Control handoff'} · {new Date(row.at).toLocaleString()}
+        {row.action} · version {row.controlVersion} · {row.cueTitle??'Control handoff'}{row.reason?' · '+row.reason:''} · {new Date(row.at).toLocaleString()}
       </li>)}</ol>}
     </>}
     {command&&<section aria-label="Confirm producer assignment change">
-      <p>{command.action==='assign'?'Offer control to '+command.operatorUserId+' and revoke the previous operator immediately.':'Release the named account and restore the normal cue editor.'}</p>
+      <p>{command.action==='assign'?'Offer control to '+command.operatorUserId+' and revoke the previous operator immediately.':command.action==='release'?'Release the named account and restore the normal cue editor.':'Record independent clearance of this exact hold. The cue remains uncompleted.'}</p>
       <button type="button" disabled={working||disabled} onClick={()=>void run(async()=>{
-        await api(tenantId,key,command);setNotice(command.action==='assign'?'Handoff offered. The operator must acknowledge it.':'Producer control released.');
+        await api(tenantId,key,command);setNotice(command.action==='assign'?'Handoff offered. The operator must acknowledge it.':command.action==='release'?'Producer control released.':'Exact cue hold cleared without completing it.');
         setCommand(null);await refresh();reload();
       })}>Confirm {command.action}</button>
       <button type="button" disabled={working} onClick={()=>setCommand(null)}>Go back</button>
@@ -85,6 +109,8 @@ export default function ChurchProducer(){
   const {working,error,setError,notice,setNotice,run}=useProducerWork();
   const [tenant,setTenant]=useState(''),[services,setServices]=useState<Service[]|null>(null),[view,setView]=useState<View|null>(null);
   const [pending,setPending]=useState<{serviceId:string;step:Step}|null>(null);
+  const [holdReason,setHoldReason]=useState<HoldReason|' '>(' ');
+  const [resumeReason,setResumeReason]=useState<ResumeReason|' '>(' ');
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
@@ -100,13 +126,22 @@ export default function ChurchProducer(){
     const result=await api<{services:Service[]}>(active,'/mine');setTenant(active);setServices(result.services);
   }
   async function open(id:string){
-    setView(null);setView(await api<View>(tenant,'/mine/'+id));
+    setView(null);setHoldReason(' ');setResumeReason(' ');setView(await api<View>(tenant,'/mine/'+id));
   }
-  function choose(action:'acknowledge'|'advance'){
-    if(!view||action==='advance'&&!view.current)return;
+  function choose(action:'acknowledge'|'advance'|'hold'|'resume'){
+    if(!view||(action!=='acknowledge'&&!view.current))return;
     const common={controlVersion:view.control.version,serviceVersion:view.service.version,requestKey:crypto.randomUUID()};
-    setPending({serviceId:view.service.id,step:action==='acknowledge'?{...common,action}:{...common,action,
-      cueId:view.current!.id,cueVersion:view.current!.version}});
+    if(action==='acknowledge'){setPending({serviceId:view.service.id,step:{...common,action}});return;}
+    const cue={...common,cueId:view.current!.id,cueVersion:view.current!.version};
+    let step:Step;
+    if(action==='hold'){
+      if(holdReason===' ')return;
+      step={...cue,action,reason:holdReason};
+    }else if(action==='resume'){
+      if(resumeReason===' ')return;
+      step={...cue,action,reason:resumeReason};
+    }else step={...cue,action};
+    setPending({serviceId:view.service.id,step});
   }
   async function send(){
     if(!pending)return;
@@ -130,13 +165,30 @@ export default function ChurchProducer(){
       {view.control.status==='offered'?<button type="button" disabled={working||!!pending} onClick={()=>choose('acknowledge')}>Review handoff acknowledgement</button>:<>
         {view.current?<article aria-label="Current cue">
           <h3>Now: {view.current.title}</h3><p>{view.current.time} · {view.current.lead}</p><p>{view.current.instruction}</p>
-          <button type="button" disabled={working||!!pending} onClick={()=>choose('advance')}>Review completion of current cue</button>
+          {view.control.hold?<div>
+            <p role="status">Held: {holdLabels[view.control.hold.reason]}. This cue has not been completed.</p>
+            {view.control.hold.reason==='safety-check'?<p>Wait for independent manager clearance before proceeding.</p>:<>
+              <label>Recorded resume reason <select value={resumeReason} onChange={e=>setResumeReason(e.target.value as ResumeReason|' ')}>
+                <option value=" ">Choose a verified reason</option><option value="checks-complete">Checks complete</option>
+                <option value="crew-ready">Crew ready</option>
+              </select></label>
+              <button type="button" disabled={working||!!pending||resumeReason===' '} onClick={()=>choose('resume')}>Review resume current cue</button>
+            </>}
+          </div>:<>
+            <button type="button" disabled={working||!!pending} onClick={()=>choose('advance')}>Review completion of current cue</button>
+            <label>Recorded hold reason <select value={holdReason} onChange={e=>setHoldReason(e.target.value as HoldReason|' ')}>
+              <option value=" ">Choose a reason</option><option value="technical-check">Technical check</option>
+              <option value="crew-not-ready">Crew not ready</option><option value="safety-check">Safety check</option>
+            </select></label>
+            <button type="button" disabled={working||!!pending||holdReason===' '} onClick={()=>choose('hold')}>Review hold current cue</button>
+          </>}
         </article>:<p>No unfinished cues.</p>}
         {view.next&&<p>Next: {view.next.title} · {view.next.time}</p>}
       </>}
     </section>}
     {pending&&<section aria-label="Confirm producer action">
-      <p>{pending.step.action==='acknowledge'?'Acknowledge named control before moving the first cue.':'Only the current exact cue is completed. Earlier evidence remains unchanged.'}</p>
+      <p>{pending.step.action==='acknowledge'?'Acknowledge named control before moving the first cue.':pending.step.action==='advance'?'Only the current exact cue is completed. Earlier evidence remains unchanged.':
+        pending.step.action==='hold'?'Pause this exact cue without completing or skipping it.':'Resume this exact held cue without changing its completion.'}</p>
       <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry exact action':'Confirm '+pending.step.action}</button>
       <button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>
     </section>}
