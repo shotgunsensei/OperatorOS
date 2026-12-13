@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {buildConstructionCloseout,type ConstructionPacketRow} from '../src/lib/industry/construction-closeout-manifest.js';
+import {buildConstructionCloseout,verifyConstructionCloseoutV2,type ConstructionPacketRow} from '../src/lib/industry/construction-closeout-manifest.js';
 const scope={tenantId:'first',projectId:'job',attestedBy:'verified-manager-id',attestedAt:'2026-12-20T12:00:00.000Z'};
 const row=(id:string,kind:string,status:string,data:ConstructionPacketRow['data'],tenantId='first'):ConstructionPacketRow=>({
   id,tenantId,kind,title:id,status,version:1,updatedAt:scope.attestedAt,data,
@@ -44,4 +44,17 @@ test('new private attestations retain prior digest and version without rewriting
   assert.equal(second.packet.previousSha256,first.sha256);
   assert.notEqual(second.sha256,first.sha256);
   assert.throws(()=>buildConstructionCloseout(scope,ready,{...prior,projectId:'foreign'}),/previous/);
+});
+
+test('each v2 export reference has verified internal lineage while original files remain absent',()=>{
+  const built=buildConstructionCloseout(scope,ready);
+  assert.equal(verifyConstructionCloseoutV2(built.packet),true);
+  assert.deepEqual(built.packet.coverage,{verifiedInternalEntries:7,referenceOnlyEntries:2,originalFilesIncluded:0,externalSignaturesVerified:false});
+  const proof=built.packet.entries.find(entry=>entry.id===evidence.id)!;
+  assert.equal(proof.source.id,evidence.id);
+  assert.equal(proof.relatedSources[0].id,inspection.id);
+  assert.equal(proof.fileContent,'no_original_file');
+  const forged={...built.packet,entries:built.packet.entries.map(entry=>entry===proof?{...entry,reference:'WRONG'}:entry)};
+  assert.equal(verifyConstructionCloseoutV2(forged),false);
+  assert.equal(verifyConstructionCloseoutV2({...built.packet,coverage:undefined}),false);
 });

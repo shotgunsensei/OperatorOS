@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -82,6 +82,16 @@ test('signed private closeout routes isolate tenants, replay one version and pre
     assert.equal(first.serial,1);
     assert.equal(first.previousDigest,null);
     assert.match(first.manifest,/SYN-CHECKLIST/);
+    const checkedManifest=JSON.parse(first.manifest);
+    assert.equal(checkedManifest.format,'operatoros-permit-closeout-v2');
+    assert.equal(checkedManifest.coverage.originalFilesIncluded,0);
+    assert.equal(checkedManifest.coverage.externalSignaturesVerified,false);
+    assert.equal(checkedManifest.coverage.verifiedInternalEntries,1);
+    const [verifiedEntry]=checkedManifest.entries;
+    const {entrySha256,...unsigned}=verifiedEntry;
+    assert.equal(entrySha256,createHash('sha256').update(JSON.stringify(unsigned)).digest('hex'));
+    assert.equal(verifiedEntry.source.id,signoff.id);
+    assert.equal(verifiedEntry.relatedSources[0].id,project.id);
     const replay=expectStatus(await call(owner,'POST',path,approvedCommand),200);
     assert.equal(replay.replayed,true);
     assert.deepEqual(replay.packet,first);
@@ -149,11 +159,36 @@ test('signed private closeout routes isolate tenants, replay one version and pre
     expectStatus(await call(owner,'PATCH','/industry-operations/'+created.id,{title:'Rewrite verification',expectedVersion:verified.version}),404);
     const readiness=expectStatus(await call(owner,'GET',path+'/review'),200);
     assert.ok(JSON.stringify(readiness).includes(created.id));
-    // Corrupt only a disposable synthetic row and verify it never downloads.
+    // An already issued v1 attestation is not rewritten when new v2 packets are issued.
+    const neighboring=expectStatus(await add('closeout','Legacy signed turnover',{projectId:neighborJob.id,due:'2026-12-20',signedBy:'',note:'LEGACY-REF'}),201);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+neighboring.id,{status:'signed',expectedVersion:1,data:{signedBy:'Synthetic legacy delegate'}}),200);
+    const oldEntries=[{kind:'turnover_signoff',id:neighboring.id,title:neighboring.title,rowVersion:2,
+      recordedSigner:'Synthetic legacy delegate',reference:'LEGACY-REF'}];
+    const legacyBytes=JSON.stringify({format:'operatoros-permit-closeout-v1',tenantId:owner.currentTenantId,projectId:neighborJob.id,
+      projectTitle:neighborJob.title,attestedBy:owner.id,attestedAt:new Date().toISOString(),
+      sourceSha256:createHash('sha256').update(JSON.stringify({projectId:neighborJob.id,projectTitle:neighborJob.title,projectVersion:1,entries:oldEntries})).digest('hex'),
+      version:1,previousSha256:null,documentPolicy:'References only. Original files and external signatures are not embedded.',entries:oldEntries});
+    const legacyDigest=createHash('sha256').update(legacyBytes).digest('hex');
+    const [legacy]=await db.insert(moduleWorkflowItems).values({tenantId:owner.currentTenantId,createdByUserId:owner.id,
+      moduleSlug:'permit-warranty',itemType:'construction_closeout_manifest_v1',title:'Legacy v1 attestation',status:'attested',data:{
+        projectId:neighborJob.id,attestedBy:owner.id,manifest:legacyBytes,digest:legacyDigest,serial:1,previousDigest:null,
+      }}).returning();
+    const legacyPath='/projects/'+neighborJob.id+'/closeout-packets';
+    assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+legacy.id),200).packet.manifest,legacyBytes);
+    const newer=expectStatus(await call(owner,'GET',legacyPath+'/review'),200);
+    const migrated=expectStatus(await call(owner,'POST',legacyPath,{requestId:randomUUID(),expectedVersion:1,
+      expectedSourceSha256:newer.sourceSha256}),201).packet;
+    assert.equal(migrated.previousDigest,legacyDigest);
+    assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+migrated.id),200).packet.format,'operatoros-permit-closeout-v2');
+    assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+legacy.id),200).packet.manifest,legacyBytes);
+    // Corrupt a v2 entry and recalculate only the outer hash in this disposable row. Inner integrity must still refuse it.
     const [fake]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
       eq(moduleWorkflowItems.id,second.id))).limit(1);
     assert.ok(fake);
-    await db.update(moduleWorkflowItems).set({data:{...fake.data,manifest:'{}'}}).where(and(
+    const forged=JSON.parse(String(fake.data.manifest));
+    forged.entries[0].title='Forged synthetic entry';
+    const bytes=JSON.stringify(forged);
+    await db.update(moduleWorkflowItems).set({data:{...fake.data,manifest:bytes,digest:createHash('sha256').update(bytes).digest('hex')}}).where(and(
       eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.id,second.id)));
     expectStatus(await call(owner,'GET',path+'/'+second.id),409);
   }finally{
