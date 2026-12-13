@@ -308,11 +308,16 @@ export const petContract = {
     parse(raw:unknown):Data{
       const privateFields=['workerId','workerLabel','reviewCount','reviewVisits'];
       const hasReceipt=raw!==null&&typeof raw==='object'&&privateFields.some(key=>Object.hasOwn(raw,key));
-      const r=exact(raw,['qualificationId','from','through','privateReason',...(hasReceipt?privateFields:[])]);
+      const timed=raw!==null&&typeof raw==='object'&&['fromTime','throughTime'].some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['qualificationId','from','through','privateReason',...(hasReceipt?privateFields:[]),
+        ...(timed?['fromTime','throughTime']:[])]);
+
       const from=date(r.from),through=date(r.through);
       const range=(Date.parse(through)-Date.parse(from))/86400000;
       if(!Number.isInteger(range)||range<0||range>89)throw new Error('PET_TIME_OFF_RANGE_INVALID');
-      const base:Data={qualificationId:id(r.qualificationId),from,through,privateReason:string(r.privateReason,300)};
+      const hours=timed?{fromTime:time(r.fromTime),throughTime:time(r.throughTime)}:null;
+      if(hours&&(from!==through||hours.fromTime>=hours.throughTime))throw new Error('PET_TIME_OFF_INTERVAL_INVALID');
+      const base:Data={qualificationId:id(r.qualificationId),from,through,privateReason:string(r.privateReason,300),...(hours??{})};
       if(hasReceipt){
         if(typeof r.reviewCount!=='number'||!Number.isSafeInteger(r.reviewCount)||r.reviewCount<0)throw new Error('PET_TIME_OFF_REVIEW_INVALID');
         Object.assign(base,{workerId:id(r.workerId),workerLabel:string(r.workerLabel,160),
@@ -321,7 +326,8 @@ export const petContract = {
       return base;
     },
     validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
-      if(current&&(current.status===next.status||Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
+      if(current&&(current.status===next.status||current.data.fromTime!==next.data.fromTime||
+        current.data.throughTime!==next.data.throughTime||Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
         throw new Error('Record a new reviewed period to change the dates or the note.');
     },
   },

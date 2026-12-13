@@ -1058,6 +1058,50 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const [keptMissed]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,noShowMakeup.id));
     assert.deepEqual([keptMissed.status,keptMissed.version],['no_show',noShowMakeup.version]);
     assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='class_makeup'),false);
+    const timedAbsence=(fromTime:string,throughTime:string,date='2027-06-10',through=date)=>({
+      ...workerTimeOff(date,through),data:{...workerTimeOff(date,through).data,fromTime,throughTime},
+    });
+    const shortTeamVisit=(date:string,startTime:string)=>({...designated(date,startTime),data:{...designated(date,startTime).data,duration:30}});
+    const straddle=check(await post(pet,shortTeamVisit('2027-06-10','09:45')),201);
+    const outsideWindow=check(await post(pet,shortTeamVisit('2027-06-10','12:10')),201);
+    check(await post(pet,timedAbsence('10:00','11:00','2027-06-10','2027-06-11')),400);
+    check(await post(pet,timedAbsence('11:00','10:00')),400);
+    check(await post(pet,timedAbsence('10:00','11:00'),staff),403);
+    const timedReview=check(await post(pet,timedAbsence('10:00','11:00')),201);
+    assert.equal(timedReview.data.reviewCount,1);
+    assert.deepEqual(JSON.parse(timedReview.data.reviewVisits).map((r:{time:string})=>r.time),['09:45']);
+    check(await patch(pet,timedReview,{status:'active'},owner),409);
+    check(await patch(pet,straddle,{status:'cancelled'}),200);
+    const timedRace=await Promise.all([patch(pet,timedReview,{status:'active'}),patch(pet,timedReview,{status:'active'})]);
+    assert.deepEqual(timedRace.map(r=>r.statusCode).sort(),[200,409]);
+    const activeTimed=timedRace.find(r=>r.statusCode===200)!.json();
+    check(await post(pet,shortTeamVisit('2027-06-10','09:45')),409);
+    check(await post(pet,shortTeamVisit('2027-06-10','10:00')),409);
+    check(await post(pet,shortTeamVisit('2027-06-10','09:30')),201);
+    const afterTimed=check(await post(pet,shortTeamVisit('2027-06-10','11:00')),201);
+    check(await patch(pet,afterTimed,{data:{startTime:'10:45'}},owner),409);
+    check(await patch(pet,afterTimed,{status:'cancelled'}),200);
+    const adjacentTimed=check(await post(pet,timedAbsence('11:00','11:15')),201);
+    check(await patch(pet,adjacentTimed,{status:'active'}),200);
+    check(await post(pet,shortTeamVisit('2027-06-10','11:15')),201);
+    const sameDateFull=check(await post(pet,workerTimeOff('2027-06-10','2027-06-10')),201);
+    check(await patch(pet,sameDateFull,{status:'active',data:{fromTime:'12:00',throughTime:'12:10'}},owner),409);
+    check(await patch(pet,sameDateFull,{status:'active'},owner),409);
+    const overlappingTimed=check(await post(pet,timedAbsence('10:50','11:05')),201);
+    check(await patch(pet,overlappingTimed,{status:'active'}),409);
+    const replacementNeed=check(await post(pet,{...shortTeamVisit('2027-06-10','10:20'),data:{
+      ...shortTeamVisit('2027-06-10','10:20').data,workerQualificationId:replacement.id,staff:worker.name}}),201);
+    const timedDispatch=check(await post(pet,reportDispatch(replacementNeed.id)),201);
+    check(await patch(pet,timedDispatch,decision(backupPass.id)),409);
+    check(await patch(pet,activeTimed,{status:'withdrawn',data:{throughTime:'10:55'}},owner),409);
+    check(await patch(pet,activeTimed,{status:'withdrawn'}),200);
+    check(await patch(pet,timedDispatch,decision(backupPass.id)),200);
+    const [keptOutside]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,outsideWindow.id));
+    assert.deepEqual([keptOutside.data.startTime,keptOutside.version,keptOutside.status],['12:10',outsideWindow.version,'booked']);
+    const anotherWindow=check(await post(pet,timedAbsence('16:00','17:00','2027-06-11')),201);
+    const timedVsVisit=await Promise.all([patch(pet,anotherWindow,{status:'active'}),post(pet,shortTeamVisit('2027-06-11','16:00'))]);
+    assert.equal(timedVsVisit.filter(r=>r.statusCode===409).length,1);
+    assert.equal(timedVsVisit.filter(r=>[200,201].includes(r.statusCode)).length,1);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

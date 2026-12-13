@@ -71,8 +71,12 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      }
      if(body.kind==='worker_time_off'){
        const worker=rows.find(item=>item.id===body.data.qualificationId)!;
+       const minutes=(raw:unknown)=>{const [h,m]=String(raw).split(':').map(Number);return h*60+m;};
        const matched=rows.filter(item=>item.kind==='service_booking'&&item.data.workerQualificationId===worker.id&&
-         String(item.data.date)>=body.data.from&&String(item.data.date)<=body.data.through&&['booked','arrived'].includes(item.status));
+         String(item.data.date)>=body.data.from&&String(item.data.date)<=body.data.through&&['booked','arrived'].includes(item.status)&&
+         (!body.data.fromTime||(minutes(item.data.startTime)<minutes(body.data.throughTime)&&
+           minutes(item.data.startTime)+Number(item.data.duration)>minutes(body.data.fromTime))));
+
        Object.assign(saved.data,{workerId:worker.data.workerId,workerLabel:worker.title,reviewCount:matched.length,
          reviewVisits:JSON.stringify(matched.map(item=>({date:item.data.date,time:item.data.startTime,title:item.title})))});
      }
@@ -1077,4 +1081,36 @@ test('pet manager reviews a missed group class then issues exactly one uncharged
   expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target').map(item=>item.data))
     .toEqual([{classId:'target',petId:'pet'}]);
   expect(records.find(item=>item.id==='missed')?.status).toBe('no_show');
+});
+
+test('pet partial-day worker exception shows straddling visits but preserves adjacent appointments',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const assigned=(id:string,title:string,startTime:string)=>row(id,'service_booking',title,'booked',
+    {petId:'pet',workerQualificationId:'worker',staff:'Morgan',date:'2027-06-10',startTime,duration:30,location:'Studio'});
+  const records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'worker-account',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    assigned('cross','Straddling visit','09:45'),assigned('later','Adjacent visit','11:00')];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Worker time off');
+  await desk.getByText('Worker time off',{exact:true}).click();
+  await desk.getByLabel('Qualified worker').selectOption('worker');
+  await desk.getByLabel('First day off').fill('2027-06-10');
+  await desk.getByLabel('Block part of one day').check();
+  await expect(desk.getByLabel('Last day off')).toHaveCount(0);
+  await desk.getByLabel('Unavailable from local time').fill('10:00');
+  await desk.getByLabel('Available again at local time').fill('11:00');
+  await desk.getByLabel('Private scheduling note').fill('Private synthetic appointment');
+  await desk.getByRole('button',{name:'Review assigned visits'}).click();
+  const evidence=desk.getByRole('article',{name:'Morgan time off'});
+  await expect(evidence.getByText(/10:00–11:00 local/)).toBeVisible();
+  const conflicts=evidence.getByLabel('Current assigned visit conflicts');
+  await expect(conflicts.getByText(/Straddling visit/)).toBeVisible();
+  await expect(conflicts.getByText(/Adjacent visit/)).toHaveCount(0);
+  await expect(evidence.getByRole('button',{name:'Activate time off'})).toBeDisabled();
+  await page.getByLabel('Agenda date').fill('2027-06-10');
+  page.once('dialog',dialog=>void dialog.accept());
+  await page.getByRole('article',{name:'Straddling visit',exact:true}).getByRole('button',{name:'Cancel visit'}).click();
+  await evidence.getByRole('button',{name:'Activate time off'}).click();
+  await expect(evidence.getByText(/Blocked for assignments/)).toBeVisible();
+  expect(records.find(item=>item.id==='later')?.status).toBe('booked');
 });
