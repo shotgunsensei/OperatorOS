@@ -3385,8 +3385,8 @@ export type FoodStopLedgerReport={
   review:{id:string;reviewedAt:string}|null;
 };
 export type FoodRecipeLine={ingredientId:string;quantity:number};
-export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[]};
-export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;
+export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[];batchYield?:number};
+export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'|'batchYield'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;batchYield:number;
   ingredients:Array<FoodRecipeLine & {name:string;unit:FoodStockUnit}>};
 export type FoodKitchenLane = {stationId:string;label:string;lane:FoodRegisterPrepLane};
 export type FoodKitchenCursor = {drawerId:string;orderId:string};

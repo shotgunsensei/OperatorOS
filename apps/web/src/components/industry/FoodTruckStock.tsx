@@ -46,6 +46,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
   const [draft,setDraft]=useState<FoodRecipeLine[]>([]);
+  const [batchYield,setBatchYield]=useState('1');
   const [pending,setPending]=useState<Attempt|null>(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
@@ -55,6 +56,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const current=stock?.ingredients.find(i=>i.id===selected);
   const disabled=busy||!!pending;
   const [itemId,variantId]=pair.split(':');
+  const yieldCount=/^\d{1,4}$/.test(batchYield)?Number(batchYield):0;
+  const exactBatch=yieldCount>=1&&yieldCount<=1000&&draft.every(line=>line.quantity%yieldCount===0);
   const ingredientIndex=new Map(stock?.ingredients.map(i=>[i.id,i])??[]);
 
   async function run(work:()=>Promise<void>){
@@ -128,7 +131,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     });
   }
   const refreshMenu=()=>void run(async()=>{
-    setPair('');setDraft([]);setPublished(null);
+    setPair('');setDraft([]);setBatchYield('1');setPublished(null);
     setMenu(await api.menu(tenant,station));
   });
   const readRecipes=(after?:string)=>void run(async()=>{
@@ -148,13 +151,14 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     }catch(e){setError(errorMessage(e));}
   }
   function publish(){
-    if(disabled||!menu||!itemId||!variantId||!published||!draft.length)return;
+    if(disabled||!menu||!itemId||!variantId||!published||!draft.length||!exactBatch)return;
     const id=crypto.randomUUID(), menuId=menu.id;
-    const command:FoodRecipeInput={itemId,variantId,baseRecipeId:published.recipes[0]?.id??null,ingredients:[...draft]};
+    const command:FoodRecipeInput={itemId,variantId,baseRecipeId:published.recipes[0]?.id??null,
+      batchYield:yieldCount,ingredients:[...draft]};
     attempt(async()=>{
       const result=await api.publishRecipe(tenant,station,menuId,id,command);
       setPublished(prev=>prev?{...prev,recipes:[result,...prev.recipes.filter(existing=>existing.id!==result.id)]}:prev);
-      setDraft([]);
+      setDraft([]);setBatchYield('1');
       return 'Recipe revision '+result.revision+' published. Stock quantities are unchanged.';
     });
   }
@@ -233,7 +237,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <p>Publish quantities for one menu-item variant. Modifiers are not included. Draft edits here are not saved until you publish.</p>
           <button type="button" style={button} disabled={disabled} onClick={refreshMenu}>{menu?'Reload published menu':'Open published menu'}</button>
           {menu&&<label>Menu item and variant<select style={field} value={pair} disabled={disabled}
-            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setPublished(null);}}>
+            onChange={e=>{setPair(e.currentTarget.value);setDraft([]);setBatchYield('1');setPublished(null);}}>
             <option value="">Choose a menu item and variant</option>{menu.definition.items.flatMap(item=>item.variants.map(variant=>
               <option key={item.id+':'+variant.id} value={item.id+':'+variant.id}>{item.name} · {variant.name}</option>))}
           </select></label>}
@@ -242,25 +246,37 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
             {published.recipes.length===0&&<p>No published recipe for this variant.</p>}
             {published.recipes.map(r=><article key={r.id}>
               <strong>Published revision {r.revision}</strong>
-              <ul>{r.ingredients.map(i=><li key={i.ingredientId}>{i.name}: {i.quantity} {i.unit}</li>)}</ul>
+              <p>Batch yield: {r.batchYield??1} menu {(r.batchYield??1)===1?'item':'items'}</p>
+              <ul>{r.ingredients.map(i=><li key={i.ingredientId}>
+                <span>{i.name}: {i.quantity} {i.unit}</span> per menu item
+                {(r.batchYield??1)>1&&<> · {i.quantity*r.batchYield} {i.unit} per batch</>}
+              </li>)}</ul>
             </article>)}
             {published.nextCursor&&<button style={button} type="button" disabled={disabled} onClick={()=>readRecipes(published.nextCursor??undefined)}>Older recipes</button>}
             {published.recipes[0]&&<button type="button" style={button} disabled={disabled}
-              onClick={()=>setDraft(published.recipes[0].ingredients.map(i=>({ingredientId:i.ingredientId,quantity:i.quantity})))}>
+              onClick={()=>{
+                const original=published.recipes[0],count=original.batchYield??1;
+                setBatchYield(String(count));setDraft(original.ingredients.map(i=>({ingredientId:i.ingredientId,quantity:i.quantity*count})));
+              }}>
               Copy latest to draft
             </button>}
+            <p>Enter the whole amount of each ingredient in a batch. Every amount must divide evenly by the number of menu items it yields.</p>
+            <label>Menu items per batch<input style={field} inputMode="numeric" maxLength={4} value={batchYield}
+              disabled={disabled} onChange={e=>setBatchYield(e.currentTarget.value)}/></label>
             <form aria-label="Recipe draft ingredients" style={panel} onSubmit={addDraft}>
               <label>Recipe ingredient<select name="ingredient" style={field} required disabled={disabled}>
                 <option value="">Choose an ingredient</option>{stock.ingredients.map(i=><option key={i.id} value={i.id}>{i.name} · {i.unit}</option>)}
               </select></label>
-              <label>Recipe quantity in the ingredient unit<input style={field} name="quantity" inputMode="numeric" maxLength={9} required disabled={disabled}/></label>
+              <label>Batch quantity in the ingredient unit<input style={field} name="quantity" inputMode="numeric" maxLength={9} required disabled={disabled}/></label>
               <button style={button} disabled={disabled}>Add or update draft ingredient</button>
             </form>
             {draft.length>0&&<ul>{draft.map(line=><li key={line.ingredientId}>
-              {ingredientIndex.get(line.ingredientId)?.name??'Saved ingredient'}: {line.quantity} {ingredientIndex.get(line.ingredientId)?.unit??''}{' '}
+              {ingredientIndex.get(line.ingredientId)?.name??'Saved ingredient'}: {line.quantity} {ingredientIndex.get(line.ingredientId)?.unit??''} per batch
+              {exactBatch&&<> · {line.quantity/yieldCount} {ingredientIndex.get(line.ingredientId)?.unit??''} per menu item</>}{' '}
               <button type="button" style={button} disabled={disabled} onClick={()=>setDraft(prev=>prev.filter(i=>i.ingredientId!==line.ingredientId))}>Remove ingredient</button>
             </li>)}</ul>}
-            <button type="button" style={button} disabled={disabled||draft.length===0} onClick={publish}>Publish recipe revision</button>
+            {draft.length>0&&!exactBatch&&<p role="status">Publish is blocked until every batch quantity divides evenly by a yield of 1 to 1,000 menu items.</p>}
+            <button type="button" style={button} disabled={disabled||draft.length===0||!exactBatch} onClick={publish}>Publish recipe revision</button>
           </>}
         </section>
       </>}

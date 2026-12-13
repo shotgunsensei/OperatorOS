@@ -126,7 +126,8 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
   });
   app.put(recipePath+'/:recipeId',guard,async(request,reply)=>{
     const path=recipe.safeParse(request.params),body=recipeInput.safeParse(request.body);
-    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)
+      return reply.code(400).send({code:'REGISTER_INVALID_RECIPE',error:'Use whole ingredient quantities that divide evenly by the batch yield.'});
     try{
       const out=await publishRegisterRecipe(scope(request,path.data.stationId),path.data.menuId,path.data.recipeId,body.data);
       return reply.code(out.created?201:200).send(out.value);

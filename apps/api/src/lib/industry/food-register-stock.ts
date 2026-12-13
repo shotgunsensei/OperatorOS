@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
 import { estimateComponentCost } from './food-register-cost-estimate.js';
+import {normalizeFoodRecipeBatch} from './food-recipe-yield.js';
 import type { SaleUsageStatus } from './food-register-sale-usage.js';
 
 type Scope={tenant:string;station:string;actor:string};
@@ -29,9 +30,11 @@ export const stockMovementInput=z.object({
 }).strict().refine(command=>command.kind==='count'||command.quantity>0);
 export const recipeInput=z.object({
   baseRecipeId:stockId.nullable(),itemId:recipeKey,variantId:recipeKey,
+  batchYield:z.number().int().min(1).max(1000).default(1),
   ingredients:z.array(z.object({ingredientId:stockId,quantity:z.number().int().min(1).max(max)}).strict())
     .min(1).max(25).refine(lines=>new Set(lines.map(line=>line.ingredientId)).size===lines.length),
-}).strict();
+}).strict().refine(input=>normalizeFoodRecipeBatch(input.ingredients,input.batchYield)!==null,
+  {message:'Every batch amount must divide evenly into the planned yield.'});
 
 type IngredientInput=z.infer<typeof ingredientInput>;
 type Ingredient=IngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
@@ -54,7 +57,7 @@ const ingredientColumns=sql`i.id,i.name,i.unit,i.low_stock_at AS "lowStockAt",i.
 const movementColumns=sql`m.id,m.kind,m.quantity,m.delta,m.on_hand AS "onHand",m.revision,m.reason,
   m.recorded_by AS "recordedBy",m.recorded_at AS "recordedAt"`;
 const recipeColumns=sql`r.id,r.menu_id AS "menuId",r.item_id AS "itemId",r.variant_id AS "variantId",r.revision,
-  r.base_recipe_id AS "baseRecipeId",r.published_by AS "publishedBy",r.published_at AS "publishedAt",
+  r.base_recipe_id AS "baseRecipeId",r.batch_yield AS "batchYield",r.published_by AS "publishedBy",r.published_at AS "publishedAt",
   (SELECT jsonb_agg(jsonb_build_object('ingredientId',c.ingredient_id,'quantity',c.quantity,
       'name',c.ingredient_name,'unit',c.ingredient_unit) ORDER BY c.ingredient_id)
     FROM food_register_recipe_ingredients c
@@ -306,6 +309,8 @@ const forVariant=(menu:string,item:string,variant:string)=>sql`r.menu_id=${menu}
 const componentKey=(lines:RecipeInput['ingredients'])=>JSON.stringify(lines.map(line=>[line.ingredientId,line.quantity])
   .sort((left,right)=>String(left[0]).localeCompare(String(right[0]))));
 export async function publishRegisterRecipe(s:Scope,menu:string,id:string,input:RecipeInput) {
+  const perItem=normalizeFoodRecipeBatch(input.ingredients,input.batchYield);
+  if(!perItem)throw new Error('Food Truck recipe has an inexact batch yield');
   return db.transaction(async tx=>{
     // Same station lock as menu publication, and no live balance updates.
     await authorize(tx,s,true);
@@ -313,7 +318,7 @@ export async function publishRegisterRecipe(s:Scope,menu:string,id:string,input:
       WHERE ${scoped(s)} AND r.id=${id}::uuid`)).rows[0];
     if(prior){
       if(prior.publishedBy!==s.actor||prior.menuId!==menu||prior.itemId!==input.itemId||prior.variantId!==input.variantId||
-          prior.baseRecipeId!==input.baseRecipeId||componentKey(prior.ingredients)!==componentKey(input.ingredients))
+          prior.baseRecipeId!==input.baseRecipeId||prior.batchYield!==input.batchYield||componentKey(prior.ingredients)!==componentKey(perItem))
         throw new RegisterStockError('REGISTER_RECIPE_CONFLICT');
       return {created:false,value:recipeValue(prior)};
     }
@@ -329,15 +334,15 @@ export async function publishRegisterRecipe(s:Scope,menu:string,id:string,input:
       WHERE ${scoped(s)} AND ${forVariant(menu,input.itemId,input.variantId)} ORDER BY revision DESC LIMIT 1`)).rows[0];
     if((latest?.id??null)!==input.baseRecipeId||(latest?.revision??0)>=2_147_483_647)
       throw new RegisterStockError('REGISTER_RECIPE_CHANGED');
-    const payload=JSON.stringify(input.ingredients);
+    const payload=JSON.stringify(perItem);
     const registered=await tx.execute(sql`SELECT i.id FROM food_register_ingredients i
       JOIN jsonb_to_recordset(${payload}::jsonb) AS x("ingredientId" uuid,quantity int) ON x."ingredientId"=i.id
       WHERE ${scoped(s)}`);
     if(registered.rows.length!==input.ingredients.length)throw notFound();
     await tx.execute(sql`INSERT INTO food_register_recipes
-      (tenant_id,station_id,id,menu_id,item_id,variant_id,revision,base_recipe_id,published_by)
+      (tenant_id,station_id,id,menu_id,item_id,variant_id,revision,base_recipe_id,published_by,batch_yield)
       VALUES (${s.tenant},${s.station},${id}::uuid,${menu},${input.itemId},${input.variantId},
-        ${(latest?.revision??0)+1},${input.baseRecipeId}::uuid,${s.actor})`);
+        ${(latest?.revision??0)+1},${input.baseRecipeId}::uuid,${s.actor},${input.batchYield})`);
     await tx.execute(sql`INSERT INTO food_register_recipe_ingredients
       (tenant_id,station_id,recipe_id,ingredient_id,quantity,ingredient_name,ingredient_unit)
       SELECT i.tenant_id,i.station_id,${id}::uuid,i.id,x.quantity,i.name,i.unit

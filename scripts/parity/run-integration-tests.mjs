@@ -71,6 +71,7 @@ if (code === 0) {
     'test/food-catering-shape.test.ts',
     'test/food-catering-readiness-shape.test.ts',
     'test/food-pickup-capacity-shape.test.ts',
+    'test/food-recipe-yield.test.ts',
     'test/food-register-station-api.test.ts',
     'test/industry-consignment-property-integration.test.ts',
     'test/consignment-cash-shift.test.ts',

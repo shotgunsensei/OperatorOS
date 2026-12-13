@@ -37,6 +37,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterStock();
   await ensureFoodRegisterStock();
   await verifyFoodRegisterStock();
+  const {ensureFoodRecipeYield,verifyFoodRecipeYield}=await import('../src/lib/industry/food-recipe-yield-schema.js');
+  await ensureFoodRecipeYield();
+  await ensureFoodRecipeYield();
+  await verifyFoodRecipeYield();
   const {ensureFoodRegisterSaleUsage,verifyFoodRegisterSaleUsage}=await import('../src/lib/industry/food-register-sale-usage-schema.js');
   await ensureFoodRegisterSaleUsage();
   await ensureFoodRegisterSaleUsage();
@@ -466,7 +470,18 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const usageRecipe=usageStock+'/menus/'+secondMenuId+'/recipes', pinnedId=randomUUID();
     const usageDefinition={baseRecipeId:null,itemId:'salsa',variantId:'regular',
       ingredients:[{ingredientId:foreignId,quantity:200},{ingredientId:companionId,quantity:100}]};
-    check(await call('PUT',usageRecipe+'/'+pinnedId,manager,usageDefinition),201);
+    const batchRecipe={...usageDefinition,batchYield:4,
+      ingredients:[{ingredientId:foreignId,quantity:800},{ingredientId:companionId,quantity:400}]};
+    check(await call('PUT',usageRecipe+'/'+pinnedId,manager,{...batchRecipe,
+      ingredients:[{ingredientId:foreignId,quantity:801},{ingredientId:companionId,quantity:400}]}),400);
+    check(await call('PUT',usageRecipe+'/'+pinnedId,cashier,batchRecipe),403);
+    const batchPublished=check(await call('PUT',usageRecipe+'/'+pinnedId,manager,batchRecipe),201);
+    assert.equal(batchPublished.batchYield,4);
+    assert.deepEqual(batchPublished.ingredients.map(({ingredientId,quantity}:{ingredientId:string;quantity:number})=>[ingredientId,quantity]),
+      [[companionId,100],[foreignId,200]]);
+    assert.deepEqual(check(await call('PUT',usageRecipe+'/'+pinnedId,manager,{...batchRecipe,ingredients:[...batchRecipe.ingredients].reverse()}),200),batchPublished);
+    check(await call('PUT',usageRecipe+'/'+pinnedId,manager,{...usageDefinition,batchYield:1}),409);
+    assert.equal(check(await call('GET',usageRecipe+'?itemId=salsa&variantId=regular',manager),200).recipes[0].batchYield,4);
     const salsaOrder=(quantity:number)=>({...orderInput,expectedMenuId:secondMenuId,
       lines:[{itemId:'salsa',variantId:'regular',quantity,modifierIds:[]}]});
     const usagePath='/drawers/'+usageDrawer+'/orders/', soldId=randomUUID(), useOrder=usagePath+soldId;
