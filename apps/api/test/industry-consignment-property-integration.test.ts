@@ -26,7 +26,11 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     actors.push(outsider);tenantIds.push(outsider.currentTenantId);
     const viewer=await createTestUser();
     actors.push(viewer);tenantIds.push(viewer.currentTenantId);
-    await db.insert(tenantUsers).values({tenantId:staff.currentTenantId,userId:viewer.id,role:'member'});
+    const coworker=await createTestUser();
+    actors.push(coworker);tenantIds.push(coworker.currentTenantId);
+    const independentReviewer=await createTestUser();
+    actors.push(independentReviewer);tenantIds.push(independentReviewer.currentTenantId);
+    await db.insert(tenantUsers).values([viewer,coworker,independentReviewer].map(user=>({tenantId:staff.currentTenantId,userId:user.id,role:'member' as const})));
     for (const slug of slugs) {
       // The release gate intentionally leaves the native catalog off.
       // Exercise explicitly granted access without activating the real catalog.
@@ -37,6 +41,12 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       })));
       await db.insert(tenantUserModuleAccess).values({
         tenantId:staff.currentTenantId,userId:viewer.id,moduleId:module.id,accessLevel:'viewer',
+      });
+      if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
+        tenantId:staff.currentTenantId,userId:coworker.id,moduleId:module.id,accessLevel:'user',
+      });
+      if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
+        tenantId:staff.currentTenantId,userId:independentReviewer.id,moduleId:module.id,accessLevel:'manager',
       });
     }
     const Fastify=(await import('fastify')).default;
@@ -87,6 +97,597 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const viewerWrite=await call('POST',inventory,{kind:'consignor',title:'Do not save',data:{reference:'VIEWER'}},viewer,staff.currentTenantId);
     assert.equal(viewerWrite.statusCode,403,viewerWrite.body);
 
+    const createCycleItem=async(title:string,sku:string):Promise<IndustryRow>=>{
+      const intake=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,sku}});
+      return stage(inventory,intake,'on_floor');
+    };
+    const observed=await createCycleItem('Count observed fixture','COUNT-FOUND');
+    const missing=await createCycleItem('Count missing fixture','COUNT-ABSENT');
+    const observedLine=[observed.id,observed.version,'seen'],missingLine=[missing.id,missing.version,'missing'];
+    const cycleBody=(reference:string,lines:unknown[],discrepancy='')=>({
+      kind:'cycle_count',title:'Count review fixture',
+      data:{reference,discrepancy,selection:JSON.stringify(lines),reviewed:true},
+    });
+    const count=cycleBody('COUNT-FIX-001',[missingLine,observedLine],'Check fitting-room shelf; opened correction work.');
+    assert.equal((await call('POST',inventory,count,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,count,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-VERSION-STALE',[
+      [observed.id,observed.version-1,'seen'],
+    ]))).statusCode,409);
+    const heldCountItem=await createCycleItem('Count held fixture','COUNT-HELD');
+    const reservedDuringCount=await stage(inventory,heldCountItem,'held');
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-STAGE-HELD',[
+      [reservedDuringCount.id,reservedDuringCount.version,'seen'],
+    ]))).statusCode,409);
+    await createCycleItem('Count duplicate label fixture A','COUNT-DUPE');
+    const ambiguous=await createCycleItem('Count duplicate label fixture B','count-dupe');
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-AMBIGUOUS',[
+      [ambiguous.id,ambiguous.version,'seen'],
+    ]))).statusCode,409);
+    const seals=await Promise.all([call('POST',inventory,count),call('POST',inventory,{
+      ...count,data:{...count.data,reference:'count-fix-001',selection:JSON.stringify([observedLine,missingLine])},
+    })]);
+    assert.deepEqual(seals.map(res=>res.statusCode).sort(),[200,201],seals.map(res=>res.body).join(' '));
+    const countSaved=seals[0].json();
+    assert.equal(seals[1].json().id,countSaved.id);
+    assert.equal(countSaved.data.expectedCount,2);
+    assert.equal(countSaved.data.seenCount,1);
+    assert.equal(countSaved.data.missingCount,1);
+    assert.deepEqual(JSON.parse(countSaved.data.lines).map((line:{sku:string;observation:string})=>[line.sku,line.observation]).sort(),
+      [['COUNT-ABSENT','missing'],['COUNT-FOUND','seen']]);
+    const conflict={...count,data:{...count.data,discrepancy:'Different reported reason.'}};
+    assert.equal((await call('POST',inventory,conflict)).statusCode,409);
+    const rewrite=await call('PATCH',inventory+'/'+countSaved.id,{expectedVersion:countSaved.version,title:'Rewrite count'});
+    assert.equal(rewrite.statusCode,409,rewrite.body);
+    const afterCount=await checked('GET',inventory);
+    assert.deepEqual(afterCount.records.find((r:IndustryRow)=>r.id===observed.id),observed);
+    assert.deepEqual(afterCount.records.find((r:IndustryRow)=>r.id===missing.id),missing);
+    assert.equal(afterCount.records.filter((r:{kind:string})=>r.kind==='cycle_count').length,1);
+    const coworkerList=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert.equal(coworkerList.statusCode,200,coworkerList.body);
+    assert(!coworkerList.json().records.some((r:IndustryRow)=>r.id===countSaved.id));
+    const countAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,countSaved.id),eq(activityFeed.action,'consignment_cycle_count_recorded')));
+    assert.equal(countAudit.length,1);
+    assert.equal(countAudit[0].userId,staff.id);
+
+    const recountBody=(sealed:IndustryRow,line:IndustryRow,reference:string,outcome='located')=>({
+      kind:'cycle_discrepancy_review',title:'Independent recount fixture',data:{
+        countId:sealed.id,stockId:line.id,expectedVersion:line.version,outcome,reference,
+        reason:'Checked the original floor location and count paperwork.',reviewed:true,
+      },
+    });
+    const recountPacket=recountBody(countSaved,missing,'RECOUNT-EVIDENCE-01');
+    const signedReview=(payload:Payload)=>call('POST',inventory,payload,independentReviewer,staff.currentTenantId);
+    const authorDenied=await call('POST',inventory,recountPacket);
+    assert.equal(authorDenied.statusCode,409,authorDenied.body);
+    assert.match(authorDenied.body,/different manager/);
+    assert.equal((await call('POST',inventory,recountPacket,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,recountPacket,outsider)).statusCode,404);
+    const seenDenied=await signedReview(recountBody(countSaved,observed,'REVIEW-ALREADY-SEEN'));
+    assert.equal(seenDenied.statusCode,409,seenDenied.body);
+    const sourceWithAuthor=(await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===countSaved.id);
+    assert.equal(sourceWithAuthor.data.sealedByMe,true);
+    const sourceWithReviewer=await call('GET',inventory,undefined,independentReviewer,staff.currentTenantId);
+    assert.equal(sourceWithReviewer.statusCode,200,sourceWithReviewer.body);
+    assert.equal(sourceWithReviewer.json().records.find((r:IndustryRow)=>r.id===countSaved.id).data.sealedByMe,false);
+    const reviewRace=await Promise.all([signedReview(recountPacket),signedReview({
+      ...recountPacket,data:{...recountPacket.data,reference:'recount-evidence-01'},
+    })]);
+    assert.deepEqual(reviewRace.map(r=>r.statusCode).sort(),[200,201],reviewRace.map(r=>r.body).join(' '));
+    const recountSaved=reviewRace[0].json();
+    assert.equal(recountSaved.id,reviewRace[1].json().id);
+    assert.equal(recountSaved.data.reviewerId,independentReviewer.id);
+    assert.equal(recountSaved.data.reference,'RECOUNT-EVIDENCE-01');
+    assert.equal(recountSaved.data.outcome,'located');
+    assert.equal((await signedReview(recountBody(countSaved,missing,'RECOUNT-SECOND-02','still_missing'))).statusCode,409);
+    const rewriteRecount=await call('PATCH',inventory+'/'+recountSaved.id,{expectedVersion:recountSaved.version,title:'Rewrite independent evidence'},
+      independentReviewer,staff.currentTenantId);
+    assert.equal(rewriteRecount.statusCode,409,rewriteRecount.body);
+    const recountAgain=await createCycleItem('Second discrepancy fixture','COUNT-SECOND-DISCREPANCY');
+    const sealAgain=await checked('POST',inventory,cycleBody('COUNT-SECOND-001',[
+      [recountAgain.id,recountAgain.version,'missing'],
+    ],'Counter check is still outstanding.'));
+    assert.equal((await signedReview(recountBody(sealAgain,recountAgain,'RECOUNT-EVIDENCE-01'))).statusCode,409);
+    const secondRecount=await signedReview(recountBody(sealAgain,recountAgain,'RECOUNT-EVIDENCE-02','still_missing'));
+    assert.equal(secondRecount.statusCode,201,secondRecount.body);
+    assert.equal(secondRecount.json().data.outcome,'still_missing');
+    const changedRecount=await createCycleItem('Stale discrepancy fixture','COUNT-STALE-DISCREPANCY');
+    const staleSource=await checked('POST',inventory,cycleBody('COUNT-STALE-DISCREPANCY',[
+      [changedRecount.id,changedRecount.version,'missing'],
+    ],'Location checked before a cashier hold.'));
+    const changedRecountHeld=await stage(inventory,changedRecount,'held');
+    await stage(inventory,changedRecountHeld,'on_floor');
+    const staleRecount=await signedReview(recountBody(staleSource,changedRecount,'RECOUNT-EVIDENCE-03'));
+    assert.equal(staleRecount.statusCode,409,staleRecount.body);
+    assert.match(staleRecount.body,/Run a fresh count/);
+    const recountView=await checked('GET',inventory);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===missing.id),missing);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===recountAgain.id),recountAgain);
+    assert.deepEqual(recountView.records.find((r:IndustryRow)=>r.id===countSaved.id),sourceWithAuthor);
+    const recountAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,recountSaved.id),eq(activityFeed.action,'consignment_cycle_discrepancy_reviewed')));
+    assert.equal(recountAudit.length,1);
+    assert.equal(recountAudit[0].userId,independentReviewer.id);
+
+    const now=new Date(), today=now.toISOString().slice(0,10);
+    const tomorrow=new Date(now.getTime()+86_400_000).toISOString().slice(0,10);
+    const yesterday=new Date(now.getTime()-86_400_000).toISOString().slice(0,10);
+    const markdownFixture=await createCycleItem('Markdown fixture current','MARKDOWN-LIVE');
+    const markdownBody={kind:'markdown_plan',title:'Markdown schedule fixture',data:{
+      stockId:markdownFixture.id,expectedVersion:markdownFixture.version,oldCents:9500,newCents:7901,
+      effectiveOn:tomorrow,reference:'MARKDOWN-001',reason:'Scheduled seasonal clearance.',reviewed:true,
+    }};
+    const action=(planId:string)=>({kind:'markdown_application',title:'Apply fixture markdown',data:{planId,reviewed:true}});
+    const unauthorized=await call('POST',inventory,markdownBody,coworker,staff.currentTenantId);
+    assert.equal(unauthorized.statusCode,403,unauthorized.body);
+    assert.equal((await call('POST',inventory,markdownBody,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,effectiveOn:today}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,expectedVersion:1}})).statusCode,409);
+    const intent=await checked('POST',inventory,markdownBody);
+    const replayedIntent=await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,reference:'markdown-001'}});
+    assert.equal(replayedIntent.statusCode,200,replayedIntent.body);
+    assert.equal(replayedIntent.json().id,intent.id);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,newCents:7801}})).statusCode,409);
+    assert.equal((await call('POST',inventory,action(intent.id))).statusCode,409);
+    assert.equal((await call('POST',inventory,action(intent.id),coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',inventory+'/'+intent.id,{expectedVersion:intent.version,title:'Rewrite plan'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+markdownFixture.id,{
+      expectedVersion:markdownFixture.version,data:{askingPriceCents:8900},
+    })).statusCode,409);
+    // Seed a synthetic previously-scheduled plan as if UTC advanced. Never
+    // mutate the API-created intent's audited date or the machine clock.
+    const seedDue=async(stock:IndustryRow,reference:string,price:number)=>{
+      const [row]=await db.insert(moduleWorkflowItems).values({
+        tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',
+        itemType:'industry_v1:markdown_plan',status:'scheduled',title:'Previously scheduled fixture',
+        data:{...intent.data,stockId:stock.id,expectedVersion:stock.version,oldCents:stock.data.askingPriceCents as number,
+          newCents:price,effectiveOn:yesterday,reference,sku:String(stock.data.sku),stockTitle:'Previously scheduled fixture'},
+      }).returning({id:moduleWorkflowItems.id});
+      return row.id;
+    };
+    const dueId=await seedDue(markdownFixture,'MARKDOWN-DUE',7901);
+    assert.equal((await call('POST',inventory,action(dueId),outsider)).statusCode,404);
+    const reserved=await createCycleItem('Markdown fixture held','MARKDOWN-HELD');
+    const oldId=await seedDue(reserved,'MARKDOWN-STALE',7101);
+    const reservedResult=await stage(inventory,reserved,'held');
+    assert.equal((await call('POST',inventory,action(oldId))).statusCode,409);
+    const releasedResult=await stage(inventory,reservedResult,'on_floor');
+    assert.equal((await call('POST',inventory,action(oldId))).statusCode,409);
+    const settledPrice=await createCycleItem('Markdown fixture sold','MARKDOWN-SOLD');
+    const oldSoldId=await seedDue(settledPrice,'MARKDOWN-STALE-SALE',7101);
+    const recordedOriginalSale=await stage(inventory,settledPrice,'sold',{saleCents:9300,saleDate:today});
+    assert.equal((await call('POST',inventory,action(oldSoldId))).statusCode,409);
+    const applied=await Promise.all([call('POST',inventory,action(dueId)),call('POST',inventory,action(dueId))]);
+    assert.deepEqual(applied.map(r=>r.statusCode).sort(),[200,201],applied.map(r=>r.body).join(' '));
+    const auditEvent=applied[0].json();
+    assert.equal(applied[1].json().id,auditEvent.id);
+    assert.equal(auditEvent.data.appliedOn,today);
+    assert.equal(auditEvent.data.oldCents,9500);
+    assert.equal(auditEvent.data.newCents,7901);
+    assert.equal((await call('PATCH',inventory+'/'+auditEvent.id,{expectedVersion:auditEvent.version,title:'Rewrite event'})).statusCode,409);
+    const markdownRows=(await checked('GET',inventory)).records as Array<IndustryRow & {kind:string}>;
+    assert.equal(markdownRows.filter(row=>row.kind==='markdown_application').length,1);
+    assert.deepEqual(markdownRows.find(row=>row.id===intent.id),intent);
+    assert.deepEqual(markdownRows.find(row=>row.id===releasedResult.id),releasedResult);
+    assert.deepEqual(markdownRows.find(row=>row.id===recordedOriginalSale.id),recordedOriginalSale);
+    const markdownAlteredStock=markdownRows.find(row=>row.id===markdownFixture.id)!;
+    assert.equal(markdownAlteredStock.status,'on_floor');
+    assert.equal(markdownAlteredStock.version,markdownFixture.version+1);
+    assert.deepEqual(markdownAlteredStock.data,{...markdownFixture.data,askingPriceCents:7901});
+    const markdownAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,auditEvent.id),eq(activityFeed.action,'consignment_markdown_applied')));
+    assert.equal(markdownAudit.length,1);
+    assert.equal(markdownAudit[0].userId,staff.id);
+
+    const binOwner=await checked('POST',inventory,{kind:'consignor',title:'Bin fixture consignee',data:{reference:'BIN-SCOPE'}});
+    const binFixtureData={...stockData,consignorId:binOwner.id,sku:'BIN-STOCK'};
+    const binStock=await checked('POST',inventory,{kind:'stock_item',title:'Storage fixture',data:binFixtureData});
+    const binBody=(item:IndustryRow,from:string|null,destination:string,reference:string)=>({
+      kind:'bin_transfer',title:'Fixture move',data:{
+        stockId:item.id,expectedVersion:item.version,expectedFrom:from,destination,sku:String(item.data.sku),
+        reference,reason:'Moved to the verified shelf.',reviewed:true,
+      },
+    });
+    const listBin=async(id:string)=>{
+      const {records}=await checked('GET',inventory);
+      return records.find((r:IndustryRow)=>r.id===id) as IndustryRow;
+    };
+    const binPlacement=binBody(binStock,null,'Shop/Intake/B1','BIN-PLACE-001');
+    assert.equal((await call('POST',inventory,binPlacement,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,binPlacement,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{kind:'stock_item',title:'Raw bin stock',data:{
+      ...binFixtureData,sku:'RAW-BIN',binCode:'SHOP/INTAKE/B1',
+    }})).statusCode,400);
+    assert.equal((await call('PATCH',inventory+'/'+binStock.id,{expectedVersion:binStock.version,data:{binCode:'SHOP/INTAKE/C1'}})).statusCode,400);
+    const firstBin=await checked('POST',inventory,binPlacement);
+    assert.equal(firstBin.data.expectedFrom,null);
+    assert.equal(firstBin.data.destination,'SHOP/INTAKE/B1');
+    const placedBinStock=await listBin(binStock.id);
+    assert.equal(placedBinStock.version,binStock.version+1);
+    assert.equal(placedBinStock.status,'received');
+    assert.deepEqual(placedBinStock.data,{...binStock.data,binCode:'SHOP/INTAKE/B1',binTransferId:firstBin.id});
+    const binOnFloor=await stage(inventory,placedBinStock,'on_floor');
+    assert.equal(binOnFloor.data.binTransferId,firstBin.id);
+    const binMove=binBody(binOnFloor,'SHOP/INTAKE/B1','SHOP/FLOOR/A2','BIN-TRANSFER-001');
+    const wrongBinSource={...binMove,data:{...binMove.data,expectedFrom:'SHOP/INTAKE/Z1'}};
+    assert.equal((await call('POST',inventory,wrongBinSource)).statusCode,409);
+    const binRace=await Promise.all([
+      call('POST',inventory,binMove),
+      call('POST',inventory,{...binMove,data:{...binMove.data,reference:'bin-transfer-001',sku:'bin-stock'}}),
+    ]);
+    assert.deepEqual(binRace.map(r=>r.statusCode).sort(),[200,201],binRace.map(r=>r.body).join(' '));
+    const movedBinEvent=binRace[0].json();
+    assert.equal(binRace[1].json().id,movedBinEvent.id);
+    assert.equal(movedBinEvent.data.sku,'BIN-STOCK');
+    assert.equal(movedBinEvent.data.stageAtMove,'on_floor');
+    assert.equal((await call('POST',inventory,{...binMove,data:{...binMove.data,destination:'SHOP/FLOOR/B3'}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...binMove,data:{...binMove.data,reference:'BIN-STALE-001'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+movedBinEvent.id,{
+      expectedVersion:movedBinEvent.version,title:'Rewrite move',
+    })).statusCode,409);
+    const keptBinStock=await listBin(binStock.id);
+    assert.deepEqual(keptBinStock.data,{...binOnFloor.data,binCode:'SHOP/FLOOR/A2',binTransferId:movedBinEvent.id});
+    assert.equal(keptBinStock.version,binOnFloor.version+1);
+    await checked('POST',inventory,{kind:'stock_item',title:'Duplicate bin marker',data:{...binFixtureData,sku:'bin-stock'}});
+    assert.equal((await call('POST',inventory,binBody(keptBinStock,'SHOP/FLOOR/A2','SHOP/FLOOR/A3','BIN-AMBIGUOUS'))).statusCode,409);
+    const binHeld=await stage(inventory,keptBinStock,'held');
+    assert.equal(binHeld.data.binTransferId,movedBinEvent.id);
+    const deniedHeldMove=await call('POST',inventory,binBody(binHeld,'SHOP/FLOOR/A2','SHOP/FLOOR/A3','BIN-HELD-001'));
+    assert.equal(deniedHeldMove.statusCode,409,deniedHeldMove.body);
+    const binSold=await stage(inventory,binHeld,'sold',{saleDate:today,saleCents:8100});
+    assert.equal(binSold.data.binCode,'SHOP/FLOOR/A2');
+    assert.equal(binSold.data.binTransferId,movedBinEvent.id);
+    assert.equal(binSold.data.saleCents,8100);
+    assert.equal((await call('POST',inventory,binBody(binSold,'SHOP/FLOOR/A2','SHOP/ARCHIVE/A3','BIN-SOLD-001'))).statusCode,409);
+    const binAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,movedBinEvent.id),eq(activityFeed.action,'consignment_bin_transferred')));
+    assert.equal(binAudit.length,1);
+    assert.equal(binAudit[0].userId,staff.id);
+
+    const revision={kind:'consignor_agreement',title:'Shop agreement',data:{
+      consignorId:consignor.id,effectiveOn:today,consignorShareBps:6_500,
+    }};
+    assert.equal((await call('POST',inventory,revision,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,revision,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,{...revision,data:{...revision.data,effectiveOn:yesterday}})).statusCode,400);
+    const races=await Promise.all([call('POST',inventory,revision),call('POST',inventory,revision)]);
+    assert.deepEqual(races.map(r=>r.statusCode).sort(),[201,409]);
+    const current=races.find(r=>r.statusCode===201)!.json();
+    const future=await checked('POST',inventory,{...revision,data:{...revision.data,effectiveOn:tomorrow,consignorShareBps:7_000}});
+    assert.notEqual(future.id,current.id);
+    assert.equal((await call('PATCH',inventory+'/'+current.id,{expectedVersion:current.version,data:{consignorShareBps:2_500}})).statusCode,409);
+    const stockNew={kind:'stock_item',title:'Frozen split lamp',data:{...stockData,sku:'ST-15',consignorShareBps:6_500}};
+    assert.equal((await call('POST',inventory,{...stockNew,data:{...stockNew.data,consignorShareBps:7_000}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...stockNew,data:{...stockNew.data,agreementId:future.id,agreementEffectiveOn:tomorrow}})).statusCode,400);
+    const frozen=await checked('POST',inventory,stockNew);
+    assert.equal(frozen.data.agreementId,current.id);
+    assert.equal(frozen.data.agreementEffectiveOn,today);
+    const old=await checked('GET',inventory);
+    assert.equal(old.records.find((r:IndustryRow)=>r.id===saved.id).data.consignorShareBps,6_025);
+    assert.equal((await call('PATCH',inventory+'/'+frozen.id,{expectedVersion:frozen.version,data:{consignorShareBps:7_000}})).statusCode,409);
+    const nextFloor=await stage(inventory,frozen,'on_floor');
+    const nextSold=await stage(inventory,nextFloor,'sold',{saleDate:today,saleCents:9_011});
+    assert.equal(nextSold.data.agreementId,current.id);
+    assert.equal(nextSold.data.consignorShareBps,6_500);
+
+    const stockForHold=await checked('POST',inventory,{...stockNew,data:{...stockNew.data,sku:'HOLD-ME'}});
+    const available=await stage(inventory,stockForHold,'on_floor');
+    const holdPath=inventory+'/'+available.id;
+    const requests=[staff,coworker].map(user=>call('PATCH',holdPath,{expectedVersion:available.version,status:'held'},user,staff.currentTenantId));
+    const holdResults=await Promise.all(requests);
+    assert.deepEqual(holdResults.map(r=>r.statusCode).sort(),[200,409],holdResults.map(r=>r.body).join(' '));
+    const winnerIndex=holdResults.findIndex(r=>r.statusCode===200);
+    const owner=[staff,coworker][winnerIndex],other=[coworker,staff][winnerIndex];
+    const held=holdResults[winnerIndex].json();
+    assert.equal(held.data.heldByMe,true);
+    assert.equal(held.data.holdBy,undefined);
+    const otherView=await call('GET',inventory,undefined,other,staff.currentTenantId);
+    const visibleHold=otherView.json().records.find((r:IndustryRow)=>r.id===held.id);
+    assert.equal(visibleHold.data.heldByMe,false);
+    assert.equal(visibleHold.data.holdBy,undefined);
+    const sell={expectedVersion:held.version,status:'sold',data:{saleCents:8_000,saleDate:today}};
+    assert.equal((await call('PATCH',holdPath,sell,other,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:held.version,status:'on_floor'},other,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{...sell,data:{...sell.data,holdBy:other.id}},owner,staff.currentTenantId)).statusCode,400);
+    // Force expiry in the isolated fixture without advancing or mocking the API clock.
+    const [internal]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,staff.currentTenantId),eq(moduleWorkflowItems.id,held.id)));
+    await db.update(moduleWorkflowItems).set({data:{...internal.data,holdUntil:new Date(0).toISOString()}})
+      .where(and(eq(moduleWorkflowItems.tenantId,staff.currentTenantId),eq(moduleWorkflowItems.id,held.id)));
+    assert.equal((await call('PATCH',holdPath,sell,owner,staff.currentTenantId)).statusCode,409);
+    const released=await call('PATCH',holdPath,{expectedVersion:held.version,status:'on_floor'},other,staff.currentTenantId);
+    assert.equal(released.statusCode,200,released.body);
+    assert.equal(released.json().data.holdUntil,undefined);
+    const reheld=await call('PATCH',holdPath,{expectedVersion:released.json().version,status:'held'},other,staff.currentTenantId);
+    assert.equal(reheld.statusCode,200,reheld.body);
+    const purchase={...sell,expectedVersion:reheld.json().version};
+    const purchases=await Promise.all([call('PATCH',holdPath,purchase,other,staff.currentTenantId),call('PATCH',holdPath,purchase,other,staff.currentTenantId)]);
+    assert.deepEqual(purchases.map(r=>r.statusCode).sort(),[200,409],purchases.map(r=>r.body).join(' '));
+    const completed=purchases.find(r=>r.statusCode===200)!.json();
+    assert.equal(completed.data.saleCents,8_000);
+    assert.equal(completed.data.holdUntil,undefined);
+    assert.equal(completed.data.agreementId,current.id);
+
+    const reverse={expectedVersion:completed.version,status:'sale_returned',data:{
+      returnDate:today,saleReceiptReference:'SALE-42/01',refundReceiptReference:'REFUND-92/01',
+      refundedItemCents:8_000,returnDisposition:'quarantine',
+    }};
+    assert.equal((await call('PATCH',holdPath,reverse,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',holdPath,reverse,outsider)).statusCode,404);
+    assert.equal((await call('PATCH',holdPath,{...reverse,data:{...reverse.data,returnConsignorCents:0}})).statusCode,400);
+    assert.equal((await call('PATCH',holdPath,{...reverse,data:{...reverse.data,refundedItemCents:7_999}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+paid.id,{...reverse,expectedVersion:paid.version})).statusCode,409);
+    const refunds=await Promise.all([call('PATCH',holdPath,reverse),call('PATCH',holdPath,reverse)]);
+    assert.deepEqual(refunds.map(r=>r.statusCode).sort(),[200,409],refunds.map(r=>r.body).join(' '));
+    const returned=refunds.find(r=>r.statusCode===200)!.json();
+    assert.equal(returned.status,'sale_returned');
+    assert.equal(returned.data.saleCents,8_000);
+    assert.equal(returned.data.returnConsignorCents,5_200);
+    assert.equal(returned.data.returnShopCents,2_800);
+    assert.equal(returned.data.returnDisposition,'quarantine');
+    assert.equal(returned.data.agreementId,current.id);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:returned.version,status:'settled'})).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:returned.version,data:{returnDisposition:'returned_to_consignor'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+nextSold.id,{...reverse,expectedVersion:nextSold.version,data:{
+      ...reverse.data,refundReceiptReference:'refund-92/01',refundedItemCents:9_011,
+    }})).statusCode,409);
+    const returnsView=await checked('GET',inventory);
+    assert.deepEqual(returnsView.records.find((r:IndustryRow)=>r.id===returned.id),returned);
+
+    const cutoff=await checked('POST',inventory,{kind:'consignor',title:'Statement holder',data:{reference:'S-A'}});
+    const relative=(offset:number,day:number)=>new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+offset,day)).toISOString().slice(0,10);
+    const endMonth=relative(-3,1).slice(0,7);
+    const k1=relative(-4,15),k2=relative(-3,4),k3=relative(-3,5);
+    async function closedFixture(title:string,cents:number,on:string){
+      const record=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000}});
+      return stage(inventory,await stage(inventory,record,'on_floor'),'sold',{saleDate:on,saleCents:cents});
+    }
+    const left=await closedFixture('Prior open item',1000,k1);
+    await stage(inventory,left,'settled',{settledDate:k2,settlementReference:'EXTERNAL-PAYOUT-1'});
+    const inside=await closedFixture('Returned within period',3000,k2);
+    await stage(inventory,inside,'sale_returned',{returnDate:k3,saleReceiptReference:'EXTERNAL-SALE-X',
+      refundReceiptReference:'EXTERNAL-REFUND-X',refundedItemCents:3000,returnDisposition:'quarantine'});
+    const carried=await closedFixture('Carry into next month',2000,k3);
+    const request={kind:'period_statement',title:'Closed statement',data:{consignorId:cutoff.id,month:endMonth}};
+    assert.equal((await call('POST',inventory,request,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,request,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:today.slice(0,7)}})).statusCode,409);
+    const closures=await Promise.all([call('POST',inventory,request),call('POST',inventory,request)]);
+    assert.deepEqual(closures.map(r=>r.statusCode).sort(),[200,201],closures.map(r=>r.body).join(' '));
+    const statement=closures[0].json();
+    assert.equal(statement.id,closures[1].json().id);
+    assert.equal(statement.data.openingCents,600);
+    assert.equal(statement.data.salePayableCents,3000);
+    assert.equal(statement.data.recordedPaidCents,600);
+    assert.equal(statement.data.recordedReturnCents,1800);
+    assert.equal(statement.data.closingCents,1200);
+    assert.match(statement.data.sourceDigest,/^[0-9a-f]{64}$/);
+    assert.equal((await call('PATCH',inventory+'/'+statement.id,{expectedVersion:statement.version,title:'Rewrite closed'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+carried.id,{expectedVersion:carried.version,status:'settled',
+      data:{settledDate:k3,settlementReference:'BACKDATED'}})).statusCode,409);
+    await stage(inventory,carried,'settled',{settledDate:today,settlementReference:'AFTER-CLOSE'});
+    const replay=await call('POST',inventory,request);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),statement);
+    assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:relative(-1,1).slice(0,7)}})).statusCode,409);
+    const correction={kind:'period_adjustment',title:'Closed sale correction',data:{
+      consignorId:cutoff.id,statementId:statement.id,saleId:carried.id,
+      adjustmentCents:-245,externalDate:k3,reference:'SYNTH-ADJ-104',reason:'Record evidenced consignor payable correction',
+    }};
+    assert.equal((await call('POST',inventory,correction,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,correction,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,saleId:left.id}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,effectiveOn:k3}})).statusCode,400);
+    const corrections=await Promise.all([call('POST',inventory,correction),call('POST',inventory,correction)]);
+    assert.deepEqual(corrections.map(r=>r.statusCode).sort(),[200,201],corrections.map(r=>r.body).join(' '));
+    const adjustment=corrections[0].json();
+    assert.equal(adjustment.id,corrections[1].json().id);
+    assert.equal(adjustment.data.adjustmentCents,-245);
+    assert.equal(adjustment.data.effectiveOn,relative(-2,1));
+    assert.equal(adjustment.data.originalShareCents,1200);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,adjustmentCents:245}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+adjustment.id,{expectedVersion:adjustment.version,title:'Rewrite correction'})).statusCode,409);
+    const originalAfter=await call('POST',inventory,request);
+    assert.deepEqual(originalAfter.json(),statement);
+    const follow=await checked('POST',inventory,{...request,data:{...request.data,month:relative(-2,1).slice(0,7)}});
+    assert.equal(follow.data.openingCents,1200);
+    assert.equal(follow.data.adjustmentCents,-245);
+    assert.equal(follow.data.adjustmentCount,1);
+    assert.equal(follow.data.closingCents,955);
+    const payableProofPath=(id:string)=>inventory+'/payable-proof/'+id;
+    const firstProofResponse=await call('GET',payableProofPath(statement.id));
+    assert.equal(firstProofResponse.statusCode,200,firstProofResponse.body);
+    assert.equal(firstProofResponse.headers['cache-control'],'no-store');
+    const firstProof=firstProofResponse.json();
+    assert.equal(firstProof.archive.sourceDigest,statement.data.sourceDigest);
+    assert.equal(firstProof.archive.openingCents,600);
+    assert.equal(firstProof.archive.closingCents,1200);
+    assert.equal(firstProof.proof.verified,true);
+    assert.deepEqual(firstProof.proof.basis,{kind:'retained_preperiod_facts'});
+    assert.equal(firstProof.proof.totalSources,5);
+    const payableLine=(line:{kind:string;id:string},kind:string,id:string)=>line.kind===kind&&line.id===id;
+    assert.deepEqual(firstProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'paid',left.id)),{
+      id:left.id,sourceType:'stock_item',kind:'paid',on:k2,scope:'movement',signedCents:-600,
+    });
+    assert.deepEqual(firstProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'refund',inside.id)),{
+      id:inside.id,sourceType:'stock_item',kind:'refund',on:k3,scope:'movement',signedCents:-1800,
+    });
+    const followingProof=await call('GET',payableProofPath(follow.id)+'?offset=0');
+    assert.equal(followingProof.statusCode,200,followingProof.body);
+    const nextProof=followingProof.json();
+    assert.equal(nextProof.archive.openingCents,1200);
+    assert.equal(nextProof.archive.closingCents,955);
+    assert.deepEqual(nextProof.proof.basis,{kind:'prior_statement',id:statement.id});
+    assert.deepEqual(nextProof.proof.lines.find((line:{kind:string;id:string})=>payableLine(line,'adjustment',adjustment.id)),{
+      id:adjustment.id,sourceType:'period_adjustment',kind:'adjustment',on:relative(-2,1),scope:'movement',signedCents:-245,
+    });
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',payableProofPath(follow.id),undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',payableProofPath(follow.id)+'?offset=1')).statusCode,400);
+    const [unprovableArchive]=await db.insert(moduleWorkflowItems).values({
+      tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:'consignment',
+      itemType:'industry_v1:period_statement',status:'closed',title:'Synthetic unsupported history',
+      data:{...statement.data,consignorId:cutoff.id,sourceDigest:'b'.repeat(64)},
+    }).returning({id:moduleWorkflowItems.id});
+    const mismatch=await call('GET',payableProofPath(unprovableArchive.id),undefined,outsider);
+    assert.equal(mismatch.statusCode,200,mismatch.body);
+    const unprovable=mismatch.json();
+    assert.equal(unprovable.archive.closingCents,1200);
+    assert.equal(unprovable.proof.verified,false);
+    assert.deepEqual(unprovable.proof.lines,[]);
+    assert.deepEqual((await call('POST',inventory,request)).json(),statement);
+
+    const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
+
+    const frozenParty=await checked('POST',inventory,{kind:'consignor',title:'Written custody terms fixture',data:{reference:'CUSTODY-TERMS-FIX'}});
+    const seedCustodyStock=(title:string,sku:string)=>checked('POST',inventory,{kind:'stock_item',title,
+      data:{...stockData,consignorId:frozenParty.id,sku}});
+    const legacyWithoutTerms=await seedCustodyStock('Earlier item without terms','CUSTODY-LEGACY');
+    const currentCustodyTerms={kind:'custody_terms',title:'Recorded externally approved terms',data:{
+      consignorId:frozenParty.id,effectiveOn:today,saleWindowDays:30,minimumNoticeDays:7,donationAllowed:false,
+      sourceReference:'POLICY-FIX-TERMS-01',reviewed:true,
+    }};
+    assert.equal((await call('POST',inventory,currentCustodyTerms,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,currentCustodyTerms,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{
+      ...currentCustodyTerms,data:{...currentCustodyTerms.data,effectiveOn:yesterday},
+    })).statusCode,409);
+    const storedCustodyTerms=await checked('POST',inventory,currentCustodyTerms);
+    const retryTerms=await call('POST',inventory,currentCustodyTerms);
+    assert.equal(retryTerms.statusCode,200,retryTerms.body);
+    assert.equal(retryTerms.json().id,storedCustodyTerms.id);
+    const futureCustodyTerms=await checked('POST',inventory,{
+      ...currentCustodyTerms,data:{...currentCustodyTerms.data,effectiveOn:tomorrow,donationAllowed:true,
+        sourceReference:'POLICY-FIX-TERMS-02'},
+    });
+    const frozenIntake=await seedCustodyStock('Intake with frozen terms','CUSTODY-FROZEN');
+    assert.equal(frozenIntake.data.custodyTermsId,storedCustodyTerms.id);
+    assert.notEqual(frozenIntake.data.custodyTermsId,futureCustodyTerms.id);
+    assert.deepEqual(JSON.parse(frozenIntake.data.custodyTermsSnapshot),{
+      intakeOn:today,expiresOn:new Date(Date.now()+30*86_400_000).toISOString().slice(0,10),
+      minimumNoticeDays:7,donationAllowed:false,
+    });
+    assert.equal((await call('PATCH',inventory+'/'+storedCustodyTerms.id,{expectedVersion:storedCustodyTerms.version,title:'Rewrite terms'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+legacyWithoutTerms.id,{expectedVersion:legacyWithoutTerms.version,
+      data:{custodyTermsId:storedCustodyTerms.id,custodyTermsSnapshot:frozenIntake.data.custodyTermsSnapshot},
+    })).statusCode,400);
+    const earlyExpiry=await call('PATCH',inventory+'/'+frozenIntake.id,{expectedVersion:frozenIntake.version,status:'withdrawn',data:{
+      custodyCause:'expiry_reviewed',noticeSentOn:today,noticeReference:'STORED-EXTERNAL-NOTICE',pickupDueOn:tomorrow,
+    }});
+    assert.equal(earlyExpiry.statusCode,409,earlyExpiry.body);
+    assert.match(earlyExpiry.body,/Frozen expiry terms/);
+    // A synthetic past intake exercises the matured date boundary without
+    // changing the real clock or rewriting the normal intake above.
+    const offsetDay=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const [matureTerms]=await db.insert(moduleWorkflowItems).values({
+      tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',itemType:'industry_v1:custody_terms',
+      title:'Historical accepted policy fixture',status:'recorded',
+      data:{...storedCustodyTerms.data,effectiveOn:offsetDay(-50),sourceReference:'POLICY-HISTORICAL-001'},
+    }).returning({id:moduleWorkflowItems.id});
+    const [matureStock]=await db.insert(moduleWorkflowItems).values({
+      tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',
+      title:'Matured policy fixture',status:'on_floor',
+      data:{...frozenIntake.data,sku:'CUSTODY-MATURED',custodyTermsId:matureTerms.id,
+        custodyTermsSnapshot:JSON.stringify({intakeOn:offsetDay(-45),expiresOn:offsetDay(-15),minimumNoticeDays:7,donationAllowed:false})},
+    }).returning({id:moduleWorkflowItems.id,version:moduleWorkflowItems.version,status:moduleWorkflowItems.status,data:moduleWorkflowItems.data});
+    const shortNotice={custodyCause:'expiry_reviewed',noticeSentOn:offsetDay(-10),noticeReference:'ACTUAL-HISTORICAL-NOTICE',pickupDueOn:offsetDay(-4)};
+    const rejectShortNotice=await call('PATCH',inventory+'/'+matureStock.id,{expectedVersion:matureStock.version,status:'withdrawn',data:shortNotice});
+    assert.equal(rejectShortNotice.statusCode,409,rejectShortNotice.body);
+    const acceptedTermsWithdrawal=await stage(inventory,matureStock,'withdrawn',{...shortNotice,pickupDueOn:offsetDay(-3)});
+    assert.equal(acceptedTermsWithdrawal.data.pickupDueOn,offsetDay(-3));
+    const deniedPolicyDonation=await call('PATCH',inventory+'/'+matureStock.id,{
+      expectedVersion:acceptedTermsWithdrawal.version,status:'donated',data:{handoffOn:today,handoffReference:'ATTEMPTED-SYNTH-DONATION',
+        handoffRecipient:'Synthetic destination',donationAuthorization:'SEPARATE-SYNTH-APPROVAL'},
+    });
+    assert.equal(deniedPolicyDonation.statusCode,409,deniedPolicyDonation.body);
+    assert.match(deniedPolicyDonation.body,/do not allow donation/);
+    const termsWitness=await stage(inventory,acceptedTermsWithdrawal,'picked_up',{
+      handoffOn:today,handoffReference:'ACTUAL-SYNTH-PICKUP',handoffRecipient:'Owner receipt fixture',
+    });
+    assert.equal(termsWitness.data.custodyTermsId,matureTerms.id);
+    assert.equal(termsWitness.data.custodyTermsSnapshot,matureStock.data.custodyTermsSnapshot);
+    const afterTerms=await checked('GET',inventory);
+    assert.deepEqual(afterTerms.records.find((r:IndustryRow)=>r.id===legacyWithoutTerms.id),legacyWithoutTerms);
+    const termsAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,storedCustodyTerms.id),eq(activityFeed.action,'consignment_custody_terms_recorded')));
+    assert.equal(termsAudit.length,1);
+    assert.equal(termsAudit[0].userId,staff.id);
+
+    const prepareCustody=async(title:string)=>stage(inventory,await checked('POST',inventory,{
+      kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000},
+    }),'on_floor');
+    const departure=await prepareCustody('Awaiting pickup chair');
+    const stockPath=inventory+'/'+departure.id;
+    const notice={custodyCause:'expiry_reviewed',noticeSentOn:relative(-1,20),noticeReference:'SYNTH-NOTICE-1',pickupDueOn:relative(-1,25)};
+    const withdraw={expectedVersion:departure.version,status:'withdrawn',data:notice};
+    assert.equal((await call('PATCH',stockPath,withdraw,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',stockPath,withdraw,outsider)).statusCode,404);
+    const frozenCustody=await stage(inventory,departure,'withdrawn',notice);
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:frozenCustody.version,status:'sold',data:{saleDate:today,saleCents:1000}})).statusCode,409);
+    const followPickup=(reference:string,lastReviewId:string|null=null)=>({
+      kind:'pickup_queue_review',title:'Fixture internal follow-up',data:{
+        stockId:departure.id,expectedVersion:frozenCustody.version,lastReviewId,nextCheckOn:today,
+        outcome:'awaiting_pickup',reference,reason:'Reviewed the original notice and pickup desk records.',reviewed:true,
+      },
+    });
+    const firstPickupReview=followPickup('PICKUP-QUEUE-001');
+    assert.equal((await call('POST',inventory,firstPickupReview,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,firstPickupReview,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{
+      ...firstPickupReview,data:{...firstPickupReview.data,expectedVersion:1},
+    })).statusCode,409);
+    assert.equal((await call('POST',inventory,{
+      ...firstPickupReview,data:{...firstPickupReview.data,nextCheckOn:yesterday},
+    })).statusCode,409);
+    const firstPickupRace=await Promise.all([
+      call('POST',inventory,firstPickupReview),
+      call('POST',inventory,{...firstPickupReview,data:{...firstPickupReview.data,reference:'pickup-queue-001'}}),
+    ]);
+    assert.deepEqual(firstPickupRace.map(res=>res.statusCode).sort(),[200,201],firstPickupRace.map(res=>res.body).join(' '));
+    const persistedPickupReview=firstPickupRace[0].json();
+    assert.equal(firstPickupRace[1].json().id,persistedPickupReview.id);
+    assert.equal(persistedPickupReview.data.pickupDueOn,notice.pickupDueOn);
+    assert.equal(persistedPickupReview.data.noticeReference,notice.noticeReference);
+    assert.equal(persistedPickupReview.data.reviewNumber,1);
+    assert.equal(persistedPickupReview.data.reviewerId,staff.id);
+    assert.equal((await call('POST',inventory,followPickup('PICKUP-QUEUE-STALE'))).statusCode,409);
+    const nextPickup=followPickup('PICKUP-QUEUE-002',persistedPickupReview.id);
+    const secondPickupReview=await checked('POST',inventory,{...nextPickup,data:{...nextPickup.data,outcome:'verify_documents'}});
+    assert.equal(secondPickupReview.data.reviewNumber,2);
+    assert.equal(secondPickupReview.data.outcome,'verify_documents');
+    assert.equal((await call('PATCH',inventory+'/'+persistedPickupReview.id,{expectedVersion:persistedPickupReview.version,title:'Rewrite queue record'})).statusCode,409);
+    const afterPickup=await checked('GET',inventory);
+    assert.deepEqual(afterPickup.records.find((r:IndustryRow)=>r.id===departure.id),frozenCustody);
+    const unprivilegedQueue=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert.equal(unprivilegedQueue.statusCode,200,unprivilegedQueue.body);
+    assert(!unprivilegedQueue.json().records.some((r:IndustryRow)=>r.id===secondPickupReview.id));
+    const queueAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,persistedPickupReview.id),eq(activityFeed.action,'consignment_pickup_followup_recorded')));
+    assert.equal(queueAudit.length,1);
+    assert.equal(queueAudit[0].userId,staff.id);
+
+    const currentCustody=await checked('GET',inventory);
+    assert.equal(currentCustody.records.find((r:IndustryRow)=>r.id===departure.id).status,'withdrawn');
+    const handoff={handoffOn:today,handoffReference:'SYNTH-HANDOFF-2',handoffRecipient:'Charity desk receipt'};
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:frozenCustody.version,status:'donated',data:handoff})).statusCode,409);
+    const authorized={expectedVersion:frozenCustody.version,status:'donated',data:{...handoff,donationAuthorization:'SYNTH-CONSENT-17'}};
+    const duplicateDonation=await Promise.all([call('PATCH',stockPath,authorized),call('PATCH',stockPath,authorized)]);
+    assert.deepEqual(duplicateDonation.map(r=>r.statusCode).sort(),[200,409],duplicateDonation.map(r=>r.body).join(' '));
+    const donated=duplicateDonation.find(r=>r.statusCode===200)!.json();
+    const completedPickup=followPickup('PICKUP-QUEUE-CLOSED',secondPickupReview.id);
+    assert.equal((await call('POST',inventory,{...completedPickup,data:{...completedPickup.data,expectedVersion:donated.version}})).statusCode,409);
+    assert.equal(donated.data.donationAuthorization,'SYNTH-CONSENT-17');
+    assert.equal(donated.data.consignorShareBps,6000);
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:donated.version,data:{handoffReference:'REWRITE'}})).statusCode,409);
+    const recall=await prepareCustody('Recalled stock pickup');
+    const recalled=await stage(inventory,recall,'withdrawn',{...notice,custodyCause:'recall',noticeReference:'SYNTH-RECALL-110'});
+    assert.equal((await call('PATCH',inventory+'/'+recall.id,{...authorized,expectedVersion:recalled.version})).statusCode,409);
+    const collected=await stage(inventory,recalled,'picked_up',{...handoff,handoffReference:'SYNTH-PICKUP-110',handoffRecipient:'Owner handoff receipt'});
+    assert.equal(collected.status,'picked_up');
+    assert.equal(collected.data.donationAuthorization,undefined);
+
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
     assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));
@@ -102,6 +703,251 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const otherReceipt=await call('POST',inventory,rec,outsider);
     assert.equal(otherReceipt.statusCode,201,otherReceipt.body);
     assert.notEqual(otherReceipt.json().id,receipt.id);
+    const proof={kind:'pos_evidence_review',title:'Normalized register evidence',data:{
+      sourceSha256:rec.data.sourceSha256,mappingVersion:'normalized-pos-v1',evidenceA:'M+00002sU+000000D+000000C+000000',
+      evidenceB:'',evidenceC:'',evidenceD:'',totalRows:4,reviewed:1,duplicates:1,conflicts:1,invalid:0,unresolved:1,saleBasisCents:100,refundBasisCents:0,
+    }};
+    assert.equal((await call('POST',inventory,proof,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,{...proof,data:{...proof.data,saleBasisCents:101}})).statusCode,400);
+    const durable=await Promise.all([call('POST',inventory,proof),call('POST',inventory,proof)]);
+    assert.deepEqual(durable.map(r=>r.statusCode).sort(),[200,201],durable.map(r=>r.body).join(' '));
+    const storedProof=durable[0].json();
+    assert.equal(storedProof.id,durable[1].json().id);
+    assert.notEqual(storedProof.id,receipt.id);
+    assert.deepEqual(storedProof.data,proof.data);
+    const different=await call('POST',inventory,{...proof,data:{...proof.data,evidenceA:'M+00002sA+000000D+000000C+000000'}});
+    assert.equal(different.statusCode,409,different.body);
+    assert.equal((await call('PATCH',inventory+'/'+storedProof.id,{expectedVersion:storedProof.version,title:'rewrite'})).statusCode,409);
+    const refreshed=await checked('GET',inventory);
+    assert.deepEqual(refreshed.records.find((r:IndustryRow)=>r.id===storedProof.id),storedProof);
+    const staffRead=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert(!staffRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
+    const outsiderRead=await call('GET',inventory,undefined,outsider);
+    assert(!outsiderRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
+    const cartA=await stage(inventory,await prepareCustody('Cart lamp'),'held');
+    const cartB=await stage(inventory,await prepareCustody('Cart vase'),'held');
+    const entries=[cartA,cartB].map(row=>({id:row.id,version:row.version,askingCents:Number(row.data.askingPriceCents)}));
+    const cart={kind:'recorded_cart',title:'Record cash checkout',data:{
+      tenderReference:'SYNTH-OUTSIDE-CASH-28',tenderMethod:'cash',recordedOn:today,itemRefs:JSON.stringify(entries),
+      externalTaxCents:123,recordedTenderCents:19_123,
+    }};
+    assert.equal((await call('POST',inventory,cart,coworker,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('POST',inventory,cart,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...cart,data:{...cart.data,recordedTenderCents:19_122}})).statusCode,409);
+    const badSecond=await call('POST',inventory,{...cart,data:{...cart.data,itemRefs:JSON.stringify([
+      entries[0],{...entries[1],version:entries[1].version-1},
+    ])}});
+    assert.equal(badSecond.statusCode,409,badSecond.body);
+    const before=await checked('GET',inventory);
+    assert.equal(before.records.find((r:IndustryRow)=>r.id===cartA.id).status,'held');
+    assert.equal(before.records.find((r:IndustryRow)=>r.id===cartB.id).status,'held');
+    assert(!before.records.some((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference));
+    const attempts=await Promise.all([call('POST',inventory,cart),call('POST',inventory,cart)]);
+    assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201],attempts.map(r=>r.body).join(' '));
+    const checkout=attempts[0].json();
+    assert.equal(checkout.id,attempts[1].json().id);
+    assert.equal(checkout.data.proceedsCents,19_000);
+    assert.equal(checkout.data.recordedTenderCents,19_123);
+    assert.equal(JSON.parse(checkout.data.receiptLines).length,2);
+    const altered=await call('POST',inventory,{...cart,data:{...cart.data,externalTaxCents:124,recordedTenderCents:19_124}});
+    assert.equal(altered.statusCode,409,altered.body);
+    assert.equal((await call('PATCH',inventory+'/'+checkout.id,{expectedVersion:checkout.version,title:'Rewrite receipt'})).statusCode,409);
+    const after=await checked('GET',inventory);
+    for(const item of [cartA,cartB]){
+      const savedLine=after.records.find((r:IndustryRow)=>r.id===item.id);
+      assert.equal(savedLine.status,'sold');
+      assert.equal(savedLine.data.checkoutReceiptId,checkout.id);
+      assert.equal(savedLine.data.consignorShareBps,item.data.consignorShareBps);
+      assert.equal(savedLine.data.saleCents,item.data.askingPriceCents);
+      assert.equal(savedLine.data.holdUntil,undefined);
+    }
+    assert.equal(after.records.filter((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference).length,1);
+    const reportedBack=await call('PATCH',inventory+'/'+cartA.id,{expectedVersion:cartA.version+1,status:'sale_returned',data:{
+      returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
+    }});
+    assert.equal(reportedBack.statusCode,409,reportedBack.body);
+    const drawerPath=inventory+'/cash-shift';
+    const drawerId='d3200000-0000-4000-8000-000000000001';
+    const cashierRequest=(method:'GET'|'POST'|'PATCH',url:string,payload?:Payload)=>call(method,url,payload,coworker,staff.currentTenantId);
+    const opening={shiftId:drawerId,openingCents:1000,verified:true};
+    const openDenied=await call('POST',drawerPath+'/open',opening,viewer,staff.currentTenantId);
+    assert.equal(openDenied.statusCode,403,openDenied.body);
+    const opens=await Promise.all([cashierRequest('POST',drawerPath+'/open',opening),cashierRequest('POST',drawerPath+'/open',opening)]);
+    assert.deepEqual(opens.map(res=>res.statusCode).sort(),[200,201],opens.map(res=>res.body).join(' '));
+    assert.equal(opens[0].json().id,drawerId);
+    assert.equal((await cashierRequest('POST',drawerPath+'/open',{...opening,shiftId:'d3200000-0000-4000-8000-000000000002'})).statusCode,409);
+    const blindState=await cashierRequest('GET',drawerPath);
+    assert.equal(blindState.statusCode,200,blindState.body);
+    assert.equal(blindState.headers['cache-control'],'no-store');
+    assert.deepEqual(blindState.json(),{active:{id:drawerId,shiftOn:today,openingCents:1000},lastClose:null});
+    assert.deepEqual((await call('GET',drawerPath)).json(),{active:null,lastClose:null});
+    async function drawerItem(title:string){
+      const received=await prepareCustody(title);
+      const res=await cashierRequest('PATCH',inventory+'/'+received.id,{expectedVersion:received.version,status:'held'});
+      assert.equal(res.statusCode,200,res.body);
+      return res.json() as IndustryRow;
+    }
+    const linkedStock=await drawerItem('Drawer linked cash');
+    const outsideStock=await drawerItem('Drawer unlinked cash');
+    const cardStock=await drawerItem('Drawer outside card');
+    const lateStock=await drawerItem('Drawer late cash');
+    function taggedTender(item:IndustryRow,reference:string,method='cash',shift:string|null=drawerId){
+      return {kind:'recorded_cart',title:'Cash-shift fixture receipt',data:{
+        tenderReference:reference,tenderMethod:method,recordedOn:today,
+        itemRefs:JSON.stringify([{id:item.id,version:item.version,askingCents:9500}]),
+        externalTaxCents:125,recordedTenderCents:9625,...(shift?{drawerShiftId:shift}:{}),
+      }};
+    }
+    const linkedCash=taggedTender(linkedStock,'DRAWER-CASH-001');
+    assert.equal((await call('POST',inventory,linkedCash)).statusCode,409);
+    const unsafeCard=await cashierRequest('POST',inventory,taggedTender(cardStock,'DRAWER-CARD-001','external_card'));
+    assert.equal(unsafeCard.statusCode,400,unsafeCard.body);
+    for(const command of [linkedCash,taggedTender(outsideStock,'DRAWER-OUTSIDE-001','cash',null),taggedTender(cardStock,'DRAWER-CARD-001','external_card',null)]){
+      const result=await cashierRequest('POST',inventory,command);
+      assert.equal(result.statusCode,201,result.body);
+    }
+    const savedLinked=(await cashierRequest('POST',inventory,linkedCash)).json();
+    assert.equal(savedLinked.data.drawerShiftId,drawerId);
+    const alteredLink=await cashierRequest('POST',inventory,taggedTender(linkedStock,'DRAWER-CASH-001','cash',null));
+    assert.equal(alteredLink.statusCode,409,alteredLink.body);
+    assert.equal((await cashierRequest('GET',drawerPath)).json().active.expectedCents,undefined);
+    const countedDrawer={countedCents:10619,note:'Blind counted cash at shift end.',verified:true};
+    const drawerClosePath=drawerPath+'/'+drawerId+'/close';
+    assert.equal((await call('POST',drawerClosePath,countedDrawer)).statusCode,404);
+    assert.equal((await call('POST',drawerClosePath,countedDrawer,outsider)).statusCode,404);
+    const closeRace=await Promise.all([cashierRequest('POST',drawerClosePath,countedDrawer),cashierRequest('POST',drawerClosePath,countedDrawer)]);
+    assert.deepEqual(closeRace.map(res=>res.statusCode).sort(),[200,201],closeRace.map(res=>res.body).join(' '));
+    const blindClose=closeRace[0].json();
+    assert.equal(blindClose.id,closeRace[1].json().id);
+    assert.equal(blindClose.receiptCount,1);
+    assert.equal(blindClose.recordedCashCents,9625);
+    assert.equal(blindClose.expectedCents,10625);
+    assert.equal(blindClose.countedCents,10619);
+    assert.equal(blindClose.varianceCents,-6);
+    assert.match(blindClose.receiptDigest,/^[a-f0-9]{64}$/);
+    assert.equal((await cashierRequest('POST',drawerClosePath,{...countedDrawer,countedCents:10625})).statusCode,409);
+    assert.equal((await cashierRequest('POST',inventory,taggedTender(lateStock,'DRAWER-LATE-001'))).statusCode,409);
+    assert.equal((await cashierRequest('POST',inventory,linkedCash)).json().id,savedLinked.id);
+    assert.deepEqual((await cashierRequest('GET',drawerPath)).json(),{active:null,lastClose:blindClose});
+    assert.deepEqual((await call('GET',drawerPath)).json(),{active:null,lastClose:null});
+    const drawerAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,blindClose.id),eq(activityFeed.action,'consignment_cash_shift_blind_closed')));
+    assert.equal(drawerAudit.length,1);
+    assert.equal(drawerAudit[0].userId,coworker.id);
+    const [unchangedDrawerSale]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,linkedStock.id));
+    assert.equal(unchangedDrawerSale.data.saleCents,9500);
+    assert.equal(unchangedDrawerSale.data.consignorShareBps,linkedStock.data.consignorShareBps);
+
+    async function makePayoutFixture(name:string){
+      const seller=await checked('POST',inventory,{kind:'consignor',title:name,data:{reference:name}});
+      async function forPayout(title:string,cents:number){
+        const record=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,consignorId:seller.id,sku:title}});
+        return stage(inventory,await stage(inventory,record,'on_floor'),'sold',{saleDate:k2,saleCents:cents});
+      }
+      const p1=await forPayout(name+' lamp',1001),p2=await forPayout(name+' table',2000);
+      const monthBody={kind:'period_statement',title:'Payout fixture close',data:{consignorId:seller.id,month:endMonth}};
+      const close=await checked('POST',inventory,monthBody);
+      const worksheetBody={kind:'payout_worksheet',title:'Payout worksheet',data:{consignorId:seller.id,statementId:close.id}};
+      return {p1,p2,close,worksheetBody,monthBody};
+    }
+    const payout=await makePayoutFixture('Payout seller');
+    assert.equal((await call('POST',inventory,payout.worksheetBody,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,payout.worksheetBody,outsider)).statusCode,404);
+    const worksheetRace=await Promise.all([call('POST',inventory,payout.worksheetBody),call('POST',inventory,payout.worksheetBody)]);
+    assert.deepEqual(worksheetRace.map(r=>r.statusCode).sort(),[200,201],worksheetRace.map(r=>r.body).join(' '));
+    const sheet=worksheetRace[0].json();
+    assert.equal(sheet.id,worksheetRace[1].json().id);
+    assert.equal(sheet.data.totalCents,1808);
+    assert.equal(sheet.data.itemCount,2);
+    const beforeBatch=await checked('GET',inventory);
+    assert.equal(beforeBatch.records.find((r:IndustryRow)=>r.id===payout.p1.id).status,'sold');
+    assert.equal(beforeBatch.records.find((r:IndustryRow)=>r.id===payout.p2.id).status,'sold');
+    const batch={kind:'recorded_batch_payout',title:'Outside payout',data:{
+      worksheetId:sheet.id,externalPayoutRef:'SYNTH-EXTERNAL-CHECK-87',externalPaidOn:today,recordedPayoutCents:1808,externalMethod:'external_check',
+    }};
+    assert.equal((await call('POST',inventory,{...batch,data:{...batch.data,recordedPayoutCents:1807}})).statusCode,409);
+    const batchRace=await Promise.all([call('POST',inventory,batch),call('POST',inventory,batch)]);
+    assert.deepEqual(batchRace.map(r=>r.statusCode).sort(),[200,201],batchRace.map(r=>r.body).join(' '));
+    const posted=batchRace[0].json();
+    assert.equal(posted.id,batchRace[1].json().id);
+    const afterBatch=await checked('GET',inventory);
+    for(const original of [payout.p1,payout.p2]){
+      const line=afterBatch.records.find((r:IndustryRow)=>r.id===original.id);
+      assert.equal(line.status,'settled');assert.equal(line.data.payoutReceiptId,posted.id);
+      assert.equal(line.data.saleCents,original.data.saleCents);
+    }
+    assert.deepEqual(afterBatch.records.find((r:IndustryRow)=>r.id===payout.close.id),payout.close);
+    assert.equal((await call('PATCH',inventory+'/'+posted.id,{expectedVersion:posted.version,title:'rewrite payout'})).statusCode,409);
+    const stalePayout=await makePayoutFixture('Stale payout seller');
+    const staleSheet=await checked('POST',inventory,stalePayout.worksheetBody);
+    const reused=await call('PATCH',inventory+'/'+stalePayout.p1.id,{expectedVersion:stalePayout.p1.version,status:'settled',data:{
+      settledDate:today,settlementReference:'synth-external-check-87',
+    }});
+    assert.equal(reused.statusCode,409,reused.body);
+    await stage(inventory,stalePayout.p1,'settled',{settledDate:today,settlementReference:'STALE-MANUAL-1'});
+    const short=await call('POST',inventory,{...batch,data:{...batch.data,worksheetId:staleSheet.id,externalPayoutRef:'SYNTH-NO-PARTIAL'}});
+    assert.equal(short.statusCode,409,short.body);
+    const retryView=await checked('GET',inventory);
+    assert.equal(retryView.records.find((r:IndustryRow)=>r.id===stalePayout.p2.id).status,'sold');
+    assert(!retryView.records.some((r:IndustryRow)=>r.data.externalPayoutRef==='SYNTH-NO-PARTIAL'));
+    // Dedicated disposable tenant isolates exact cohort totals from older fixtures.
+    const reportDay=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const reportNow=reportDay(0),reportFrom=reportDay(-61),reportThrough=reportDay(-30);
+    const setDate=(day:string)=>new Date(day+'T12:00:00Z');
+    const reportSeed=async(sku:string,status:string,intake:string,data:Record<string,string|number|null>={},
+      scope:{slug?:string;kind?:string;deletedAt?:Date}={})=>{
+      const [record]=await db.insert(moduleWorkflowItems).values({
+        tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:scope.slug??'consignment',
+        itemType:scope.kind??'industry_v1:stock_item',status,title:sku,createdAt:setDate(intake),
+        deletedAt:scope.deletedAt,data:{sku,...data},version:2,
+      }).returning({id:moduleWorkflowItems.id});
+      return record.id;
+    };
+    const ageOnly=await reportSeed('REPORT-OLDER','held',reportDay(-110));
+    const floorSource=await reportSeed('REPORT-FLOOR','on_floor',reportDay(-45),{binCode:'SHOP/REPORT'});
+    const soldSource=await reportSeed('REPORT-SOLD','sold',reportDay(-40),{saleDate:reportDay(-18),saleCents:2001});
+    await reportSeed('REPORT-FULL-RETURN','sale_returned',reportDay(-42),{
+      saleDate:reportDay(-20),saleCents:1001,returnDate:reportDay(-19),refundedItemCents:1001,
+      saleReceiptReference:'REPORT-SALE',refundReceiptReference:'REPORT-RETURN',
+    });
+    await reportSeed('REPORT-DONATED','donated',reportDay(-50));
+    await reportSeed('REPORT-LEGACY','sold',reportDay(-45),{saleDate:reportDay(-18),saleCents:9000},{kind:'legacy_intake'});
+    await reportSeed('REPORT-OTHER-MODULE','on_floor',reportDay(-45),{},{slug:'church-ops'});
+    await reportSeed('REPORT-DELETED','on_floor',reportDay(-45),{},{deletedAt:new Date()});
+    const reportPath=inventory+'/stock-report?from='+reportFrom+'&through='+reportThrough;
+    const cleanReport=await call('GET',reportPath,undefined,outsider);
+    assert.equal(cleanReport.statusCode,200,cleanReport.body);
+    assert.equal(cleanReport.headers['cache-control'],'no-store');
+    const cleanReportData=cleanReport.json();
+    assert.deepEqual(cleanReportData.sellThrough,{sold:1,intake:4});
+    assert.deepEqual(cleanReportData.agingCounts,{'0 to 29 days':0,'30 to 59 days':1,'60 to 89 days':0,'90+ days':1,'Unknown intake date':0});
+    assert.equal(cleanReportData.counts.reversed,1);
+    assert.equal(cleanReportData.lines.length,5);
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===soldSource).saleCents,2001);
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===floorSource).bin,'SHOP/REPORT');
+    assert.equal(cleanReportData.lines.find((line:{id:string})=>line.id===ageOnly).inCohort,false);
+    assert.equal((await call('GET',reportPath,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',reportPath,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    const otherReport=await call('GET',reportPath);
+    assert.equal(otherReport.statusCode,200,otherReport.body);
+    assert(!otherReport.json().lines.some((line:{id:string})=>line.id===soldSource));
+    assert.equal((await call('GET',reportPath+'&through='+reportNow,undefined,outsider)).statusCode,400);
+    assert.equal((await call('GET',reportPath+'&unsupported=1',undefined,outsider)).statusCode,400);
+    const unresolvedSource=await reportSeed('REPORT-UNRESOLVED','sold',reportDay(-45),{saleCents:1001});
+    const unknownCohortSource=await reportSeed('REPORT-FUTURE','on_floor',reportDay(2));
+    const unresolvedReport=await call('GET',reportPath,undefined,outsider);
+    assert.equal(unresolvedReport.statusCode,200,unresolvedReport.body);
+    const unresolvedData=unresolvedReport.json();
+    assert.equal(unresolvedData.sellThrough,null);
+    assert.equal(unresolvedData.counts.verifiedSold,1);
+    assert.equal(unresolvedData.counts.unresolved,1);
+    assert.equal(unresolvedData.counts.unknownCohort,1);
+    assert.equal(unresolvedData.lines.find((line:{id:string})=>line.id===unresolvedSource).saleCents,null);
+    assert.equal(unresolvedData.lines.find((line:{id:string})=>line.id===unknownCohortSource).outcome,'Unresolved');
+    const [unchangedReportSource]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,soldSource));
+    assert.equal(unchangedReportSource.version,2);
+    assert.equal(unchangedReportSource.data.saleCents,2001);
+
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{
@@ -136,8 +982,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       await db.delete(tenantUserModuleAccess).where(inArray(tenantUserModuleAccess.tenantId,tenantIds));
       await db.delete(tenantModules).where(inArray(tenantModules.tenantId,tenantIds));
     }
-    if(actors[0]&&actors[2]) await db.delete(tenantUsers).where(and(
-      eq(tenantUsers.tenantId,actors[0].currentTenantId),eq(tenantUsers.userId,actors[2].id),
+    if(actors[0]&&actors.length>2) await db.delete(tenantUsers).where(and(
+      eq(tenantUsers.tenantId,actors[0].currentTenantId),inArray(tenantUsers.userId,actors.slice(2).map(user=>user.id)),
     ));
     for (const user of actors) await cleanupUser(user.id);
     for (const id of addedModules) await cleanupModule(id);

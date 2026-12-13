@@ -1,0 +1,109 @@
+'use client';
+
+import {useState,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentDiscrepancyReview from './ConsignmentDiscrepancyReview';
+import {matchConsignmentTag} from './consignment-label';
+import {type IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+
+type Observation='seen'|'missing';
+type Selection={item:IndustryRecord;observation?:Observation};
+const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
+function savedLines(value:unknown):Array<{id:string;sku:string;title:string;version:number;observation:Observation}> {
+  if(typeof value!=='string')return [];
+  try{return JSON.parse(value);}catch{return [];}
+}
+export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}) {
+  const stock=ops.records.filter(item=>item.kind==='stock_item');
+  const eligible=stock.filter(item=>item.status==='on_floor');
+  const [selected,setSelected]=useState<Selection[]>([]);
+  const [begun,setBegun]=useState(false);
+  const [sku,setSku]=useState('');
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const missing=selected.filter(row=>row.observation==='missing').length;
+  function reset(){
+    setSelected([]);setBegun(false);setSku('');setNotice('');setError('');
+  }
+  function scan(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setError('');setNotice('');
+    const matches=matchConsignmentTag(stock,sku);
+    if(matches.length!==1){
+      setError(matches.length===0?'Unknown tag. No item was counted.':'Duplicate tag. No item was counted.');return;
+    }
+    const match=matches[0];
+    const entry=selected.find(row=>row.item.id===match.id);
+    if(!entry){setError('That item is outside this count. No item was counted.');return;}
+    if(match.status!=='on_floor'||match.version!==entry.item.version){
+      setError('Selected stock changed. Start a new count.');return;
+    }
+    if(entry.observation==='seen'){setNotice('Tag already counted.');setSku('');return;}
+    setSelected(rows=>rows.map(row=>row===entry?{...row,observation:'seen'}:row));
+    setNotice(match.title+' counted.');setSku('');
+  }
+  async function seal(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setError('');setNotice('');
+    const form=new FormData(event.currentTarget);
+    try{
+      await ops.create({kind:'cycle_count',title:'Inventory cycle count',data:{
+        reference:String(form.get('reference')??''),
+        discrepancy:missing?String(form.get('discrepancy')??''):'',
+        selection:JSON.stringify(selected.map(row=>[row.item.id,row.item.version,row.observation])),
+        reviewed:form.get('reviewed')==='on',
+      }});
+      reset();setNotice('Count recorded. No inventory or balances were changed.');
+    }catch(err){
+      setError(err instanceof Error?err.message:'Could not confirm the count. Refresh records before retrying.');
+    }
+  }
+  return <section aria-label="Inventory cycle count" style={panel}>
+    <h2>Inventory cycle count</h2>
+    <p>Spot-check up to 12 on-floor items. Scanning marks them present; a missing item is documented, never removed from stock automatically.</p>
+    {notice&&<p role="status">{notice}</p>}
+    {error&&<p role="alert">{error}</p>}
+    {!begun?<fieldset>
+      <legend>Expected on-floor items</legend>
+      {!eligible.length&&<p>No on-floor items are available for a count.</p>}
+      {eligible.map(item=><label key={item.id} style={{display:'block'}}>
+        <input type="checkbox" checked={selected.some(row=>row.item.id===item.id)}
+          disabled={!canEdit||selected.length>=12&&!selected.some(row=>row.item.id===item.id)}
+          onChange={event=>{const mark=event.target.checked;setSelected(rows=>mark?[...rows,{item}]:rows.filter(row=>row.item.id!==item.id));}}/>
+        {String(item.data.sku)} · {item.title}
+      </label>)}
+      <button type="button" style={buttonStyles.primary} disabled={!canEdit||!selected.length} onClick={()=>{setBegun(true);setNotice('');}}>Begin selected count</button>
+    </fieldset>:<>
+      <form onSubmit={scan}>
+        <label>Scan exact count tag <input maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}
+        <button style={buttonStyles.secondary} disabled={!canEdit}>Count exact tag</button>
+      </form>
+      <ul>{selected.map(entry=><li key={entry.item.id}>
+        {String(entry.item.data.sku)} · {entry.item.title} · {entry.observation==='seen'?'Present':entry.observation==='missing'?'Missing':'Not checked'}{' '}
+        {entry.observation!=='seen'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit}
+          aria-label={(entry.observation==='missing'?'Clear missing: ':'Mark missing: ')+entry.item.title}
+          onClick={()=>{setError('');setNotice('');setSelected(rows=>rows.map(row=>row===entry?{...row,observation:entry.observation==='missing'?undefined:'missing'}:row));}}>
+          {entry.observation==='missing'?'Clear missing':'Mark missing'}
+        </button>}
+      </li>)}</ul>
+      <p>Expected {selected.length} · Present {selected.filter(row=>row.observation==='seen').length} · Missing {missing}</p>
+      <form onSubmit={seal} aria-label="Seal cycle count" style={{display:'grid',gap:space.sm}}>
+        <label>{missing?'Correction work reference':'Count reference'} <input name="reference" required minLength={3} maxLength={80}/></label>
+        {missing>0&&<label>Discrepancy or follow-up note <textarea name="discrepancy" minLength={5} maxLength={240} required/></label>}
+        <label><input type="checkbox" name="reviewed" required/> I reviewed each selected item and this does not change stock.</label>
+        <div><button style={buttonStyles.primary} disabled={!canEdit||selected.some(row=>!row.observation)}>Seal reviewed count</button>{' '}
+        <button type="button" style={buttonStyles.secondary} disabled={ops.working} onClick={reset}>Discard this count</button></div>
+      </form>
+    </>}
+    <section aria-label="Sealed cycle counts">
+      <h3>Sealed cycle counts</h3>
+      {ops.records.filter(record=>record.kind==='cycle_count').map(record=><details key={record.id}>
+        <summary>{String(record.data.reference)} · Expected {String(record.data.expectedCount)} · Present {String(record.data.seenCount)} · Missing {String(record.data.missingCount)}</summary>
+        <p>Count {record.id}</p>
+        {Boolean(record.data.discrepancy)&&<p>{String(record.data.discrepancy)}</p>}
+        <ul>{savedLines(record.data.lines).map(line=><li key={line.id}>
+          {line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}
+          {line.observation==='missing'&&<ConsignmentDiscrepancyReview count={record} line={line} ops={ops} canEdit={canEdit}/>}
+        </li>)}</ul>
+      </details>)}
+    </section>
+  </section>;
+}

@@ -2,17 +2,40 @@
 import {useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,receiptData,type Review} from './pos-reconciliation';
+import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
+import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import type {useIndustryRecords} from './useIndustryRecords';
 const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
 const usd=(c:number)=>(c/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
 type Ops=ReturnType<typeof useIndustryRecords>;
+function SavedPosEvidence({data}:{data:Ops['records'][number]['data']}){
+  const [filter,setFilter]=useState('exceptions'),[page,setPage]=useState(0);
+  let parsed:ReturnType<typeof decodeConsignmentPosEvidence>;
+  try {parsed=decodeConsignmentPosEvidence(data);}catch{return <p role="alert">Saved row evidence cannot be read. Keep the original export for review.</p>;}
+  const rows=parsed.lines.filter(row=>filter==='all'||(filter==='exceptions'?['invalid','unresolved','conflict'].includes(row.flag):row.flag===filter));
+  return <div style={box}>
+    <p>Reviewed mapping: Normalized POS CSV v1 (USD). Match the SHA-256 before locating these row numbers in the source export. Raw keys, SKUs and source file are not stored.</p>
+    <label>Saved row filter <select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}>
+      <option value="exceptions">Needs attention</option><option value="duplicate">Duplicates</option><option value="reviewed">Matched</option><option value="all">All</option>
+    </select></label>
+    <ol aria-label="Saved POS evidence rows" style={{listStyle:'none',margin:0,padding:0,display:'grid',gap:space.sm}}>
+      {rows.slice(page*20,page*20+20).map(line=><li key={line.line} style={box}>
+        <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
+        {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
+      </li>)}
+    </ol>
+    {!rows.length&&<p>No saved rows match this filter.</p>}
+    {rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous saved rows</button> Page {page+1} of {Math.ceil(rows.length/20)}
+
+        <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next saved rows</button></div>}
+  </div>;
+}
 export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   const [state,setState]=useState<{p:Review;hash:string}|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
   const attempt=useRef(0),saving=useRef(false);
-  const receipts=ops.records.filter(r=>r.kind==='pos_review');
-  const exists=state&&receipts.some(r=>r.data.sourceSha256===state.hash);
+  const receipts=ops.records.filter(r=>r.kind==='pos_review'||r.kind==='pos_evidence_review');
+  const exists=state&&receipts.some(r=>r.kind==='pos_evidence_review'&&r.data.sourceSha256===state.hash);
   async function load(file?:File){
     if(saving.current)return;
     const version=++attempt.current;setState(null);setErr('');setPage(0);setFilter('all');setBusy(!!file);
@@ -27,7 +50,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
   }
   async function save(){
     if(!canEdit||!ops.canManage||!state||exists||saving.current)return;
-    saving.current=true;setErr('');try{await ops.create({kind:'pos_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:receiptData(state.p,state.hash)});}
+    saving.current=true;setErr('');try{await ops.create({kind:'pos_evidence_review',title:'POS review · '+state.hash.slice(0,12),status:'recorded',data:evidenceReceiptData(state.p,state.hash)});}
     catch(e){setErr(e instanceof Error?e.message:'Review receipt could not be saved.');}finally{saving.current=false;}
   }
   if(!ops.canManage)return null;
@@ -37,7 +60,7 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
     <header className={styles.registerHero}><small>BACK OFFICE / RECONCILIATION</small><h2>Review a register export</h2><p>Match sales and refunds to shop inventory before reconciling the register. No sale, refund, tax entry, or settlement will be posted.</p></header>
     <div style={grid}><div style={box}><strong>1. Choose your file</strong><label>Normalized POS CSV (USD)<input type="file" accept=".csv,text/csv" disabled={ops.working} onChange={e=>void load(e.target.files?.[0])}/></label><small>Read on this device only. Up to 1,000 lines and 1 MB. No automatic connection to a register.</small><details><summary>Show required columns and format</summary><p style={{overflowWrap:'anywhere'}}><code>{HEADER}</code></p><p>One sale or refund per line. Use YYYY-MM-DD dates and positive gross and tax amounts (tax may be zero). Refunds reference the original transaction and line. SKU must match a single inventory tag exactly.</p></details></div>
     <div style={box}><strong>2. Reconcile exceptions</strong><p>Compare the reviewed basis, excluding tax, against your register. An unmatched SKU, missing original, changed line or invalid date needs review. Repeats in this file count once; this does not check a historical sales ledger.</p></div>
-    <div style={box}><strong>3. Save a review receipt</strong><p>Keep the file fingerprint, counts, and reviewed totals in this workspace. Other managers can revisit that summary, not the source file or its rows.</p></div></div>
+    <div style={box}><strong>3. Save a review receipt</strong><p>Save the confirmed standard mapping, file fingerprint, row numbers, classifications, and matched amounts. Managers can reopen that evidence without uploading the raw file.</p></div></div>
     {busy&&<p role="status">Reading your register export…</p>}{err&&<p role="alert">{err}</p>}
     {state&&p&&<section style={box} aria-label="Register preview"><h3>Review results</h3>
       <div style={grid}><div><small>REVIEWED SALES BASIS</small><h3>{usd(p.saleBasisCents)}</h3></div><div><small>REVIEWED REFUNDS BASIS</small><h3>{usd(-p.refundBasisCents)}</h3></div><div><small>NET REVIEWED BASIS · NOT POSTED</small><h3>{usd(p.saleBasisCents-p.refundBasisCents)}</h3></div></div>
@@ -57,6 +80,6 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}
-    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code><p>Manager-supplied reconciliation summary. Not a ledger entry or a payment.</p></details>)}</section>
+    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence data={r.data}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
   </section>;
 }

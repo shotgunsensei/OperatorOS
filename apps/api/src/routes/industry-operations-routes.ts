@@ -1,12 +1,23 @@
+import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { consignmentContract } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
+import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
+import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
+import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
+import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
+import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
+import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
+import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
+import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -44,8 +55,16 @@ const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
 const typeName = (kind: string) => typePrefix + kind;
 
 type Item = typeof items.$inferSelect;
-const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) =>
-  ({ id, tenantId, kind: itemType.slice(typePrefix.length), title, status, data: itemType === typeName('crew_ack') && actorId === createdByUserId ? { ...data, acknowledgedByMe: true } : data, version, updatedAt });
+const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
+  let visible=data;
+  if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
+  if(itemType===typeName('crew_ack')&&actorId===createdByUserId) visible={...data,acknowledgedByMe:true};
+  if(itemType===typeName('stock_item')&&status==='held'){
+    const {holdBy,...publicData}=data;
+    visible={...publicData,heldByMe:actorId===holdBy};
+  }
+  return {id,tenantId,kind:itemType.slice(typePrefix.length),title,status,data:visible,version,updatedAt};
+};
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 function hasManagerAccess(request: unknown) {
   const { tenantModuleAccessLevel: level, tenantContext } = request as {
@@ -84,6 +103,16 @@ function parseRecordData(contract: KindContract, input: unknown): Data {
 
 function scope(tenantId: string, slug: string) {
   return [eq(items.tenantId, tenantId), eq(items.moduleSlug, slug), isNull(items.deletedAt)];
+}
+
+function statementScope(tenantId:string,consignorId:Data[string]) {
+  return [...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_statement')),
+    sql`${items.data} ->> 'consignorId' = ${consignorId}`];
+}
+async function latestConsignmentStatement(tx:Transaction,tenantId:string,consignorId:Data[string]) {
+  const [closed]=await tx.select({data:items.data}).from(items).where(and(...statementScope(tenantId,consignorId)))
+    .orderBy(desc(sql`${items.data} ->> 'periodThrough'`)).limit(1);
+  return closed?.data;
 }
 
 async function enforce(
@@ -166,6 +195,9 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentStockReport(app,hasManagerAccess);
+  registerConsignmentRollForward(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -197,15 +229,118 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if ((contract.managerOnly || contract.managerWriteOnly) && !hasManagerAccess(request)) {
           throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This record needs manager access.');
         }
+        if(slug==='consignment'&&input.kind==='stock_item'&&
+          ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('Use the stock hold action to reserve an item.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('The workspace freezes separately recorded custody terms at intake.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('Record a reviewed bin movement to set a stock location.');
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
-          if (slug === 'consignment' && input.kind === 'pos_review') {
+          if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
+          if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='payout_worksheet')return createConsignmentPayoutWorksheet(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='recorded_batch_payout')return recordConsignmentBatchPayout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
+            // Uses the same per-tenant/module transaction lock as intake and
+            // updates, so agreement activation and intake cannot race.
+            const today=new Date().toISOString().slice(0,10);
+            const agreementScope=[...scope(tenantId,slug),eq(items.itemType,typeName('consignor_agreement')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`];
+            if(input.kind==='consignor_agreement') {
+              if(String(data.effectiveOn)<today)throw invalid('Choose today or a later UTC date.');
+              const [sameDay]=await tx.select({id:items.id}).from(items).where(and(...agreementScope,
+                sql`${items.data} ->> 'effectiveOn' = ${data.effectiveOn}`)).limit(1);
+              if(sameDay)throw badState('An agreement is already recorded for this consignor and date.');
+            } else {
+              if(Object.hasOwn(data,'agreementId'))throw invalid('The workspace resolves agreement terms at intake.');
+              const [active]=await tx.select({id:items.id,data:items.data}).from(items)
+                .where(and(...agreementScope,sql`${items.data} ->> 'effectiveOn' <= ${today}`))
+                .orderBy(desc(sql`${items.data} ->> 'effectiveOn'`),asc(items.id)).limit(1);
+              if(active) {
+                if(active.data.consignorShareBps!==data.consignorShareBps)
+                  throw badState('The current agreement split has changed. Refresh the records before receiving stock.');
+                data.agreementId=active.id;
+                data.agreementEffectiveOn=String(active.data.effectiveOn);
+              }
+            }
+          }
+          if (slug==='consignment'&&input.kind==='period_adjustment') {
+            if(!validId(data.statementId)||!validId(data.saleId))throw invalid('Choose a closed statement and an original sale.');
+            const [statement]=await tx.select({data:items.data}).from(items).where(and(
+              ...statementScope(tenantId,data.consignorId),eq(items.id,data.statementId),
+            )).limit(1);
+            const [sale]=await tx.select({data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.id,data.saleId),eq(items.itemType,typeName('stock_item')),
+              inArray(items.status,['sold','settled','sale_returned']),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+            )).limit(1);
+            if(!statement||!sale)throw notFound();
+            let originalShare:number;
+            try {originalShare=validateClosedSaleAdjustment(data,statement.data,sale.data,new Date().toISOString().slice(0,10));}
+            catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            const [prior]=await tx.select().from(items).where(and(...scope(tenantId,'consignment'),
+              eq(items.itemType,typeName('period_adjustment')),
+              sql`(${items.data} ->> 'saleId' = ${data.saleId} OR lower(${items.data} ->> 'reference') = lower(${data.reference}))`,
+            )).limit(1);
+            if(prior){
+              if(Object.keys(data).every(key=>prior.data[key]===data[key]))return {record:prior,replay:true};
+              throw badState('This sale or evidence reference already has a correction. Keep the original and refer any change to finance.');
+            }
+            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+            if(!latest)throw badState('A closed statement is required before posting a correction.');
+            Object.assign(data,{originalShareCents:originalShare,effectiveOn:consignmentPeriod(String(latest.month)).nextStart});
+          }
+          if (slug==='consignment'&&input.kind==='period_statement') {
+            const month=String(data.month);
+            const period=consignmentPeriod(month);
+            const today=new Date().toISOString().slice(0,10);
+            if(period.through>=today)throw badState('Close a completed UTC calendar month only.');
+            const [existing]=await tx.select().from(items).where(and(...statementScope(tenantId,data.consignorId),
+              sql`${items.data} ->> 'month' = ${month}`)).limit(1);
+            if(existing)return {record:existing,replay:true};
+            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+            if(latest&&consignmentPeriod(String(latest.month)).nextStart!==period.start)
+              throw badState('Close the next month in sequence. Previous statements cannot change.');
+            const ledger=await tx.select({id:items.id,status:items.status,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('stock_item')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+              inArray(items.status,['sold','settled','sale_returned']),sql`${items.data} ->> 'saleDate' <= ${period.through}`,
+            )).limit(10001);
+            const adjustments=await tx.select({id:items.id,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_adjustment')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+              sql`${items.data} ->> 'effectiveOn' <= ${period.through}`,
+            )).limit(10001);
+            if(ledger.length+adjustments.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
+            const [party]=await tx.select({title:items.title,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('consignor')),
+              sql`${items.id} = ${data.consignorId}`,
+            )).limit(1);
+            if(!party)throw notFound();
+            try {
+              const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
+              if(latest&&latest.closingCents!==totals.openingCents)
+                throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
+              const sourceDigest=consignmentPeriodSourceDigest(tenantId,String(data.consignorId),month,events);
+              Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
+            } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+          }
+          if (slug === 'consignment' && (input.kind === 'pos_review' || input.kind === 'pos_evidence_review')) {
             const [prior] = await tx.select().from(items).where(and(
-              ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
+              ...scope(tenantId, slug), eq(items.itemType, typeName(input.kind)),
               sql`${items.data} ->> 'sourceSha256' = ${data.sourceSha256}`,
             )).limit(1);
             if (prior) {
@@ -245,12 +380,73 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
+          if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
+          if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
+          if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
+          if(slug==='consignment'&&(kind==='markdown_plan'||kind==='markdown_application'))
+            throw badState('Markdown plans and applications cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
+            input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
+            throw badState('Use a reviewed markdown to lower an on-floor asking price.');
+          if(slug==='consignment'&&kind==='bin_transfer')throw badState('A stock bin movement cannot be rewritten.');
+          if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Frozen custody terms cannot be changed on an existing intake.');
+          if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
+          if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
+          if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
+          if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
           }
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&
+            ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Use the stock hold action to reserve an item.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&
+            ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
+          if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
+            &&!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record or complete a stock withdrawal.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Record a reviewed bin movement to update a stock location.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          if(slug==='consignment'&&kind==='stock_item'){
+            if(isConsignmentCustodyStage(status)){
+              if(input.title&&input.title!==current.title)throw badState('Keep the original item title in custody records.');
+              if(['sku','askingPriceCents'].some(key=>data[key]!==current.data[key]))throw badState('Keep the original item SKU and asking price during withdrawal.');
+              try {validateConsignmentCustodyDates({status,data},new Date().toISOString().slice(0,10));}
+              catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            }
+            if(status==='sale_returned'&&input.title&&input.title!==current.title)
+              throw badState('Keep the original sold item title with its return.');
+            if(status==='sale_returned'&&current.status==='sold'){
+              try {applyConsignmentSaleReturn({status,data},current,new Date().toISOString().slice(0,10));}
+              catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+              const [alreadyRecorded]=await tx.select({id:items.id}).from(items).where(and(
+                ...scope(tenantId,slug),eq(items.itemType,typeName('stock_item')),eq(items.status,'sale_returned'),
+                sql`lower(${items.data} ->> 'refundReceiptReference') = lower(${data.refundReceiptReference})`,
+              )).limit(1);
+              if(alreadyRecorded)throw badState('This refund reference is already used. Include its item line for a multi-item receipt.');
+            }
+            if((status==='held'||current.status==='held')&&input.title&&input.title!==current.title)
+              throw badState('Release the hold before editing this item.');
+            try {applyConsignmentStockHold({status,data},current,userId,Date.now());}
+            catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+          }
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
+            const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
+            if(typeof eventDate==='string'){
+              const closed=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+              if(closed&&eventDate<=String(closed.periodThrough))
+                throw badState('That date is in a closed period. Keep the original date and refer the correction to finance.');
+            }
+          }
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&current.status!=='settled')
+            await assertConsignmentBatchReferenceUnused(tx,tenantId,data.settlementReference,badState);
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
