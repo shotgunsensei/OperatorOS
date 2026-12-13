@@ -24,7 +24,7 @@ async function authorize(tx:Executor,s:Scope,write:boolean) {
     JOIN tenant_users m ON m.tenant_id=st.tenant_id AND m.user_id=${s.actor}
     JOIN users u ON u.id=m.user_id AND u.status='active'
     WHERE st.tenant_id=${s.tenant} AND st.id=${s.station} AND m.role IN ('owner','admin','member')
-    ${write?sql`FOR UPDATE OF st FOR SHARE OF m,u`:sql`FOR SHARE OF st,m,u`}`)).rows[0];
+    ${write?sql`FOR NO KEY UPDATE OF st FOR SHARE OF m,u`:sql`FOR SHARE OF st,m,u`}`)).rows[0];
   if(!st)throw notFound();
   if(st.cashierId===s.actor)return;
   if(!s.manager)throw notFound();
@@ -109,8 +109,16 @@ export async function endRegisterPickup(s:Scope,code:string,input:{action:Pickup
       return {created:false,value:{code,action:entry.action}};
     }
     if(input.action==='collected'){
+      // Ready/recall share the station lock. Refund and close serialize on the drawer.
+      // A new statement AFTER this lock is essential: a previous snapshot cannot see a
+      // refund inserted by the drawer holder while we were waiting.
+      const drawer=await tx.execute(sql`SELECT d.id /* pickup_handoff_drawer_fence */
+        FROM food_register_drawers d JOIN food_register_pickup_display e
+          ON e.tenant_id=d.tenant_id AND e.station_id=d.station_id AND e.drawer_id=d.id
+        WHERE ${entriesScope(s)} AND e.code=${code} FOR SHARE OF d`);
+      if(!drawer.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
       const staged=await tx.execute(sql`SELECT 1 ${entryJoin} WHERE ${entriesScope(s)} AND e.code=${code}
-        AND ${live} AND ${eligible} AND ${ready} FOR SHARE OF d`);
+        AND ${live} AND ${eligible} AND ${ready}`);
       if(!staged.rows.length)throw new RegisterPickupError('REGISTER_PICKUP_NOT_READY');
     }
     const updated=await tx.execute(sql`UPDATE food_register_pickup_display AS e
