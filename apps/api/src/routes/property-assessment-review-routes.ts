@@ -1,5 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyAgingReviewMounted} from '../lib/industry/property-aging-review-capability.js';
+import {propertyAgingReviewService} from '../lib/industry/property-aging-review.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -50,7 +52,13 @@ export function registerPropertyAssessmentReviewRoutes(app:FastifyInstance,servi
   };
   const write={...read,bodyLimit:12288,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
   app.get(base+'/routing-options',read,async(request,reply)=>{
-    try{empty.parse(request.query);return await service.options(actor(request));}
+    try{
+      empty.parse(request.query);
+      const staff=actor(request), result=await service.options(staff);
+      if(!isPropertyAgingReviewMounted(app))return result;
+      const aging=await propertyAgingReviewService(databasePool).assessmentChoices(staff);
+      return {...result,agingAssessments:aging.reviews,moreAgingAssessments:aging.more};
+    }
     catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:reviewId',write,async(request,reply)=>{
