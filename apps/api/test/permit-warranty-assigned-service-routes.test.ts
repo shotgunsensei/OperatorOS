@@ -124,6 +124,29 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.deepEqual(expectStatus(await call(unassigned,'GET',scope),200).visits.map((r:{id:string})=>r.id),[followUp.id]);
     expectStatus(await call(unassigned,'PATCH',scope+'/'+followUp.id,{action:'arrive',expectedVersion:1}),409);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+prior.id,{title:'Rewrite visit',expectedVersion:prior.version}),404);
+    const followPath=scope+'/'+followUp.id;
+    const handback={action:'hand_back',expectedVersion:followUp.version,reasonCode:'parts_required',detail:'A synthetic replacement bracket is needed.'};
+    expectStatus(await call(staff,'PATCH',followPath,handback),404);
+    expectStatus(await call(owner,'PATCH',followPath,handback),403);
+    expectStatus(await call(other,'PATCH',followPath,handback),404);
+    expectStatus(await call(unassigned,'PATCH',followPath,{...handback,expectedVersion:followUp.version+1}),409);
+    const handedBack=expectStatus(await call(unassigned,'PATCH',followPath,handback),200).visit;
+    assert.equal(handedBack.status,'handed_back');
+    assert.equal(handedBack.data.handbackBy,unassigned.id);
+    assert.equal(handedBack.data.handbackFromState,'assigned');
+    assert.equal(handedBack.data.handbackReasonCode,'parts_required');
+    assert.deepEqual(expectStatus(await call(unassigned,'PATCH',followPath,handback),200).visit,handedBack);
+    expectStatus(await call(unassigned,'PATCH',followPath,{...handback,detail:'A changed reason cannot replace the recorded one.'}),409);
+    expectStatus(await call(unassigned,'PATCH',followPath,{action:'arrive',expectedVersion:handedBack.version}),409);
+    expectStatus(await call(owner,'PATCH',followPath,{...accept,expectedVersion:handedBack.version}),409);
+    const handoff={...reopen,requestId:randomUUID(),reason:'Reviewed the exact handback and assigned a different qualified technician.',
+      expectedVersion:handedBack.version,assigneeId:staff.id};
+    const successor=expectStatus(await call(owner,'POST',followPath+'/reopen',handoff),201).visit;
+    assert.equal(successor.data.reopensVisitId,handedBack.id);
+    const history=expectStatus(await call(owner,'GET',scope),200).visits.find((r:{id:string})=>r.id===handedBack.id);
+    assert.equal(history.data.handbackAt,handedBack.data.handbackAt);
+    assert.equal(history.data.handbackDetail,handback.detail);
+    assert.equal(history.data.successorId,successor.id);
     const current=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===original.id);
     assert.deepEqual(current,original);
   }finally{
