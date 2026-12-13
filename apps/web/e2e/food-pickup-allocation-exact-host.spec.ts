@@ -130,6 +130,22 @@ test('Food exact-host held tickets share one private pickup slot and release wit
     await assigning.getByRole('button',{name:'Assign pickup slot',exact:true}).click();
     await expect(assigning.getByRole('alert')).toContainText('This slot is at its planned limit');
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderA);
+    if(process.env.OPERATOROS_FOOD_STOP_STOCK_CAP_ENABLED==='1'){
+      const cap=randomUUID();
+      await write(stationPath+'/availability/fixture-tea',{expectedMenuId:staffMenu,revision:0,soldOut:false,countedUnits:1,commandId:randomUUID()});
+      await write(planPath+'/stock-plans/'+cap,{menuId:staffMenu,itemId:'fixture-tea',planRevision:1,countRevision:1,quantity:1,internalOnly:true});
+      await write(planPath+'/stock-claims/'+staffDrawer+'/'+staffOrderA+'/'+randomUUID(),{action:'claim',capId,orderVersion:1,allocationRevision:1});
+      await assigning.getByRole('button',{name:'Refresh held pickup tickets'}).click();
+      await expect(assigning.getByRole('status').filter({hasText:'Release this ticket’s private stock claim'})).toBeVisible();
+      await expect(assigning.getByRole('button',{name:'Release pickup slot',exact:true})).toHaveCount(0);
+      await expect(assigning.getByRole('button',{name:'Move pickup slot',exact:true})).toHaveCount(0);
+      await heldDesk.getByText('Private stop stock planning',{exact:true}).click();
+      const planning=heldDesk.getByRole('region',{name:'Private stop stock planning'});
+      await planning.getByRole('button',{name:'Load stop stock planning'}).click();
+      await planning.getByRole('button',{name:'Release planning claim',exact:true}).click();
+      await expect(planning.getByText('Planning claim released. No physical stock was added.')).toBeVisible();
+      await assigning.getByRole('button',{name:'Refresh held pickup tickets'}).click();
+    }
     await assigning.getByRole('button',{name:'Release pickup slot',exact:true}).click();
     await expect(assigning.getByText('Internal slot released.',{exact:true})).toBeVisible();
     await assigning.getByLabel('Held pickup ticket').selectOption(staffDrawer+':'+staffOrderB);
