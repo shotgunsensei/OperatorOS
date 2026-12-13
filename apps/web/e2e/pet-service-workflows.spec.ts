@@ -1761,16 +1761,17 @@ test('Pet manager scans verified shift coverage exceptions and opens one exact n
   expect(await queue.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
-test('Pet manager confirms exact dated class trainer and releases staffing on a phone without seat activity',async({page})=>{
+test('Pet manager confirms exact dated class trainer and replaces staffing atomically on a phone without seat activity',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[
     row('ready-class','group_class','Synthetic class','open',{classLabel:'Synthetic class',seriesId:'series',date:'2027-06-12',
       startTime:'10:00',duration:45,capacity:2,timeZone:'America/New_York',startsAtUtc:'2027-06-12T14:00:00.000Z'}),
     row('trainer','worker_qualification','Synthetic trainer','qualified',{workerId:'synthetic-worker',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+    row('backup','worker_qualification','Synthetic backup','qualified',{workerId:'synthetic-backup',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
   ];
   const posted:unknown[]=[];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
-  let confirmed=false;
+  let staffingId:string|null=null,qualificationId:string|null=null;
   await page.route('**/industry-operations/class-staffing*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(req.method()==='GET')expect(Object.fromEntries(url.searchParams)).toEqual({classId:'ready-class',classVersion:'1'});
@@ -1779,14 +1780,18 @@ test('Pet manager confirms exact dated class trainer and releases staffing on a 
       const body=req.postDataJSON();posted.push(body);
       if(body.action==='confirm'){
         expect(body).toEqual({action:'confirm',classId:'ready-class',classVersion:1,qualificationId:'trainer',qualificationVersion:1});
-        confirmed=true;
+        staffingId='staffing-receipt';qualificationId='trainer';
+      }else if(body.action==='replace'){
+        expect(body).toEqual({action:'replace',classId:'ready-class',classVersion:1,staffingId:'staffing-receipt',
+          qualificationId:'backup',qualificationVersion:1,reason:'schedule_change'});
+        staffingId='replacement-receipt';qualificationId='backup';
       }else{
-        expect(body).toEqual({action:'release',classId:'ready-class',classVersion:1,staffingId:'staffing-receipt'});
-        confirmed=false;
+        expect(body).toEqual({action:'release',classId:'ready-class',classVersion:1,staffingId:'replacement-receipt'});
+        staffingId=null;qualificationId=null;
       }
     }
-    return route.fulfill({json:{state:confirmed?'confirmed':'unconfirmed',classVersion:1,
-      staffingId:confirmed?'staffing-receipt':null,qualificationId:confirmed?'trainer':null,localDate:'2027-06-12',localTime:'10:00',timeZone:'America/New_York'}});
+    return route.fulfill({json:{state:staffingId?'confirmed':'unconfirmed',classVersion:1,canReplace:!!staffingId,
+      staffingId,qualificationId,localDate:'2027-06-12',localTime:'10:00',timeZone:'America/New_York'}});
   });
   const cls=page.getByRole('article',{name:'Synthetic class',exact:true});
   await cls.getByRole('button',{name:'Show class roster'}).click();
@@ -1797,9 +1802,18 @@ test('Pet manager confirms exact dated class trainer and releases staffing on a 
   await lane.getByLabel('Trainer qualification').selectOption('trainer');
   await lane.getByRole('button',{name:'Confirm trainer'}).click();
   await expect(lane.getByRole('status')).toHaveText('Trainer confirmed for the recorded schedule. Synthetic trainer.');
+  await lane.getByRole('button',{name:'Choose replacement trainer'}).click();
+  const form=lane.getByRole('form',{name:'Replace trainer staffing'});
+  await expect(form).toContainText('The original trainer remains scheduled');
+  expect(posted).toHaveLength(1);
+  await form.getByLabel('Replacement qualification').selectOption('backup');
+  await form.getByLabel('Replacement reason').selectOption('schedule_change');
+  await form.getByRole('button',{name:'Confirm trainer replacement'}).click();
+  await expect(lane.getByRole('status')).toHaveText('Trainer confirmed for the recorded schedule. Synthetic backup.');
+  await expect(lane).toContainText('Seats, attendance and class time did not change.');
   await lane.getByRole('button',{name:'Release trainer staffing'}).click();
   await expect(lane.getByRole('status')).toHaveText('No trainer confirmed.');
-  expect(posted).toHaveLength(2);
+  expect(posted).toHaveLength(3);
   expect(records[0]).toMatchObject({status:'open',version:1});
   expect(records.some(row=>row.kind==='class_enrollment')).toBe(false);
   expect(await lane.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
