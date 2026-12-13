@@ -13,6 +13,7 @@ import { enforceChurchCommunicationDraft } from '../lib/industry/church-communic
 import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
+import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -180,6 +181,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
+  await registerChurchFreeEventRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
