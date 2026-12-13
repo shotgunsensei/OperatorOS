@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto';
+import {PermitBundleFixtureError,verifyDisposablePermitBundle} from '../src/lib/industry/construction-closeout-bundle-fixture.js';
+import {validatePermitReviewedPng} from './_permit-milestone-reviewed-png.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -94,6 +97,16 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     const packets='/projects/'+project.id+'/closeout-packets';
     const final=expectStatus(await call(owner,'POST',packets,{expectedVersion:review.expectedVersion,expectedSourceSha256:review.sourceSha256,
       expectedPreviousSha256:review.expectedPreviousSha256,requestId:randomUUID()}),201).packet;
+    // A signed manager can see the existing manifest, but an attestation alone never permits any byte bundle.
+    const exactPacket='/'+final.id;
+    const packet=expectStatus(await call(owner,'GET',packets+exactPacket),200).packet;
+    expectStatus(await call(staff,'GET',packets+exactPacket),404);
+    expectStatus(await call(other,'GET',packets+exactPacket),404);
+    const emptySupplement=JSON.stringify({format:'permit-file-bindings-v1',tenantId:owner.currentTenantId,projectId:project.id,packetSha256:packet.digest,files:[]});
+    assert.throws(()=>verifyDisposablePermitBundle({target:{tenantId:owner.currentTenantId,projectId:project.id,packetSha256:packet.digest,
+      supplementSha256:createHash('sha256').update(emptySupplement).digest('hex')},manifest:packet.manifest,supplement:emptySupplement,
+      files:new Map(),validateReviewedPng:validatePermitReviewedPng}),PermitBundleFixtureError);
+    expectStatus(await call(owner,'GET',packets+exactPacket+'/bundle'),404);
     const suffix='/'+final.id+'/handoff?digest='+final.digest;
     const selected=await call(owner,'GET',packets+suffix);
     assert.equal(selected.headers['cache-control'],'private, no-store');
