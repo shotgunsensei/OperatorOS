@@ -4,10 +4,12 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import {applyPropertyMaintenanceHandoffSchema,verifyPropertyMaintenanceHandoffSchema} from './industry/property-maintenance-handoff.js';
 import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from './industry/property-arc-condition.js';
 import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
 import {applyPropertyBudgetPlanSchema,verifyPropertyBudgetPlanSchema} from './industry/property-budget-plan.js';
 import { propertyAdvisoryPollReleaseHook } from './industry/property-advisory-poll-integration.js';
+import {ensureFoodKitchenExpedite,verifyFoodKitchenExpedite} from './industry/food-kitchen-expedite-schema.js';
 import {ensureFoodPickupAllocation,verifyFoodPickupAllocation} from './industry/food-pickup-allocation-schema.js';
 import { ensureFoodPickupMenu, verifyFoodPickupMenu } from './industry/food-pickup-menu-schema.js';
 import { ensureFoodRecipeYield, verifyFoodRecipeYield } from './industry/food-recipe-yield-schema.js';
@@ -232,6 +234,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_pickup_capacity_allocations: ensureFoodPickupAllocation,
   hoa_private_vendor_historical_references: () => applyPropertyHistoricalVendorRefSchema(databasePool),
   hoa_private_arc_condition_evidence: () => applyPropertyArcConditionSchema(databasePool),
+  food_kitchen_lane_expedite: ensureFoodKitchenExpedite,
+  hoa_private_maintenance_handoffs: () => applyPropertyMaintenanceHandoffSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -858,6 +862,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodPickupAllocation();
   await verifyPropertyHistoricalVendorRefSchema(databasePool);
   await verifyPropertyArcConditionSchema(databasePool);
+  await verifyFoodKitchenExpedite();
+  await verifyPropertyMaintenanceHandoffSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

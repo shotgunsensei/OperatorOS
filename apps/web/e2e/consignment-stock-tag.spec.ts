@@ -105,6 +105,14 @@ async function start(page:Page,path:string,rows:Row[]){
       const audited=row(id,'bin_transfer','Stock bin movement','recorded',{...d.data,stockTitle:stock.title,destination});
       rows.push(audited);return r.fulfill({status:201,json:audited});
     }
+    if(d.kind==='markdown_withdrawal'){
+      expect(d.data).toMatchObject({planId:'fixture-unapplied-plan',stockId:'fixture-unapplied-stock',expectedVersion:1,
+        oldCents:9500,newCents:7100,reference:'STOP-PHONE-071',reviewed:true});
+      const saved=row('confirmed-stop-071','markdown_withdrawal','Withdrawn markdown plan','withdrawn',{
+        ...d.data,sku:'WITHDRAW-PLATE',withdrawnOn:new Date().toISOString().slice(0,10),
+      });
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='markdown_plan'){
       expect(d.data).toMatchObject({stockId:'fixture-markdown-1',expectedVersion:1,oldCents:9500,newCents:8201,
         reference:'MD-NEW-071',reviewed:true});
@@ -332,6 +340,41 @@ test('manager scans, assigns and transfers a physical bin; inventory can find th
  await expect(inventory.getByText('Bin: SHOP/DISPLAY/Z9',{exact:true})).toBeVisible();
  await expect(inventory.getByText(/\$44\.00 asking/)).toBeVisible();
  await expect(inventory.getByText('Held other',{exact:true})).toHaveCount(0);
+});
+
+test('manager withdraws a future markdown and reopens its stop audit without repricing stock on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const future=new Date(Date.now()+4*86_400_000).toISOString().slice(0,10);
+ const existing=row('fixture-unapplied-stock','stock_item','Withdrawn promo plate','on_floor',{
+   sku:'WITHDRAW-PLATE',askingPriceCents:9500,consignorShareBps:6000,
+ });
+ const plan=row('fixture-unapplied-plan','markdown_plan','Original future markdown','scheduled',{
+   stockId:existing.id,sku:'WITHDRAW-PLATE',stockTitle:existing.title,expectedVersion:1,oldCents:9500,newCents:7100,
+   effectiveOn:future,reference:'FUTURE-PHONE-071',reason:'Previously planned promotion.',
+ });
+ const rows=[existing,plan];
+ await start(page,'markdown-stop',rows);
+ const region=page.getByRole('region',{name:'Inventory markdowns'});
+ const summary=region.getByText('FUTURE-PHONE-071 · WITHDRAW-PLATE · $95.00 to $71.00',{exact:true});
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ await summary.click();
+ await region.getByText('Withdraw unapplied markdown',{exact:true}).click();
+ const form=region.getByRole('form',{name:'Withdraw markdown FUTURE-PHONE-071'});
+ await form.getByLabel('Withdrawal evidence reference').fill('STOP-PHONE-071');
+ await form.getByLabel('Why withdraw this plan?').fill('Manager canceled the promotion before it started.');
+ await form.getByRole('checkbox',{name:/verified the original plan and current asking price/}).check();
+ await form.getByRole('button',{name:'Record markdown withdrawal'}).click();
+ await expect(region.getByText('Markdown withdrawn. Stock price and sales history were not changed.',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ await summary.click();
+ await expect(region.getByText(/Withdrawn .* STOP-PHONE-071 .* Audit confirmed-stop-071/)).toBeVisible();
+ await expect(region.getByText('Withdraw unapplied markdown',{exact:true})).toHaveCount(0);
+ await expect(region.getByRole('button',{name:'Apply due markdown'})).toHaveCount(0);
+ await region.getByLabel('On-floor item').selectOption({label:'WITHDRAW-PLATE · Withdrawn promo plate'});
+ await expect(region.getByText('Current asking price: $95.00',{exact:true})).toBeVisible();
+ expect(rows.find(record=>record.id===existing.id)).toEqual(existing);
+ expect(rows.find(record=>record.id===plan.id)).toEqual(plan);
 });
 
 test('manager schedules a future markdown then independently applies a previously due price',async({page})=>{

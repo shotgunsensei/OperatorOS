@@ -3408,7 +3408,12 @@ export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
 export type FoodKitchenState = 'active'|'ready'|'offline-review';
 export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string};
-export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;lines:{
+export type FoodKitchenExpediteAction='request'|'approve'|'withdraw';
+export type FoodKitchenExpediteInput={action:FoodKitchenExpediteAction;ticketRevision:number;revision:number;commandId:string;reason:string};
+export type FoodKitchenExpediteEvent={revision:number;ticketRevision:number;action:FoodKitchenExpediteAction;actorId:string|null;reason:string;actedAt:string};
+export type FoodKitchenExpedite={eligible:boolean;canApprove:boolean;revision:number;ticketRevision:number;
+  current:FoodKitchenExpediteEvent|null;audit:FoodKitchenExpediteEvent[]};
+export type FoodKitchenTicket = FoodKitchenCursor & {queuedAt:string;readyAt:string|null;revision:number;expedited?:true;lines:{
   name:string;variantName:string;quantity:number;allergyNotes:string;modifiers:string[];
 }[]};
 const kitchenPath=(station:string,lane:FoodRegisterPrepLane)=>'/stations/'+encodeURIComponent(station)+'/kitchen/'+lane;
@@ -3463,6 +3468,10 @@ const registerOrder = (drawer: string,order: string) => registerDrawer(drawer) +
 export const foodRegisterApi = {
   kitchenLanes:(tenant:string,after?:string,signal?:AbortSignal)=>
     foodRegisterFetch<{lanes:FoodKitchenLane[];nextCursor:string|null}>(tenant,'/stations/kitchen'+registerParams(after),'GET',undefined,signal),
+  kitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor)=>
+    foodRegisterFetch<FoodKitchenExpedite>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite'),
+  changeKitchenExpedite:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenExpediteInput)=>
+    foodRegisterFetch<FoodKitchenExpediteEvent>(tenant,kitchenPath(station,lane)+'/tickets/'+encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/expedite','PUT',command),
   kitchenQueue:(tenant:string,station:string,lane:FoodRegisterPrepLane,state:FoodKitchenState,after:FoodKitchenCursor|null,signal?:AbortSignal)=>
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
       '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),

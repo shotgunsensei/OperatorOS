@@ -10,6 +10,7 @@ import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
+import ChurchNoShowReview from './ChurchNoShowReview';
 import { ChurchProducerCoordinator } from './ChurchProducer';
 import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
 import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
@@ -378,6 +379,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </details>}
             {selected.status==='planned'&&slot.data.volunteerId&&needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)&&
               <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
+            {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
+              create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
             {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
             {canWrite && selected.status === 'planned' && <div style={line}>

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
+import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 3vw, 20px)'} satisfies CSSProperties;
@@ -117,6 +118,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
     {view?.tickets.map(ticket=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <strong>Ticket {ticket.orderId.slice(-6).toUpperCase()}</strong>
+      {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
       {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
       <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>
@@ -124,6 +126,8 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
+      {canManage&&state==='active'&&<FoodTruckKitchenExpedite tenant={tenant} active={active} ticket={ticket}
+        refresh={()=>{setAfter(null);setRefresh(v=>v+1);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
         <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
         <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>

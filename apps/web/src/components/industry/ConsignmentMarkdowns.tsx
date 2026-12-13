@@ -20,6 +20,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
   const item=floor.find(row=>row.id===selected);
   const plans=ops.records.filter(row=>row.kind==='markdown_plan');
   const events=ops.records.filter(row=>row.kind==='markdown_application');
+  const withdrawals=ops.records.filter(row=>row.kind==='markdown_withdrawal');
   const today=new Date().toISOString().slice(0,10);
   const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
   async function schedule(event:FormEvent<HTMLFormElement>){
@@ -45,6 +46,18 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
       ops.reload();
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown application.');}
   }
+  async function withdraw(event:FormEvent<HTMLFormElement>,plan:typeof plans[number]){
+    event.preventDefault();setError('');setNotice('');onAppliedNotice('');
+    const form=new FormData(event.currentTarget);
+    try{
+      await ops.create({kind:'markdown_withdrawal',title:'Withdrawn markdown plan',data:{
+        planId:plan.id,stockId:String(plan.data.stockId),expectedVersion:Number(plan.data.expectedVersion),
+        oldCents:Number(plan.data.oldCents),newCents:Number(plan.data.newCents),effectiveOn:String(plan.data.effectiveOn),
+        reference:String(form.get('reference')??''),reason:String(form.get('reason')??''),reviewed:form.get('reviewed')==='on',
+      }});
+      setNotice('Markdown withdrawn. Stock price and sales history were not changed.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown withdrawal.');}
+  }
   return <section aria-label="Inventory markdowns" style={panel}>
     <h2>Inventory markdowns</h2>
     <p>Schedule a lower price for a future UTC date. Nothing changes automatically. Apply a due plan only if the original on-floor price and version are still current.</p>
@@ -68,6 +81,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
       {!plans.length&&<p>No markdowns are scheduled.</p>}
       {plans.map(plan=>{
         const applied=events.find(event=>event.data.planId===plan.id);
+        const withdrawn=withdrawals.find(event=>event.data.planId===plan.id);
         const current=stock.find(row=>row.id===plan.data.stockId);
         const stale=current?.status!=='on_floor'||current?.version!==plan.data.expectedVersion||current?.data.askingPriceCents!==plan.data.oldCents;
         const due=String(plan.data.effectiveOn)<=today;
@@ -75,12 +89,22 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
           <summary>{String(plan.data.reference)} · {String(plan.data.sku)} · {money(plan.data.oldCents)} to {money(plan.data.newCents)}</summary>
           <p>{String(plan.data.stockTitle)} · Effective {String(plan.data.effectiveOn)} UTC</p>
           <p>{String(plan.data.reason)}</p>
-          {applied?<p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>:
+          {withdrawn?<p>Withdrawn {String(withdrawn.data.withdrawnOn)} UTC · {String(withdrawn.data.reference)} · {String(withdrawn.data.reason)} · Audit {withdrawn.id}</p>:
+            applied?<p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>:
             stale?<p>Original floor price or version changed. This plan cannot be applied.</p>:
             due?<form aria-label={'Apply markdown '+String(plan.data.reference)} onSubmit={event=>void apply(event,plan.id)}>
               <label><input type="checkbox" name="reviewed" required/> Apply the reviewed price to current on-floor stock.</label>{' '}
               <button style={buttonStyles.secondary} disabled={!canEdit}>Apply due markdown</button>
             </form>:<p>Not due yet. No price has changed.</p>}
+          {!withdrawn&&!applied&&!stale&&<details style={panel}>
+            <summary>Withdraw unapplied markdown</summary>
+            <form aria-label={'Withdraw markdown '+String(plan.data.reference)} style={panel} onSubmit={event=>void withdraw(event,plan)}>
+              <label>Withdrawal evidence reference <input name="reference" required minLength={3} maxLength={80}/></label>
+              <label>Why withdraw this plan? <textarea name="reason" required minLength={8} maxLength={180}/></label>
+              <label><input type="checkbox" name="reviewed" required/> I verified the original plan and current asking price. Withdrawal does not change stock price.</label>
+              <button style={buttonStyles.secondary} disabled={!canEdit}>Record markdown withdrawal</button>
+            </form>
+          </details>}
         </details>;
       })}
     </section>

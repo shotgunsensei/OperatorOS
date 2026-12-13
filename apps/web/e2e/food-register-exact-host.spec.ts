@@ -770,6 +770,69 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await expect(assigning.getByText('Private test note')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   });
+  await test.step('Two managers prioritize one active kitchen lane ticket at phone width',async()=>{
+    const testStation=randomUUID(),testMenu=randomUUID(),testDrawer=randomUUID(),ticketIds=[randomUUID(),randomUUID()];
+    const stationPath='/api/modules/food-truck-ops/register/stations/'+testStation;
+    const orderPath='/api/modules/food-truck-ops/register/drawers/'+testDrawer+'/orders/';
+    await write(stationPath,{label:'Phone expedite station',cashierId:actor.id});
+    await write(stationPath+'/menus/'+testMenu,{label:'Phone expedite menu',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['prep-entree'],
+      items:[{id:'prep-entree',name:'Expedite entree',allergyNotes:'Contains wheat',prepLane:'hot',
+        variants:[{id:'standard',name:'Standard',priceCents:500}],modifierGroups:[]}]});
+    await write(stationPath+'/drawers/'+testDrawer,{floatCents:1000});
+    for(const id of ticketIds){
+      await write(orderPath+id,{expectedMenuId:testMenu,channel:'walk-up',note:'',tipCents:0,
+        lines:[{itemId:'prep-entree',variantId:'standard',quantity:1,modifierIds:[]}]});
+      const cash=await page.evaluate(async({path,tenant})=>{
+        const response=await fetch(path,{method:'POST',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},
+          body:JSON.stringify({operationId:'fixture-expedite-paid',expectedVersion:1,receivedCents:500})});
+        return {status:response.status,text:await response.text()};
+      },{path:orderPath+id+'/cash',tenant:actor.tenant_id});
+      expect(cash.status,cash.text).toBe(200);
+    }
+    const grantDb=new Client({connectionString:database.url});
+    await grantDb.connect();
+    try{
+      await grantDb.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
+        SELECT $1,u.id,m.id,'manager' FROM users u CROSS JOIN modules m WHERE u.email=$2 AND m.slug='food-truck-ops'`,[actor.tenant_id,staffEmail]);
+    }finally{await grantDb.end();}
+    const label='Ticket '+ticketIds[1].slice(-6).toUpperCase();
+    await page.reload();
+    await page.getByRole('button',{name:'Open kitchen',exact:true}).click();
+    await page.getByLabel('Prep lane').selectOption(testStation+':hot');
+    const lane=page.getByRole('region',{name:'Hot prep queue'});
+    const delayed=lane.getByRole('article').filter({hasText:label});
+    await expect(delayed.getByText('Contains wheat',{exact:false})).toBeVisible();
+    await delayed.getByText('Manager expedite review',{exact:true}).click();
+    const applicant=delayed.getByRole('region',{name:'Manager expedite review'});
+    await applicant.getByRole('button',{name:'Load expedite audit'}).click();
+    await applicant.getByLabel('Private operational reason').fill('Synthetic kitchen expedite request');
+    await applicant.getByRole('button',{name:'Request expedite',exact:true}).click();
+    await expect(applicant.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
+    await expect(applicant.getByRole('button',{name:'Approve expedite',exact:true})).toHaveCount(0);
+
+    const reviewerContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+    try{
+      await reviewerContext.route('**/*',route=>permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+      const reviewer=await reviewerContext.newPage();
+      await reviewer.goto(appOrigin+'/app/apps/food-truck-ops');
+      await reviewer.getByTestId('input-email').fill(staffEmail);
+      await reviewer.getByTestId('input-password').fill(password);
+      await reviewer.getByTestId('button-login').click();
+      await reviewer.getByRole('button',{name:'Open kitchen',exact:true}).click();
+      await reviewer.getByLabel('Prep lane').selectOption(testStation+':hot');
+      const reviewingLane=reviewer.getByRole('region',{name:'Hot prep queue'});
+      const reviewingTicket=reviewingLane.getByRole('article').filter({hasText:label});
+      await reviewingTicket.getByText('Manager expedite review',{exact:true}).click();
+      const reviewerDesk=reviewingTicket.getByRole('region',{name:'Manager expedite review'});
+      await reviewerDesk.getByRole('button',{name:'Load expedite audit'}).click();
+      await reviewerDesk.getByLabel('Private operational reason').fill('Synthetic second manager approval');
+      await reviewerDesk.getByRole('button',{name:'Approve expedite',exact:true}).click();
+      await expect(reviewingLane.getByRole('article').first()).toContainText(label);
+      await expect(reviewingTicket.getByText('Manager-approved priority',{exact:true})).toBeVisible();
+      await expect(reviewingTicket.getByRole('button',{name:'Mark ready',exact:true})).toBeVisible();
+      expect(await reviewer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    }finally{await reviewerContext.close();}
+  });
   await test.step('Manager comps one frozen line on the phone register', async()=>{
     const compStationPath='/api/modules/food-truck-ops/register/stations/'+randomUUID();
     await write(compStationPath,{label:'Phone comp test window',cashierId:actor.id});

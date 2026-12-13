@@ -280,6 +280,61 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(markdownAudit.length,1);
     assert.equal(markdownAudit[0].userId,staff.id);
 
+    const futureStockForWithdrawal=await createCycleItem('Withdrawal fixture stock','WITHDRAW-FUTURE');
+    const futurePlanForWithdrawal=await checked('POST',inventory,{...markdownBody,data:{...markdownBody.data,
+      stockId:futureStockForWithdrawal.id,expectedVersion:futureStockForWithdrawal.version,reference:'MD-WITHDRAW-FUTURE',
+    }});
+    const withdrawMarkdown=(planId:string,stock:IndustryRow,effectiveOn:string,newCents:number,reference:string)=>({
+      kind:'markdown_withdrawal',title:'Reviewed markdown withdrawal fixture',data:{
+        planId,stockId:stock.id,expectedVersion:stock.version,oldCents:Number(stock.data.askingPriceCents),newCents,
+        effectiveOn,reference,reason:'Manager reviewed the original price and stopped this plan.',reviewed:true,
+      },
+    });
+    const futureWithdrawal=withdrawMarkdown(futurePlanForWithdrawal.id,futureStockForWithdrawal,tomorrow,7901,'MD-WITHDRAW-001');
+    assert.equal((await call('POST',inventory,futureWithdrawal,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,futureWithdrawal,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,futureWithdrawal,outsider)).statusCode,404);
+    for(const patch of [{newCents:7900},{expectedVersion:3},{effectiveOn:today},{reference:'MD-WITHDRAW-FUTURE'}]){
+      const result=await call('POST',inventory,{...futureWithdrawal,data:{...futureWithdrawal.data,...patch}});
+      assert.equal(result.statusCode,409,result.body);
+    }
+    const withdrawRace=await Promise.all([
+      call('POST',inventory,futureWithdrawal),
+      call('POST',inventory,{...futureWithdrawal,data:{...futureWithdrawal.data,reference:'md-withdraw-001'}}),
+    ]);
+    assert.deepEqual(withdrawRace.map(r=>r.statusCode).sort(),[200,201],withdrawRace.map(r=>r.body).join(' '));
+    const savedWithdrawal=withdrawRace[0].json();
+    assert.equal(savedWithdrawal.id,withdrawRace[1].json().id);
+    assert.equal(savedWithdrawal.data.oldCents,9500);
+    assert.equal(savedWithdrawal.data.effectiveOn,tomorrow);
+    assert.equal((await call('POST',inventory,action(futurePlanForWithdrawal.id))).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+savedWithdrawal.id,{expectedVersion:savedWithdrawal.version,title:'Rewrite audit'})).statusCode,409);
+    const alreadyApplied=await call('POST',inventory,withdrawMarkdown(dueId,markdownFixture,yesterday,7901,'MD-WITHDRAW-APPLIED'));
+    assert.equal(alreadyApplied.statusCode,409,alreadyApplied.body);
+    assert.match(alreadyApplied.body,/was applied/);
+    const reservedWithdrawal=await call('POST',inventory,withdrawMarkdown(oldId,reserved,yesterday,7101,'MD-WITHDRAW-STOCK-CHANGED'));
+    assert.equal(reservedWithdrawal.statusCode,409,reservedWithdrawal.body);
+    const soldWithdrawal=await call('POST',inventory,withdrawMarkdown(oldSoldId,settledPrice,yesterday,7101,'MD-WITHDRAW-SOLD'));
+    assert.equal(soldWithdrawal.statusCode,409,soldWithdrawal.body);
+    const raceMarkdownStock=await createCycleItem('Apply versus withdraw inventory','MD-TERMINAL-RACE');
+    const raceMarkdownPlan=await seedDue(raceMarkdownStock,'MD-TERMINAL-RACE-PLAN',7601);
+    const competing=await Promise.all([
+      call('POST',inventory,action(raceMarkdownPlan)),
+      call('POST',inventory,withdrawMarkdown(raceMarkdownPlan,raceMarkdownStock,yesterday,7601,'MD-TERMINAL-RACE-WITHDRAW')),
+    ]);
+    assert.deepEqual(competing.map(r=>r.statusCode).sort(),[201,409],competing.map(r=>r.body).join(' '));
+    const allAfterWithdrawal=(await checked('GET',inventory)).records as Array<IndustryRow & {kind:string}>;
+    assert.deepEqual(allAfterWithdrawal.find(row=>row.id===futureStockForWithdrawal.id),futureStockForWithdrawal);
+    assert.deepEqual(allAfterWithdrawal.find(row=>row.id===futurePlanForWithdrawal.id),futurePlanForWithdrawal);
+    assert.deepEqual(allAfterWithdrawal.find(row=>row.id===recordedOriginalSale.id),recordedOriginalSale);
+    const finalMarkdownStock=allAfterWithdrawal.find(row=>row.id===raceMarkdownStock.id)!;
+    assert.equal(finalMarkdownStock.data.askingPriceCents,competing[0].statusCode===201?7601:9500);
+    assert.equal(allAfterWithdrawal.filter(row=>row.data.planId===raceMarkdownPlan).length,1);
+    const withdrawnAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,savedWithdrawal.id),eq(activityFeed.action,'consignment_markdown_withdrawn')));
+    assert.equal(withdrawnAudit.length,1);
+    assert.equal(withdrawnAudit[0].userId,staff.id);
+
     const binOwner=await checked('POST',inventory,{kind:'consignor',title:'Bin fixture consignee',data:{reference:'BIN-SCOPE'}});
     const binFixtureData={...stockData,consignorId:binOwner.id,sku:'BIN-STOCK'};
     const binStock=await checked('POST',inventory,{kind:'stock_item',title:'Storage fixture',data:binFixtureData});

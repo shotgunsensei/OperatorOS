@@ -155,6 +155,38 @@ export const petContract = {
         throw new Error('Invoice figures cannot be edited. Void and create another draft.');
     },
   },
+  homework_handoff: {
+    managerOnly:true,initial:'draft',transitions:{draft:['acknowledged','voided'],acknowledged:['withdrawn'],voided:[],withdrawn:[]},
+    parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const snapshot=['reviewRevision','visitVersion','petLabel','visitDate','homeworkEditionId','homeworkRevision','homeworkLabel',
+        'practiceInstructions','publicVideo'];
+      const approved=['acknowledgedBy','acknowledgedAt'],withdrawn=['withdrawnBy','withdrawnAt'];
+      const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
+      const hasSnapshot=present(snapshot),hasApproval=present(approved),hasWithdrawal=present(withdrawn);
+      const hasReason=present(['withdrawalReason']);
+      const r=exact(raw,['visitId',...(hasSnapshot?snapshot:[]),...(hasApproval?approved:[]),...(hasWithdrawal?withdrawn:[]),
+        ...(hasReason?['withdrawalReason']:[])]);
+      const data:Data={visitId:id(r.visitId)};
+      if(hasSnapshot)Object.assign(data,{reviewRevision:homeworkRevision(r.reviewRevision),visitVersion:homeworkRevision(r.visitVersion),
+        petLabel:string(r.petLabel,160),visitDate:date(r.visitDate),homeworkEditionId:id(r.homeworkEditionId),
+        homeworkRevision:homeworkRevision(r.homeworkRevision),homeworkLabel:string(r.homeworkLabel,100),
+        practiceInstructions:string(r.practiceInstructions,2000),publicVideo:homeworkVideo(r.publicVideo)});
+      if(hasApproval)Object.assign(data,{acknowledgedBy:id(r.acknowledgedBy),acknowledgedAt:string(r.acknowledgedAt,32)});
+      if(hasWithdrawal)Object.assign(data,{withdrawnBy:id(r.withdrawnBy),withdrawnAt:string(r.withdrawnAt,32)});
+      if(hasReason){
+        if(r.withdrawalReason!=='needs_review'&&r.withdrawalReason!=='record_error')throw new Error('PET_HANDOFF_REASON_INVALID');
+        data.withdrawalReason=r.withdrawalReason;
+      }
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status===next.status||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('The original handoff review is locked.');
+      if(next.status==='withdrawn'?!next.data.withdrawalReason:next.data.withdrawalReason!==undefined)
+        throw new Error('Record the reason only when withdrawing an acknowledged review.');
+    },
+  },
   homework_edition: {
     managerWriteOnly:true,initial:'approved',transitions:{approved:['retired'],retired:[]},
     parse(raw:unknown):Data{

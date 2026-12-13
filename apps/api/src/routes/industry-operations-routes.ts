@@ -2,6 +2,7 @@ import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-sched
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
 import { registerChurchProducerRoutes } from './church-producer-routes.js';
+import { enforceChurchNoShow } from '../lib/industry/church-no-show.js';
 import { enforceChurchQualificationWrite } from '../lib/industry/church-volunteer-qualification.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
@@ -32,7 +33,7 @@ import { checkConstructionChangeOrderBaseline } from '../lib/industry/constructi
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
-import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
@@ -310,7 +311,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchProducerCueFence({tx,tenantId,slug,kind:input.kind,serviceId:data.serviceId,badState});
           await enforceChurchQualificationWrite({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},canManage:hasManagerAccess(request),badState,notFound,managerRequired:qualificationManagerRequired});
+          await enforceChurchNoShow({tx,tenantId,slug,kind:input.kind,actorId:userId,next:{status:contract.initial,data},badState,notFound});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_withdrawal')return withdrawConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -456,8 +459,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
-          if(slug==='consignment'&&(kind==='markdown_plan'||kind==='markdown_application'))
-            throw badState('Markdown plans and applications cannot be rewritten.');
+          if(slug==='consignment'&&(kind==='markdown_plan'||kind==='markdown_application'||kind==='markdown_withdrawal'))
+            throw badState('Markdown plans, withdrawals and applications cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
@@ -530,6 +533,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
           await enforceChurchProducerCueFence({tx,tenantId,slug,kind,serviceId:data.serviceId,badState});
           await enforceChurchQualificationWrite({tx,tenantId,slug,kind,next:{status,data},current,canManage:hasManagerAccess(request),badState,notFound,managerRequired:qualificationManagerRequired});
+          await enforceChurchNoShow({tx,tenantId,slug,kind,actorId:userId,next:{status,data},current,badState,notFound});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

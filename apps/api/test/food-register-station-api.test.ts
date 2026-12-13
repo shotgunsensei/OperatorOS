@@ -88,6 +88,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await verifyFoodRegisterKitchenStaff();
   await ensureFoodRegisterKitchenActions();
   await verifyFoodRegisterKitchenActions();
+  const {ensureFoodKitchenExpedite,verifyFoodKitchenExpedite}=await import('../src/lib/industry/food-kitchen-expedite-schema.js');
+  await ensureFoodKitchenExpedite();
+  await ensureFoodKitchenExpedite();
+  await verifyFoodKitchenExpedite();
   const {ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery} =
     await import('../src/lib/industry/food-register-kitchen-recovery-db-init.js');
   await ensureFoodRegisterKitchenRecovery();
@@ -1548,6 +1552,60 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(compClose.expectedCents,1500);
     assert.equal(compClose.varianceCents,0);
     assert.deepEqual(check(await call('PUT',compRef,manager,compInput),200),compApproval);
+    const expediteStation=randomUUID(),expediteMenu=randomUUID(),expediteDrawer=randomUUID();
+    const expediteSpot='/stations/'+expediteStation,expHot=expediteSpot+'/kitchen/hot';
+    const [ordinaryId,expeditedId]=[randomUUID(),randomUUID()];
+    const expediteOrder='/drawers/'+expediteDrawer+'/orders/';
+    const expeditePath=(id:string)=>expHot+'/tickets/'+expediteDrawer+'/'+id+'/expedite';
+    check(await call('PUT',expediteSpot,manager,{...setup,label:'Expedite fixture station'}),201);
+    check(await call('PUT',expediteSpot+'/menus/'+expediteMenu,manager,{...definition,taxBasisPoints:0,favoriteItemIds:['exp-item'],
+      items:[{...salsa,id:'exp-item',name:'Expedite fixture entree',prepLane:'hot',variants:[{id:'regular',name:'Regular',priceCents:500}]}]}),201);
+    check(await call('PUT',expediteSpot+'/drawers/'+expediteDrawer,cashier,{floatCents:1000}),201);
+    check(await call('PUT',expHot+'/assignment',manager,staff(cashier.id,0)),200);
+    const askPriority={action:'request',ticketRevision:0,revision:0,commandId:randomUUID(),reason:'Private manager expedite request'};
+    for(const expId of [ordinaryId,expeditedId]){
+      check(await call('PUT',expediteOrder+expId,cashier,{...orderInput,expectedMenuId:expediteMenu,tipCents:0,
+        lines:[{itemId:'exp-item',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
+      check(await call('PUT',expeditePath(expId),manager,askPriority),404);
+      check(await call('POST',expediteOrder+expId+'/cash',cashier,{operationId:'expedite-fixture-sale',expectedVersion:1,receivedCents:500}),200);
+    }
+    const priorQueue=check(await call('GET',expHot,cashier),200);
+    assert.deepEqual(priorQueue.tickets.map((row:{orderId:string})=>row.orderId),[ordinaryId,expeditedId]);
+    check(await call('GET',expeditePath(expeditedId),cashier),403);
+    check(await call('PUT',expeditePath(expeditedId),cashier,askPriority),403);
+    check(await call('PUT',expeditePath(expeditedId),outsider,askPriority,outsider.currentTenantId),404);
+    check(await call('PUT',expeditePath(expeditedId).replace('/hot/','/cold/'),manager,askPriority),404);
+    check(await call('PUT',expeditePath(expeditedId),manager,askPriority),201);
+    const reviewPriority={action:'approve',ticketRevision:0,revision:1,commandId:randomUUID(),reason:'Second manager confirmed queue priority'};
+    assert.equal(check(await call('PUT',expeditePath(expeditedId),manager,reviewPriority),409).code,'KITCHEN_EXPEDITE_REVIEWER_REQUIRED');
+    await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+    const approvalsPriority=await Promise.all([call('PUT',expeditePath(expeditedId),coworker,reviewPriority),call('PUT',expeditePath(expeditedId),coworker,reviewPriority)]);
+    assert.deepEqual(approvalsPriority.map(response=>response.statusCode).sort(),[200,201]);
+    assert.deepEqual(approvalsPriority[0].json(),approvalsPriority[1].json());
+    const priorityQueue=check(await call('GET',expHot,cashier),200);
+    assert.equal(priorityQueue.tickets[0].orderId,expeditedId);
+    assert.equal(priorityQueue.tickets[0].expedited,true);
+    assert.equal(priorityQueue.tickets[0].readyAt,null);
+    assert.equal(priorityQueue.tickets[1].orderId,ordinaryId);
+    assert.equal(JSON.stringify(priorityQueue).includes(askPriority.reason),false);
+    const pageAfterPriority=check(await call('GET',expHot+'?drawerId='+expediteDrawer+'&orderId='+expeditedId,cashier),200);
+    assert.deepEqual(pageAfterPriority.tickets.map((row:{orderId:string})=>row.orderId),[ordinaryId]);
+    const privatePriority=check(await call('GET',expeditePath(expeditedId),manager),200);
+    assert.deepEqual(privatePriority.audit.map((row:{actorId:string;action:string})=>[row.actorId,row.action]),
+      [[coworker.id,'approve'],[manager.id,'request']]);
+    check(await call('PUT',expeditePath(ordinaryId),manager,{...askPriority,commandId:randomUUID()}),201);
+    assert.equal(check(await call('PUT',expeditePath(ordinaryId),coworker,{...reviewPriority,commandId:randomUUID()}),409).code,
+      'KITCHEN_EXPEDITE_LANE_BUSY');
+    const expediteActivePath=expHot+'/tickets/'+expediteDrawer+'/'+expeditedId+'/action';
+    check(await call('PUT',expediteActivePath,cashier,{action:'ready',revision:0,commandId:randomUUID()}),200);
+    assert.equal('expedited' in check(await call('GET',expHot+'?state=ready',cashier),200).tickets[0],false);
+    check(await call('PUT',expediteActivePath,cashier,{action:'recall',revision:1,commandId:randomUUID()}),200);
+    assert.equal(check(await call('GET',expHot,cashier),200).tickets.some((row:{expedited?:boolean})=>row.expedited),false);
+    check(await call('PUT',expeditePath(ordinaryId),coworker,{...reviewPriority,commandId:randomUUID()}),201);
+    check(await call('PUT',expeditePath(ordinaryId),manager,{action:'withdraw',commandId:randomUUID(),ticketRevision:0,revision:2,
+      reason:'No longer requires priority'}),201);
+    assert.equal(check(await call('GET',expHot,cashier),200).tickets.some((row:{expedited?:boolean})=>row.expedited),false);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
     const raceOrder=offerDesk+'/orders/'+randomUUID();
     check(await call('PUT',raceOrder,cashier,frozenOrder),201);
     const [outApproval,outCash]=await Promise.all([

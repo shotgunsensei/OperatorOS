@@ -1193,6 +1193,43 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(withRoom.length,5);
     assert.deepEqual(withRoom.map(r=>r.status).sort(),['arrived','booked','cancelled','completed','no_show']);
     assert.equal(check(await list(pet,staff),200).capabilities.manager,false);
+    const practiceHandoff=(visitId=firstMaterialReport.id)=>({kind:'homework_handoff',title:'Synthetic handoff review',data:{visitId}});
+    check(await post(pet,practiceHandoff(done.id)),409);
+    check(await post(pet,practiceHandoff(witnessed.id)),409);
+    check(await post(pet,practiceHandoff(),staff),403);
+    check(await post(pet,practiceHandoff(),other),404);
+    const racedHandoff=await Promise.all([post(pet,practiceHandoff()),post(pet,practiceHandoff())]);
+    assert.deepEqual(racedHandoff.map(r=>r.statusCode).sort(),[201,409]);
+    const handoffReview=racedHandoff.find(r=>r.statusCode===201)!.json();
+    assert.deepEqual([handoffReview.data.reviewRevision,handoffReview.data.visitVersion,handoffReview.data.homeworkEditionId,
+      handoffReview.data.homeworkRevision,handoffReview.data.practiceInstructions],
+      [1,firstMaterialReport.version,practice1.id,1,'Practice one calm step.']);
+    assert.doesNotMatch(JSON.stringify(handoffReview),/Private synthetic trainer memo|Short lead practice/);
+    check(await patch(pet,handoffReview,{status:'acknowledged'},staff),404);
+    check(await patch(pet,handoffReview,{status:'acknowledged',data:{practiceInstructions:'Forged exact edition.'}},owner),409);
+    check(await patch(pet,handoffReview,{status:'acknowledged',data:{acknowledgedBy:staff.id,acknowledgedAt:'2027-12-01T13:00:00Z'}},owner),409);
+    const handoffApproval=await Promise.all([patch(pet,handoffReview,{status:'acknowledged'}),patch(pet,handoffReview,{status:'acknowledged'})]);
+    assert.deepEqual(handoffApproval.map(r=>r.statusCode).sort(),[200,409]);
+    const approvedHandoff=handoffApproval.find(r=>r.statusCode===200)!.json();
+    assert.equal(approvedHandoff.data.acknowledgedBy,owner.id);
+    assert.ok(Date.parse(approvedHandoff.data.acknowledgedAt));
+    check(await post(pet,practiceHandoff()),409);
+    check(await patch(pet,approvedHandoff,{status:'withdrawn'}),409);
+    const withdrawnHandoff=check(await patch(pet,approvedHandoff,{status:'withdrawn',data:{withdrawalReason:'needs_review'}}),200);
+    assert.deepEqual([withdrawnHandoff.data.acknowledgedBy,withdrawnHandoff.data.withdrawnBy,withdrawnHandoff.data.acknowledgedAt,
+      withdrawnHandoff.data.withdrawalReason],[owner.id,owner.id,approvedHandoff.data.acknowledgedAt,'needs_review']);
+    assert.ok(Date.parse(withdrawnHandoff.data.withdrawnAt));
+    check(await patch(pet,withdrawnHandoff,{status:'acknowledged'}),409);
+    const secondHandoff=check(await post(pet,practiceHandoff()),201);
+    assert.deepEqual([secondHandoff.data.reviewRevision,secondHandoff.data.homeworkEditionId,secondHandoff.data.homeworkRevision],[2,practice1.id,1]);
+    const [currentPracticePet]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,practicePet.id));
+    check(await patch(pet,currentPracticePet,{title:'Synthetic practice pet renamed'},owner),200);
+    const stalePractice=await patch(pet,secondHandoff,{status:'acknowledged'},owner);
+    check(stalePractice,409);
+    assert.match(stalePractice.body,/reviewed visit evidence changed/);
+    const [pristineVisit]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,firstMaterialReport.id));
+    assert.deepEqual([pristineVisit.version,pristineVisit.data.homeworkEditionId],[firstMaterialReport.version,practice1.id]);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='homework_handoff'),false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

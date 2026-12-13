@@ -141,6 +141,26 @@ const churchReservation=(input:unknown)=>{
 };
 
 export const churchContract = {
+  church_no_show_case: {
+    parse:record({serviceId:id,serviceVersion:recordVersion,coverageId:id,coverageVersion:recordVersion,
+      absentVolunteerId:id,reason:{max:15,required:true,check:value=>value==='not-arrived'||value==='unable-to-serve'},
+      backupVolunteerId:optionalId}),
+    initial:'reported',managerOnly:true,parent:{kind:'coverage',field:'coverageId'},
+    transitions:{reported:['backup-assigned','dismissed'],'backup-assigned':[],dismissed:[]},
+    validateState(next,current) {
+      if(next.data.backupVolunteerId&&next.data.backupVolunteerId===next.data.absentVolunteerId)
+        throw new Error('Select a distinct backup adult roster entry.');
+      if(!current)return;
+      if(current.status!=='reported')throw new Error('This no-show review is closed and its evidence is locked.');
+      if(Object.keys(next.data).some(key=>key!=='backupVolunteerId'&&next.data[key]!==current.data[key]))
+        throw new Error('The reported service, assignment, roster entry and reason are immutable.');
+      const backupChanged=next.data.backupVolunteerId!==current.data.backupVolunteerId;
+      if(next.status==='reported'&&!backupChanged)throw new Error('Choose a different backup candidate or review the case.');
+      if(next.status!=='reported'&&backupChanged)throw new Error('Save and review the exact backup candidate before making a decision.');
+      if(next.status==='backup-assigned'&&!next.data.backupVolunteerId)
+        throw new Error('Select and review an eligible backup before approval.');
+    },
+  },
   volunteer_qualification: {
     parse:record({volunteerId:id,code:{...qualificationCode,required:true},from:day,through:day,
       proofRef:{max:28,required:true,check:value=>/^QF-[A-Z0-9]{6,25}$/.test(value)},

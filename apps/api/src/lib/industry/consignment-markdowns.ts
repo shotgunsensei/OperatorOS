@@ -1,4 +1,4 @@
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,isNull,or,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 
@@ -6,7 +6,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Failure=(message:string)=>Error;
 type Data=Record<string,string|number|boolean|null>;
 type Scope={tenantId:string;actorId:string};
-const moduleSlug='consignment',stockType='industry_v1:stock_item',planType='industry_v1:markdown_plan',eventType='industry_v1:markdown_application';
+const moduleSlug='consignment',stockType='industry_v1:stock_item',planType='industry_v1:markdown_plan',eventType='industry_v1:markdown_application',withdrawalType='industry_v1:markdown_withdrawal';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const isId=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
 const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=max;
@@ -36,6 +36,21 @@ export function parseConsignmentMarkdownApply(raw:unknown):Data {
   const row=required(raw,['planId','reviewed']);
   if(!isId(row.planId)||row.reviewed!==true)throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
   return {planId:row.planId};
+}
+export function parseConsignmentMarkdownWithdrawal(raw:unknown):Data {
+  const row=required(raw,['planId','stockId','expectedVersion','oldCents','newCents','effectiveOn','reference','reason','reviewed']);
+  if(!isId(row.planId)||!isId(row.stockId)||!count(row.expectedVersion,2147483647)||!count(row.oldCents,99_999_999)||
+    !count(row.newCents,99_999_999)||row.newCents>=row.oldCents||!validDay(row.effectiveOn)||
+    typeof row.reference!=='string'||typeof row.reason!=='string'||row.reviewed!==true)
+    throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  const reference=row.reference.trim().toUpperCase(),reason=row.reason.trim();
+  if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(reference)||reason.length<8||reason.length>180)
+    throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  return {planId:row.planId,stockId:row.stockId,expectedVersion:row.expectedVersion,oldCents:row.oldCents,
+    newCents:row.newCents,effectiveOn:row.effectiveOn,reference,reason};
+}
+export function withdrawalStillMatchesMarkdown(command:Data,plan:Data){
+  return ['stockId','expectedVersion','oldCents','newCents','effectiveOn'].every(key=>command[key]===plan[key])&&command.reference!==plan.reference;
 }
 export function markdownStockStillExact(plan:Data, stock:{status:string;version:number;data:Record<string,unknown>}) {
   return stock.status==='on_floor'&&stock.version===plan.expectedVersion&&stock.data.askingPriceCents===plan.oldCents;
@@ -76,6 +91,9 @@ export async function applyConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,da
     if(prior.createdByUserId===actorId)return {record:prior,replay:true};
     throw badState('Another manager already applied this markdown. Review the original application.');
   }
+  const [withdrawn]=await tx.select({id:items.id}).from(items).where(and(...scope,eq(items.itemType,withdrawalType),
+    sql`${items.data}->>'planId' = ${planId}`)).limit(1);
+  if(withdrawn)throw badState('This markdown plan was withdrawn. No price was changed.');
   const now=new Date(),appliedOn=day(now);
   if(appliedOn<String(plan.data.effectiveOn))throw badState('This markdown is not due yet (UTC).');
   const stockId=String(plan.data.stockId);
@@ -96,5 +114,35 @@ export async function applyConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,da
   }).returning();
   await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_markdown_applied',entityType:eventType,
     entityId:record.id,metadata:{moduleSlug,planId,stockId,oldCents:plan.data.oldCents,newCents}});
+  return {record,replay:false};
+}
+/** Ends one unapplied plan without modifying the plan, stock, or financial records. */
+export async function withdrawConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Failure,notFound:()=>Error){
+  const scope=lane(tenantId),planId=String(data.planId),stockId=String(data.stockId);
+  const [plan]=await tx.select().from(items).where(and(...scope,eq(items.itemType,planType),eq(items.status,'scheduled'),eq(items.id,planId))).limit(1);
+  if(!plan)throw notFound();
+  const matches=await tx.select().from(items).where(and(...scope,eq(items.itemType,withdrawalType),or(
+    sql`${items.data}->>'planId' = ${planId}`,
+    sql`${items.data}->>'reference' = ${data.reference}`,
+  ))).limit(2);
+  if(matches.length){
+    if(matches.length===1&&matches[0].createdByUserId===actorId&&Object.entries(data).every(([key,value])=>matches[0].data[key]===value))
+      return {record:matches[0],replay:true};
+    throw badState('This plan or withdrawal evidence reference was already used.');
+  }
+  const [applied]=await tx.select({id:items.id}).from(items).where(and(...scope,eq(items.itemType,eventType),
+    sql`${items.data}->>'planId' = ${planId}`)).limit(1);
+  if(applied)throw badState('This plan was applied. A withdrawal cannot reprice stock or rewrite the application record.');
+  if(!withdrawalStillMatchesMarkdown(data,plan.data))throw badState('Match the original markdown dates and reviewed stock price/version.');
+  const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,stockId))).limit(1);
+  if(!stock)throw notFound();
+  if(!markdownStockStillExact(plan.data,stock))
+    throw badState('The original floor price/version is no longer eligible. Refresh before reviewing any plan.');
+  const [record]=await tx.insert(items).values({
+    tenantId,createdByUserId:actorId,moduleSlug,itemType:withdrawalType,status:'withdrawn',title:'Withdrawn markdown plan',
+    data:{...data,sku:String(stock.data.sku),withdrawnOn:day(new Date()),reviewerId:actorId},
+  }).returning();
+  await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_markdown_withdrawn',entityType:withdrawalType,
+    entityId:record.id,metadata:{moduleSlug,planId,stockId,reference:data.reference,scheduledOn:data.effectiveOn}});
   return {record,replay:false};
 }

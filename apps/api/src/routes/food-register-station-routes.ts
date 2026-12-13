@@ -5,6 +5,7 @@ import {
 } from '../lib/industry/food-register-stations.js';
 import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, RegisterMenuError } from '../lib/industry/food-register-menu.js';
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
+import {changeKitchenExpedite,KitchenExpediteError,kitchenExpediteInput,readKitchenExpedite} from '../lib/industry/food-kitchen-expedite.js';
 import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
 import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
@@ -64,7 +65,17 @@ function manager(request: FastifyRequest) {
   return level === 'manager' || (level === 'user' && ['owner','admin'].includes(tenantContext.role));
 }
 
+const expediteErrors={
+  KITCHEN_EXPEDITE_NOT_FOUND:[404,'This lane ticket approval is not available.'],
+  KITCHEN_EXPEDITE_TICKET_CHANGED:[409,'This active ticket changed. Reload before reviewing priority.'],
+  KITCHEN_EXPEDITE_CONFLICT:[409,'This approval reference already belongs to a different decision.'],
+  KITCHEN_EXPEDITE_REVIEWER_REQUIRED:[409,'Two different current managers must review an expedite.'],
+  KITCHEN_EXPEDITE_LANE_BUSY:[409,'This lane already has one active expedited ticket.'],
+} as const satisfies Record<KitchenExpediteError['code'],readonly [number,string]>;
 function errorResponse(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  if(error instanceof KitchenExpediteError){
+    const [status,message]=expediteErrors[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if (error instanceof RegisterStationError) {
     const [status, guidance] = failure[error.code];
     return reply.code(status).send({ code: error.code, error: guidance });
@@ -124,6 +135,25 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     const {stationId,lane,drawerId,orderId}=path.data;
     try{return await changeKitchenTicket(kitchenScope(request),stationId,lane,drawerId,orderId,body.data);}
     catch(error){return errorResponse(request,reply,error);}
+  });
+  const privateExpedite=(request:FastifyRequest)=>!context(request).tenantContext.viaPlatformRole&&manager(request);
+  app.get(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for expedite decisions.'});
+    const p=actionPath.safeParse(request.params);
+    if(!p.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request),{stationId,lane,drawerId,orderId}=p.data;
+    try{return await readKitchenExpedite({tenant:tenantContext.tenantId,actor:user.id,station:stationId,lane,drawer:drawerId,order:orderId});}
+    catch(error){return errorResponse(request,reply,error);}
+  });
+  app.put(root+'/:stationId/kitchen/:lane/tickets/:drawerId/:orderId/expedite',write,async(request,reply)=>{
+    if(!privateExpedite(request))return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for expedite decisions.'});
+    const p=actionPath.safeParse(request.params),body=kitchenExpediteInput.safeParse(request.body);
+    if(!p.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
+    const {tenantContext,user}=context(request),{stationId,lane,drawerId,orderId}=p.data;
+    try{
+      const result=await changeKitchenExpedite({tenant:tenantContext.tenantId,actor:user.id,station:stationId,lane,drawer:drawerId,order:orderId},body.data);
+      return reply.code(result.created?201:200).send(result.value);
+    }catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root+'/:stationId/kitchen/:lane/assignment',write,async (request,reply)=>{
     if(!manager(request))return managerRequired(reply);
