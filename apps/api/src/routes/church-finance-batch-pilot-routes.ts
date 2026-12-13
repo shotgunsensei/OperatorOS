@@ -75,7 +75,8 @@ export function registerChurchFinanceBatchPilot(app:FastifyInstance,policy:Polic
     });}catch(e){return failure(reply,e);}
   });
   app.post(base,opts,async(request,reply)=>{
-    try{return await db.transaction(async tx=>{
+    try{
+      const result=await db.transaction(async tx=>{
       const actor=await allowed(tx,request,'recorder');
       let batch;
       try{
@@ -89,7 +90,7 @@ export function registerChurchFinanceBatchPilot(app:FastifyInstance,policy:Polic
         sql`${items.data}->>'reference' = ${batch.batchRef}`)).limit(2);
       if(rows.length){
         if(rows.length===1&&rows[0].createdByUserId===actor.userId&&rows[0].data.digest===pin&&rows[0].data.payload===payload)
-          return {batch:await project(tx,actor,rows[0])};
+          return {statusCode:200,payload:{batch:await project(tx,actor,rows[0])}};
         throw conflict();
       }
       const duplicates=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,batchKind),
@@ -99,8 +100,10 @@ export function registerChurchFinanceBatchPilot(app:FastifyInstance,policy:Polic
       if(duplicates.length)throw conflict();
       const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:scopeName,itemType:batchKind,
         createdByUserId:actor.userId,title:'Synthetic prepared batch',status:'prepared',data:{reference:batch.batchRef,payload,digest:pin}}).returning();
-      return reply.code(201).send({batch:await project(tx,actor,saved)});
-    });}catch(e){return failure(reply,e);}
+      return {statusCode:201,payload:{batch:await project(tx,actor,saved)}};
+      });
+      return reply.code(result.statusCode).send(result.payload);
+    }catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/review',opts,async(request,reply)=>{
     try{return await db.transaction(async tx=>{

@@ -64,8 +64,19 @@ test('Synthetic Church batch is prepared in exact cents and reviewed only by a c
     check(await call(recorder,batches,{...payload,entries:[{...entry,allocations:[{code:'GENERAL',cents:1044}]}]}),400);
     check(await call(recorder,batches,{...payload,entries:[{...entry,allocations:[{code:'GENERAL',cents:1042}]}]}),400);
     const ready=check(await call(recorder,batches,payload),201).batch,exact=batches+'/'+ready.id;
-    const stored=()=>db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,ready.id)).then(rows=>rows[0]);
+    const stored=async()=>{
+      const [row]=await db.select().from(moduleWorkflowItems).where(and(
+        eq(moduleWorkflowItems.id,ready.id),eq(moduleWorkflowItems.tenantId,tenant),
+        eq(moduleWorkflowItems.moduleSlug,'church-finance-authority-pilot'),eq(moduleWorkflowItems.itemType,'synthetic-manual-batch'),
+      ));
+      return row;
+    };
+    // Use a direct read immediately after HTTP 201, without an advisory lock,
+    // signed follow-on read, or retry that could hide an early acknowledgment.
     const original=await stored();
+    assert.ok(original,'HTTP 201 must not be delivered before the exact batch is committed.');
+    assert.equal(original.status,'prepared');
+    assert.equal(original.data.digest,ready.digest);
     const visible=await call(reviewer,batches);
     assert.equal(visible.headers['cache-control'],'private, no-store');
     assert.deepEqual(check(visible,200).batches,[{id:ready.id,reference:payload.batchRef}]);
