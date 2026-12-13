@@ -9,6 +9,7 @@ import ConsignmentStockBins from './ConsignmentStockBins';
 import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import { useIndustryRecords } from './useIndustryRecords';
 import { consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
@@ -274,6 +275,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
         {canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
+          {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
             <h3>Record a sale already completed</h3>
             <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
@@ -416,6 +418,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Starts at midnight UTC. To change an agreement, record a later date. Earlier inventory keeps its original split.</small>
         <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Save agreement</button>
       </form>}
+      {ops.canManage&&<ConsignmentCustodyTerms key={tenantId} ops={ops} canEdit={canEdit} consignors={consignors} today={shopDate}/>}
       <section style={panel} aria-label="Consignment agreement history">
         <h2 style={{margin:0}}>Agreement history</h2>
         {agreements.length===0&&<p>No written split revisions are recorded.</p>}

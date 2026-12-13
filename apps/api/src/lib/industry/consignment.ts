@@ -1,5 +1,6 @@
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
+import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
 import { parseConsignmentPickupReview } from './consignment-pickup-queue.js';
 import { parseConsignmentDiscrepancyReview } from './consignment-discrepancy-review.js';
 import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
@@ -38,6 +39,7 @@ function parseStock(raw:unknown):Data {
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
   const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
+  const hasTerms=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyTermsId');
   const hasBin=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'binCode');
   const linkedPayout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'payoutReceiptId');
   const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
@@ -48,7 +50,7 @@ function parseStock(raw:unknown):Data {
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
-    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[])]);
+    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[]),...(hasTerms?['custodyTermsId','custodyTermsSnapshot']:[])]);
   if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
@@ -80,6 +82,7 @@ function parseStock(raw:unknown):Data {
     ...(linkedCheckout?{checkoutReceiptId:textField(row.checkoutReceiptId,36),checkoutTenderRef:textField(row.checkoutTenderRef,90)}:{}),
     ...(linkedPayout?{payoutReceiptId:textField(row.payoutReceiptId,36)}:{}),
     ...(hasBin?{binCode:normalizeConsignmentBin(row.binCode),binTransferId:textField(row.binTransferId,36)}:{}),
+    ...(hasTerms?{custodyTermsId:textField(row.custodyTermsId,36),custodyTermsSnapshot:JSON.stringify(readFrozenCustodyTerms(row.custodyTermsId,row.custodyTermsSnapshot))}:{}),
   };
 }
 
@@ -173,6 +176,7 @@ function validateCustody(next:Stage,current?:Stage){
 
 function validateStock(next: Stage, current?:Stage) {
   validateCustody(next,current);
+  validateFrozenConsignmentCustody(next.status,next.data);
   const data = next.data;
   if((next.status==='held')!==Boolean(data.holdBy&&data.holdUntil))
     throw new Error('A hold requires a register and an expiration time.');
@@ -198,6 +202,8 @@ function validateStock(next: Stage, current?:Stage) {
   if (!current) return;
   if (['consignorShareBps','agreementId','agreementEffectiveOn'].some(key=>current.data[key]!==data[key]))
     throw new Error('The consignor split and its agreement are frozen at intake.');
+  if(['custodyTermsId','custodyTermsSnapshot'].some(key=>current.data[key]!==data[key]))
+    throw new Error('Custody terms are frozen at intake.');
   const immutable = current.status === 'settled' ? Object.keys(data)
     : current.status === 'sold' ? ['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate'] : ['consignorId'];
   if (immutable.some(key => current.data[key] !== data[key])) throw new Error('Recorded sale facts and the original consignor cannot be changed.');
@@ -313,6 +319,7 @@ export const consignmentContract = {
   markdown_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownPlan},
   markdown_application:{initial:'applied',managerOnly:true,transitions:{applied:[]},parse:parseConsignmentMarkdownApply},
   bin_transfer:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBinTransfer},
+  custody_terms:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentCustodyTerms,parent:{kind:'consignor',field:'consignorId'}},
   pickup_queue_review:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentPickupReview},
   cycle_discrepancy_review:{initial:'reviewed',managerOnly:true,transitions:{reviewed:[]},parse:parseConsignmentDiscrepancyReview},
   cycle_count:{

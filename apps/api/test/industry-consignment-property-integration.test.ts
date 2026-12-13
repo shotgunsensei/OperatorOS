@@ -541,6 +541,80 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
     assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
 
+    const frozenParty=await checked('POST',inventory,{kind:'consignor',title:'Written custody terms fixture',data:{reference:'CUSTODY-TERMS-FIX'}});
+    const seedCustodyStock=(title:string,sku:string)=>checked('POST',inventory,{kind:'stock_item',title,
+      data:{...stockData,consignorId:frozenParty.id,sku}});
+    const legacyWithoutTerms=await seedCustodyStock('Earlier item without terms','CUSTODY-LEGACY');
+    const currentCustodyTerms={kind:'custody_terms',title:'Recorded externally approved terms',data:{
+      consignorId:frozenParty.id,effectiveOn:today,saleWindowDays:30,minimumNoticeDays:7,donationAllowed:false,
+      sourceReference:'POLICY-FIX-TERMS-01',reviewed:true,
+    }};
+    assert.equal((await call('POST',inventory,currentCustodyTerms,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,currentCustodyTerms,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{
+      ...currentCustodyTerms,data:{...currentCustodyTerms.data,effectiveOn:yesterday},
+    })).statusCode,409);
+    const storedCustodyTerms=await checked('POST',inventory,currentCustodyTerms);
+    const retryTerms=await call('POST',inventory,currentCustodyTerms);
+    assert.equal(retryTerms.statusCode,200,retryTerms.body);
+    assert.equal(retryTerms.json().id,storedCustodyTerms.id);
+    const futureCustodyTerms=await checked('POST',inventory,{
+      ...currentCustodyTerms,data:{...currentCustodyTerms.data,effectiveOn:tomorrow,donationAllowed:true,
+        sourceReference:'POLICY-FIX-TERMS-02'},
+    });
+    const frozenIntake=await seedCustodyStock('Intake with frozen terms','CUSTODY-FROZEN');
+    assert.equal(frozenIntake.data.custodyTermsId,storedCustodyTerms.id);
+    assert.notEqual(frozenIntake.data.custodyTermsId,futureCustodyTerms.id);
+    assert.deepEqual(JSON.parse(frozenIntake.data.custodyTermsSnapshot),{
+      intakeOn:today,expiresOn:new Date(Date.now()+30*86_400_000).toISOString().slice(0,10),
+      minimumNoticeDays:7,donationAllowed:false,
+    });
+    assert.equal((await call('PATCH',inventory+'/'+storedCustodyTerms.id,{expectedVersion:storedCustodyTerms.version,title:'Rewrite terms'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+legacyWithoutTerms.id,{expectedVersion:legacyWithoutTerms.version,
+      data:{custodyTermsId:storedCustodyTerms.id,custodyTermsSnapshot:frozenIntake.data.custodyTermsSnapshot},
+    })).statusCode,400);
+    const earlyExpiry=await call('PATCH',inventory+'/'+frozenIntake.id,{expectedVersion:frozenIntake.version,status:'withdrawn',data:{
+      custodyCause:'expiry_reviewed',noticeSentOn:today,noticeReference:'STORED-EXTERNAL-NOTICE',pickupDueOn:tomorrow,
+    }});
+    assert.equal(earlyExpiry.statusCode,409,earlyExpiry.body);
+    assert.match(earlyExpiry.body,/Frozen expiry terms/);
+    // A synthetic past intake exercises the matured date boundary without
+    // changing the real clock or rewriting the normal intake above.
+    const offsetDay=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const [matureTerms]=await db.insert(moduleWorkflowItems).values({
+      tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',itemType:'industry_v1:custody_terms',
+      title:'Historical accepted policy fixture',status:'recorded',
+      data:{...storedCustodyTerms.data,effectiveOn:offsetDay(-50),sourceReference:'POLICY-HISTORICAL-001'},
+    }).returning({id:moduleWorkflowItems.id});
+    const [matureStock]=await db.insert(moduleWorkflowItems).values({
+      tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',
+      title:'Matured policy fixture',status:'on_floor',
+      data:{...frozenIntake.data,sku:'CUSTODY-MATURED',custodyTermsId:matureTerms.id,
+        custodyTermsSnapshot:JSON.stringify({intakeOn:offsetDay(-45),expiresOn:offsetDay(-15),minimumNoticeDays:7,donationAllowed:false})},
+    }).returning({id:moduleWorkflowItems.id,version:moduleWorkflowItems.version,status:moduleWorkflowItems.status,data:moduleWorkflowItems.data});
+    const shortNotice={custodyCause:'expiry_reviewed',noticeSentOn:offsetDay(-10),noticeReference:'ACTUAL-HISTORICAL-NOTICE',pickupDueOn:offsetDay(-4)};
+    const rejectShortNotice=await call('PATCH',inventory+'/'+matureStock.id,{expectedVersion:matureStock.version,status:'withdrawn',data:shortNotice});
+    assert.equal(rejectShortNotice.statusCode,409,rejectShortNotice.body);
+    const acceptedTermsWithdrawal=await stage(inventory,matureStock,'withdrawn',{...shortNotice,pickupDueOn:offsetDay(-3)});
+    assert.equal(acceptedTermsWithdrawal.data.pickupDueOn,offsetDay(-3));
+    const deniedPolicyDonation=await call('PATCH',inventory+'/'+matureStock.id,{
+      expectedVersion:acceptedTermsWithdrawal.version,status:'donated',data:{handoffOn:today,handoffReference:'ATTEMPTED-SYNTH-DONATION',
+        handoffRecipient:'Synthetic destination',donationAuthorization:'SEPARATE-SYNTH-APPROVAL'},
+    });
+    assert.equal(deniedPolicyDonation.statusCode,409,deniedPolicyDonation.body);
+    assert.match(deniedPolicyDonation.body,/do not allow donation/);
+    const termsWitness=await stage(inventory,acceptedTermsWithdrawal,'picked_up',{
+      handoffOn:today,handoffReference:'ACTUAL-SYNTH-PICKUP',handoffRecipient:'Owner receipt fixture',
+    });
+    assert.equal(termsWitness.data.custodyTermsId,matureTerms.id);
+    assert.equal(termsWitness.data.custodyTermsSnapshot,matureStock.data.custodyTermsSnapshot);
+    const afterTerms=await checked('GET',inventory);
+    assert.deepEqual(afterTerms.records.find((r:IndustryRow)=>r.id===legacyWithoutTerms.id),legacyWithoutTerms);
+    const termsAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,storedCustodyTerms.id),eq(activityFeed.action,'consignment_custody_terms_recorded')));
+    assert.equal(termsAudit.length,1);
+    assert.equal(termsAudit[0].userId,staff.id);
+
     const prepareCustody=async(title:string)=>stage(inventory,await checked('POST',inventory,{
       kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000},
     }),'on_floor');

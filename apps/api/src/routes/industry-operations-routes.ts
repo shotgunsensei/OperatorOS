@@ -13,6 +13,7 @@ import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/in
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
+import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
@@ -231,6 +232,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if(slug==='consignment'&&input.kind==='stock_item'&&
           ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('The workspace freezes separately recorded custody terms at intake.');
         if(slug==='consignment'&&input.kind==='stock_item'&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Record a reviewed bin movement to set a stock location.');
         const data = parseRecordData(contract, input.data);
@@ -243,6 +246,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
           if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -384,6 +389,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
             throw badState('Use a reviewed markdown to lower an on-floor asking price.');
           if(slug==='consignment'&&kind==='bin_transfer')throw badState('A stock bin movement cannot be rewritten.');
+          if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Frozen custody terms cannot be changed on an existing intake.');
           if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');

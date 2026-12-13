@@ -120,6 +120,12 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='custody_terms'){
+      expect(d.data).toMatchObject({consignorId:'terms-shop-fixture',saleWindowDays:45,minimumNoticeDays:10,donationAllowed:false,
+        sourceReference:'TERMS-PHONE-01',reviewed:true});
+      const saved=row('terms-phone-01','custody_terms','Consignor custody terms','recorded',d.data);
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='pickup_queue_review'){
       expect(d.data).toMatchObject({stockId:'desk-queue-open',expectedVersion:1,lastReviewId:null,
         outcome:'escalate_review',reference:'QUEUE-PHONE-01',reviewed:true});
@@ -329,6 +335,40 @@ test('manager schedules a future markdown then independently applies a previousl
  await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
  await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
+
+test('manager records external custody terms on a phone and inspects the frozen terms of prior stock',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const expiresOn=new Date(Date.now()+30*86_400_000).toISOString().slice(0,10);
+ const stock=row('terms-frozen-stock','stock_item','Original lamp','on_floor',{sku:'TERMS-LAMP',askingPriceCents:4500,consignorShareBps:6000,
+  custodyTermsId:'original-frozen-terms',custodyTermsSnapshot:JSON.stringify({intakeOn:today,expiresOn,minimumNoticeDays:7,donationAllowed:false})});
+ const rows=[
+  row('terms-shop-fixture','consignor','Synthetic terms owner','active',{reference:'TERMS-OWNER'}),stock,
+ ];
+ await start(page,'custody-terms-phone',rows);
+ await page.getByRole('button',{name:'Consignors',exact:true}).click();
+ const terms=page.getByRole('region',{name:'Consignor custody terms'});
+ const form=terms.getByRole('form',{name:'Record approved custody terms'});
+ await form.getByLabel('Custody consignor').selectOption({label:'Synthetic terms owner'});
+ await form.getByLabel('Custody effective date (UTC)').fill(today);
+ await form.getByLabel('Sale window (days from intake)').fill('45');
+ await form.getByLabel('Minimum pickup notice (days)').fill('10');
+ await form.getByLabel('Donation policy').selectOption('not-permitted');
+ await form.getByLabel('Approved terms reference').fill('TERMS-PHONE-01');
+ await form.getByRole('checkbox',{name:/verified these terms against the approved source/}).check();
+ await form.getByRole('button',{name:'Record approved custody terms'}).click();
+ await expect(terms.getByText('Custody terms recorded for future intakes. Existing stock was not changed.',{exact:true})).toBeVisible();
+ await terms.getByText('Synthetic terms owner · '+today+' UTC',{exact:true}).click();
+ await expect(terms.getByText('45 day sale window · 10 day minimum pickup notice',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await scan.fill('TERMS-LAMP');await scan.press('Enter');
+ await page.getByRole('button',{name:'Review item',exact:true}).click();
+ const existing=page.getByRole('region',{name:'Selected stock item'});
+ await expect(existing.getByText(/Minimum pickup notice 7 day\(s\)/)).toBeVisible();
+ await expect(existing.getByText(/Donation not permitted by the recorded terms/)).toBeVisible();
+ expect(rows.find(record=>record.id===stock.id)).toEqual(stock);
 });
 
 test('manager works the pickup deadline queue, records an internal check and opens the original custody case',async({page})=>{
