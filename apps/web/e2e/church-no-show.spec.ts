@@ -57,7 +57,7 @@ test('Phone coordinator saves, reviews and assigns an exact eligible adult backu
   await page.getByRole('button',{name:'Record no-show case',exact:true}).click();
   await expect(page.getByText('Reported; backup review pending',{exact:false})).toBeVisible();
   await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toBeDisabled();
-  await page.getByLabel('Exact backup adult roster entry',{exact:true}).selectOption('backup');
+  await page.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true}).selectOption('backup');
   await page.getByRole('button',{name:'Check and save exact backup',exact:true}).click();
   await expect(page.getByText('Reviewed candidate: Backup Operator.',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
