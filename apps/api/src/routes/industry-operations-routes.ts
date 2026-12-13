@@ -1,3 +1,5 @@
+import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
+import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
@@ -193,6 +195,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
+  await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -238,6 +241,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchFollowupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -291,6 +295,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchReadiness({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:readinessManagerRequired});
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
