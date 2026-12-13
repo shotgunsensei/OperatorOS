@@ -45,10 +45,21 @@ const coverage = (input: unknown) => {
   return coverageFields({ volunteerId: '', ...input });
 };
 
+const templateFields=record({
+  serviceName:{max:160,required:true,check:value=>value.length>=2},
+  time:{max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)},
+  location:required(120),weeklyDay:{max:1,check:value=>value===''||/^[0-6]$/.test(value)},
+});
+const serviceTemplate=(input:unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const parsed=templateFields({weeklyDay:'',...input});
+  if (!parsed.weeklyDay) delete parsed.weeklyDay;
+  return parsed;
+};
+
 export const churchContract = {
   service_template: {
-    parse: record({ serviceName: { max: 160, required: true, check: value => value.length >= 2 },
-      time: { max: 5, required: true, check: value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) }, location: required(120) }),
+    parse: serviceTemplate,
     initial: 'active', managerWriteOnly: true,
     transitions: { active: ['retired'], retired: [] },
     validateState(_next, current) {

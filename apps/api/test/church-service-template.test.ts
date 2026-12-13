@@ -20,3 +20,10 @@ test('manager can retire a defaults record; historical templates reject all furt
   assert.throws(()=>template.validateState({status:'retired',data},{status:'retired',data}),/retired/i);
   assert.throws(()=>template.validateState({status:'active',data},{status:'retired',data}),/retired/i);
 });
+
+test('weekly template weekday is opt-in; unknown or inappropriate settings are rejected',()=>{
+  const template=churchContract.service_template;
+  assert.deepEqual(template.parse({...fields,weeklyDay:'0'}),{serviceName:'Sunday Service',time:'09:15',location:'Main campus',weeklyDay:'0'});
+  assert.deepEqual(template.parse({...fields,weeklyDay:''}),template.parse(fields));
+  for(const weeklyDay of ['7','Sunday',0]) assert.throws(()=>template.parse({...fields,weeklyDay}));
+});

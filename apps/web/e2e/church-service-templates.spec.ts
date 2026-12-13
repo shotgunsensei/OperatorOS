@@ -10,9 +10,10 @@ test('a manager saves and retires a template without changing dated service plan
   const tenantId='fictional-church', origin='http://church-template.invalid';
   const path='/api/modules/church-ops/industry-operations';
   const current={id:'template',tenantId,kind:'service_template',title:'Sunday defaults',status:'active',version:1,
-    updatedAt:'2026-12-12T15:00:00Z',data:{serviceName:'Sunday Worship',time:'09:15',location:'Main campus'}};
+    updatedAt:'2026-12-12T15:00:00Z',data:{serviceName:'Sunday Worship',time:'09:15',location:'Main campus',weeklyDay:'0'}};
   const saved: Array<Record<string,unknown>>=[];
-  let records: Array<Record<string,unknown>>=[];
+  let records: Array<Record<string,unknown>>=[{...current,id:'existing',kind:'service',status:'planned',title:'Sunday Worship',
+    data:{date:'2027-01-10',time:'09:15',location:'Main campus',handoff:''}}];
   const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -42,6 +43,7 @@ test('a manager saves and retires a template without changing dated service plan
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
+  await page.clock.setFixedTime(new Date('2027-01-10T17:00:00Z'));
   await page.goto(origin);
   const js=result.outputFiles.find(file=>file.path.endsWith('.js'));
   if(!js)throw new Error('Missing Church fixture script');
@@ -54,6 +56,7 @@ test('a manager saves and retires a template without changing dated service plan
   await form.getByLabel('Default service name').fill(current.data.serviceName);
   await form.getByLabel('Default local start').fill(current.data.time);
   await form.getByLabel('Default location').fill(current.data.location);
+  await form.getByLabel('Suggest weekly dates').selectOption('0');
   await form.getByRole('button',{name:'Save template'}).click();
   await templates.getByRole('button',{name:'Use Sunday defaults'}).click();
   const plan=page.locator('#church-service-plan-form');
@@ -63,10 +66,16 @@ test('a manager saves and retires a template without changing dated service plan
   await expect(plan.getByLabel('Local date')).toHaveValue('');
   await expect(plan.getByLabel('Team handoff')).toHaveValue('');
   expect(saved).toEqual([{kind:'service_template',status:'active',title:current.title,data:current.data}]);
-  await plan.getByLabel('Local date').fill('2027-01-10');
+  await templates.getByText('Next dates for Sunday defaults').click();
+  await expect(templates.getByText('Matching service already listed')).toBeVisible();
+  await expect(templates.getByRole('button',{name:'Review 2027-01-10'})).toHaveCount(0);
+  await templates.getByRole('button',{name:'Review 2027-01-17'}).click();
+  await expect(plan.getByLabel('Local date')).toHaveValue('2027-01-17');
+  expect(saved).toHaveLength(1);
   await plan.getByLabel('Team handoff').fill('Dated plan only');
   await plan.getByRole('button',{name:'Save service plan'}).click();
   await expect(page.getByRole('heading',{name:'Sunday Worship: Coverage & handoff'})).toBeVisible();
+  expect(saved[1]).toEqual({kind:'service',status:'planned',title:'Sunday Worship',data:{date:'2027-01-17',time:'09:15',location:'Main campus',handoff:'Dated plan only'}});
   await templates.getByRole('button',{name:'Retire Sunday defaults'}).click();
   expect(saved).toHaveLength(2);
   await templates.getByRole('button',{name:'Confirm retirement'}).click();
