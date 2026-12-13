@@ -5,8 +5,8 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Source={id:string;title:string;data:Fields};
-type Correction={id:string;status:'assigned'|'submitted'|'verified';version:number;data:Fields;canSubmit?:boolean};
+type Source={id:string;title:string;data:Fields;version?:number};
+type Correction={id:string;status:'assigned'|'submitted'|'verified';version:number;data:Fields;canSubmit?:boolean;returns?:{id:string;evidenceId:string;evidenceVersion:number;reason:string;returnedAt:string}[]};
 type Member={id:string;name:string};
 class ReplyError extends Error{constructor(readonly status:number,message:string){super(message);}}
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
@@ -38,11 +38,12 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const [working,setWorking]=useState(false);
   const request=useRef<AbortController>();
   const inFlight=useRef(false);
+  const returnTicket=useRef<{key:string;id:string}>();
   const api=endpoint(tenantId,projectId);
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setWorking(false);inFlight.current=false;
+    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setWorking(false);inFlight.current=false;returnTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
     void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setCorrections(v.records);
@@ -65,6 +66,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     inFlight.current=true;setWorking(true);setError('');setNotice('');
     try{
       await api(url,{signal,method,body:JSON.stringify(payload(fields))});
+      returnTicket.current=undefined;
       const current=await api<{records:Correction[]}>('',{signal});
       if(!signal.aborted){setCorrections(current.records);setNotice(message);form.reset();}
     }catch(e){
@@ -76,6 +78,11 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     }finally{
       if(!signal.aborted){inFlight.current=false;setWorking(false);}
     }
+  }
+  function returnProof(f:FormData,c:Correction,id:string,version:number){
+    const data={action:'return',expectedVersion:c.version,expectedEvidenceId:id,expectedEvidenceVersion:version,reason:field(f,'returnReason')};
+    const key=JSON.stringify([c.id,data]);if(returnTicket.current?.key!==key)returnTicket.current={key,id:crypto.randomUUID()};
+    return {...data,requestId:returnTicket.current.id};
   }
   if(!canManage&&corrections?.length===0&&!error)return null;
   const assigned=new Set(corrections?.map(item=>item.data.failureId));
@@ -101,7 +108,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       const fail=attempts.find(a=>a.id===item.data.failureId);
       const matches=(a:Source)=>!!fail&&a.data.inspectionId===fail.data.inspectionId;
       const proof=evidence.find(e=>e.id===item.data.evidenceId);
-      const proofChoices=evidence.filter(e=>matches(e)&&e.data.reference&&e.data.category!=='field_note'&&
+      const proofChoices=evidence.filter(e=>e.id!==item.data.returnedEvidenceId&&matches(e)&&e.data.reference&&e.data.category!=='field_note'&&
         String(e.data.observed)>=String(fail?.data.occurred));
       const passes=attempts.filter(a=>matches(a)&&a.data.outcome==='passed'&&a.data.reference&&
         !!proof&&String(a.data.occurred)>=String(proof.data.observed));
@@ -112,6 +119,16 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         <small>Due {String(item.data.due)}</small>
         <p>{String(item.data.instructions)}</p>
         {proof&&<small>Submitted reference: {proof.title} · {String(proof.data.reference)}</small>}
+        {!!item.returns?.length&&<details><summary>Returned proof history</summary><ol>{item.returns.map(r=><li key={r.id}>
+          {evidence.find(e=>e.id===r.evidenceId)?.title??'Earlier repair proof'} · v{r.evidenceVersion} · {r.reason}
+        </li>)}</ol></details>}
+        {item.status==='assigned'&&item.data.lastReturnId&&<p>Record a new evidence reference for this assignment. The returned proof is preserved in history.</p>}
+        {canWrite&&canManage&&item.status==='submitted'&&proof&&proof.version!==undefined&&<details><summary>Return submitted proof for correction</summary>
+          <form style={formStyle} onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>returnProof(f,item,proof.id,proof.version!),
+            'Proof returned to the assigned worker. No authority record or deadline changed.')}>
+            <label>Reason for returning this proof <textarea name="returnReason" required minLength={6} maxLength={400}/></label>
+            <button type="submit" disabled={working} style={buttonStyles.secondary}>Return exact proof</button>
+          </form></details>}
         {item.status==='verified'&&<small>Verified {new Date(String(item.data.verifiedAt)).toLocaleDateString()} · {attempts.find(a=>a.id===item.data.reinspectionId)?.title??'Recorded reinspection'}</small>}
         {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.')}>
