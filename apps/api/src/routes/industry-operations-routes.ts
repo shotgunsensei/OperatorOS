@@ -11,6 +11,7 @@ import { enforceChurchSubstitution } from '../lib/industry/church-substitution-r
 import { enforceChurchResourceReservation } from '../lib/industry/church-resource-reservations.js';
 import { enforceChurchReadiness } from '../lib/industry/church-readiness.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
+import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
@@ -212,6 +213,7 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];

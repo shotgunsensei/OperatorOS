@@ -6,6 +6,7 @@ import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
 import ChurchRosterImport from './ChurchRosterImport';
+import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
@@ -125,6 +126,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     {view === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
+        {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
