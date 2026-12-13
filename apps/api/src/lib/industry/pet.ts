@@ -66,6 +66,62 @@ function homeworkVideo(value:unknown){
 }
 
 export const petContract = {
+  reminder_template: {
+    managerOnly:true,initial:'approved',transitions:{approved:[]},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['channel','revision','body']);
+      if(r.channel!=='email'&&r.channel!=='sms')throw new Error('PET_REMINDER_CHANNEL_INVALID');
+      if(typeof r.revision!=='number'||!Number.isInteger(r.revision)||r.revision<1||r.revision>1000000)
+        throw new Error('PET_REMINDER_REVISION_INVALID');
+      const body=string(r.body,r.channel==='sms'?320:1000);
+      const rest=body.replace(/\{\{(?:pet|date|time)\}\}/g,'');
+      if(/[{}]/.test(rest))throw new Error('PET_REMINDER_TOKEN_INVALID');
+      return {channel:r.channel,revision:r.revision,body};
+    },
+    validateState(_next:unknown,current?:unknown){
+      if(current)throw new Error('Approved reminder wording is immutable. Publish another version instead.');
+    },
+  },
+  reminder_preference: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'household',field:'householdId'},
+    parse(raw:unknown):Data{
+      const hasRevision=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'preferenceRevision');
+      const r=exact(raw,['householdId','channel','preference','source',...(hasRevision?['preferenceRevision']:[])]);
+      if(hasRevision&&(typeof r.preferenceRevision!=='number'||!Number.isSafeInteger(r.preferenceRevision)||
+        r.preferenceRevision<1||r.preferenceRevision>1000000))throw new Error('PET_REMINDER_PREFERENCE_REVISION_INVALID');
+      if(r.channel!=='email'&&r.channel!=='sms')throw new Error('PET_REMINDER_CHANNEL_INVALID');
+      if(r.preference!=='allowed'&&r.preference!=='declined'&&r.preference!=='unknown')throw new Error('PET_REMINDER_PREFERENCE_INVALID');
+      if(r.preference==='unknown'?r.source!=='not_confirmed':r.source!=='in_person'&&r.source!=='written_record')
+        throw new Error('PET_REMINDER_PREFERENCE_SOURCE_INVALID');
+      return {householdId:id(r.householdId),channel:r.channel,preference:r.preference,source:r.source,...(hasRevision?{preferenceRevision:r.preferenceRevision as number}:{})};
+    },
+    validateState(_next:unknown,current?:unknown){
+      if(current)throw new Error('Recorded contact preferences are permanent. Record a new decision instead.');
+    },
+  },
+  reminder_review: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const receipt=['channel','templateRevision','visitVersion','preferenceId','decision','preview','visitDate','visitTime'];
+      const recorded=raw!==null&&typeof raw==='object'&&receipt.some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['visitId','templateId',...(recorded?receipt:[])]);
+      const data:Data={visitId:id(r.visitId),templateId:id(r.templateId)};
+      if(recorded){
+        if(r.channel!=='email'&&r.channel!=='sms'||!['reviewed_no_send','excluded_not_booked','excluded_opt_out','excluded_no_preference'].includes(String(r.decision))||
+          typeof r.templateRevision!=='number'||!Number.isInteger(r.templateRevision)||r.templateRevision<1||
+          typeof r.visitVersion!=='number'||!Number.isInteger(r.visitVersion)||r.visitVersion<1)throw new Error('PET_REMINDER_REVIEW_INVALID');
+        Object.assign(data,{channel:r.channel,templateRevision:r.templateRevision,visitVersion:r.visitVersion,
+          preferenceId:r.preferenceId===null?null:id(r.preferenceId),decision:r.decision as string,
+          preview:string(r.preview,1500,false),visitDate:date(r.visitDate),visitTime:time(r.visitTime)});
+      }
+      return data;
+    },
+    validateState(_next:unknown,current?:unknown){
+      if(current)throw new Error('Recorded reviews cannot be edited. Review the current visit or preference again.');
+    },
+  },
   visit_invoice: {
     managerOnly:true, initial:'draft', transitions:{draft:['approved','voided'],approved:[],voided:[]},
     parent:{kind:'service_booking',field:'visitId'},

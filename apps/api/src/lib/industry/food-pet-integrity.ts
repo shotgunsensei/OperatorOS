@@ -3,6 +3,7 @@ import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
 import { enforcePetGroupClass } from './pet-group-class.js';
 import { enforcePetVisitDispatch } from './pet-visit-dispatch.js';
+import { enforcePetReminderReview } from './pet-reminder-review.js';
 import { enforcePetVisitInvoice } from './pet-visit-invoice.js';
 import { enforcePetTrainingProgress } from './pet-training-progress.js';
 import { enforcePetRoomCapacity } from './pet-room-capacity.js';
@@ -54,6 +55,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     await enforcePetPackage({tx,tenantId,kind,next,current,badState,notFound});
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
     await enforcePetVisitDispatch({tx,tenantId,kind,next,current,actorId,badState,notFound});
+    await enforcePetReminderReview({tx,tenantId,kind,next,current,badState,notFound});
     if(kind==='visit_invoice')await enforcePetVisitInvoice({tx,tenantId,next,current,actorId,badState,notFound});
     await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
     await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});
