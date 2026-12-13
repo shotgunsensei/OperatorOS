@@ -1,3 +1,4 @@
+import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
 import { CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
 
 type Data = Record<string, string | number | boolean | null>;
@@ -303,6 +304,13 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  cycle_count:{
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},
+    parse:parseConsignmentCycleCount,
+    validateState(_next:Stage,current?:Stage){
+      if(current)throw new Error('A sealed cycle count cannot be rewritten.');
+    },
+  },
   payout_worksheet:{
     initial:'draft',managerOnly:true,transitions:{draft:[]},
     parent:{kind:'consignor',field:'consignorId'},

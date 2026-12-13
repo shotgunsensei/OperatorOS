@@ -92,6 +92,60 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const viewerWrite=await call('POST',inventory,{kind:'consignor',title:'Do not save',data:{reference:'VIEWER'}},viewer,staff.currentTenantId);
     assert.equal(viewerWrite.statusCode,403,viewerWrite.body);
 
+    const createCycleItem=async(title:string,sku:string):Promise<IndustryRow>=>{
+      const intake=await checked('POST',inventory,{kind:'stock_item',title,data:{...stockData,sku}});
+      return stage(inventory,intake,'on_floor');
+    };
+    const observed=await createCycleItem('Count observed fixture','COUNT-FOUND');
+    const missing=await createCycleItem('Count missing fixture','COUNT-ABSENT');
+    const observedLine=[observed.id,observed.version,'seen'],missingLine=[missing.id,missing.version,'missing'];
+    const cycleBody=(reference:string,lines:unknown[],discrepancy='')=>({
+      kind:'cycle_count',title:'Count review fixture',
+      data:{reference,discrepancy,selection:JSON.stringify(lines),reviewed:true},
+    });
+    const count=cycleBody('COUNT-FIX-001',[missingLine,observedLine],'Check fitting-room shelf; opened correction work.');
+    assert.equal((await call('POST',inventory,count,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,count,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-VERSION-STALE',[
+      [observed.id,observed.version-1,'seen'],
+    ]))).statusCode,409);
+    const heldCountItem=await createCycleItem('Count held fixture','COUNT-HELD');
+    const reservedDuringCount=await stage(inventory,heldCountItem,'held');
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-STAGE-HELD',[
+      [reservedDuringCount.id,reservedDuringCount.version,'seen'],
+    ]))).statusCode,409);
+    await createCycleItem('Count duplicate label fixture A','COUNT-DUPE');
+    const ambiguous=await createCycleItem('Count duplicate label fixture B','count-dupe');
+    assert.equal((await call('POST',inventory,cycleBody('COUNT-AMBIGUOUS',[
+      [ambiguous.id,ambiguous.version,'seen'],
+    ]))).statusCode,409);
+    const seals=await Promise.all([call('POST',inventory,count),call('POST',inventory,{
+      ...count,data:{...count.data,reference:'count-fix-001',selection:JSON.stringify([observedLine,missingLine])},
+    })]);
+    assert.deepEqual(seals.map(res=>res.statusCode).sort(),[200,201],seals.map(res=>res.body).join(' '));
+    const countSaved=seals[0].json();
+    assert.equal(seals[1].json().id,countSaved.id);
+    assert.equal(countSaved.data.expectedCount,2);
+    assert.equal(countSaved.data.seenCount,1);
+    assert.equal(countSaved.data.missingCount,1);
+    assert.deepEqual(JSON.parse(countSaved.data.lines).map((line:{sku:string;observation:string})=>[line.sku,line.observation]).sort(),
+      [['COUNT-ABSENT','missing'],['COUNT-FOUND','seen']]);
+    const conflict={...count,data:{...count.data,discrepancy:'Different reported reason.'}};
+    assert.equal((await call('POST',inventory,conflict)).statusCode,409);
+    const rewrite=await call('PATCH',inventory+'/'+countSaved.id,{expectedVersion:countSaved.version,title:'Rewrite count'});
+    assert.equal(rewrite.statusCode,409,rewrite.body);
+    const afterCount=await checked('GET',inventory);
+    assert.deepEqual(afterCount.records.find((r:IndustryRow)=>r.id===observed.id),observed);
+    assert.deepEqual(afterCount.records.find((r:IndustryRow)=>r.id===missing.id),missing);
+    assert.equal(afterCount.records.filter((r:{kind:string})=>r.kind==='cycle_count').length,1);
+    const coworkerList=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert.equal(coworkerList.statusCode,200,coworkerList.body);
+    assert(!coworkerList.json().records.some((r:IndustryRow)=>r.id===countSaved.id));
+    const countAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,countSaved.id),eq(activityFeed.action,'consignment_cycle_count_recorded')));
+    assert.equal(countAudit.length,1);
+    assert.equal(countAudit[0].userId,staff.id);
+
     const now=new Date(), today=now.toISOString().slice(0,10);
     const tomorrow=new Date(now.getTime()+86_400_000).toISOString().slice(0,10);
     const yesterday=new Date(now.getTime()-86_400_000).toISOString().slice(0,10);
