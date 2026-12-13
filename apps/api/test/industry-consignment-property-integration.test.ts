@@ -26,7 +26,9 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     actors.push(outsider);tenantIds.push(outsider.currentTenantId);
     const viewer=await createTestUser();
     actors.push(viewer);tenantIds.push(viewer.currentTenantId);
-    await db.insert(tenantUsers).values({tenantId:staff.currentTenantId,userId:viewer.id,role:'member'});
+    const coworker=await createTestUser();
+    actors.push(coworker);tenantIds.push(coworker.currentTenantId);
+    await db.insert(tenantUsers).values([viewer,coworker].map(user=>({tenantId:staff.currentTenantId,userId:user.id,role:'member' as const})));
     for (const slug of slugs) {
       // The release gate intentionally leaves the native catalog off.
       // Exercise explicitly granted access without activating the real catalog.
@@ -37,6 +39,9 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       })));
       await db.insert(tenantUserModuleAccess).values({
         tenantId:staff.currentTenantId,userId:viewer.id,moduleId:module.id,accessLevel:'viewer',
+      });
+      if(slug==='consignment')await db.insert(tenantUserModuleAccess).values({
+        tenantId:staff.currentTenantId,userId:coworker.id,moduleId:module.id,accessLevel:'user',
       });
     }
     const Fastify=(await import('fastify')).default;
@@ -116,6 +121,43 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(nextSold.data.agreementId,current.id);
     assert.equal(nextSold.data.consignorShareBps,6_500);
 
+    const stockForHold=await checked('POST',inventory,{...stockNew,data:{...stockNew.data,sku:'HOLD-ME'}});
+    const available=await stage(inventory,stockForHold,'on_floor');
+    const holdPath=inventory+'/'+available.id;
+    const requests=[staff,coworker].map(user=>call('PATCH',holdPath,{expectedVersion:available.version,status:'held'},user,staff.currentTenantId));
+    const holdResults=await Promise.all(requests);
+    assert.deepEqual(holdResults.map(r=>r.statusCode).sort(),[200,409],holdResults.map(r=>r.body).join(' '));
+    const winnerIndex=holdResults.findIndex(r=>r.statusCode===200);
+    const owner=[staff,coworker][winnerIndex],other=[coworker,staff][winnerIndex];
+    const held=holdResults[winnerIndex].json();
+    assert.equal(held.data.heldByMe,true);
+    assert.equal(held.data.holdBy,undefined);
+    const otherView=await call('GET',inventory,undefined,other,staff.currentTenantId);
+    const visibleHold=otherView.json().records.find((r:IndustryRow)=>r.id===held.id);
+    assert.equal(visibleHold.data.heldByMe,false);
+    assert.equal(visibleHold.data.holdBy,undefined);
+    const sell={expectedVersion:held.version,status:'sold',data:{saleCents:8_000,saleDate:today}};
+    assert.equal((await call('PATCH',holdPath,sell,other,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:held.version,status:'on_floor'},other,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{...sell,data:{...sell.data,holdBy:other.id}},owner,staff.currentTenantId)).statusCode,400);
+    // Force expiry in the isolated fixture without advancing or mocking the API clock.
+    const [internal]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,staff.currentTenantId),eq(moduleWorkflowItems.id,held.id)));
+    await db.update(moduleWorkflowItems).set({data:{...internal.data,holdUntil:new Date(0).toISOString()}})
+      .where(and(eq(moduleWorkflowItems.tenantId,staff.currentTenantId),eq(moduleWorkflowItems.id,held.id)));
+    assert.equal((await call('PATCH',holdPath,sell,owner,staff.currentTenantId)).statusCode,409);
+    const released=await call('PATCH',holdPath,{expectedVersion:held.version,status:'on_floor'},other,staff.currentTenantId);
+    assert.equal(released.statusCode,200,released.body);
+    assert.equal(released.json().data.holdUntil,undefined);
+    const reheld=await call('PATCH',holdPath,{expectedVersion:released.json().version,status:'held'},other,staff.currentTenantId);
+    assert.equal(reheld.statusCode,200,reheld.body);
+    const purchase={...sell,expectedVersion:reheld.json().version};
+    const purchases=await Promise.all([call('PATCH',holdPath,purchase,other,staff.currentTenantId),call('PATCH',holdPath,purchase,other,staff.currentTenantId)]);
+    assert.deepEqual(purchases.map(r=>r.statusCode).sort(),[200,409],purchases.map(r=>r.body).join(' '));
+    const completed=purchases.find(r=>r.statusCode===200)!.json();
+    assert.equal(completed.data.saleCents,8_000);
+    assert.equal(completed.data.holdUntil,undefined);
+    assert.equal(completed.data.agreementId,current.id);
+
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
     assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));
@@ -165,8 +207,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       await db.delete(tenantUserModuleAccess).where(inArray(tenantUserModuleAccess.tenantId,tenantIds));
       await db.delete(tenantModules).where(inArray(tenantModules.tenantId,tenantIds));
     }
-    if(actors[0]&&actors[2]) await db.delete(tenantUsers).where(and(
-      eq(tenantUsers.tenantId,actors[0].currentTenantId),eq(tenantUsers.userId,actors[2].id),
+    if(actors[0]&&actors.length>2) await db.delete(tenantUsers).where(and(
+      eq(tenantUsers.tenantId,actors[0].currentTenantId),inArray(tenantUsers.userId,actors.slice(2).map(user=>user.id)),
     ));
     for (const user of actors) await cleanupUser(user.id);
     for (const id of addedModules) await cleanupModule(id);

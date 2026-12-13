@@ -17,6 +17,18 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(r.request().method()==='PATCH'&&u.pathname.endsWith('/industry-operations/stock-hold')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const current=rows.find(record=>record.id==='stock-hold')!;
+    const d=r.request().postDataJSON();
+    expect(d.expectedVersion).toBe(current.version);
+    const data={...current.data};
+    if(d.status==='held'){data.heldByMe=true;data.holdUntil=new Date(Date.now()+900_000).toISOString();}
+    else {delete data.heldByMe;delete data.holdUntil;}
+    const saved={...current,status:d.status,data,version:current.version+1};
+    rows[rows.indexOf(current)]=saved;
+    return r.fulfill({json:saved});
+  }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
@@ -25,6 +37,21 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('cashier holds an item, sees it is unpaid, releases it, and returns to available stock',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('stock-hold','stock_item','Held reading chair','on_floor',{sku:'CHAIR-01',askingPriceCents:4500,consignorShareBps:6000})];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Hold item for 15 minutes'}).click();
+ await expect(page.getByText(/Held by you.*No payment recorded/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Hold item for 15 minutes'})).toHaveCount(0);
+ expect(rows[0].status).toBe('held');
+ await page.getByRole('button',{name:'Release hold',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Hold item for 15 minutes'})).toBeVisible();
+ expect(rows[0].status).toBe('on_floor');
+ expect(rows[0].data.holdUntil).toBeUndefined();
+ expect(rows[0].data.consignorShareBps).toBe(6000);
+});
 
 test('manager records a dated agreement and receiving form uses its frozen split',async({page})=>{
  await page.setViewportSize({width:390,height:844});

@@ -6,7 +6,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { consignmentContract } from '../lib/industry/consignment.js';
+import { applyConsignmentStockHold, consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -44,8 +44,15 @@ const validId = (id: unknown): id is string => idSchema.safeParse(id).success;
 const typeName = (kind: string) => typePrefix + kind;
 
 type Item = typeof items.$inferSelect;
-const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) =>
-  ({ id, tenantId, kind: itemType.slice(typePrefix.length), title, status, data: itemType === typeName('crew_ack') && actorId === createdByUserId ? { ...data, acknowledgedByMe: true } : data, version, updatedAt });
+const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
+  let visible=data;
+  if(itemType===typeName('crew_ack')&&actorId===createdByUserId) visible={...data,acknowledgedByMe:true};
+  if(itemType===typeName('stock_item')&&status==='held'){
+    const {holdBy,...publicData}=data;
+    visible={...publicData,heldByMe:actorId===holdBy};
+  }
+  return {id,tenantId,kind:itemType.slice(typePrefix.length),title,status,data:visible,version,updatedAt};
+};
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 function hasManagerAccess(request: unknown) {
   const { tenantModuleAccessLevel: level, tenantContext } = request as {
@@ -197,6 +204,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if ((contract.managerOnly || contract.managerWriteOnly) && !hasManagerAccess(request)) {
           throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This record needs manager access.');
         }
+        if(slug==='consignment'&&input.kind==='stock_item'&&
+          ['holdBy','holdUntil','heldByMe'].some(key=>Object.hasOwn(input.data,key)))
+          throw invalid('Use the stock hold action to reserve an item.');
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
         const { id: userId } = (request as any).user as { id: string };
@@ -273,7 +283,16 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
           }
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&
+            ['holdBy','holdUntil','heldByMe'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('Use the stock hold action to reserve an item.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
+          if(slug==='consignment'&&kind==='stock_item'){
+            if((status==='held'||current.status==='held')&&input.title&&input.title!==current.title)
+              throw badState('Release the hold before editing this item.');
+            try {applyConsignmentStockHold({status,data},current,userId,Date.now());}
+            catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+          }
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),

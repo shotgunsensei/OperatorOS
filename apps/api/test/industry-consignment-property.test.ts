@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { consignmentContract } from '../src/lib/industry/consignment.js';
+import { applyConsignmentStockHold, consignmentContract } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -9,7 +9,7 @@ const sale = {...intake,saleCents:9501,saleDate:'2026-12-04'};
 
 test('consignment links inventory to consignor and records a sale and external settlement with immutable facts', () => {
   assert.equal(stock.parent.kind,'consignor');
-  assert.deepEqual(stock.transitions.on_floor,['sold','returned']);
+  assert.deepEqual(stock.transitions.on_floor,['sold','returned','held']);
   assert.deepEqual(stock.transitions.sold,['settled']);
   stock.validateState({ status:'received',data:stock.parse(intake) });
   stock.validateState({ status:'sold',data:stock.parse(sale) },{status:'on_floor',data:intake});
@@ -38,6 +38,24 @@ test('consignor agreement revision and its intake snapshot cannot be rewritten',
   assert.throws(()=>stock.validateState({status:'received',data:{...pinned,consignorShareBps:5500}},{status:'received',data:pinned}),/frozen/);
   assert.throws(()=>stock.validateState({status:'on_floor',data:{...pinned,agreementId:'other'}},{status:'received',data:pinned}),/frozen/);
   assert.throws(()=>stock.validateState({status:'on_floor',data:{...intake,consignorShareBps:0}},{status:'received',data:intake}),/frozen/);
+});
+
+test('single stock hold prevents another staff account from logging a sale and requires explicit expiry release',()=>{
+  const now=Date.parse('2026-12-15T09:00:00Z');
+  const available={status:'on_floor',data:intake}, held={status:'held',data:stock.parse(intake)};
+  applyConsignmentStockHold(held,available,'clerk-A',now);
+  stock.validateState(held,available);
+  assert.equal(held.data.holdUntil,'2026-12-15T09:15:00.000Z');
+  assert.throws(()=>applyConsignmentStockHold({status:'sold',data:{...sale}},held,'clerk-B',now),/Another register/);
+  assert.throws(()=>applyConsignmentStockHold({status:'sold',data:{...sale}},held,'clerk-A',now+900_000),/expired/);
+  const recorded={status:'sold',data:{...sale,...held.data,saleCents:9501,saleDate:'2026-12-15'}};
+  applyConsignmentStockHold(recorded,held,'clerk-A',now+1000);
+  stock.validateState(recorded,held);
+  assert.equal(Object.hasOwn(recorded.data,'holdUntil'),false);
+  const release={status:'on_floor',data:{...held.data}};
+  applyConsignmentStockHold(release,held,'clerk-B',now+900_000);
+  stock.validateState(release,held);
+  assert.equal(Object.hasOwn(release.data,'holdBy'),false);
 });
 
 const jobs=propertyContract.maintenance;

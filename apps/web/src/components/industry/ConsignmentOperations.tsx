@@ -12,7 +12,7 @@ const grid:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'rep
 const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexWrap:'wrap'};
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
-const stage: Record<string,string> = {received:'Received',on_floor:'On floor',sold:'Sale logged',settled:'Settlement recorded',returned:'Returned'};
+const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',returned:'Returned'};
 const tabs = ['Inventory','Consignors','Settlements','POS review'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
@@ -30,6 +30,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
   const [scan,setScan]=useState('');
+  const [,setClock]=useState(0);
+  useEffect(()=>{
+    if(!ops.records.some(record=>record.kind==='stock_item'&&record.status==='held'))return;
+    const interval=setInterval(()=>setClock(value=>value+1),15_000);
+    return ()=>clearInterval(interval);
+  },[ops.records]);
   const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
@@ -87,6 +93,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     document.body.append(link);
     try { link.click(); } finally { link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
   }
+  const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
+  const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
   const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
   const run=async (event: FormEvent<HTMLFormElement>,action:(input:FormData)=>Promise<unknown>, options:{reset?:boolean;close?:boolean}={})=>{
     event.preventDefault();
@@ -133,26 +141,29 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
             <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>
-            {canWrite && ['received','on_floor'].includes(record.status) && <div style={row}>
+            {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
+            {canWrite && ['received','on_floor','held'].includes(record.status) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
-              {record.status==='on_floor' && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
+              {record.status==='on_floor'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'held')}>Hold item for 15 minutes</button>}
+              {record.status==='held'&&(record.data.heldByMe===true||holdExpired(record))&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>{holdExpired(record)?'Release expired hold':'Release hold'}</button>}
+              {canLogSale(record) && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
-              <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>
+              {record.status!=='held'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>}
             </div>}
           </li>)}
         </ul>
       </section>
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
-        {canWrite && selectedItem && ['on_floor','received'].includes(selectedItem.status) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
+        {canWrite && selectedItem && ['on_floor','received','held'].includes(selectedItem.status) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
-          {selectedItem.status==='on_floor' && <form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{...selectedItem.data,saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
+          {canLogSale(selectedItem) && <form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
             <h3>Record a sale already completed</h3>
             <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
             <small>Enter item proceeds after discounts, excluding sales tax. The saved consignor split is applied to that amount.</small>
             <label style={field}>Sale date<input required type="date" name="date"/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Save sale record</button>
           </form>}
-          <div style={row}><button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
+          <div style={row}>{selectedItem.status!=='held'&&<button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button>}<button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
         </section>}
         {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}).then(saved=>{setIntakeConsignor('');return saved;}))}>
           <h2 style={{margin:0}}>Receive an item</h2>

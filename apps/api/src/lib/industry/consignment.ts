@@ -27,7 +27,11 @@ const dollarsLimit = 99_999_999;
 function parseStock(raw:unknown):Data {
   const keys=['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate','settledDate','settlementReference'];
   const hasAgreement=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'agreementId');
-  const row=strict(raw,hasAgreement?[...keys,'agreementId','agreementEffectiveOn']:keys);
+  const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
+  const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[])]);
+  const holdUntil=hasHold?textField(row.holdUntil,24):null;
+  if(holdUntil&&(!Number.isFinite(Date.parse(holdUntil))||new Date(holdUntil).toISOString()!==holdUntil))
+    throw new Error('CONSIGNMENT_DATE_INVALID');
   return {
     consignorId: textField(row.consignorId, 36),
     sku: textField(row.sku, 48),
@@ -38,11 +42,37 @@ function parseStock(raw:unknown):Data {
     settledDate: row.settledDate === null ? null : date(row.settledDate),
     settlementReference: row.settlementReference === null ? null : textField(row.settlementReference, 90),
     ...(hasAgreement?{agreementId:textField(row.agreementId,36),agreementEffectiveOn:date(row.agreementEffectiveOn)}:{}),
+    ...(hasHold?{holdBy:textField(row.holdBy,36),holdUntil}:{}),
   };
+}
+
+// Invoked only inside the tenant's already serialized, version-checked
+// stock update. The server supplies the actor and time. No payment is taken.
+export function applyConsignmentStockHold(next:Stage,current:Stage,actorId:string,now:number) {
+  if(current.status==='held') {
+    if(typeof current.data.holdUntil!=='string'||typeof current.data.holdBy!=='string')
+      throw new Error('This hold is incomplete. Ask a manager to review it.');
+    const expired=Date.parse(current.data.holdUntil)<=now;
+    if(next.status==='held')throw new Error('Release the hold before editing this item.');
+    if(!expired&&current.data.holdBy!==actorId)throw new Error('Another register holds this item.');
+    if(expired&&next.status!=='on_floor')throw new Error('This hold expired. Release it before recording a sale.');
+    if(['sku','askingPriceCents'].some(key=>next.data[key]!==current.data[key]))
+      throw new Error('SKU and price cannot change while completing a hold.');
+    delete next.data.holdBy;
+    delete next.data.holdUntil;
+  } else if(next.status==='held') {
+    if(current.status!=='on_floor')throw new Error('Only available stock can be held.');
+    if(['sku','askingPriceCents'].some(key=>next.data[key]!==current.data[key]))
+      throw new Error('Keep the existing SKU and price when starting a hold.');
+    next.data.holdBy=actorId;
+    next.data.holdUntil=new Date(now+15*60_000).toISOString();
+  }
 }
 
 function validateStock(next: Stage, current?:Stage) {
   const data = next.data;
+  if((next.status==='held')!==Boolean(data.holdBy&&data.holdUntil))
+    throw new Error('A hold requires a register and an expiration time.');
   const sold = next.status === 'sold' || next.status === 'settled';
   if (sold ? data.saleCents === null || !data.saleDate : data.saleCents !== null || data.saleDate !== null) throw new Error('Enter the sale date and positive item proceeds when recording a sale.');
   if (next.status === 'settled') {
@@ -93,7 +123,7 @@ export const consignmentContract = {
   stock_item: {
     parse: parseStock,
     initial: 'received',
-    transitions: {received:['on_floor','returned'],on_floor:['sold','returned'],sold:['settled'],settled:[],returned:[]},
+    transitions: {received:['on_floor','returned'],on_floor:['sold','returned','held'],held:['on_floor','sold'],sold:['settled'],settled:[],returned:[]},
     parent: {kind:'consignor',field:'consignorId'},
     validateState: validateStock,
   },
