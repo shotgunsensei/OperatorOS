@@ -26,10 +26,11 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
   return await response.json() as T;
 }
 
-export default function PropertyVendorWork(props:{tenantId:string;mode:Mode}){
+type Props={tenantId:string;mode:Mode;onManualRefresh?:()=>void};
+export default function PropertyVendorWork(props:Props){
   return <Workspace key={props.tenantId+':'+props.mode} {...props}/>;
 }
-function Workspace({tenantId,mode}:{tenantId:string;mode:Mode}){
+function Workspace({tenantId,mode,onManualRefresh}:Props){
   const [rows,setRows]=useState<Work[]>([]);
   const [directory,setDirectory]=useState<Directory|null>(null);
   const [busy,setBusy]=useState(false);
@@ -92,7 +93,12 @@ function Workspace({tenantId,mode}:{tenantId:string;mode:Mode}){
   }
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
     <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
-    <button disabled={busy||retry} type="button" style={buttonStyles.secondary} onClick={refresh}>Refresh work</button>
+    <button disabled={busy||retry} type="button" style={buttonStyles.secondary} onClick={()=>{
+      // Covered work and offers may have changed since the last read. Do not
+      // leave earlier authorized instructions visible during revalidation.
+      if(mode==='vendor'){setRows([]);onManualRefresh?.();}
+      refresh();
+    }}>Refresh work</button>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {mode==='manager'&&directory&&<form ref={form} style={card} onSubmit={dispatch}>
       <label style={field}>Property unit<select name="unit" required defaultValue="" disabled={busy||retry}>

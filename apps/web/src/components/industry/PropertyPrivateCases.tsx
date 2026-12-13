@@ -354,9 +354,12 @@ export function PropertyResidentPortal({tenantId}:{tenantId:string}) {
 
 function VendorWorkWithOffers({tenantId,mode}:{tenantId:string;mode:'vendor'|'manager'}){
   const [workRevision,setWorkRevision]=useState(0);
+  const [offersRevision,setOffersRevision]=useState(0);
   return <>
-    <PropertyVendorOffersEntry tenantId={tenantId} mode={mode} onAssignmentChanged={()=>setWorkRevision(value=>value+1)}/>
-    <PropertyVendorWork key={tenantId+':'+mode+':'+workRevision} tenantId={tenantId} mode={mode}/>
+    <PropertyVendorOffersEntry key={'offers:'+tenantId+':'+mode+':'+offersRevision} tenantId={tenantId} mode={mode}
+      onAssignmentChanged={()=>setWorkRevision(value=>value+1)}/>
+    <PropertyVendorWork key={'work:'+tenantId+':'+mode+':'+workRevision} tenantId={tenantId} mode={mode}
+      onManualRefresh={mode==='vendor'?()=>setOffersRevision(value=>value+1):undefined}/>
   </>;
 }
 

@@ -113,6 +113,8 @@ import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } 
 import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
 import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
 import { ensureFoodRegisterKitchenTickets, verifyFoodRegisterKitchenTickets } from './industry/food-register-kitchen-db-init.js';
+import { applyPropertyVendorVisitHandoffSchema, verifyPropertyVendorVisitHandoffSchema } from './industry/property-vendor-visit-handoff.js';
+import { applyPropertyVisitProposalSchema, verifyPropertyVisitProposalSchema } from './industry/property-vendor-visit-proposals.js';
 import { applyPropertyTimeZoneSchema, verifyPropertyTimeZoneSchema } from './industry/property-time-zone.js';
 import { ensureFoodSafeDropReceipts, verifyFoodSafeDropReceipts } from './industry/food-safe-drop-receipt.js';
 import { ensureFoodRegisterMovements, verifyFoodRegisterMovements } from './industry/food-register-movement-db-init.js';
@@ -249,6 +251,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_preventive_exceptions: () => applyPropertyPreventiveExceptionsSchema(databasePool),
   food_safe_drop_receipts: ensureFoodSafeDropReceipts,
   hoa_managed_unit_time_zones: () => applyPropertyTimeZoneSchema(databasePool),
+  hoa_private_vendor_visit_holds: () => applyPropertyVendorVisitHandoffSchema(databasePool),
+  hoa_private_vendor_visit_proposals: () => applyPropertyVisitProposalSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -884,6 +888,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyPreventiveExceptionsSchema(databasePool);
   await verifyFoodSafeDropReceipts();
   await verifyPropertyTimeZoneSchema(databasePool);
+  await verifyPropertyVendorVisitHandoffSchema(databasePool);
+  await verifyPropertyVisitProposalSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

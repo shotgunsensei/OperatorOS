@@ -172,6 +172,39 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(vendorPage.getByText('Synthetic Pines')).toHaveCount(0);
     await expect(vendorPage.getByText('Earlier v2 records')).toHaveCount(0);
     await expect(vendorPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
+    const visitPilot=process.env.OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED==='1';
+    const pilotPath='/api/modules/'+slug+'/vendor-visit-proposals/'+id;
+    if(visitPilot){
+      await vendorPage.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
+      await vendorPage.getByRole('button',{name:'Acknowledge exact assignment',exact:true}).click();
+      await expect(vendorPage.getByText(/Acknowledgment receipt:/)).toBeVisible();
+      const zone=await requestJson(page,tenant,'/api/modules/'+slug+'/managed-unit-time-zones/'+unit.body.id+'/declarations/'+randomUUID(),
+        'PUT',{zone:'America/New_York',expectedPreviousHash:null,locationZoneConfirmed:true});
+      expect(zone.status,JSON.stringify(zone.body)).toBe(201);
+      await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
+      await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
+      await page.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(id);
+      const pilot=page.getByRole('region',{name:'Internal vendor visit planning',exact:true});
+      await expect(pilot.getByText(/Accepted vendor offer confirmed.*Scheduling hold missing/)).toBeVisible();
+      await expect(pilot.getByRole('button',{name:'Record proposed window',exact:true})).toHaveCount(0);
+      await pilot.getByRole('button',{name:'Record internal scheduling hold',exact:true}).click();
+      await expect(pilot.getByText(/Scheduling hold recorded.*America\/New_York/)).toBeVisible();
+      const proposal=pilot.getByRole('region',{name:'Internal vendor visit proposal',exact:true});
+      await proposal.getByLabel('Local start',{exact:true}).fill(nextDue+'T09:00');
+      await proposal.getByLabel('Local end',{exact:true}).fill(nextDue+'T10:00');
+      await proposal.getByRole('checkbox',{name:'Record this as an internal proposal only.'}).check();
+      await proposal.getByRole('button',{name:'Record proposed window',exact:true}).click();
+      await expect(proposal.getByText('Internal proposal version 1 saved. No visit was booked.',{exact:true})).toBeVisible();
+      await expect(proposal.getByText('Current internal proposal: '+nextDue+'T09:00 to '+nextDue+'T10:00 (America/New_York).',{exact:true})).toBeVisible();
+      const stored=await requestJson(page,tenant,pilotPath);
+      expect(stored.status).toBe(200);
+      expect(stored.body.current).toMatchObject({revision:1,localStart:nextDue+'T09:00',localEnd:nextDue+'T10:00',zone:'America/New_York'});
+      expect((await requestJson(vendorPage,tenant,pilotPath)).status).toBe(403);
+      await expect(vendorPage.getByText('Internal vendor visit planning',{exact:true})).toHaveCount(0);
+      await expect(vendorPage.getByRole('region',{name:'My scoped vendor offers'}).getByText(instructions,{exact:true})).toBeVisible();
+      await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
+      await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Quote recorded'});
+    }
     const proof='The exterior latch cycled correctly during the synthetic check.';
     await vendorPage.getByLabel('Completion proof',{exact:true}).fill(proof);
     await vendorPage.getByRole('button',{name:'Submit completion proof',exact:true}).click();
@@ -254,6 +287,16 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
 
     // Same already-issued SSO cookie: a refresh should remove the sensitive work from its live view.
     await vendorPage.getByRole('button',{name:'Refresh work',exact:true}).click();
+    if(visitPilot){
+      await expect(vendorPage.getByRole('region',{name:'My scoped vendor offers'})).toHaveCount(0);
+      const freshOffers=await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/vendor-offers/mine');
+      expect(freshOffers.status).toBe(200);
+      expect(freshOffers.body.offers).not.toEqual(expect.arrayContaining([expect.objectContaining({id})]));
+      const state=await requestJson(page,tenant,pilotPath);
+      expect(state.status).toBe(200);
+      expect(state.body.current).toBeNull();
+      expect(state.body.history).toHaveLength(1);
+    }
     await expect(vendorPage.getByText(instructions,{exact:true})).toHaveCount(0);
     await expect(vendorPage.getByText(proof,{exact:true})).toHaveCount(0);
     await vendorPage.reload();

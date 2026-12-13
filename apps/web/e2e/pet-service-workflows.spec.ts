@@ -45,6 +45,19 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        entries:[{reservationId:'first-seat',reservationVersion:2,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear','prior_attendance_missing']},
          {reservationId:'other-seat',reservationVersion:1,pet:'Pine',verdict:'checks_passed',reasons:[]}]}});
    }
+   if(u.pathname.endsWith('/package-reconciliation')){
+     expect(r.request().method()).toBe('GET');
+     const pack=rows.find(item=>item.kind==='visit_package'&&item.id===u.searchParams.get('packageId'));
+     if(!pack)return r.fulfill({status:404,json:{error:'Not found'}});
+     expect(u.searchParams.get('expectedVersion')).toBe(String(pack.version));
+     const from=u.searchParams.get('from'),through=u.searchParams.get('through'),checkedOn='2027-09-10';
+     if(String(through)>checkedOn)return r.fulfill({json:{state:'prospective',version:pack.version,from,through,checkedOn}});
+     const complete=pack.id==='audit-pack';
+     return r.fulfill({json:{state:'checked',complete,version:pack.version,from,through,checkedOn,
+       period:{issued:0,reserved:3,consumed:1,released:1,restored:1,reversed:1},current:{reserved:1,consumed:1,released:1},
+       excludes:{issue:0,visit:complete?0:1,adjustment:0},invalidTotals:false,issuedCredits:5,
+       openingCredits:complete?5:null,closingCredits:complete?3:null,currentUnallocated:complete?3:null}});
+   }
    if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
    if(u.pathname.endsWith('/worker-lookup')){
@@ -1343,4 +1356,36 @@ test('Pet managers check exact pre-class readiness on a phone without attendance
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await selected.getByRole('button',{name:'Show class roster'}).click();
   await expect(selected.getByRole('region',{name:'Pre-class roster readiness'})).toHaveCount(0);
+});
+
+
+test('Pet package credit reconciliation reads one verified history on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('house','household','Synthetic House','active',{handoff:'Private info'}),
+    row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
+    row('audit-pack','visit_package','Five visits','issued',{petId:'pet',credits:5,noShowPolicy:'release'}),
+    row('other-pack','visit_package','Older visits','issued',{petId:'pet',credits:5,noShowPolicy:'release'}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const manager=page.getByRole('region',{name:'Package credit reconciliation'});
+  await manager.getByLabel('Package to audit').selectOption('audit-pack');
+  await manager.getByLabel('Recorded from (UTC)').fill('2027-09-08');
+  await manager.getByLabel('Recorded through (UTC)').fill('2027-09-09');
+  await manager.getByRole('button',{name:'Review credit history'}).click();
+  await expect(manager.getByText(/Originally issued: 5 · Opening unallocated: 5 · Closing unallocated: 3/)).toBeVisible();
+  await expect(manager.getByText(/3 new reservations · 1 consumed · 1 released · 1 restored · 1 reversed/)).toBeVisible();
+  await manager.getByLabel('Package to audit').selectOption('other-pack');
+  await manager.getByRole('button',{name:'Review credit history'}).click();
+  await expect(manager.getByRole('alert')).toContainText('Complete totals withheld');
+  await expect(manager.getByText(/Opening unallocated: Unverified/)).toBeVisible();
+  await manager.getByLabel('Recorded through (UTC)').fill('2027-09-11');
+  await manager.getByRole('button',{name:'Review credit history'}).click();
+  await expect(manager.getByRole('status')).toContainText('Future records are unknown');
+  expect(await manager.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  expect(writes).toEqual([]);
+  await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
+  await expect(manager).toHaveCount(0);
 });

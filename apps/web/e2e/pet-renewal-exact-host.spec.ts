@@ -107,9 +107,9 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     expect((await current()).filter(r=>r.kind==='visit_package')).toHaveLength(1);
     page.once('dialog',d=>void d.accept());
     await receipt.getByRole('button',{name:'Approve and issue successor'}).click();
-    await expect(wallet.getByText('Synthetic successor cycle',{exact:true})).toBeVisible();
+    await expect(wallet.locator('article > strong').filter({hasText:/^Synthetic successor cycle$/})).toBeVisible();
     await page.reload({waitUntil:'domcontentloaded'});
-    await expect(wallet.getByText('Synthetic successor cycle',{exact:true})).toBeVisible();
+    await expect(wallet.locator('article > strong').filter({hasText:/^Synthetic successor cycle$/})).toBeVisible();
     const retained=await current();
     expect(retained.find(r=>r.id===original.id)).toMatchObject({version:original.version,data:{credits:3,validThrough:date(29)}});
     const issued=retained.filter(r=>r.kind==='visit_package'&&r.title==='Synthetic successor cycle');
@@ -144,6 +144,21 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     expect((await current()).filter(row=>row.id===mossSeat.id||row.id===pineSeat.id)
       .map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)))
       .toEqual([mossSeat,pineSeat].map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)));
+    const packageAudit=wallet.getByRole('region',{name:'Package credit reconciliation',exact:true});
+    await packageAudit.getByRole('combobox',{name:'Package to audit',exact:true}).selectOption(original.id);
+    await packageAudit.getByLabel('Recorded from (UTC)',{exact:true}).fill(date(0));
+    await packageAudit.getByLabel('Recorded through (UTC)',{exact:true}).fill(date(0));
+    const review=packageAudit.getByRole('button',{name:'Review credit history',exact:true});
+    const [history]=await Promise.all([page.waitForResponse(response=>new URL(response.url()).pathname===operations+'/package-reconciliation'),review.click()]);
+    expect(history.status()).toBe(200);
+    expect(history.request().method()).toBe('GET');
+    expect(history.headers()['cache-control']).toContain('no-store');
+    expect(await history.text()).not.toMatch(/householdId|petId|reviewNote|amountCents/);
+    await expect(packageAudit.getByText(/Originally issued: 3 · Opening unallocated: 0 · Unallocated as recorded today: 3/)).toBeVisible();
+    await packageAudit.getByLabel('Recorded through (UTC)',{exact:true}).fill(date(1));
+    await review.click();
+    await expect(packageAudit.getByText('Future records are unknown. Choose a period that ends today or earlier.',{exact:true})).toBeVisible();
+    expect((await current()).find(row=>row.id===original.id)).toMatchObject({version:original.version,data:{credits:3}});
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {
