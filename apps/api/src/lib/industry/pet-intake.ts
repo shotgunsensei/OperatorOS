@@ -45,12 +45,17 @@ export async function enforcePetIntake({tx,tenantId,kind,next,current,actorId,ba
 
 // Only the pets explicitly included in intake opt into this clearance gate. This
 // decision never returns signed names, private contact details, or terms to staff.
-export async function petIntakeCleared(tx:Tx,tenantId:string,petId:string){
-  const [flags]=await tx.select({required:sql<boolean>`count(*)>0`,cleared:sql<boolean>`coalesce(bool_or(
+export async function petIntakeClearanceEvidence(tx:Tx,tenantId:string,petId:string){
+  const [flags]=await tx.select({required:sql<boolean>`count(*)>0`,
+    revisionSet:sql<string|null>`md5(string_agg(${rows.id}::text||':'||${rows.version}::text, '|' order by ${rows.id}))`,cleared:sql<boolean>`coalesce(bool_or(
     ${rows.status}='acknowledged' and ${rows.data}->>'waiverId'=(select edition.id::text from module_workflow_items edition
       where edition.tenant_id=${tenantId} and edition.module_slug='pet-service-manager' and edition.item_type='industry_v1:waiver_edition'
       and edition.deleted_at is null and edition.status='published'
       order by (edition.data->>'revision')::int desc limit 1)),false)`}).from(rows)
     .where(and(scope(tenantId,'household_intake'),sql`${rows.status}<>'voided'`,sql`(${rows.data}->>'petIds')::jsonb ? ${petId}`));
-  return !flags?.required||flags.cleared;
+  return {cleared:!flags?.required||flags.cleared,revisionSet:flags?.revisionSet??null};
+}
+
+export async function petIntakeCleared(tx:Tx,tenantId:string,petId:string){
+  return (await petIntakeClearanceEvidence(tx,tenantId,petId)).cleared;
 }

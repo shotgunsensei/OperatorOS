@@ -194,6 +194,8 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await history.getByLabel('Receipt or order ID').fill(receiptId);
   await history.getByRole('button',{name:'Find original receipt'}).click();
   await expect(history.getByText('Original receipt '+receiptId,{exact:true})).toBeVisible();
+  const refundAtLookup=history.getByRole('status',{name:'Cash refund status at lookup'});
+  await expect(refundAtLookup.getByText('No cash refund recorded at lookup.')).toBeVisible();
   await expect(history.getByRole('button',{name:'Download original receipt'})).toBeVisible();
   await page.getByRole('button',{name:'Set up a register station'}).click();
   const setup=page.getByRole('form',{name:'Station setup'});

@@ -200,7 +200,9 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
   const invalidReceipt = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_RECEIPT', error: 'Check the receipt reference.' });
   const station = `/v1/modules/${slug}/register/stations/:stationId`;
   const stationSchema = z.object({ stationId: id }).strict();
-  const referenceQuery = z.union([z.object({ receiptId: id }).strict(), z.object({ orderId: id }).strict()]);
+  const cashRefundSelector = z.literal('1').optional();
+  const referenceQuery = z.union([z.object({ receiptId: id, cashRefund: cashRefundSelector }).strict(),
+    z.object({ orderId: id, cashRefund: cashRefundSelector }).strict()]);
   app.get(station + '/receipt-lookup', read, async (request, reply) => {
     const path = stationSchema.safeParse(request.params), query = referenceQuery.safeParse(request.query);
     if (!path.success || !query.success) return invalidReceipt(reply);

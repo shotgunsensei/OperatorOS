@@ -3344,6 +3344,7 @@ export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
   drawerId:string; issuedAt:string;
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
+export type FoodStationReceiptLookup={receipt:FoodRegisterReceipt;cashRefund:{status:'none'|'partial'|'full';refundedCents:number;recordedCashAfterRefundsCents:number}|null};
 export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
 export type FoodShiftDiscrepancyInput={revision:number;basisDigest:string;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;reviewed:true};
 export type FoodShiftDiscrepancyClose={closeAt:string;openingFloatCents:number;appliedCashCents:string;movementNetCents:string;
@@ -3616,7 +3617,7 @@ export const foodRegisterApi = {
   closedShifts:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{shifts:FoodRegisterShift[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history'+registerParams(after)),
   stationReceipt:(tenant:string,station:string,kind:'receiptId'|'orderId',reference:string)=>
-    foodRegisterFetch<FoodRegisterReceipt>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-lookup?'+kind+'='+encodeURIComponent(reference)),
+    foodRegisterFetch<FoodStationReceiptLookup>(tenant,'/stations/'+encodeURIComponent(station)+'/receipt-lookup?'+kind+'='+encodeURIComponent(reference)+'&cashRefund=1'),
   closedShiftMovements:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{movements:FoodRegisterMovementAudit[];nextCursor:string|null}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/movements'+registerParams(after)),

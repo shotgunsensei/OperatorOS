@@ -18,21 +18,36 @@ const summary = sql`p.receipt_id AS id,p.order_id AS "orderId",p.drawer_id AS "d
   o.station_id AS "stationId",o.menu_id AS "menuId",p.posted_at AS "issuedAt",
   o.total_cents AS "totalCents",o.create_request->>'channel' AS channel`;
 
+export function receiptCashRefundSnapshot(original:number, raw:string|null) {
+  if(!Number.isSafeInteger(original)||original<=0||raw===null||!/^\d{1,16}$/.test(raw))return null;
+  const refundedCents=Number(raw);
+  if(!Number.isSafeInteger(refundedCents)||refundedCents>original)return null;
+  const status=refundedCents===0?'none' as const:refundedCents===original?'full' as const:'partial' as const;
+  return {status,refundedCents,recordedCashAfterRefundsCents:original-refundedCents};
+}
+
 const scopeDrawer = (s: Scope) => sql`d.tenant_id=${s.tenant} AND d.id=${s.drawer}
   AND d.station_id IS NOT NULL AND (${s.manager} OR d.cashier_id=${s.actor})`;
 
 export async function readRegisterReceipt(s: Scope, receiptId: string) {
-  return findOriginalReceipt(scopeDrawer(s), sql`p.receipt_id=${receiptId}`);
+  return (await findOriginalReceipt(scopeDrawer(s), sql`p.receipt_id=${receiptId}`,false)).receipt;
 }
 
-export async function findStationReceipt(s: Omit<Scope,'drawer'>, station: string, query: { receiptId?: string; orderId?: string }) {
-  return findOriginalReceipt(sql`d.tenant_id=${s.tenant} AND d.station_id=${station}
+export async function findStationReceipt(s: Omit<Scope,'drawer'>, station: string, query: { receiptId?: string; orderId?: string; cashRefund?: '1' }) {
+  const includeCashStatus = query.cashRefund === '1';
+  const found = await findOriginalReceipt(sql`d.tenant_id=${s.tenant} AND d.station_id=${station}
     AND (${s.manager} OR d.cashier_id=${s.actor})`,
-    query.receiptId ? sql`p.receipt_id=${query.receiptId}` : sql`p.order_id=${query.orderId ?? null} AND p.receipt_id IS NOT NULL`);
+    query.receiptId ? sql`p.receipt_id=${query.receiptId}` : sql`p.order_id=${query.orderId ?? null} AND p.receipt_id IS NOT NULL`,includeCashStatus);
+  return includeCashStatus ? found : found.receipt;
 }
 
-async function findOriginalReceipt(scope: SQL, match: SQL) {
-  const result = await db.execute<Summary & { quote: unknown; tenders: Tender[] }>(sql`SELECT ${summary},
+async function findOriginalReceipt(scope: SQL, match: SQL, includeCashStatus:boolean) {
+  const cashProjection=includeCashStatus?sql`CASE WHEN o.remaining_cents=0 AND o.voided_at IS NULL THEN (
+    SELECT coalesce(sum(r.amount_cents),0)::text FROM food_register_cash_refunds r
+    WHERE r.tenant_id=p.tenant_id AND r.drawer_id=p.drawer_id AND r.receipt_id=p.receipt_id
+  ) ELSE NULL END`:sql`NULL::text`;
+  const result = await db.execute<Summary & { quote: unknown; tenders: Tender[]; cashRefundTotal:string|null }>(sql`SELECT ${summary},
+    ${cashProjection} AS "cashRefundTotal",
     p.receipt_quote AS quote, (
       SELECT json_agg(json_build_object('kind','cash','receivedCents',c.received_cents,
         'appliedCents',c.applied_cents,'changeCents',c.received_cents-c.applied_cents,
@@ -47,9 +62,13 @@ async function findOriginalReceipt(scope: SQL, match: SQL) {
     WHERE ${scope} AND o.menu_id IS NOT NULL AND ${match} LIMIT 2`);
   const row = result.rows[0];
   if (!row || result.rows.length !== 1) throw new RegisterReceiptNotFound();
+  const {cashRefundTotal,...original}=row;
   return {
-    ...row, issuedAt: new Date(row.issuedAt).toISOString(),
-    tenders: row.tenders.map(t => ({ ...t, postedAt: new Date(t.postedAt).toISOString() })),
+    receipt:{...original, issuedAt:new Date(original.issuedAt).toISOString(),
+      tenders:original.tenders.map(t=>({...t,postedAt:new Date(t.postedAt).toISOString()}))},
+    cashRefund: original.tenders.every(tender=>tender.kind==='cash' && Number.isSafeInteger(tender.appliedCents) && tender.appliedCents>0) &&
+      original.tenders.reduce((sum,tender)=>sum+tender.appliedCents,0)===original.totalCents
+      ? receiptCashRefundSnapshot(original.totalCents,cashRefundTotal) : null,
   };
 }
 

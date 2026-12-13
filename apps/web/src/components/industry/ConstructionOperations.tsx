@@ -7,6 +7,7 @@ import { ConstructionEquipmentWarranty } from './ConstructionEquipmentWarranty';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
+import { ConstructionDeadlineCollisions } from './ConstructionDeadlineCollisions';
 import { ConstructionJurisdictionDeadlines } from './ConstructionJurisdictionDeadlines';
 import { ConstructionExceptionDesk } from './ConstructionExceptionDesk';
 import { ConstructionCostControls } from './ConstructionCostControls';
@@ -124,6 +125,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {showExceptions&&<ConstructionExceptionDesk key={tenantId} tenantId={tenantId} canManage={canManage}
       open={row=>{setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
         setShowExceptions(false);setJump({id:row.id});}}/>}
+    {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
+      open={d=>{setProjectId(d.projectId);setSelectedPermit('');setPacketPermit('');setTab(d.kind==='warranty'?'warranty':'field');
+        setShowExceptions(false);setJump({id:d.id});}}/>}
     {showExceptions&&canManage&&<ConstructionJurisdictionDeadlines key={tenantId} tenantId={tenantId} projectId={selected?.id} canWrite={canWrite}
       sources={[...(history?.permits??[]).map(r=>({id:r.id,title:r.title,kind:'permit' as const,version:r.version,permitId:r.id,permitVersion:r.version})),
         ...(history?.inspections??[]).flatMap(r=>{const parent=history?.permits.find(v=>v.id===r.data.permitId);

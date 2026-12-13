@@ -11,12 +11,12 @@ const suiteIndex = process.argv.indexOf('--suite');
 const suite = suiteIndex >= 0 ? process.argv[suiteIndex + 1] : 'all';
 const grepIndex = process.argv.indexOf('--grep');
 const grep = grepIndex >= 0 ? process.argv[grepIndex + 1] : undefined;
-if (grepIndex >= 0 && (!grep || grep.startsWith('--') || suite !== 'polish')) {
-  throw new Error('--grep requires a pattern and --suite polish');
+if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-readiness'].includes(suite))) {
+  throw new Error('--grep requires a pattern and --suite polish or business-readiness');
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -105,6 +105,20 @@ try {
   if (suite === 'industry-launchpad') {
     const launchCases = ['e2e/six-industry-launchpad-exact-host.spec.ts', 'e2e/church-producer-exact-host.spec.ts'];
     const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', ...launchCases],
+      { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
+  }
+  if (suite === 'business-readiness') {
+    // A production-shaped runtime on a verified disposable DB. This suite
+    // tests existing records/workflows and anonymous pricing navigation, not
+    // checkout, providers, production access, or all-module completion.
+    const cases = [
+      'e2e/techdeck-resolution-workspace.spec.ts',
+      'e2e/tradeflowkit-first-outcome.spec.ts',
+      'e2e/pricing-selection.spec.ts',
+    ];
+    const proof = await runCaptured(process.execPath,
+      [playwrightCli, 'test', '--retries=0', ...cases, ...(grep ? ['--grep', grep] : [])],
       { cwd: webRoot, env: runtimeEnv });
     exitCode = proof.status;
   }

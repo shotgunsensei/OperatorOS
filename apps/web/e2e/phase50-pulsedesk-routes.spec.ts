@@ -1,14 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { Client } from 'pg';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
 const WEB = 'https://pulsedesk.operatoros.net';
 const API = process.env.E2E_API_URL ?? 'http://127.0.0.1:5001';
 const PASSWORD = 'Phase50-PulseDesk-Disposable-9!';
 
 async function establishExactHostSession(page: Page) {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  const { database: { url: databaseUrl } } = assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `phase50-pulsedesk-${suffix}@example.com`;
   const registration = await page.request.post(`${API}/v1/auth/register`, {
@@ -59,7 +59,7 @@ async function noUnlabelledControls(page: Page) {
 test.describe('Phase 50 PulseDesk route application', () => {
   test.setTimeout(300_000);
 
-  test('healthcare owner routes, request journey, focused loaders, history, and accessibility pass', async ({ page }) => {
+  test('healthcare owner routes, request journey, focused loaders, history, and accessibility pass', async ({ page }, testInfo) => {
     const consoleErrors: string[] = [];
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
     await establishExactHostSession(page);
@@ -80,23 +80,30 @@ test.describe('Phase 50 PulseDesk route application', () => {
     expect(created.summary).toBe(summary);
 
     const routes: Array<[string, string, string]> = [
-      ['/', 'pulsedesk-overview-route', 'Operations overview'],
+      ['/', 'pulsedesk-overview-dashboard', 'Operations overview'],
       ['/requests', 'pulsedesk-requests-route', 'Requests and work queues'],
       [`/requests/${created.id}`, 'pulsedesk-ticket-workspace', 'Requests and work queues'],
       ['/assignments', 'pulsedesk-assignments-route', 'Assignments and escalation'],
       ['/contacts', 'pulsedesk-contacts-route', 'Facilities and contacts'],
       ['/operations', 'pulsedesk-operations-route', 'Equipment, supplies, and facilities'],
-      ['/inbound', 'pulsedesk-inbound-route', 'Inbound communication'],
+      ['/inbound', 'pulsedesk-inbound-route', 'Request intake'],
       ['/analytics', 'pulsedesk-analytics-route', 'Analytics'],
       ['/knowledge', 'pulsedesk-knowledge-route', 'Knowledge'],
-      ['/integrations', 'pulsedesk-integrations-route', 'Integrations'],
-      ['/settings', 'pulsedesk-settings-panel', 'PulseDesk settings'],
+      ['/integrations', 'pulsedesk-integrations-route', 'Mailbox connections'],
+      ['/settings', 'pulsedesk-settings-panel', 'Access and privacy guidance'],
     ];
     for (const [path, testId, heading] of routes) {
       const response = await page.goto(`${WEB}${path}`, { waitUntil: 'networkidle' });
       expect(response?.status(), path).toBeLessThan(400);
       await expect(page.getByTestId(testId)).toBeVisible({ timeout: 20_000 });
       await expect(page.getByTestId('pulsedesk-module-header').getByRole('heading', { name: heading })).toBeVisible();
+      if (path === '/') {
+        await expect(page.getByTestId('pulsedesk-overview-route')).toBeHidden();
+        await page.locator('summary').filter({hasText:'Workspace tools'}).click();
+        const tools=page.getByTestId('pulsedesk-overview-route');
+        await expect(tools).toBeVisible();
+        await expect(tools.getByRole('link').first()).toBeVisible();
+      }
       await expect(page.locator('body')).toContainText(/no patient|PHI|minimized|operational/iu);
       await expect(page.locator('body')).not.toContainText(/coming soon|not implemented|placeholder action/iu);
       const overflow = await page.evaluate(() => ({
@@ -147,13 +154,13 @@ test.describe('Phase 50 PulseDesk route application', () => {
 
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${WEB}/requests`, { waitUntil: 'networkidle' });
-    await page.screenshot({ path: '../../docs/phase-50/evidence/pulsedesk-requests-desktop.png', fullPage: true, animations: 'disabled' });
+    await page.screenshot({ path: testInfo.outputPath('pulsedesk-requests-desktop.png'), fullPage: true, animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${WEB}/assignments`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Open PulseDesk navigation' }).click();
     await expect(page.getByTestId('pulsedesk-module-sidebar')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: '../../docs/phase-50/evidence/pulsedesk-assignments-mobile.png', fullPage: true, animations: 'disabled' });
+    await page.screenshot({ path: testInfo.outputPath('pulsedesk-assignments-mobile.png'), fullPage: true, animations: 'disabled' });
 
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.goto(`${WEB}/contacts`, { waitUntil: 'networkidle' });

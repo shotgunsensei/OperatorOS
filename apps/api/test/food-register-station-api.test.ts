@@ -1008,11 +1008,20 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',history+'/'+nextDrawer+'/close-export',manager),404);
     check(await call('GET',exportPath+'?drawerId='+nextDrawer,manager),400);
     for (const [field,value] of [['receiptId',receipt.id],['orderId',orderId]]) {
-      assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,cashier),200),receipt);
-      assert.deepEqual(check(await call('GET',lookup+'?'+field+'='+value,manager),200),receipt);
-      check(await call('GET',lookup+'?'+field+'='+value,coworker),404);
-      check(await call('GET',lookup+'?'+field+'='+value,outsider,undefined,outsider.currentTenantId),404);
-      check(await call('GET',second+'/receipt-lookup?'+field+'='+value,manager),404);
+      const receiptWithStatus={receipt,cashRefund:{status:'partial',refundedCents:200,recordedCashAfterRefundsCents:367}};
+      for(const viewer of [cashier,manager]){
+        const legacy=await call('GET',lookup+'?'+field+'='+value,viewer);
+        assert.deepEqual(check(legacy,200),receipt,'existing station receipt response is unchanged');
+        const response=await call('GET',lookup+'?'+field+'='+value+'&cashRefund=1',viewer);
+        assert.deepEqual(check(response,200),receiptWithStatus);
+        assert.match(String(response.headers['cache-control']),/no-store/);
+      }
+      for(const suffix of ['', '&cashRefund=1']){
+        check(await call('GET',lookup+'?'+field+'='+value+suffix,coworker),404);
+        check(await call('GET',lookup+'?'+field+'='+value+suffix,outsider,undefined,outsider.currentTenantId),404);
+        check(await call('GET',second+'/receipt-lookup?'+field+'='+value+suffix,manager),404);
+      }
+      check(await call('GET',lookup+'?'+field+'='+value+'&cashRefund=0',manager),400);
     }
     check(await call('GET',lookup+'?receiptId='+receipt.id+'&orderId='+orderId,cashier),400);
     const auditPath = (stationPath: string, drawer:string) => stationPath+'/history/'+drawer+'/movements';

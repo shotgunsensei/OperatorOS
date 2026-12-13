@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
@@ -127,7 +127,9 @@ const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
 };
 function RegisterHistory({tenant,station,canManage}:{tenant:string;station:string;canManage:boolean}) {
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
-  const [original,setOriginal]=useState<FoodRegisterReceipt|null>(null);
+  const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
+  const original=found?.receipt;
+  const refund=found?.cashRefund;
   const [audit,setAudit]=useState<{drawer:string;movements:FoodRegisterMovementAudit[];nextCursor:string|null}|null>(null);
   const historyRequest=useRef(false);
   const [busy,setBusy]=useState(false);
@@ -160,10 +162,10 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   const find=(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     const form=new FormData(event.currentTarget);
-    setOriginal(null);
+    setFound(null);
     const ref=text(form,'reference').trim();
     const kind=text(form,'kind')==='orderId'?'orderId':'receiptId';
-    void run(async()=>{setOriginal(await api.stationReceipt(tenant,station,kind,ref));});
+    void run(async()=>{setFound(await api.stationReceipt(tenant,station,kind,ref));});
   };
   return <details>
     <summary>Shift history and receipt lookup</summary>
@@ -175,7 +177,12 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <button style={button} disabled={busy}>Find original receipt</button>
       </form>
       {original&&<article style={{overflowWrap:'anywhere'}}>
-        <p>Original receipt {original.id}</p><p>Total {usd(original.totalCents)}</p>
+        <p>Original receipt {original.id}</p><p>Original total {usd(original.totalCents)}</p>
+        <div aria-label="Cash refund status at lookup" role="status">
+          <p>{!refund?'Cash refund status could not be verified.':refund.status==='none'?'No cash refund recorded at lookup.':
+            (refund.status==='full'?'Full cash refund recorded: ':'Partial cash refund recorded: ')+usd(refund.refundedCents)}</p>
+          {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
+        </div>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
         <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
