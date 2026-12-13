@@ -2,6 +2,7 @@ type Data = Record<string, string | number | boolean | null>;
 type Contract = {
   parse: (data: unknown) => Data;
   initial: string;
+  managerOnly?: boolean;
   transitions: Record<string, readonly string[]>;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
@@ -40,6 +41,12 @@ const closeout = record({ projectId: id, due: day, signedBy: text(120), note: te
 const warranty = record({ projectId: id, reported: day, due: day, contact: required(120), note: text(550), resolution: text(550) });
 
 const optionalDay: Field = { ...day, required: false, check: value => !value || !!day.check?.(value) };
+const amountCents: Field={max:9,required:true,check:value=>/^(0|[1-9]\d{0,8})$/.test(value)};
+const estimate=record({
+  projectId:id, scope:required(1400), laborCents:amountCents, materialCents:amountCents, allowanceCents:amountCents,
+  validThrough:day, presentedOn:optionalDay, decidedOn:optionalDay, decisionBy:text(120), approvalRef:text(240),
+});
+const estimateTerms=['scope','laborCents','materialCents','allowanceCents','validThrough','presentedOn'] as const;
 const warrantyVisit=record({
   claimId:id, appointment:day, assignee:required(120), arrival:optionalDay, completed:optionalDay,
   summary:text(750), evidence:text(240),
@@ -108,6 +115,29 @@ export const constructionContract = {
     validateState({ status, data }, current) {
       if (status === 'signed' && !data.signedBy) throw new Error('Enter who signed off on this turnover item.');
       if (current?.status === 'signed' && data.signedBy !== current.data.signedBy) throw new Error('A recorded sign-off cannot be overwritten.');
+    },
+  },
+  job_estimate: {
+    parse:estimate, initial:'draft', managerOnly:true, parent:{kind:'project',field:'projectId'},
+    transitions:{draft:['presented'],presented:['accepted','declined'],accepted:[],declined:[]},
+    validateState({status,data},current) {
+      const total=['laborCents','materialCents','allowanceCents'].reduce((sum,key)=>sum+Number(data[key]),0);
+      if(total<=0 || total>999_999_999) throw new Error('Enter an estimate total from one cent to $9,999,999.99.');
+      if(current && ['accepted','declined'].includes(current.status)) throw new Error('A decided estimate is locked. Create a separate revision.');
+      if(current?.status==='presented' && (status==='presented'||estimateTerms.some(key=>data[key]!==current.data[key]))) {
+        throw new Error('The presented scope and prices are locked. Record a decision or create a revision.');
+      }
+      if(status==='draft' && data.presentedOn) throw new Error('Enter the presentation date only when recording presentation.');
+      if(status!=='draft' && (!data.presentedOn || String(data.presentedOn)>String(data.validThrough))) {
+        throw new Error('Record presentation on or before the estimate expires.');
+      }
+      if(['draft','presented'].includes(status) && (data.decidedOn||data.decisionBy||data.approvalRef)) {
+        throw new Error('Record decision details only when accepting or declining the estimate.');
+      }
+      if(['accepted','declined'].includes(status) && (!data.decidedOn || !data.decisionBy || !data.approvalRef ||
+        String(data.decidedOn)<String(data.presentedOn) || (status==='accepted' && String(data.decidedOn)>String(data.validThrough)))) {
+        throw new Error('Enter the decision date, name and reference. Acceptance must be within the presented estimate dates.');
+      }
     },
   },
   warranty_visit: {

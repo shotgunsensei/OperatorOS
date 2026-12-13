@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
-import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections } from './field-service-reports';
+import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
 
 const panel = { ...cardStyle, padding: space.lg };
@@ -12,12 +12,13 @@ const stack = { display: 'grid', gap: space.sm };
 const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap' as const, gap: space.sm };
 const soft = { color: semantic.textMuted };
 const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
-type Tab = 'field' | 'closeout' | 'warranty';
+type Tab = 'field' | 'closeout' | 'warranty' | 'estimates';
 
 export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
-  const { records, loading, error, working, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
+  const { records, loading, error, working, canManage, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
   const [projectId, setProjectId] = useState('');
   const [tab, setTab] = useState<Tab>('field');
   const [showProject, setShowProject] = useState(false);
@@ -127,8 +128,52 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>
       <nav aria-label="Construction workspaces" style={row}>
-        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
+        {([['field', 'Permits & inspections'], ['closeout', 'Turnover checklist'], ['warranty', 'Warranty callbacks'], ['estimates','Job estimates']] as const).filter(([key])=>key!=='estimates'||canManage).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} style={tab === key ? buttonStyles.primary : buttonStyles.secondary} onClick={() => setTab(key)}>{label}</button>)}
       </nav>
+      {tab === 'estimates' && canManage && <section style={panel} key={selected.id+'-estimates'}>
+        <h3>Job estimates</h3>
+        <p>Manager-only. Record draft scope, the presentation date, and the customer's written decision. No estimate is emailed or signed here.</p>
+        {history?.estimates.length===0 && <p>No estimates recorded for this project.</p>}
+        <div style={grid}>
+          {history?.estimates.map(q=><article key={q.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
+            <h4>{q.title} · {titleOf(q.status)}</h4>
+            <p>{String(q.data.scope)}</p>
+            <p>Labor {formatEstimate(Number(q.data.laborCents))} · Materials {formatEstimate(Number(q.data.materialCents))} · Allowance {formatEstimate(Number(q.data.allowanceCents))}</p>
+            <p><strong>{formatEstimate(estimateTotalCents(q.data))}</strong> · Valid through {String(q.data.validThrough)}</p>
+            {q.data.presentedOn && <p>Presented {String(q.data.presentedOn)}</p>}
+            {q.data.decidedOn && <p>Decision {String(q.data.decidedOn)} · {String(q.data.decisionBy)} · Reference: {String(q.data.approvalRef)}</p>}
+            {canWrite && q.status==='draft' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{status:'presented',data:{
+              ...q.data,presentedOn:value(f,'presented'),
+            }}))}>
+              <label>Date presented <input type="date" name="presented" max={String(q.data.validThrough)} required /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record presentation and lock price</button>
+            </form>}
+            {canWrite && q.status==='presented' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(q,{
+              status:value(f,'decision'),data:{...q.data,decidedOn:value(f,'date'),decisionBy:value(f,'person'),approvalRef:value(f,'reference')},
+            }))}>
+              <label>Decision <select name="decision"><option value="accepted">Accepted</option><option value="declined">Declined</option></select></label>
+              <label>Decision date <input type="date" name="date" min={String(q.data.presentedOn)} required /></label>
+              <label>Customer decision by <input name="person" required maxLength={120} /></label>
+              <label>Written decision reference <input name="reference" required maxLength={240} /></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record customer decision</button>
+            </form>}
+          </article>)}
+          {canWrite && <form style={stack} onSubmit={e=>add(e,'job_estimate','draft',f=>({
+            projectId:selected.id,scope:value(f,'scope'),laborCents:estimateDollarsToCents(value(f,'labor')),
+            materialCents:estimateDollarsToCents(value(f,'materials')),allowanceCents:estimateDollarsToCents(value(f,'allowance')),
+            validThrough:value(f,'validThrough'),presentedOn:'',decidedOn:'',decisionBy:'',approvalRef:'',
+          }))}>
+            <h4>Create estimate draft</h4>
+            <label>Estimate or revision title <input name="title" required minLength={2} maxLength={160} /></label>
+            <label>Scope and exclusions <textarea name="scope" required maxLength={1400} /></label>
+            <label>Labor (USD) <input name="labor" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Materials (USD) <input name="materials" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Allowance (USD) <input name="allowance" inputMode="decimal" defaultValue="0.00" required /></label>
+            <label>Valid through <input type="date" name="validThrough" required /></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save estimate draft</button>
+          </form>}
+        </div>
+      </section>}
       {tab === 'field' && <div style={grid} key={selected.id + '-field'}>
         <section style={panel}>
           <h3>Permit register</h3>

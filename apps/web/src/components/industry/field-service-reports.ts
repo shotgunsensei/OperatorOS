@@ -3,6 +3,13 @@ import type { IndustryRecord } from './useIndustryRecords';
 type Row = IndustryRecord;
 const val = (r: Row, k: string) => String(r.data[k] ?? '');
 const field = (r: Row, k: string) => val(r,k) || 'Not recorded';
+export function estimateDollarsToCents(value:string) {
+  const match=/^(0|[1-9]\d{0,6})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if(!match) throw new Error('Use dollars and up to two decimal places, for example 125.50.');
+  return String(Number(match[1])*100+Number((match[2]??'').padEnd(2,'0')));
+}
+export const estimateTotalCents=(data:Row['data'])=>['laborCents','materialCents','allowanceCents']
+  .reduce((sum,key)=>sum+Number(data[key]),0);
 const stage = (s: string) => s.replaceAll('_',' ');
 const order = (a: Row,b: Row) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
 
@@ -69,7 +76,7 @@ export function projectSource(project: Row, records: Row[]) {
   const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort(byAttempt);
   const claims = children('warranty','projectId',projectId);
   const visits = children('warranty_visit','claimId',idsOf(claims));
-  return { permits, inspections, evidence, attempts, visits, turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
+  return { permits, inspections, evidence, attempts, visits, estimates: children('job_estimate','projectId',projectId), turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
 }
 
 export function turnoverPacket(project: Row, records: Row[], instant: string): string {
