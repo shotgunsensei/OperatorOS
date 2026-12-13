@@ -1,0 +1,115 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47961';
+const root='/api/modules/hoa-property-management/maintenance-handoffs';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyMaintenanceHandoffDesk from './PropertyMaintenanceHandoffDesk';
+      createRoot(document.getElementById('root')!).render(<PropertyMaintenanceHandoffDesk tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px maintenance handoff separates confirmed source, officer evidence and manager acceptance',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const source={id:randomUUID(),unitId:randomUUID(),unitName:'Synthetic Pines · A-4',status:'under_review',version:3,digest:'a'.repeat(64)};
+  const officer={id:randomUUID(),name:'Synthetic Maintenance Officer'};
+  let toOfficer=false;
+  let row:Record<string,unknown>|null=null;
+  let accepts=0;
+  const title='Synthetic latch handoff';
+  await installBundle(context,({path,method,body})=>{
+    if(path===''&&method==='GET')return {status:200,body:{sources:[source],queue:row?[{...row,timing:'overdue'}]:[],officers:[officer]}};
+    if(method==='PUT'&&/^\/[^/]+$/.test(path)){
+      expect(body).toEqual({caseId:source.id,sourceVersion:3,sourceDigest:source.digest,replacesId:null,title,
+        scope:'Fictional public latch repair follow-through.',dueOn:'2026-12-01',assigneeId:officer.id,sourceConfirmed:true});
+      row={...(body as Record<string,unknown>),id:path.slice(1),unitId:source.unitId,state:'routed',snapshotDigest:'b'.repeat(64)};
+      return {status:201,body:row};
+    }
+    if(method==='PUT'&&path.endsWith('/evidence')&&row){
+      expect(toOfficer).toBe(true);
+      expect(body).toEqual({reference:'FIXTURE-REPAIR-LOG',note:'The fictional latch repair evidence was retained.'});
+      row={...row,state:'evidence_recorded',evidenceRef:'FIXTURE-REPAIR-LOG',evidenceNote:'The fictional latch repair evidence was retained.',
+        snapshotDigest:'c'.repeat(64)};
+      return {status:200,body:row};
+    }
+    if(method==='PUT'&&path.endsWith('/finish')&&row){
+      expect(toOfficer).toBe(false);
+      expect(body).toEqual({snapshotDigest:'c'.repeat(64),outcome:'accepted',reason:'Verified the fictional service log.',internalOnlyConfirmed:true});
+      accepts++;
+      row={...row,state:'accepted',outcomeHash:'d'.repeat(64),outcomeNote:'Verified the fictional service log.'};
+      return {status:200,body:row};
+    }
+    if(method==='GET'&&row&&path==='/'+row.id)return {status:200,body:{handoff:row,sourceCurrent:true,
+      canRecord:toOfficer&&row.state==='routed',canAccept:!toOfficer&&row.state==='evidence_recorded',
+      canSupersede:!toOfficer&&row.state!=='accepted',canReplace:false}};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Reviewed concern receipt',exact:true}).selectOption(source.id);
+  await page.getByLabel('Handoff title',{exact:true}).fill(title);
+  await page.getByLabel('Sanitized operational scope',{exact:true}).fill('Fictional public latch repair follow-through.');
+  await page.getByRole('combobox',{name:'Internal officer',exact:true}).selectOption(officer.id);
+  await page.getByLabel('Follow-up due date',{exact:true}).fill('2026-12-01');
+  await page.getByRole('checkbox',{name:/I verified the exact reviewed source/}).check();
+  await page.getByRole('button',{name:'Record private handoff',exact:true}).click();
+  await expect(page.getByText('Assigned internally · Due 2026-12-01',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Record immutable work evidence',exact:true})).toHaveCount(0);
+  toOfficer=true;
+  await page.reload();
+  const select=page.getByRole('combobox',{name:'Open my handoff',exact:true});
+  await select.selectOption({label:title+' · Overdue · 2026-12-01'});
+  await page.getByLabel('Internal work evidence reference',{exact:true}).fill('FIXTURE-REPAIR-LOG');
+  await page.getByLabel('Work evidence notes',{exact:true}).fill('The fictional latch repair evidence was retained.');
+  await page.getByRole('button',{name:'Record immutable work evidence',exact:true}).click();
+  await expect(page.getByText(/Retained evidence FIXTURE-REPAIR-LOG/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Accept exact evidence',exact:true})).toHaveCount(0);
+  toOfficer=false;
+  await page.reload();
+  await select.selectOption({label:title+' · Overdue · 2026-12-01'});
+  await page.getByLabel('Accept exact evidence reason',{exact:true}).fill('Verified the fictional service log.');
+  const acceptForm=page.locator('form').filter({has:page.getByRole('button',{name:'Accept exact evidence',exact:true})});
+  await acceptForm.getByRole('checkbox',{name:/I verified this exact internal handoff/}).check();
+  await acceptForm.getByRole('button',{name:'Accept exact evidence',exact:true}).click();
+  await expect(page.getByText(/Outcome receipt: d{64}/)).toBeVisible();
+  expect(accepts).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

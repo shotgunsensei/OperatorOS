@@ -1,0 +1,168 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/maintenance-handoffs';
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const ref=(id:string)=>'/'+encodeURIComponent(id);
+type Source={id:string;unitId:string;unitName:string;status:'under_review'|'closed';version:number;digest:string};
+type Status='routed'|'evidence_recorded'|'accepted'|'superseded';
+type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replacesId:string|null;title:string;dueOn:string;
+  state:Status;timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
+  evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
+type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean};
+type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
+type Pending={id:string;path:string;body:unknown;kind:'open'|'evidence'|'finish'};
+const labels={routed:'Assigned internally',evidence_recorded:'Evidence ready for review',accepted:'Accepted evidence',superseded:'Superseded'};
+const timings={overdue:'Overdue',due:'Due today',scheduled:'Scheduled',accepted:'Accepted',superseded:'Superseded'};
+const errors:Record<number,string>={400:'Check the required handoff and evidence fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
+  404:'This private maintenance handoff is not available.',409:'The source, evidence or assignment changed. Reload before continuing.'};
+class HandoffError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new HandoffError(403);
+  const res=await fetch(root+path,{method:body===undefined?'GET':'PUT',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new HandoffError(403);
+  if(!res.ok)throw new HandoffError(res.status);
+  return await res.json() as T;
+}
+
+/** Only a current unfenced manager; no broader resident or vendor shell. */
+export default function PropertyMaintenanceHandoffDesk({tenantId}:{tenantId:string}){
+  return <Desk tenantId={tenantId} key={tenantId}/>;
+}
+function Desk({tenantId}:{tenantId:string}){
+  const [overview,setOverview]=useState<Overview|null>(null);
+  const [detail,setDetail]=useState<Detail|null>(null);
+  const [sourceId,setSourceId]=useState('');
+  const [replacing,setReplacing]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [note,setNote]=useState('');
+  const [retry,setRetry]=useState<Pending|null>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Pending|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNote('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof HandoffError&&[401,403].includes(cause.status)){
+          setOverview(null);setDetail(null);setSourceId('');setReplacing(null);setRetry(null);pending.current=null;
+        }
+        if(cause instanceof HandoffError&&[404,409].includes(cause.status))setDetail(null);
+        setError(cause instanceof HandoffError?cause.message:'Could not confirm the operation. Retry the same request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const load=useCallback(async(signal:AbortSignal)=>{
+    const newOverview=await request<Overview>(tenantId,'',signal);
+    if(!signal.aborted){setOverview(newOverview);setSourceId(id=>newOverview.sources.some(row=>row.id===id)?id:'');}
+  },[tenantId]);
+  const refresh=useCallback(()=>void run(load),[run,load]);
+  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  async function read(id:string,signal:AbortSignal){
+    const data=await request<Detail>(tenantId,ref(id),signal);
+    if(!signal.aborted)setDetail(data);
+  }
+  function choose(id:string){setDetail(null);setReplacing(null);if(id)void run(signal=>read(id,signal));}
+  function save(draft:Pending){
+    pending.current=draft;
+    void run(async signal=>{
+      try{await request(tenantId,draft.path,signal,draft.body);}
+      catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof HandoffError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
+          else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setDetail(null);
+      if(draft.kind==='open'){setReplacing(null);setSourceId('');}
+      setNote(({open:'Manager-confirmed internal handoff recorded.',evidence:'Officer evidence recorded for manager review.',
+        finish:'Exact handoff outcome recorded.'})[draft.kind]);
+      await read(draft.id,signal);await load(signal);
+    });
+  }
+  const locked=busy||Boolean(retry),source=overview?.sources.find(item=>item.id===sourceId),current=detail?.handoff;
+  function open(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current||!source)return;
+    const form=new FormData(event.currentTarget),text=(k:string)=>String(form.get(k)??'').trim();
+    if(form.get('sourceConfirmed')!=='on')return;
+    const id=crypto.randomUUID();
+    save({id,path:ref(id),kind:'open',body:{caseId:source.id,sourceVersion:source.version,sourceDigest:source.digest,replacesId:replacing,
+      title:text('title'),scope:text('scope'),dueOn:text('due'),assigneeId:text('assignee'),sourceConfirmed:true}});
+  }
+  function evidence(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!current||!detail?.canRecord||pending.current)return;
+    const form=new FormData(event.currentTarget);
+    save({id:current.id,path:ref(current.id)+'/evidence',kind:'evidence',body:{
+      reference:String(form.get('reference')??'').trim(),note:String(form.get('note')??'').trim(),
+    }});
+  }
+  function finish(event:FormEvent<HTMLFormElement>,outcome:'accepted'|'superseded'){
+    event.preventDefault();if(!current?.snapshotDigest||pending.current)return;
+    const form=new FormData(event.currentTarget);
+    if(form.get('internal')!=='on')return;
+    save({id:current.id,path:ref(current.id)+'/finish',kind:'finish',body:{snapshotDigest:current.snapshotDigest,outcome,
+      reason:String(form.get('reason')??'').trim(),internalOnlyConfirmed:true}});
+  }
+  const outcomeForm=(action:'accepted'|'superseded',name:string)=><form onSubmit={event=>finish(event,action)} style={field}>
+    <label style={field}>{name} reason<textarea name="reason" rows={3} minLength={8} maxLength={600} required disabled={locked}/></label>
+    <label><input name="internal" type="checkbox" required disabled={locked}/> I verified this exact internal handoff and evidence.</label>
+    <button style={buttonStyles.secondary} disabled={locked}>{name}</button>
+  </form>;
+  return <section style={card} aria-label="Private due maintenance handoffs">
+    <h2 style={{margin:0}}>Maintenance complaint handoffs</h2>
+    <p>Operations only. The source is a reviewed concern receipt, not the complaint text or private board evidence. No resident notice, payment, or dispatch is sent.</p>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same handoff operation</button>}
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload my handoff queue</button>
+    {!!overview?.sources.length&&<form style={card} key={replacing??'initial'} onSubmit={open}>
+      <h3>{replacing?'Record a replacement handoff':'Confirm a reviewed concern for handoff'}</h3>
+      {replacing&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setReplacing(null)}>Cancel replacement</button>}
+      <label style={field}>Reviewed concern receipt<select style={{width:'100%',minWidth:0}} value={sourceId}
+        required disabled={locked||Boolean(replacing)} onChange={e=>setSourceId(e.target.value)}>
+        <option value="">Select reviewed receipt</option>{overview.sources.map(s=><option key={s.id} value={s.id}>{s.unitName} · v{s.version} · {s.id}</option>)}
+      </select></label>
+      {source&&<p style={wrap}>Confirmed receipt v{source.version} · {source.digest}</p>}
+      <label style={field}>Handoff title<input name="title" required minLength={4} maxLength={120} disabled={locked}/></label>
+      <label style={field}>Sanitized operational scope<textarea name="scope" rows={3} required minLength={8} maxLength={600} disabled={locked}/></label>
+      <small>Do not copy the original complaint, resident identity, contact details, or board notes.</small>
+      <label style={field}>Internal officer<select name="assignee" required defaultValue="" disabled={locked}>
+        <option value="">Select current officer</option>{overview.officers.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+      </select></label>
+      <label style={field}>Follow-up due date<input name="due" type="date" required disabled={locked}/></label>
+      <label><input name="sourceConfirmed" type="checkbox" required disabled={locked}/> I verified the exact reviewed source and sanitized scope.</label>
+      <button style={buttonStyles.primary} disabled={locked||!source}>Record private handoff</button>
+    </form>}
+    <label style={field}>Open my handoff<select style={{width:'100%',minWidth:0}} value={current?.id??''} disabled={locked}
+      onChange={e=>choose(e.target.value)}>
+      <option value="">Select an assigned or recorded handoff</option>{overview?.queue.map(r=><option value={r.id} key={r.id}>
+        {r.title} · {r.timing?timings[r.timing]:labels[r.state]} · {r.dueOn}</option>)}
+    </select></label>
+    {current&&detail&&<section aria-label="Handoff evidence timeline" style={card}>
+      <h3 style={wrap}>{current.title}</h3><p>{labels[current.state]} · Due {current.dueOn}</p>
+      <p style={wrap}>Reviewed receipt {current.caseId} · Version {current.sourceVersion}</p><p style={wrap}>{current.scope}</p>
+      {!detail.sourceCurrent&&<p>The source changed. No further evidence or acceptance can be recorded under this source version.</p>}
+      {current.replacesId&&<p style={wrap}>Replaces prior handoff: {current.replacesId}</p>}
+      {detail.canRecord&&<form style={field} onSubmit={evidence}>
+        <label style={field}>Internal work evidence reference<input name="reference" minLength={4} maxLength={100} required disabled={locked}/></label>
+        <label style={field}>Work evidence notes<textarea name="note" rows={3} minLength={8} maxLength={600} required disabled={locked}/></label>
+        <button style={buttonStyles.primary} disabled={locked}>Record immutable work evidence</button>
+      </form>}
+      {current.evidenceRef&&<p style={wrap}>Retained evidence {current.evidenceRef}: {current.evidenceNote}</p>}
+      {detail.canAccept&&outcomeForm('accepted','Accept exact evidence')}
+      {detail.canSupersede&&outcomeForm('superseded','Supersede handoff')}
+      {current.outcomeHash&&<p style={wrap}>Outcome receipt: {current.outcomeHash} · {current.outcomeNote}</p>}
+      {detail.canReplace&&<button type="button" style={buttonStyles.secondary} disabled={locked||
+        !overview?.sources.some(item=>item.id===current.caseId)} onClick={()=>{setReplacing(current.id);setSourceId(current.caseId);}}>Prepare explicit replacement</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload exact handoff</button>
+    </section>}
+  </section>;
+}
