@@ -1,12 +1,13 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
-import {moduleWorkflowItems as items} from '../../schema.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {assertPetEligibleOnDate,petEligibleOnDate} from './pet-eligibility.js';
 import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
 import {checkPetClassPrerequisite,petHasClassPrerequisite} from './pet-class-prerequisite.js';
 import {enforcePetClassGraduation} from './pet-class-graduation.js';
 import {enforcePetClassMakeup} from './pet-class-makeup.js';
 import {enforcePetClassSeries} from './pet-class-series.js';
+import {guardVisitAgainstPetDropIn,recordPetDropIn} from './pet-class-drop-in.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -74,9 +75,10 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   };
   if(kind==='service_booking'&&next.status==='booked'){
     await classConflict(String(next.data.petId),next.data);
+    await guardVisitAgainstPetDropIn(tx,tenantId,next.data,badState);
     return;
   }
-  if(kind!=='class_enrollment'&&kind!=='class_waitlist')return;
+  if(kind!=='class_enrollment'&&kind!=='class_waitlist'&&kind!=='class_drop_in')return;
   const classId=String(next.data.classId), petId=String(next.data.petId);
   const [session]=await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('group_class'),eq(items.id,classId))).limit(1);
@@ -94,6 +96,21 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
     sql`${items.status} in ('booked','arrived','completed')`));
   if(visits.some(row=>overlaps(row.data)))throw badState('This pet already has an overlapping individual visit.');
   };
+  if(kind==='class_drop_in'){
+    // Reuse the exact prerequisite, eligibility and existing pet conflict checks.
+    await verifyMember();
+    await forbidDirectReservationWhenQueued(tx,tenantId,classId,badState);
+    const roster=await seats(classId);
+    if(roster.some(row=>row.data.petId===petId&&row.status!=='cancelled'))throw badState('This pet already has a class seat.');
+    if(roster.filter(row=>occupying(row.status)).length>=Number(session.data.capacity))throw badState('This class is full.');
+    await recordPetDropIn({tx,tenantId,classId,petId,session:session.data,next:next.data,actorId,badState,notFound});
+    const [seat]=await tx.insert(items).values({tenantId,moduleSlug:'pet-service-manager',itemType:'industry_v1:class_enrollment',
+      status:'attended',createdByUserId:actorId,title:'Same-day drop-in',data:{classId,petId}}).returning({id:items.id});
+    next.data.enrollmentId=seat.id;
+    await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'pet-service-manager_industry_created',
+      entityType:'industry_v1:class_enrollment',entityId:seat.id,metadata:{moduleSlug:'pet-service-manager',status:'attended',source:'drop_in'}});
+    return;
+  }
   if(kind==='class_waitlist'){
     await enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity:Number(session.data.capacity),
       seats:await seats(classId),verifyMember,eligible:()=>petEligibleOnDate(tx,tenantId,petId,String(session.data.date)),badState});

@@ -207,6 +207,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
+          if (slug === 'pet-service-manager' && input.kind === 'class_drop_in') {
+            const [prior] = await tx.select().from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,typeName('class_drop_in')),sql`${items.data}->>'classId'=${data.classId}`,
+              sql`${items.data}->>'petId'=${data.petId}`)).limit(1);
+            if (prior) {
+              if (prior.createdByUserId===userId && Object.entries(data).every(([key,value])=>prior.data[key]===value)) return {record:prior,replay:true};
+              throw badState('A drop-in receipt already exists for this pet and class.');
+            }
+          }
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(

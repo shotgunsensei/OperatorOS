@@ -48,6 +48,13 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
     if(!pets.some(pet=>pet.id===petId))return;
     await store.create({kind:'class_enrollment',title:'Class reservation',status:'reserved',data:{classId:session.id,petId}}).catch(()=>{});
   }
+  async function dropIn(event:FormEvent<HTMLFormElement>,session:Row){
+    event.preventDefault();
+    const form=new FormData(event.currentTarget), petId=text(form,'pet'), qualificationId=text(form,'worker');
+    if(!petId||!qualificationId||!form.get('present'))return;
+    await store.create({kind:'class_drop_in',title:'Same-day drop-in receipt',status:'recorded',
+      data:{classId:session.id,petId,qualificationId,date:String(session.data.date)}}).then(()=>store.reload()).catch(()=>{});
+  }
   async function joinWaitlist(event:FormEvent<HTMLFormElement>,session:Row){
     event.preventDefault();
     const petId=text(new FormData(event.currentTarget),'pet');
@@ -92,6 +99,10 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
         !roster.some(row=>row.data.petId===pet.id&&row.status!=='cancelled'));
       const waitCandidates=options.filter(pet=>!waiting.some(row=>row.data.petId===pet.id&&(row.status==='queued'||liveOffer(row,now))));
       const available=Math.max(0,Number(session.data.capacity)-used-holds.length);
+      const start=Date.parse(String(session.data.startsAtUtc));
+      const inProgress=now>=start&&now<start+Number(session.data.duration)*60_000;
+      const qualified=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified'&&
+        String(row.data.effectiveFrom)<=String(session.data.date)&&String(row.data.validThrough)>=String(session.data.date));
       const name=String(session.data.classLabel);
       return <article key={session.id} style={css.panel} aria-label={name}>
         <div style={css.row}><strong>{name}</strong><span>{session.status==='open'?'Open':session.status==='completed'?'Completed':'Cancelled'}</span></div>
@@ -114,6 +125,19 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
               </select></label>
               <div><button style={buttonStyles.secondary} disabled={!ready}>Add to waitlist</button></div>
             </form>}
+          {store.canManage&&canWrite&&session.status==='open'&&inProgress&&!waitMode&&available>0&&options.length>0&&qualified.length>0&&
+            <form aria-label="Record same-day class drop-in" style={css.panel} onSubmit={event=>void dropIn(event,session)}>
+              <strong>Record a drop-in</strong>
+              <p style={css.help}>Counts as attended and takes one seat. No charge or package credit change.</p>
+              <div style={css.fields}>
+                <label style={css.field}>Drop-in pet<select name="pet" required defaultValue="" style={css.input}>
+                  <option value="" disabled>Choose a pet</option>{options.map(pet=><option key={pet.id} value={pet.id}>{pet.title}</option>)}</select></label>
+                <label style={css.field}>Qualified worker<select name="worker" required defaultValue="" style={css.input}>
+                  <option value="" disabled>Choose a worker</option>{qualified.map(worker=><option key={worker.id} value={worker.id}>{worker.title}</option>)}</select></label>
+              </div>
+              <label style={css.row}><input type="checkbox" name="present" required/>I confirmed the pet and worker are present.</label>
+              <div><button style={buttonStyles.primary} disabled={!ready}>Record attendance</button></div>
+            </form>}
           {waiting.length>0&&<section aria-label="Class waitlist" style={css.panel}>
             <strong>Waitlist</strong>
             <p style={css.help}>Offer one available seat to the first pet. Offers hold the seat for 15 minutes. If clearance changes, defer the first queued pet or its live offer to release the place. Requeue only after clearance returns. No message is sent here.</p>
@@ -135,7 +159,7 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
           </section>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
           {roster.map(row=><div style={css.row} key={row.id}>
-            <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {attendance[row.status]}</span>
+            <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
