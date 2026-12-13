@@ -32,6 +32,143 @@ const test=base.extend<{foodRegisterCatalog:boolean}>({
 });
 test.use({ actionTimeout: 12_000 });
 
+test('Food Truck exact-host two-device paid pickup and anonymous handoff',async({browser,request,foodRegisterCatalog})=>{
+  void foodRegisterCatalog;
+  const tenant=process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
+  test.skip(!tenant,'Requires the dedicated disposable selected pickup-pilot tenant');
+  expect(tenant).toMatch(/^[a-f0-9-]{36}$/);
+  if(!tenant)throw new Error('Missing selected pickup-pilot tenant');
+  test.setTimeout(110_000);
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const appOrigin='https://app.operatoros.net',appPath='/app/apps/food-truck-ops';
+  const allowed=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
+  const password='FoodPickup-Disposable-Only-91!';
+  const managerEmail='food-expo-'+randomUUID()+'@example.test',cashierEmail='food-counter-'+randomUUID()+'@example.test';
+  for(const [email,name] of [[managerEmail,'Synthetic Expo Manager'],[cashierEmail,'Synthetic Pickup Cashier']]){
+    const response=await request.post(apiUrl+'/v1/auth/register',{headers:{host:'auth.operatoros.net',
+      'x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':'10.78.16.'+randomInt(10,230)},
+      data:{email,password,name}});
+    expect(response.status(),await response.text()).toBe(202);
+  }
+  const pg=new Client({connectionString:database.url});
+  await pg.connect();
+  let cashierId='';
+  try{
+    const actors=await pg.query<{id:string;email:string}>('SELECT id,email FROM users WHERE email=ANY($1)',[[managerEmail,cashierEmail]]);
+    expect(actors.rows).toHaveLength(2);
+    const manager=actors.rows.find(u=>u.email===managerEmail)!.id;
+    cashierId=actors.rows.find(u=>u.email===cashierEmail)!.id;
+    await pg.query('INSERT INTO tenants(id,name,slug,type,owner_user_id) VALUES ($1,$2,$3,$4,$5)',
+      [tenant,'Disposable Two-device Pickup','two-device-pickup-'+tenant,'company',manager]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'owner'),($1,$3,'member')",[tenant,manager,cashierId]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=ANY($2)',[tenant,[manager,cashierId]]);
+    expect((await pg.query(`INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members)
+      SELECT $1,id,'enabled','admin',true FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant])).rowCount).toBe(1);
+    expect((await pg.query(`INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level)
+      SELECT $1,$2,id,'user' FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')`,[tenant,cashierId])).rowCount).toBe(1);
+  }finally{await pg.end();}
+  const expo=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  const counter=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  try{
+    type Context=typeof expo;
+    const login=async(context:Context,email:string)=>{
+      await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+      const page=await context.newPage();
+      await page.goto(appOrigin+appPath);
+      await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+      await page.getByTestId('input-email').fill(email);await page.getByTestId('input-password').fill(password);
+      await page.getByTestId('button-login').click();
+      await expect(page).toHaveURL(appOrigin+appPath);
+      await expect.poll(async()=>(await context.cookies(appOrigin)).some(c=>c.name==='operatoros_session')).toBe(true);
+      return page;
+    };
+    const expoPage=await login(expo,managerEmail),counterPage=await login(counter,cashierEmail);
+    const station=randomUUID(),drawer=randomUUID(),menu=randomUUID(),paid=randomUUID(),held=randomUUID();
+    const root='/api/modules/food-truck-ops/register',stationRoot=root+'/stations/'+station;
+    const pickup=stationRoot+'/pickup-display',orderRoot=root+'/drawers/'+drawer+'/orders/';
+    const local=async(page:typeof expoPage,path:string,method:string,data?:object)=>{
+      const result=await page.evaluate(async({path,method,data,tenant})=>{
+        const response=await fetch(path,{method,credentials:'same-origin',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},
+          body:data===undefined?undefined:JSON.stringify(data)});
+        return {status:response.status,body:await response.text()};
+      },{path,method,data,tenant});
+      return {...result,value:()=>JSON.parse(result.body)};
+    };
+    const send=async(page:typeof expoPage,path:string,method:string,code:number,data?:object)=>{
+      const r=await local(page,path,method,data);expect(r.status,r.body).toBe(code);return r.value();
+    };
+    await send(expoPage,stationRoot,'PUT',201,{label:'Two-device pickup station',cashierId});
+    const foods=[{id:'hot-bowl',name:'Synthetic hot bowl',prepLane:'hot'},{id:'cold-salad',name:'Synthetic cold salad',prepLane:'cold'}] as const;
+    await send(expoPage,stationRoot+'/menus/'+menu,'PUT',201,{label:'Synthetic dual-lane menu',effectiveAt:null,taxBasisPoints:0,
+      favoriteItemIds:foods.map(row=>row.id),items:foods.map(row=>({...row,allergyNotes:'',variants:[{id:'regular',name:'Regular',priceCents:500}],modifierGroups:[]}))});
+    await send(counterPage,stationRoot+'/drawers/'+drawer,'PUT',201,{floatCents:1000});
+    for(const id of [held,paid]){
+      await send(counterPage,orderRoot+id,'PUT',201,{expectedMenuId:menu,channel:'pickup',note:'Synthetic private order note',tipCents:0,
+        lines:foods.map(row=>({itemId:row.id,variantId:'regular',quantity:1,modifierIds:[]}))});
+    }
+    const receipt=(await send(counterPage,orderRoot+paid+'/cash','POST',200,
+      {operationId:'synthetic-two-device-pickup',expectedVersion:1,receivedCents:1000})).receiptId;
+    expect(receipt).toMatch(/^[a-f0-9-]{36}$/);
+    await counterPage.getByRole('button',{name:'Open register',exact:true}).click();
+    await counterPage.getByLabel('Register station').selectOption(station);
+    const desk=counterPage.getByRole('region',{name:'Pickup display controls'});
+    const admit=desk.getByRole('form',{name:'Admit paid pickup'});
+    await admit.getByLabel('Original paid receipt ID').fill(held);
+    await admit.getByRole('button',{name:'Add paid pickup'}).click();
+    await expect(desk.getByRole('alert')).toContainText('not available');
+    await admit.getByLabel('Original paid receipt ID').fill(receipt);
+    await admit.getByRole('button',{name:'Add paid pickup'}).click();
+    const notice=desk.getByRole('status');
+    await expect(notice).toContainText('Give the customer this pickup code:');
+    const code=(await notice.textContent())?.match(/[2-9A-HJKMNP-Z]{6}/)?.[0];
+    if(!code)throw new Error('Pickup code was not assigned');
+    const popupPromise=counter.waitForEvent('page');
+    await desk.getByRole('button',{name:'Open staff-operated display'}).click();
+    const display=await popupPromise;
+    await expect(display.getByRole('heading',{name:'Orders ready for pickup'})).toBeVisible();
+    const assertBoard=async(values:string[])=>{
+      await expect.poll(()=>send(counterPage,pickup+'/board','GET',200)).toEqual({ready:values});
+      await expect(display.getByRole('listitem')).toHaveText(values);
+      await expect(display.locator('a,input,form')).toHaveCount(0);
+      for(const value of [receipt,paid,held,'Synthetic private order note','Synthetic hot bowl','Synthetic cold salad',cashierEmail,managerEmail])
+        await expect(display.locator('body')).not.toContainText(value);
+    };
+    await assertBoard([]);
+    await expoPage.getByRole('button',{name:'Open kitchen',exact:true}).click();
+    const lanePicker=expoPage.getByLabel('Prep lane');
+    const paidLabel='Ticket '+paid.slice(-6).toUpperCase();
+    const focusLane=async(lane:'hot'|'cold')=>{
+      await lanePicker.selectOption(station+':'+lane);
+      return expoPage.getByRole('region',{name:lane==='hot'?'Hot prep queue':'Cold prep queue'});
+    };
+    const ready=async(lane:'hot'|'cold')=>{
+      const queue=await focusLane(lane);
+      await queue.getByRole('button',{name:'Active tickets'}).click();
+      await expect(queue.getByRole('article').filter({hasText:'Ticket '+held.slice(-6).toUpperCase()})).toHaveCount(0);
+      await queue.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Mark ready'}).click();
+      await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
+    };
+    await ready('hot');await assertBoard([]);
+    await ready('cold');await assertBoard([code]);
+    const cold=await focusLane('cold');
+    await cold.getByRole('button',{name:'Ready tickets'}).click();
+    await cold.getByRole('article').filter({hasText:paidLabel}).getByRole('button',{name:'Recall to prep'}).click();
+    await expect(cold.getByText('Ticket returned to active prep.')).toBeVisible();
+    await assertBoard([]);
+    const finish=desk.getByRole('form',{name:'Remove pickup code'});
+    await finish.getByLabel('Pickup code').fill(code);
+    await finish.getByRole('button',{name:'Record disposition'}).click();
+    await expect(desk.getByRole('alert')).toContainText('Pickup is not ready for handoff');
+    await ready('cold');await assertBoard([code]);
+    // A refused attempt clears the command and remounts the required field.
+    await finish.getByLabel('Pickup code').fill(code);
+    await finish.getByRole('button',{name:'Record disposition'}).click();
+    await expect(notice).toHaveText('Pickup '+code+' collected.');
+    await assertBoard([]);
+    await desk.getByRole('button',{name:'Close staff-operated display'}).click();
+  }finally{await Promise.all([expo.close(),counter.close()]);}
+});
+
 test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser, foodRegisterCatalog }) => {
   void foodRegisterCatalog;
   test.setTimeout(185_000);
