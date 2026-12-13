@@ -3,12 +3,15 @@ import {db} from '../../db.js';
 import {canShowItemContribution,traceReceiptItems,type ItemTraceReceipt} from './food-stop-item-trace-math.js';
 import {readStopLedgerInTransaction,type FoodStopTraceScope as Scope} from './food-register-stop-ledger.js';
 
-type Receipt=ItemTraceReceipt&{stationId:string;stationLabel:string;menuId:string};
+type Receipt=ItemTraceReceipt&{stationId:string;stationLabel:string;menuId:string;receiptId:string};
+export type StopItemTraceKey={stationId:string;menuId:string;itemId:string;variantId:string};
+const matches=(a:StopItemTraceKey,b:StopItemTraceKey)=>a.stationId===b.stationId&&a.menuId===b.menuId&&a.itemId===b.itemId&&a.variantId===b.variantId;
+type EvidenceRow={receiptId:string;quantity:number;beforeTaxTipsCents:string|null;ingredientCents:string|null};
 type Row={stationId:string;stationLabel:string;menuId:string;itemId:string;variantId:string;name:string;variantName:string;
   quantity:number;receipts:number;missingPrice:number;missingCost:number;revenue:bigint;cost:bigint};
 const countMax=200;
 
-export async function readStopItemTrace(s:Scope){
+export async function readStopItemTrace(s:Scope,detail?:StopItemTraceKey){
   return db.transaction(async tx=>{
     const stop=await readStopLedgerInTransaction(tx,s);
     const register={grossCents:stop.cash.grossCents,refundCents:stop.cash.refundCents,
@@ -24,7 +27,7 @@ export async function readStopItemTrace(s:Scope){
         WHERE p.tenant_id=${s.tenant} AND p.drawer_id IN (SELECT jsonb_array_elements_text(${ids}::jsonb)) AND p.receipt_id IS NOT NULL
         ORDER BY p.drawer_id,p.receipt_id LIMIT ${countMax+1}
       )
-      SELECT p.station_id AS "stationId",p.menu_id AS "menuId",p.label AS "stationLabel",
+      SELECT p.station_id AS "stationId",p.menu_id AS "menuId",p.label AS "stationLabel",p.receipt_id AS "receiptId",
         p.receipt_quote AS quote,p.total_cents AS "paidCents",u.status AS coverage,
         (SELECT json_agg(json_build_object('expected',mark.data,'ingredients',
           (SELECT json_agg(json_build_object('ingredientId',c.ingredient_id,'unit',c.ingredient_unit,'quantity',c.quantity) ORDER BY c.ingredient_id)
@@ -46,10 +49,13 @@ export async function readStopItemTrace(s:Scope){
         ON u.tenant_id=p.tenant_id AND u.station_id=p.station_id AND u.drawer_id=p.drawer_id AND u.receipt_id=p.receipt_id AND u.order_id=p.order_id
       LEFT JOIN food_register_sale_recipe_snapshots s
         ON s.tenant_id=p.tenant_id AND s.station_id=p.station_id AND s.drawer_id=p.drawer_id AND s.order_id=p.order_id AND s.menu_id=p.menu_id
+      ORDER BY p.drawer_id,p.receipt_id
     `)).rows;
     if(result.length>countMax)return {state:'receipt_limit' as const,register,taxCents:null,tipCents:null,receiptCount:stop.cash.receipts,
-      unknownReceipts:stop.cash.receipts,rows:[]};
-    const groups=new Map<string,Row>();
+      unknownReceipts:stop.cash.receipts,rows:[],...(detail?{detail:null}:{})};
+    const groups=new Map<string,Row>(), selected:EvidenceRow[]=[];
+    const exactRegister=new Set(result.map(r=>r.receiptId)).size===result.length&&result.length===stop.cash.receipts&&
+      stop.cash.grossCents!==null&&result.reduce((sum,r)=>sum+r.paidCents,0)===stop.cash.grossCents;
     let unrecognized=Math.max(0,stop.cash.receipts-result.length),tax=0,tip=0;
     for(const raw of result){
       const report=traceReceiptItems(raw);
@@ -65,18 +71,29 @@ export async function readStopItemTrace(s:Scope){
         if(group.revenue===null||!sameLabel)prior.missingPrice++;else prior.revenue+=group.revenue;
         if(group.cost===null||!sameLabel)prior.missingCost++;else prior.cost+=group.cost;
         groups.set(key,prior);
+        if(detail&&matches(detail,{...raw,...group}))selected.push({receiptId:raw.receiptId,quantity:group.quantity,
+          beforeTaxTipsCents:group.revenue?.toString()??null,ingredientCents:group.cost?.toString()??null});
       }
     }
-    const eligible=canShowItemContribution(stop.state==='reviewed',stop.cash.refundCents,unrecognized);
+    const eligible=exactRegister&&canShowItemContribution(stop.state==='reviewed',stop.cash.refundCents,unrecognized);
     const ordered=[...groups.values()].sort((a,b)=>a.stationLabel.localeCompare(b.stationLabel)||a.name.localeCompare(b.name)||
       a.variantName.localeCompare(b.variantName)||a.menuId.localeCompare(b.menuId));
     const rows=ordered.slice(0,100).map(({revenue,cost,...row})=>({...row,
-      beforeTaxTipsCents:unrecognized===0&&!row.missingPrice?revenue.toString():null,
-      ingredientCents:unrecognized===0&&!row.missingCost?cost.toString():null,
+      beforeTaxTipsCents:exactRegister&&unrecognized===0&&!row.missingPrice?revenue.toString():null,
+      ingredientCents:exactRegister&&unrecognized===0&&!row.missingCost?cost.toString():null,
       contributionCents:eligible&&!row.missingPrice&&!row.missingCost?(revenue-cost).toString():null}));
-    return {state:stop.cash.refundCents?'refunds_unallocated' as const:unrecognized?'uncertain' as const:
+    const chosen=detail?ordered.find(row=>matches(detail,row)):undefined;
+    const exactDetail=chosen&&exactRegister&&unrecognized===0&&chosen.receipts===selected.length?{
+      key:detail!,receiptCount:selected.length,rows:selected.slice(0,20).map(row=>({...row,
+        beforeTaxTipsCents:chosen.missingPrice?null:row.beforeTaxTipsCents,
+        ingredientCents:chosen.missingCost?null:row.ingredientCents,
+        contributionCents:eligible&&!chosen.missingPrice&&!chosen.missingCost&&row.beforeTaxTipsCents!==null&&row.ingredientCents!==null?
+          (BigInt(row.beforeTaxTipsCents)-BigInt(row.ingredientCents)).toString():null,
+      })),
+    }:null;
+    return {state:stop.cash.refundCents?'refunds_unallocated' as const:unrecognized||!exactRegister?'uncertain' as const:
       stop.state==='reviewed'?'reviewed' as const:'stop_unreviewed' as const,register,
-      taxCents:unrecognized?null:tax,tipCents:unrecognized?null:tip,receiptCount:stop.cash.receipts,unknownReceipts:unrecognized,
-      groupCount:ordered.length,rows};
+      taxCents:unrecognized||!exactRegister?null:tax,tipCents:unrecognized||!exactRegister?null:tip,receiptCount:stop.cash.receipts,unknownReceipts:unrecognized,
+      groupCount:ordered.length,rows,...(detail?{detail:exactDetail}:{})};
   });
 }

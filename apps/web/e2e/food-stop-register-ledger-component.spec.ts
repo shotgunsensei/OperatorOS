@@ -48,6 +48,7 @@ test.beforeAll(async()=>{
           compareFoodStops:(tenant,filter,stops)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
           stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
           stopItemTrace:(tenant,stop)=>fetchFixture(tenant,root(stop)+'/item-trace'),
+          stopItemEvidence:(tenant,stop,key)=>fetchFixture(tenant,root(stop)+'/item-trace/evidence?'+new URLSearchParams(key)),
           stopLedgerCandidates:(tenant,stop,after)=>fetchFixture(tenant,root(stop)+'/candidates'+(after?'?after='+encodeURIComponent(after):'')),
           allocateStopDrawer:(tenant,stop,drawer,id,body)=>fetchFixture(tenant,root(stop)+'/drawers/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',body),
           confirmStopLedger:(tenant,stop,id,body)=>fetchFixture(tenant,root(stop)+'/reviews/'+encodeURIComponent(id),'PUT',body),
@@ -93,6 +94,16 @@ async function mount(page:Page,refund=false){
         rows:[{stationId:drawer,stationLabel:candidate.stationLabel,menuId:'synthetic-menu',itemId:'plain',variantId:'regular',
           name:'Fixture entree',variantName:'Regular',quantity:1,receipts:1,missingPrice:0,missingCost:0,
           beforeTaxTipsCents:'2000',ingredientCents:'150',contributionCents:reviewed?'1850':null}]}});
+    }
+    if(request.method()==='GET'&&url.pathname===path+'/item-trace/evidence'){
+      reads.push('item-evidence');
+      expect(Object.fromEntries(url.searchParams)).toEqual({stationId:drawer,menuId:'synthetic-menu',itemId:'plain',variantId:'regular'});
+      return route.fulfill({json:{state:reviewed?'reviewed':'stop_unreviewed',evidence:{
+        key:{stationId:drawer,menuId:'synthetic-menu',itemId:'plain',variantId:'regular'},receiptCount:1,rows:[{
+          receiptId:'aef4ced4-df8e-4fd3-a20a-62237302f240',quantity:1,beforeTaxTipsCents:'2000',ingredientCents:'150',
+          contributionCents:reviewed?'1850':null,
+        }],
+      }}});
     }
     if(request.method()==='GET'&&url.pathname===path+'/candidates'){
       reads.push('candidates');return route.fulfill({json:{drawers:linked?[]:[candidate],nextCursor:null}});
@@ -167,6 +178,10 @@ test('390px closed drawer allocation withholds contribution until manager review
   await expect(trace.getByText('Fixture entree · Regular',{exact:true})).toBeVisible();
   await expect(trace.getByText('$1.50',{exact:true})).toBeVisible();
   await expect(trace.getByText('$18.50',{exact:true})).toHaveCount(0);
+  const detail=trace.getByRole('region',{name:'Original receipt evidence'});
+  await detail.getByRole('button',{name:'Inspect original receipt evidence'}).click();
+  await expect(detail.getByRole('heading',{name:'Original receipt aef4ced4-df8e-4fd3-a20a-62237302f240'})).toBeVisible();
+  await expect(detail.getByText('$18.50',{exact:true})).toHaveCount(0);
   const form=report.getByRole('form',{name:'Confirm register contribution'});
   const confirm=form.getByRole('button',{name:'Confirm register contribution'});
   await form.getByLabel('Review note').fill('Checked all cash drawers and the recorded stop costs');
@@ -180,6 +195,8 @@ test('390px closed drawer allocation withholds contribution until manager review
   await expect(form).toHaveCount(0);
   await trace.getByRole('button',{name:'Load item trace'}).click();
   await expect(trace.getByText('$18.50',{exact:true})).toBeVisible();
+  await detail.getByRole('button',{name:'Inspect original receipt evidence'}).click();
+  await expect(detail.getByText('$18.50',{exact:true})).toBeVisible();
   await expect(trace.getByText('Original taxes, before any refunds',{exact:true})).toBeVisible();
   await expect(trace.getByText('It is not profit.',{exact:false})).toBeVisible();
   // The comparison is an internal read/review: no publish, share, payment or
@@ -194,7 +211,7 @@ test('390px closed drawer allocation withholds contribution until manager review
     basisDigest:basis,allCashDrawers:true,reason:'Checked all cash drawers and the recorded stop costs',
   }});
   expect(boundary.blocked).toEqual([]);
-  expect(boundary.reads).toEqual(['report','candidates','report','item-trace','report','item-trace']);
+  expect(boundary.reads).toEqual(['report','candidates','report','item-trace','item-evidence','report','item-trace','item-evidence']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
