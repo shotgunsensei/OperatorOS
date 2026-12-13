@@ -1,0 +1,123 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47891';
+const root='/api/modules/hoa-property-management/policy-records';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyPolicyRecords from './PropertyPolicyRecords';
+      createRoot(document.getElementById('root')!).render(<PropertyPolicyRecords tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px policy index preserves old version during private request and scoped withdrawal',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Records Officer'};
+  let docs:Array<Record<string,unknown>>=[];
+  let saved:Record<string,unknown>|null=null;
+  let events:Array<Record<string,unknown>>=[];
+  let creator=true;
+  let withdrawals=0;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer]}};
+    if(method==='PUT'&&path.startsWith('/documents/')&&path.includes('/versions/')){
+      const [, ,id]=path.split('/');
+      const input=body as Record<string,unknown>;
+      expect(input.title).toBe('Synthetic common area policy');
+      expect(input.expectedRevision).toBe(docs.length||null);
+      const doc={id,title:input.title,revision:docs.length+1,sourceRef:input.sourceRef,note:input.note,digest:String(docs.length+1).repeat(64)};
+      docs=[doc,...docs];
+      return {status:201,body:doc};
+    }
+    if(method==='GET'&&path.startsWith('/documents/'))return {status:200,body:{versions:docs,canSupersede:creator}};
+    if(method==='PUT'&&/^\/requests\/[^/]+$/.test(path)){
+      expect(body).toMatchObject({documentId:docs[1].id,revision:1,digest:'1'.repeat(64),officerId:officer.id,purpose:'Verify the fictional historic reference.'});
+      saved={id:path.split('/').at(-1),documentId:docs[1].id,requestedRevision:1,requestedDigest:'1'.repeat(64),
+        purpose:'Verify the fictional historic reference.',state:'open',version:1};
+      return {status:201,body:saved};
+    }
+    if(method==='PUT'&&path.includes('/events/')&&saved){
+      const input=body as Record<string,unknown>;
+      if(input.state==='working')expect(creator).toBe(false);else{expect(creator).toBe(true);withdrawals++;}
+      expect(input.expectedVersion).toBe(saved.version);
+      saved={...saved,state:input.state,version:Number(saved.version)+1};
+      events=[...events,{id:path.split('/').at(-1),state:input.state,note:input.note,responseRef:null}];
+      return {status:201,body:{request:saved,event:events.at(-1)}};
+    }
+    if(method==='GET'&&path.startsWith('/requests/')&&saved)return {status:200,body:{request:saved,document:docs[1],events,
+      canStart:!creator&&saved.state==='open',canClose:!creator&&saved.state==='working',canWithdraw:creator&&saved.state!=='withdrawn'}};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('button',{name:'Index a new policy record',exact:true}).click();
+  await page.getByLabel('Record title',{exact:true}).fill('Synthetic common area policy');
+  await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-100');
+  await page.getByLabel('Index note',{exact:true}).fill('Initial synthetic index entry.');
+  await page.getByRole('button',{name:'Save immutable indexed version',exact:true}).click();
+  await page.getByRole('button',{name:'Index a superseding version',exact:true}).click();
+  await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-200');
+  await page.getByLabel('Supersession reason',{exact:true}).fill('New physically retained version.');
+  await page.getByRole('button',{name:'Save immutable indexed version',exact:true}).click();
+  await page.getByRole('combobox',{name:'Policy version',exact:true}).selectOption('1');
+  await expect(page.getByText('Source reference: PRIVATE-RECORD-100',{exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'Internal records officer',exact:true}).selectOption(officer.id);
+  await page.getByLabel('Request purpose',{exact:true}).fill('Verify the fictional historic reference.');
+  await page.getByRole('button',{name:'Open request for this exact version',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Internal request timeline'})).toContainText('Requested version 1');
+  await expect(page.getByRole('button',{name:'Start preparation',exact:true})).toHaveCount(0);
+  creator=false;
+  await page.reload();
+  const select=page.getByRole('combobox',{name:'Open my internal request',exact:true});
+  await select.selectOption({label:'Synthetic common area policy · v1 · Open'});
+  await page.getByLabel('Start preparation reason',{exact:true}).fill('Started checking the synthetic reference.');
+  await page.getByRole('button',{name:'Start preparation',exact:true}).click();
+  await expect(page.getByText('Status: In preparation',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);
+  creator=true;
+  await page.reload();
+  await select.selectOption({label:'Synthetic common area policy · v1 · In preparation'});
+  await page.getByLabel('Withdraw my request reason',{exact:true}).fill('This internal request is no longer needed.');
+  await page.getByRole('button',{name:'Withdraw my request',exact:true}).click();
+  await expect(page.getByText('Status: Withdrawn',{exact:true})).toBeVisible();
+  expect(withdrawals).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

@@ -1,0 +1,79 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {databasePool} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {propertyPolicyRecordsService} from '../lib/industry/property-policy-records.js';
+
+const base='/v1/modules/'+slug+'/policy-records';
+const uuid=z.string().uuid().transform(id=>id.toLowerCase());
+const empty=z.object({}).strict();
+const docPath=z.object({documentId:uuid}).strict();
+const versionPath=z.object({documentId:uuid,versionId:uuid}).strict();
+const requestPath=z.object({requestId:uuid}).strict();
+const eventPath=z.object({requestId:uuid,eventId:uuid}).strict();
+const revision=z.number().int().min(1).max(9999);
+const reference=z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/);
+const record=z.object({title:z.string().trim().min(4).max(120),expectedRevision:revision.nullable(),sourceRef:reference,
+  note:z.string().trim().min(8).max(300)}).strict();
+const open=z.object({documentId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/),officerId:uuid,purpose:z.string().trim().min(10).max(600)}).strict();
+const move=z.object({expectedVersion:revision,state:z.enum(['working','closed','withdrawn']),note:z.string().trim().min(5).max(600),
+  responseRef:reference.nullable()}).strict();
+function actor(request:FastifyRequest):PropertyActor{
+  const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
+  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
+  return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
+}
+function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
+  if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_POLICY_RECORDS_INVALID',error:'Check the internal document or request fields.'});
+  if(error instanceof PropertyCaseError){
+    if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
+    if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_POLICY_RECORDS_CONFLICT',error:'The version or request status changed. Reload before trying again.'});
+    return reply.code(404).send({code:'HOA_POLICY_RECORDS_NOT_FOUND',error:'Document or record request not found.'});
+  }
+  request.log.error('HOA internal policy records operation failed');
+  return reply.code(503).send({code:'HOA_POLICY_RECORDS_RETRY',error:'Could not confirm the operation.'});
+}
+
+/** Separate opt-in registrar. Mount only after schema verification and portal fences. */
+export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=propertyPolicyRecordsService(databasePool)){
+  const read={
+    onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
+  };
+  const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base,read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.overview(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/documents/:documentId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.document(actor(request),docPath.parse(request.params).documentId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/documents/:documentId/versions/:versionId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {documentId,versionId}=versionPath.parse(request.params);
+      const result=await service.save(actor(request),documentId,versionId,record.parse(request.body));
+      return reply.code(result.created?201:200).send(result.document);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/requests/:requestId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.readRequest(actor(request),requestPath.parse(request.params).requestId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const result=await service.open(actor(request),requestPath.parse(request.params).requestId,open.parse(request.body));
+      return reply.code(result.created?201:200).send(result.request);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/requests/:requestId/events/:eventId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {requestId,eventId}=eventPath.parse(request.params);
+      const result=await service.move(actor(request),requestId,eventId,move.parse(request.body));
+      return reply.code(result.created?201:200).send({request:result.request,event:result.event});
+    }catch(error){return sendError(reply,request,error);}
+  });
+}

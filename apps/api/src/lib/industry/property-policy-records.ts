@@ -1,0 +1,270 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+
+type Query=Pick<PoolClient,'query'>;
+type Doc={document_id:string;title:string;created_by:string|null};
+type Version={revision:number;version_id:string;source_ref:string;note:string;created_at:Date};
+type State='open'|'working'|'closed'|'withdrawn';
+type Move=Exclude<State,'open'>;
+type Req={request_id:string;document_id:string;requested_revision:number;requested_digest:string;requester_id:string|null;officer_id:string|null;
+  purpose:string;state:State;version:number;opened_at:Date};
+type Event={event_id:string;to_state:Move;expected_version:number;actor_id:string|null;note:string;response_ref:string|null;occurred_at:Date};
+const reqFields='request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose,state,version,opened_at';
+const versionFields='revision,version_id,source_ref,note,created_at';
+const eventFields='event_id,to_state,expected_version,actor_id,note,response_ref,occurred_at';
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const digest=(d:Doc,v:Version)=>createHash('sha256').update(JSON.stringify([d.document_id,d.title,v.revision,v.version_id,v.source_ref,v.note])).digest('hex');
+const documentView=(d:Doc,v:Version)=>({id:d.document_id,title:d.title,revision:v.revision,versionId:v.version_id,sourceRef:v.source_ref,
+  note:v.note,createdAt:v.created_at,digest:digest(d,v)});
+const requestView=(r:Req)=>({id:r.request_id,documentId:r.document_id,requestedRevision:r.requested_revision,requestedDigest:r.requested_digest,
+  purpose:r.purpose,state:r.state,version:r.version,openedAt:r.opened_at});
+const eventView=(e:Event)=>({id:e.event_id,state:e.to_state,version:e.expected_version+1,note:e.note,responseRef:e.response_ref,occurredAt:e.occurred_at});
+
+export async function applyPropertyPolicyRecordsSchema(db:Query){
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_policy_index(
+      tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      document_id uuid NOT NULL,
+      title text NOT NULL CHECK(char_length(title) BETWEEN 4 AND 120),
+      created_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      PRIMARY KEY(tenant_id,document_id)
+    );
+    CREATE TABLE IF NOT EXISTS hoa_policy_versions(
+      tenant_id varchar(36) NOT NULL,
+      document_id uuid NOT NULL,
+      revision integer NOT NULL CHECK(revision>0),
+      version_id uuid NOT NULL,
+      source_ref text NOT NULL CHECK(char_length(source_ref) BETWEEN 4 AND 100),
+      note text NOT NULL CHECK(char_length(note) BETWEEN 8 AND 300),
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY(tenant_id,document_id,revision),
+      CONSTRAINT hoa_policy_versions_key UNIQUE(tenant_id,document_id,version_id),
+      CONSTRAINT hoa_policy_versions_document_fk FOREIGN KEY(tenant_id,document_id)
+        REFERENCES hoa_policy_index(tenant_id,document_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS hoa_internal_record_requests(
+      tenant_id varchar(36) NOT NULL,
+      request_id uuid NOT NULL,
+      document_id uuid NOT NULL,
+      requested_revision integer NOT NULL,
+      requested_digest varchar(64) NOT NULL CHECK(requested_digest ~ '^[a-f0-9]{64}$'),
+      requester_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      officer_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      purpose text NOT NULL CHECK(char_length(purpose) BETWEEN 10 AND 600),
+      state text NOT NULL DEFAULT 'open' CHECK(state IN ('open','working','closed','withdrawn')),
+      version integer NOT NULL DEFAULT 1 CHECK(version>0),
+      opened_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY(tenant_id,request_id),
+      CONSTRAINT hoa_record_request_document_version_fk FOREIGN KEY(tenant_id,document_id,requested_revision)
+        REFERENCES hoa_policy_versions(tenant_id,document_id,revision) ON DELETE CASCADE,
+      CONSTRAINT hoa_record_request_distinct_roles CHECK(requester_id IS NULL OR officer_id IS NULL OR requester_id<>officer_id)
+    );
+    CREATE TABLE IF NOT EXISTS hoa_internal_record_events(
+      tenant_id varchar(36) NOT NULL,
+      request_id uuid NOT NULL,
+      event_id uuid NOT NULL,
+      expected_version integer NOT NULL CHECK(expected_version>0),
+      to_state text NOT NULL CHECK(to_state IN ('working','closed','withdrawn')),
+      actor_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      note text NOT NULL CHECK(char_length(note) BETWEEN 5 AND 600),
+      response_ref text,
+      occurred_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY(tenant_id,request_id,event_id),
+      CONSTRAINT hoa_record_events_version UNIQUE(tenant_id,request_id,expected_version),
+      CONSTRAINT hoa_record_events_request_fk FOREIGN KEY(tenant_id,request_id)
+        REFERENCES hoa_internal_record_requests(tenant_id,request_id) ON DELETE CASCADE,
+      CONSTRAINT hoa_record_events_response CHECK((to_state='closed' AND response_ref IS NOT NULL AND char_length(response_ref) BETWEEN 4 AND 100) OR
+        (to_state<>'closed' AND response_ref IS NULL))
+    );
+  `);
+}
+export async function verifyPropertyPolicyRecordsSchema(db:Query){
+  const result=await db.query<{ready:boolean}>(`
+    SELECT NOT EXISTS(
+      SELECT 1 FROM (VALUES
+        ('hoa_policy_index','hoa_policy_index_pkey','p',NULL),('hoa_policy_index','hoa_policy_index_tenant_id_fkey','f','c'),
+        ('hoa_policy_versions','hoa_policy_versions_pkey','p',NULL),('hoa_policy_versions','hoa_policy_versions_key','u',NULL),
+        ('hoa_policy_versions','hoa_policy_versions_document_fk','f','c'),('hoa_internal_record_requests','hoa_internal_record_requests_pkey','p',NULL),
+        ('hoa_internal_record_requests','hoa_record_request_document_version_fk','f','c'),
+        ('hoa_internal_record_requests','hoa_record_request_distinct_roles','c',NULL),
+        ('hoa_internal_record_events','hoa_internal_record_events_pkey','p',NULL),('hoa_internal_record_events','hoa_record_events_version','u',NULL),
+        ('hoa_internal_record_events','hoa_record_events_request_fk','f','c'),('hoa_internal_record_events','hoa_record_events_response','c',NULL)
+      ) AS required(table_name,name,kind,del) LEFT JOIN pg_constraint c ON c.conrelid=to_regclass(required.table_name) AND c.convalidated
+        AND c.conname=required.name AND c.contype::text=required.kind AND (required.del IS NULL OR c.confdeltype::text=required.del)
+      WHERE c.oid IS NULL
+    ) AS ready
+  `);
+  if(!result.rows[0]?.ready)throw new Error('Database release verification failed: HOA policy record schema is incomplete');
+}
+export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const result=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(result.rows.length!==1||result.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      const output=await op(db);await db.query('COMMIT');return output;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+  async function officer(db:Query,tenant:string,id:string){
+    const found=await db.query(`
+      SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+        AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=$1 AND p.user_id=$2) FOR SHARE OF m,u
+    `,[tenant,id]);
+    return found.rows.length===1;
+  }
+  async function document(db:Query,tenant:string,id:string,write=false){
+    const found=await db.query<Doc>(`
+      SELECT document_id,title,created_by FROM hoa_policy_index WHERE tenant_id=$1 AND document_id=$2 ${write?'FOR UPDATE':'FOR SHARE'}
+    `,[tenant,id]);
+    if(!found.rows[0])throw missing();
+    return found.rows[0];
+  }
+  async function version(db:Query,tenant:string,id:string,revision?:number){
+    const found=await db.query<Version>(`
+      SELECT ${versionFields} FROM hoa_policy_versions WHERE tenant_id=$1 AND document_id=$2
+        AND ($3::integer IS NULL OR revision=$3) ORDER BY revision DESC LIMIT 1
+    `,[tenant,id,revision??null]);
+    return found.rows[0]??null;
+  }
+  async function getReq(db:Query,tenant:string,id:string,mode:'read'|'write'|'plain'='read'){
+    const found=await db.query<Req>(`
+      SELECT ${reqFields} FROM hoa_internal_record_requests WHERE tenant_id=$1 AND request_id=$2
+      ${mode==='read'?'FOR SHARE':mode==='write'?'FOR UPDATE':''}
+    `,[tenant,id]);
+    return found.rows[0]??null;
+  }
+  function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){return r.requester_id===actor.userId||r.officer_id===actor.userId&&isOfficer;}
+  return{
+    overview(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const isOfficer=await officer(db,actor.tenantId,actor.userId);
+        const index=await db.query<Doc & Version>(`
+          SELECT d.document_id,d.title,d.created_by,v.revision,v.version_id,v.source_ref,v.note,v.created_at
+          FROM hoa_policy_index d JOIN LATERAL (
+            SELECT ${versionFields} FROM hoa_policy_versions WHERE tenant_id=d.tenant_id AND document_id=d.document_id ORDER BY revision DESC LIMIT 1
+          )v ON true WHERE d.tenant_id=$1 ORDER BY d.title,d.document_id LIMIT 150
+        `,[actor.tenantId]);
+        const requests=await db.query<Req>(`
+          SELECT ${reqFields} FROM hoa_internal_record_requests WHERE tenant_id=$1
+            AND (requester_id=$2 OR ($3::boolean AND officer_id=$2))
+          ORDER BY opened_at DESC,request_id LIMIT 100
+        `,[actor.tenantId,actor.userId,isOfficer]);
+        const officers=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active' AND u.id<>$2
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
+          ORDER BY u.name,u.id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        return {documents:index.rows.map(d=>({...documentView(d,d),canSupersede:d.created_by===actor.userId})),
+          requests:requests.rows.map(requestView),officers:officers.rows};
+      });
+    },
+    document(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const d=await document(db,actor.tenantId,id);
+        const versions=await db.query<Version>(`
+          SELECT ${versionFields} FROM hoa_policy_versions WHERE tenant_id=$1 AND document_id=$2 ORDER BY revision DESC LIMIT 100
+        `,[actor.tenantId,id]);
+        return {versions:versions.rows.map(v=>documentView(d,v)),canSupersede:d.created_by===actor.userId};
+      });
+    },
+    save(actor:PropertyActor,id:string,key:string,input:{title:string;expectedRevision:number|null;sourceRef:string;note:string}){
+      return managed(actor,async db=>{
+        if(input.expectedRevision===null)await db.query(`
+          INSERT INTO hoa_policy_index(tenant_id,document_id,title,created_by) VALUES($1,$2,$3,$4)
+          ON CONFLICT(tenant_id,document_id) DO NOTHING
+        `,[actor.tenantId,id,input.title,actor.userId]);
+        const d=await document(db,actor.tenantId,id,true);
+        if(d.created_by!==actor.userId||d.title!==input.title)throw missing();
+        const exact=await db.query<Version>(`
+          SELECT ${versionFields} FROM hoa_policy_versions WHERE tenant_id=$1 AND document_id=$2 AND version_id=$3
+        `,[actor.tenantId,id,key]);
+        if(exact.rows[0]){
+          const v=exact.rows[0];
+          if(v.source_ref!==input.sourceRef||v.note!==input.note||(v.revision===1?null:v.revision-1)!==input.expectedRevision)throw conflict();
+          return {created:false,document:documentView(d,v)};
+        }
+        const base=await version(db,actor.tenantId,id);
+        if((base?.revision??null)!==input.expectedRevision||base?.source_ref===input.sourceRef)throw conflict();
+        const saved=await db.query<Version>(`
+          INSERT INTO hoa_policy_versions(tenant_id,document_id,revision,version_id,source_ref,note) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${versionFields}
+        `,[actor.tenantId,id,(base?.revision??0)+1,key,input.sourceRef,input.note]);
+        return {created:true,document:documentView(d,saved.rows[0])};
+      });
+    },
+    open(actor:PropertyActor,id:string,input:{documentId:string;revision:number;digest:string;officerId:string;purpose:string}){
+      return managed(actor,async db=>{
+        const exact=(r:Req)=>r.requester_id===actor.userId&&r.document_id===input.documentId&&r.requested_revision===input.revision
+          &&r.requested_digest===input.digest&&r.officer_id===input.officerId&&r.purpose===input.purpose;
+        const prior=await getReq(db,actor.tenantId,id,'plain');
+        if(prior){if(!exact(prior))throw conflict();return {created:false,request:requestView(prior)};}
+        const d=await document(db,actor.tenantId,input.documentId);
+        const v=await version(db,actor.tenantId,d.document_id,input.revision);
+        if(!v||digest(d,v)!==input.digest||input.officerId===actor.userId||!await officer(db,actor.tenantId,input.officerId))throw conflict();
+        const inserted=await db.query<Req>(`
+          INSERT INTO hoa_internal_record_requests(tenant_id,request_id,document_id,requested_revision,requested_digest,requester_id,officer_id,purpose)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING ${reqFields}
+        `,[actor.tenantId,id,input.documentId,input.revision,input.digest,actor.userId,input.officerId,input.purpose]);
+        if(inserted.rows[0])return {created:true,request:requestView(inserted.rows[0])};
+        const raced=await getReq(db,actor.tenantId,id,'plain');
+        if(!raced||!exact(raced))throw conflict();
+        return {created:false,request:requestView(raced)};
+      });
+    },
+    readRequest(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id);
+        const isOfficer=Boolean(r?.officer_id===actor.userId&&await officer(db,actor.tenantId,actor.userId));
+        if(!r||!allowed(r,actor,isOfficer))throw missing();
+        const events=await db.query<Event>(`
+          SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 ORDER BY expected_version
+        `,[actor.tenantId,id]);
+        const d=await document(db,actor.tenantId,r.document_id);
+        const original=await version(db,actor.tenantId,r.document_id,r.requested_revision);
+        if(!original)throw missing();
+        return {request:requestView(r),document:documentView(d,original),events:events.rows.map(eventView),
+          canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
+          canWithdraw:r.requester_id===actor.userId&&(r.state==='open'||r.state==='working')};
+      });
+    },
+    move(actor:PropertyActor,id:string,key:string,input:{expectedVersion:number;state:Move;note:string;responseRef:string|null}){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id,'write');
+        const isOfficer=Boolean(r?.officer_id===actor.userId&&await officer(db,actor.tenantId,actor.userId));
+        if(!r||!allowed(r,actor,isOfficer))throw missing();
+        const existing=await db.query<Event>(`
+          SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3
+        `,[actor.tenantId,id,key]);
+        if(existing.rows[0]){
+          const old=existing.rows[0];
+          if(old.actor_id!==actor.userId||old.expected_version!==input.expectedVersion||old.to_state!==input.state
+            ||old.note!==input.note||old.response_ref!==input.responseRef)throw conflict();
+          return {created:false,request:requestView(r),event:eventView(old)};
+        }
+        if(r.version!==input.expectedVersion)throw conflict();
+        const valid=input.state==='withdrawn'?r.requester_id===actor.userId&&(r.state==='open'||r.state==='working'):
+          isOfficer&&(input.state==='working'?r.state==='open':r.state==='working');
+        if(!valid||(input.state==='closed')!==(input.responseRef!==null))throw conflict();
+        const event=await db.query<Event>(`
+          INSERT INTO hoa_internal_record_events(tenant_id,request_id,event_id,expected_version,to_state,actor_id,note,response_ref)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${eventFields}
+        `,[actor.tenantId,id,key,input.expectedVersion,input.state,actor.userId,input.note,input.responseRef]);
+        const updated=await db.query<Req>(`
+          UPDATE hoa_internal_record_requests SET state=$3,version=version+1 WHERE tenant_id=$1 AND request_id=$2 RETURNING ${reqFields}
+        `,[actor.tenantId,id,input.state]);
+        return {created:true,request:requestView(updated.rows[0]),event:eventView(event.rows[0])};
+      });
+    },
+  };
+}
