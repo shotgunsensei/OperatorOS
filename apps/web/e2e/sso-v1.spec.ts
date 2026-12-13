@@ -2348,8 +2348,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(modulePage.getByText('Carrier action required', { exact: true })).toBeVisible();
 
     await followModuleLink(modulePage, 'Call workflows');
-    await modulePage.getByRole('button', { name: /Support desk/ }).click();
-    await modulePage.getByLabel('Phone number that should use it').selectOption({ index: 1 });
+    // The outgoing setup view also renders a WorkflowEditor. Interact only
+    // after the dedicated workspace finished navigation and renders its list.
+    await expect(modulePage).toHaveURL('https://callcommand-ai.operatoros.net/workflows');
+    await expect(modulePage.getByRole('heading', { name: 'Published workflows', exact: true })).toBeVisible();
+    const supportTemplate = modulePage.getByRole('button', { name: /^Support desk/ });
+    await supportTemplate.click();
+    await expect(supportTemplate).toHaveAttribute('aria-pressed', 'true');
+    await expect(modulePage.getByLabel('Workflow name')).toHaveValue('Support desk workflow');
+    await modulePage.getByLabel('Phone number that should use it').selectOption({ label: 'Main business line' });
     await modulePage.getByTestId('button-callcommand-activate-workflow').click();
     await expect(modulePage.getByText('Support desk workflow', { exact: true })).toBeVisible();
 
