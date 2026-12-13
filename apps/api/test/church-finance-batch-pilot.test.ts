@@ -7,7 +7,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations';
-test('Synthetic Church batch is prepared in exact cents and reviewed only by a currently designated separate member',async()=>{
+test('Synthetic Church batch retains immutable prepare, independently reviewed acceptance, and separate current net witness',async()=>{
   await ensureSchemaReady();
   process.env.SESSION_SECRET ||= 'church-manual-contribution-disposable-only';
   const {signToken}=await import('../src/lib/auth.js');
@@ -18,11 +18,11 @@ test('Synthetic Church batch is prepared in exact cents and reviewed only by a c
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),recorder=await actor(),reviewer=await actor(),outsider=await actor();
+    const owner=await actor(),recorder=await actor(),reviewer=await actor(),reconciler=await actor(),outsider=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
     await db.update(users).set({emailVerifiedAt:new Date('2026-01-01T00:00:00.000Z')}).where(inArray(users.id,actors.map(a=>a.id)));
-    await db.insert(tenantUsers).values([recorder,reviewer].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantUsers).values([recorder,reviewer,reconciler].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
     })));
@@ -104,8 +104,45 @@ test('Synthetic Church batch is prepared in exact cents and reviewed only by a c
     assert.deepEqual(await stored(),original); // acceptance creates a distinct immutable receipt
     check(await call(reviewer,exact+'/review',{...command,decision:'decline'}),409);
     assert.equal(check(await call(recorder,exact),200).batch.receipt.id,reviewed.receipt.id);
+    const reconAppointment={action:'appoint',userId:reconciler.id};
+    const designated=check(await call(owner,finance+'/designations',reconAppointment),200);
+    const reconcile=exact+'/reconcile';
+    const observation={acceptanceId:reviewed.receipt.id,digest:ready.digest,depositRef:'DEPOSIT-SYN0001',observedNetCents:1000,confirmed:true};
+    const originalDecision=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,reviewed.receipt.id)).then(rows=>rows[0]);
+    assert.ok(originalDecision);
+    check(await call(reviewer,reconcile,observation),404); // the accepting reviewer cannot reconcile
+    check(await call(recorder,reconcile,observation),404);
+    check(await call(outsider,reconcile,observation),404);
+    check(await call(reconciler,reconcile,{...observation,acceptanceId:crypto.randomUUID()}),409);
+    check(await call(reconciler,reconcile,{...observation,depositRef:'REAL-REF-123'}),400);
+    check(await call(reconciler,reconcile,{...observation,observedNetCents:1001}),409);
+    assert.equal(check(await call(reconciler,exact),200).batch.netWitness,null);
+    check(await call(owner,finance+'/designations',{action:'revoke',userId:reconciler.id,designationId:designated.designationId}),200);
+    check(await call(reconciler,exact),404);
+    check(await call(reconciler,reconcile,observation),404);
+    const renewedWitness=check(await call(owner,finance+'/designations',reconAppointment),200);
+    assert.notEqual(renewedWitness.designationId,designated.designationId);
+    const pair=await Promise.all([call(reconciler,reconcile,observation),call(reconciler,reconcile,observation)]);
+    const closed=check(pair[0],200).batch;
+    assert.deepEqual(check(pair[1],200).batch,closed);
+    assert.equal(closed.netWitness.observedNetCents,1000);
+    assert.equal(closed.status,'accepted');
+    assert.ok(closed.netWitness.id);
+    assert.equal(closed.limits.fundsMoved,false);
+    assert.deepEqual(await stored(),original);
+    assert.deepEqual(await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,reviewed.receipt.id)).then(rows=>rows[0]),originalDecision);
+    assert.doesNotMatch((await call(recorder,exact)).body,/DEPOSIT-SYN|designationId/);
+    check(await call(reconciler,reconcile,{...observation,depositRef:'DEPOSIT-SYN0002'}),409);
+
+    const different=check(await call(recorder,batches,{batchRef:'BATCH-SYN0003',entries:[{...entry,entryRef:'ENTRY-SYN0003'}]}),201).batch;
+    const secondBatch=batches+'/'+different.id;
+    const secondObservation={...observation,digest:different.digest};
+    check(await call(reconciler,secondBatch+'/reconcile',secondObservation),409); // pending is not accepted evidence
+    const secondDecision=check(await call(reviewer,secondBatch+'/review',{...command,digest:different.digest}),200).batch;
+    check(await call(reconciler,secondBatch+'/reconcile',{...secondObservation,acceptanceId:secondDecision.receipt.id}),409);
+    assert.equal(check(await call(reconciler,secondBatch),200).batch.netWitness,null);
     const generic=check(await call(owner,base),200).records as Array<{id:string}>;
-    assert.equal(generic.some(row=>row.id===ready.id||row.id===reviewed.receipt.id),false);
+    assert.equal(generic.some(row=>row.id===ready.id||row.id===reviewed.receipt.id||row.id===closed.netWitness.id),false);
   } finally {
     await app.close();
     await off.close();

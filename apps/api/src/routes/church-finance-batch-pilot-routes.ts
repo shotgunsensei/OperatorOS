@@ -8,9 +8,11 @@ import { requireTenantMember } from '../lib/tenant-auth.js';
 import { parseStoredChurchContributionBatch,validateChurchContributionBatch } from '../lib/industry/church-manual-contribution.js';
 
 const scopeName='church-finance-authority-pilot',base='/v1/modules/church-ops/finance-authority-pilot/batches';
-const batchKind='synthetic-manual-batch',decisionKind='synthetic-batch-decision';
+const batchKind='synthetic-manual-batch',decisionKind='synthetic-batch-decision',reconcileKind='synthetic-batch-net-witness';
 const uuid=z.string().uuid(),idSchema=z.object({id:uuid}).strict();
 const digestSchema=z.string().regex(/^[a-f0-9]{64}$/);
+const reconcile=z.object({acceptanceId:uuid,digest:digestSchema,depositRef:z.string().regex(/^DEPOSIT-SYN[0-9]{4,16}$/),
+  observedNetCents:z.number().int().positive().max(50_000_000_000),confirmed:z.literal(true)}).strict();
 const change=z.object({expectedVersion:z.literal(1),digest:digestSchema,decision:z.enum(['accept','decline'])}).strict();
 const scope=(tenantId:string,itemType:string)=>[
   eq(items.tenantId,tenantId),eq(items.moduleSlug,scopeName),eq(items.itemType,itemType),isNull(items.deletedAt),
@@ -35,14 +37,24 @@ async function decision(tx:Tx,actor:Actor,id:string) {
   if(rows.length>1)throw conflict();
   return rows[0];
 }
+async function netWitness(tx:Tx,actor:Actor,id:string) {
+  const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,reconcileKind),eq(items.status,'recorded'),
+    sql`${items.data}->>'batchId' = ${id}`)).limit(2);
+  if(rows.length>1)throw conflict();
+  return rows[0];
+}
 async function project(tx:Tx,actor:Actor,row:Row) {
   const payload=String(row.data.payload),savedDigest=row.data.digest;
   if(row.status!=='prepared'||row.version!==1||savedDigest!==digest(payload))throw conflict();
   const released=await decision(tx,actor,row.id);
   if(released&&(released.data.digest!==savedDigest||released.data.expectedVersion!==row.version||
     !['accept','decline'].includes(String(released.data.decision))))throw conflict();
+  const evidence=parseStoredChurchContributionBatch(payload,nowDate(),false),witness=await netWitness(tx,actor,row.id);
+  if(witness&&(!released||released.data.decision!=='accept'||witness.data.acceptanceId!==released.id||
+    witness.data.digest!==savedDigest||witness.data.observedNetCents!==evidence.totals.netCents||
+    witness.createdByUserId===released.createdByUserId||witness.createdByUserId===row.createdByUserId))throw conflict();
   return {id:row.id,version:row.version,digest:savedDigest,status:released?(released.data.decision==='accept'?'accepted':'declined'):'pending',
-    evidence:parseStoredChurchContributionBatch(payload,nowDate(),false),
+    evidence,netWitness:witness?{id:witness.id,observedNetCents:witness.data.observedNetCents,recordedAt:witness.createdAt.toISOString()}:null,
     receipt:released?{id:released.id,recordedAt:released.createdAt.toISOString()}:null,
     limits:{syntheticOnly:true,fundsMoved:false}};
 }
@@ -104,6 +116,37 @@ export function registerChurchFinanceBatchPilot(app:FastifyInstance,policy:Polic
       });
       return reply.code(result.statusCode).send(result.payload);
     }catch(e){return failure(reply,e);}
+  });
+  // Exact internal closeout evidence: a separate currently designated reviewer witnesses an accepted net.
+  // A mismatch never changes the batch, decision, or any ledger/balance.
+  app.post(base+'/:id/reconcile',opts,async(request,reply)=>{
+    try{return await db.transaction(async tx=>{
+      const actor=await allowed(tx,request,'reviewer'),{id}=idSchema.parse(request.params),input=reconcile.parse(request.body);
+      if(!actor.designationId)throw denied();
+      const [row]=await tx.select().from(items).where(and(...scope(actor.tenantId,batchKind),eq(items.id,id))).limit(1);
+      if(!row||row.createdByUserId===actor.userId)throw denied();
+      const accepted=await decision(tx,actor,id);
+      if(!accepted||accepted.data.decision!=='accept'||accepted.id!==input.acceptanceId||row.data.digest!==input.digest)throw conflict();
+      if(accepted.createdByUserId===actor.userId)throw denied();
+      const report=await project(tx,actor,row);
+      if(input.observedNetCents!==report.evidence.totals.netCents)
+        throw new Refusal(409,'The entered synthetic net does not match the accepted batch; nothing was recorded.');
+      const prior=await netWitness(tx,actor,id);
+      if(prior){
+        if(prior.createdByUserId!==actor.userId||prior.data.designationId!==actor.designationId||
+          prior.data.depositRef!==input.depositRef||prior.data.acceptanceId!==input.acceptanceId||
+          prior.data.digest!==input.digest||prior.data.observedNetCents!==input.observedNetCents)throw conflict();
+        return {batch:report};
+      }
+      const duplicate=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,reconcileKind),
+        eq(items.status,'recorded'),sql`${items.data}->>'depositRef' = ${input.depositRef}`)).limit(1);
+      if(duplicate.length)throw new Refusal(409,'This synthetic deposit reference already witnesses a different batch.');
+      await tx.insert(items).values({tenantId:actor.tenantId,moduleSlug:scopeName,itemType:reconcileKind,
+        createdByUserId:actor.userId,title:'Independent synthetic net witness',status:'recorded',data:{batchId:id,
+          acceptanceId:accepted.id,digest:input.digest,depositRef:input.depositRef,observedNetCents:input.observedNetCents,
+          designationId:actor.designationId}});
+      return {batch:await project(tx,actor,row)};
+    });}catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/review',opts,async(request,reply)=>{
     try{return await db.transaction(async tx=>{
