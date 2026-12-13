@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords } from './useIndustryRecords';
+import { getChurchRunOfShow } from './church-run-of-show';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
 
@@ -14,7 +15,7 @@ const muted = { color: semantic.textMuted };
 type Data = Record<string, string | number | boolean | null>;
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
-  const { records, loading, error, working, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
+  const { records, loading, error, working, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
   const [view, setView] = useState<'services' | 'roster'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
@@ -43,12 +44,14 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
   const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
-  const cues = records.filter(r => r.kind === 'service_cue' && r.data.serviceId === selected?.id)
-    .sort((a,b) => String(a.data.time).localeCompare(String(b.data.time)) || a.title.localeCompare(b.title));
+  const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
+  const cues = activeRun?.cues ?? [];
+  const currentCue = activeRun?.current;
+  const nextCue = activeRun?.next;
   const open = slots.filter(r => r.status === 'open').length;
   const assigned = slots.filter(r => r.status === 'assigned').length;
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
-  const disabled = working || loading;
+  const disabled = working || loading || refreshRequired;
   const ready = slots.length > 0 && open === 0 && assigned === 0;
 
   async function handle(action: () => Promise<unknown>, success?: () => void) {
@@ -76,7 +79,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <nav aria-label="Church workspaces" style={line}>
         <button type="button" aria-pressed={view === 'services'} style={view === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
         <button type="button" aria-pressed={view === 'roster'} style={view === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
-        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
+        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </nav>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
@@ -160,8 +163,22 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <button type="submit" style={buttonStyles.primary} disabled={disabled}>Update service plan</button>
             </form>}
           </>}
+          {activeRun && <section aria-label="Day-of run of show" style={{ ...pane, marginBlock: space.md, overflowWrap: 'anywhere' }}>
+            <h4>Day-of run of show</h4>
+            <p style={muted}>Cue times are planned local times. Recording completion advances this view.</p>
+            <div role="status" aria-live="polite" style={line}>
+              {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
+                <strong>Now: {currentCue.title}</strong>
+                <p>{String(currentCue.data.time)} local · Lead: {String(currentCue.data.owner)}</p>
+                <p>{String(currentCue.data.instruction)}</p>
+              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
+            </div>
+            {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
+            {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
+              onClick={() => void handle(() => update(currentCue, { status: 'done' }))}>Complete current cue</button>}
+          </section>}
           <details className={bench.history}>
-            <summary>Service-day cue sheet ({cues.filter(c => c.status === 'done').length}/{cues.length} done)</summary>
+            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
             {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
