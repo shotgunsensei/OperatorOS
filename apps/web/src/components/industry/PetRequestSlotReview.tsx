@@ -57,10 +57,22 @@ function newReviewId(){
 }
 const label=(value:string)=>Object.hasOwn(paths,value)?paths[value as keyof typeof paths]:'Recorded evidence could not be verified';
 
+function closedChoices(value:unknown){
+  if(typeof value!=='string')return [];
+  try{
+    const items:unknown=JSON.parse(value);
+    if(!Array.isArray(items)||items.length>2)return [];
+    return items.filter(row=>row&&typeof row.time==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(row.time)&&
+      ['recorded_checks_passed','blocked','unknown'].includes(row.verdict)) as {time:string;verdict:string}[];
+  }catch{return [];}
+}
+const checkStatus=(verdict:string)=>verdict==='recorded_checks_passed'?'recorded checks passed':verdict==='blocked'?'blocked':'unknown';
+
 export function PetRequestSlotReview({request,store,current,canWrite}:{request:IndustryRecord;store:Store;current:boolean;canWrite:boolean}){
   const [intent,setIntent]=useState<{id:string;first:string;second:string}|null>(null);
   const [selected,setSelected]=useState<{reviewId:string;time:string}|null>(null);
   const [applied,setApplied]=useState('');
+  const [closing,setClosing]=useState(false);
   const receipts=store.records.filter(row=>row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
   const dated=receipts.flatMap(row=>{
     const value=row.data.checkedAt;
@@ -99,6 +111,21 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
       setIntent(null);
     }catch{/* Preserve exact intent for a retry after an uncertain response. */}
   }
+  const latestRow=latest.length===1&&dated.length===receipts.length?latest[0].row:null;
+  const closeOptions=latestRow&&latestRow.data.visitVersion===booking?.version&&latestRow.data.requestVersion===request.version?
+    results(latestRow.data.results):[];
+  const mayClose=canWrite&&current&&request.status==='pending'&&!!booking&&!!latestRow&&closeOptions.length>0;
+  async function close(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!mayClose||!latestRow||store.loading||store.working||store.refreshRequired)return;
+    const form=new FormData(event.currentTarget),outcome=String(form.get('outcome'));
+    if(!form.has('verified')||!['alternatives_declined','request_withdrawn'].includes(outcome))return;
+    try{
+      await store.update(request,{status:'declined',data:{reviewReason:'not_proceeding',timingOutcome:outcome,
+        timingReviewId:latestRow.id,timingReviewVersion:latestRow.version,timingStaffVerified:true}});
+      setClosing(false);
+    }catch{/* The workspace reports a stale result. No change is inferred. */}
+  }
   return <section aria-label="Check requested timing alternatives" style={css.panel}>
     <strong>Check candidate times</strong>
     <p style={css.quiet}>Checks recorded constraints on {request.data.preferredDate} in the requested {request.data.preferredWindow} window. Checking does not reserve or confirm a time. Applying is a separate manager action.</p>
@@ -112,6 +139,25 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
     {dated.length<receipts.length&&<p role="status">Some saved checks are missing a verified time. Recheck before acting.</p>}
     {latest.length>1&&<p role="status">{latest.length} checks share the most recent recorded time; their order is unknown.</p>}
     {applied&&<p role="status">{applied}</p>}
+    {request.status==='declined'&&typeof request.data.timingOutcome==='string'&&<div aria-label="Recorded timing disposition">
+      <p role="status">{request.data.timingOutcome==='alternatives_declined'?'Staff recorded: alternatives declined.':'Staff recorded: request withdrawn.'} Original appointment unchanged.</p>
+      <p>Saved review date: {request.data.timingCheckedDate}. {closedChoices(request.data.timingAlternatives).map(choice=>
+        choice.time+' ('+checkStatus(choice.verdict)+')').join('; ')}.</p>
+    </div>}
+    {mayClose&&<div>
+      <button type="button" style={buttonStyles.secondary} aria-expanded={closing}
+        disabled={store.loading||store.working||store.refreshRequired} onClick={()=>setClosing(!closing)}>Close checked timing request</button>
+      {closing&&<form aria-label="Close checked timing request without rebooking" onSubmit={event=>void close(event)} style={css.cols}>
+        <label style={css.label}>Staff-recorded timing outcome<select name="outcome" style={css.input} required defaultValue="">
+          <option value="" disabled>Choose the outcome</option>
+          {closeOptions.some(option=>option.verdict==='recorded_checks_passed')&&
+            <option value="alternatives_declined">Reviewed alternatives declined</option>}
+          <option value="request_withdrawn">Request withdrawn</option>
+        </select></label>
+        <label><input type="checkbox" name="verified" required/> I verified this outcome in our existing staff record.</label>
+        <button type="submit" style={buttonStyles.primary} disabled={store.loading||store.working||store.refreshRequired}>Record without rebooking</button>
+      </form>}
+    </div>}
     {appliedHistory.map(row=><p key={row.id} role="status">Internal move recorded: {row.data.originalDate} at {row.data.originalTime}
       {' → '}{row.data.newDate} at {row.data.newTime}. The original request and timing review are retained.</p>)}
     {latest.slice(0,2).map(({row})=><div key={row.id} aria-label="Latest recorded slot check">
