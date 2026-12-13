@@ -119,6 +119,11 @@ test('signed private closeout routes isolate tenants, replay one version and pre
     expectStatus(await call(staff,'POST',correctionPath,assign),403);
     expectStatus(await call(owner,'POST',correctionPath,{...assign,assigneeId:other.id}),409);
     expectStatus(await call(owner,'POST','/projects/'+neighborJob.id+'/inspection-corrections',assign),404);
+    expectStatus(await call(staff,'GET',correctionPath+'/team'),404);
+    const team=expectStatus(await call(owner,'GET',correctionPath+'/team'),200).team;
+    assert.ok(team.some((u:{id:string})=>u.id===staff.id));
+    assert.ok(!team.some((u:{id:string})=>u.id===other.id));
+    assert.ok(team.every((u:Record<string,unknown>)=>!Object.hasOwn(u,'email')));
     const duplicate=await Promise.all([call(owner,'POST',correctionPath,assign),call(owner,'POST',correctionPath,assign)]);
     assert.deepEqual(duplicate.map(r=>r.statusCode).sort(),[201,409],duplicate.map(r=>r.body).join(' / '));
     const created=duplicate.find(r=>r.statusCode===201)!.json().record;

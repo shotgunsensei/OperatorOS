@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {commandConstructionCorrection,CorrectionError,listConstructionCorrections} from '../lib/industry/construction-correction-store.js';
+import {commandConstructionCorrection,CorrectionError,listConstructionCorrections,listCorrectionTeam} from '../lib/industry/construction-correction-store.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/inspection-corrections';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -32,6 +32,12 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return bad(reply);
     try{return reply.send({records:await listConstructionCorrections(scope(r,p.data.projectId))});}
+    catch(err){return failure(reply,err);}
+  });
+  app.get(base+'/team',{onRequest,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);
+    if(!p.success||!query.safeParse(r.query).success)return bad(reply);
+    try{return reply.send({team:await listCorrectionTeam(scope(r,p.data.projectId))});}
     catch(err){return failure(reply,err);}
   });
   app.post(base,{onRequest,preHandler:write,bodyLimit:4096},async(r,reply)=>{

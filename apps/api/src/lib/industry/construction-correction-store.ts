@@ -1,6 +1,6 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
-import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../../schema.js';
+import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
 
@@ -45,7 +45,20 @@ export async function listConstructionCorrections(s:Scope) {
     const rows=await tx.select().from(items).where(and(correctionScope(s),
       s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`)).orderBy(items.createdAt,items.id).limit(201);
     if(rows.length>200)throw blocked('This job exceeds the correction review limit.');
-    return rows.map(display);
+    return rows.map(row=>({...display(row),canSubmit:row.status==='assigned'&&row.data.assigneeId===s.actorId}));
+  });
+}
+
+/** Only managers receive a list of currently active same-tenant team members; no emails. */
+export async function listCorrectionTeam(s:Scope) {
+  if(!s.manager)throw missing();
+  return db.transaction(async tx=>{
+    await ensureProject(tx,s);
+    const rows=await tx.selectDistinct({id:users.id,name:users.name}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(
+      eq(tenantUsers.tenantId,s.tenantId),ne(tenantUsers.role,'viewer'),eq(users.status,'active'),isNull(users.deletedAt)))
+      .orderBy(users.name,users.id).limit(201);
+    if(rows.length>200)throw blocked('The correction team exceeds the supported roster size.');
+    return rows;
   });
 }
 
