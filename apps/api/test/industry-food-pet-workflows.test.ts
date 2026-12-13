@@ -869,6 +869,9 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind.startsWith('reminder_')),false);
     const history=check(await list(pet),200).records;
     assert.equal(history.find((r:{id:string})=>r.id===withConsent.id).data.preview,withConsent.data.preview);
+    // The client-only migration preview trusts the same server-issued manager capability as other private Pet desks.
+    assert.equal(check(await list(pet,owner),200).capabilities.manager,true);
+    assert.equal(check(await list(pet,staff),200).capabilities.manager,false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

@@ -20,7 +20,7 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -28,7 +28,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      name:'Morgan',role:'member',status:'active',createdAt:'2026-12-01T00:00:00.000Z',currentTenantId:'tenant-sample'}}});
    if(!u.pathname.includes('/industry-operations'))return r.abort();
    expect(r.request().headers()['x-tenant-id']).toBe('tenant-sample');
-   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:true}}});
+   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,nextCursor:null,capabilities:{manager:session?.manager??true}}});
    const body=r.request().postDataJSON();
    if(u.pathname.endsWith('/worker-lookup')){
      expect(r.request().method()).toBe('POST');
@@ -872,4 +872,50 @@ test('pet interrupted care choices never recover under a different live account'
   await expect(form.getByRole('button',{name:'Recover checklist'})).toHaveCount(0);
   await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
   expect(visit.data.careWater).toBeUndefined();
+});
+
+test('pet signed manager previews local migration rows without network or record writes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const session={userId:'synthetic-manager',manager:true};
+  const records=[row('existing','household','Existing synthetic household','active',{})];
+  let network=0;
+  await openFixture(page,'pet',records,session);
+  const desk=page.getByLabel('Private Pet migration preview');
+  await desk.getByText('Migration dry run',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Preview a local migration file'});
+  const csv=[
+    'record_type,external_ref,household_reference,pet_reference,display_name,pet_species,open_credits',
+    'household,H-A,,,"Synthetic house, East",,',
+    'pet,P-A,H-A,,Synthetic pet,Dog,',
+    'open_credit,C-A,,P-A,,,6',
+    'open_credit,C-A,,P-A,,,6',
+    'pet,P-B,missing,,Other pet,Cat,',
+    'open_credit,C-B,,P-B,,,3',
+    'open_credit,C-C,,P-A,,,3.5',
+  ].join('\r\n');
+  const count=()=>{network++;};
+  page.on('request',count);
+  await form.getByLabel('Local CSV file').setInputFiles({name:'synthetic.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+  await form.getByRole('button',{name:'Validate locally'}).click();
+  const preview=desk.getByRole('region',{name:'Migration preview results'});
+  await expect(preview.getByText('3 ready to review · 1 exact repeats · 1 blocked · 2 incomplete')).toBeVisible();
+  await expect(preview.getByText('1 households · 1 pets · 6 opening credits in consistent rows (not posted)')).toBeVisible();
+  await expect(preview.getByText(/Synthetic house|Synthetic pet/)).toHaveCount(0);
+  await preview.getByText('Applied header mapping',{exact:true}).click();
+  await expect(preview.getByText('external_ref → reference',{exact:true})).toBeVisible();
+  await preview.getByLabel('Show migration rows').selectOption('incomplete');
+  await expect(preview.getByText(/Line 6 · P-B · pet · Incomplete evidence/)).toBeVisible();
+  await expect(preview.getByText(/Line 2 · H-A/)).toHaveCount(0);
+  await preview.getByRole('button',{name:'Clear preview'}).click();
+  await expect(preview).toHaveCount(0);
+  expect(records).toHaveLength(1);
+  expect(network).toBe(0);
+  page.off('request',count);
+});
+
+test('pet authenticated staff without manager capability cannot open the migration desk',async({page})=>{
+  await openFixture(page,'pet',[row('existing','household','Existing synthetic household','active',{})],
+    {userId:'synthetic-worker',manager:false});
+  await expect(page.getByRole('button',{name:'Book service',exact:true})).toBeVisible();
+  await expect(page.getByLabel('Private Pet migration preview')).toHaveCount(0);
 });
