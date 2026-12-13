@@ -67,7 +67,9 @@ export function projectSource(project: Row, records: Row[]) {
   const inspections = children('inspection','permitId',idsOf(permits));
   const evidence = children('inspection_evidence','inspectionId',idsOf(inspections)).sort((a,b) => val(a,'observed').localeCompare(val(b,'observed')) || order(a,b));
   const attempts = children('inspection_attempt','inspectionId',idsOf(inspections)).sort(byAttempt);
-  return { permits, inspections, evidence, attempts, turnover: children('closeout','projectId',projectId), claims: children('warranty','projectId',projectId), terms: children('warranty_term','projectId',projectId) };
+  const claims = children('warranty','projectId',projectId);
+  const visits = children('warranty_visit','claimId',idsOf(claims));
+  return { permits, inspections, evidence, attempts, visits, turnover: children('closeout','projectId',projectId), claims, terms: children('warranty_term','projectId',projectId) };
 }
 
 export function turnoverPacket(project: Row, records: Row[], instant: string): string {
@@ -94,7 +96,13 @@ export function turnoverPacket(project: Row, records: Row[], instant: string): s
     '', 'WARRANTY TERMS ON FILE',
     ...(src.terms.length ? src.terms.map(t => t.title + ' | ' + field(t,'starts') + ' through ' + field(t,'expires') + ' | ' + field(t,'provider') + ' | ' + field(t,'reference') + ' | ' + field(t,'terms')) : ['No warranty terms recorded.']),
     '', 'WARRANTY CALLBACKS',
-    ...(src.claims.length ? src.claims.map(r => r.title + ' | ' + stage(r.status) + ' | Reported: ' + field(r,'reported') + ' | Follow up: ' + field(r,'due') + ' | Contact: ' + field(r,'contact') + ' | Issue: ' + field(r,'note') + ' | Resolution: ' + field(r,'resolution')) : ['No warranty callbacks recorded.']),
+    ...(src.claims.length ? src.claims.flatMap(r => [
+      r.title + ' | ' + stage(r.status) + ' | Reported: ' + field(r,'reported') + ' | Follow up: ' + field(r,'due') + ' | Contact: ' + field(r,'contact') + ' | Issue: ' + field(r,'note') + ' | Resolution: ' + field(r,'resolution'),
+      ...src.visits.filter(v=>v.data.claimId===r.id).map(v=>
+        '  Repair visit: ' + v.title + ' | ' + stage(v.status) + ' | Assigned: ' + field(v,'assignee') +
+        ' | Appointment: ' + field(v,'appointment') + ' | Arrival: ' + field(v,'arrival') + ' | Completion: ' + field(v,'completed') +
+        ' | Work: ' + field(v,'summary') + ' | Evidence: ' + field(v,'evidence')),
+    ]) : ['No warranty callbacks recorded.']),
     '', 'This is a dated copy of the current register, not an inspection certificate. Document and photo references identify originals; files are not embedded.',
   ];
   return sections.join('\n');

@@ -39,10 +39,16 @@ const inspection = record({ permitId: id, date: day, inspector: text(120), resul
 const closeout = record({ projectId: id, due: day, signedBy: text(120), note: text(550) });
 const warranty = record({ projectId: id, reported: day, due: day, contact: required(120), note: text(550), resolution: text(550) });
 
+const optionalDay: Field = { ...day, required: false, check: value => !value || !!day.check?.(value) };
+const warrantyVisit=record({
+  claimId:id, appointment:day, assignee:required(120), arrival:optionalDay, completed:optionalDay,
+  summary:text(750), evidence:text(240),
+});
+
 const attempt = record({
   inspectionId: id, occurred: day, inspector: required(120),
   outcome: { max: 20, required: true, check: value => ['passed','corrections_required'].includes(value) },
-  findings: required(750), correctionDue: { ...day, required: false, check: value => !value || !!day.check?.(value) },
+  findings: required(750), correctionDue: optionalDay,
   reference: text(240),
 });
 
@@ -102,6 +108,28 @@ export const constructionContract = {
     validateState({ status, data }, current) {
       if (status === 'signed' && !data.signedBy) throw new Error('Enter who signed off on this turnover item.');
       if (current?.status === 'signed' && data.signedBy !== current.data.signedBy) throw new Error('A recorded sign-off cannot be overwritten.');
+    },
+  },
+  warranty_visit: {
+    parse: warrantyVisit, initial:'assigned', parent:{kind:'warranty',field:'claimId'},
+    transitions:{assigned:['arrived'],arrived:['completed'],completed:[]},
+    validateState({status,data},current) {
+      if(current?.status==='completed') throw new Error('A completed visit is immutable. Record a follow-up visit.');
+      if(current?.status==='arrived' && ['appointment','assignee','arrival'].some(key=>data[key]!==current.data[key])) {
+        throw new Error('The recorded dispatch and arrival cannot be changed after arrival.');
+      }
+      if(status==='assigned' && (data.arrival || data.completed || data.summary || data.evidence)) {
+        throw new Error('Record arrival and completion after dispatch, not when assigning the visit.');
+      }
+      if(status!=='assigned' && (!data.arrival || String(data.arrival)<String(data.appointment))) {
+        throw new Error('Record an arrival date on or after the scheduled visit.');
+      }
+      if(status==='arrived' && (data.completed || data.summary || data.evidence)) {
+        throw new Error('Save work notes and evidence when completing the visit.');
+      }
+      if(status==='completed' && (!data.completed || String(data.completed)<String(data.arrival) || !data.summary || !data.evidence)) {
+        throw new Error('Enter the completion date, work summary, and repair evidence reference.');
+      }
     },
   },
   warranty: {

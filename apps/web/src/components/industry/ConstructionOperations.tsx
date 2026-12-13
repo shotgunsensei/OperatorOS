@@ -299,6 +299,35 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>Contact: {String(item.data.contact)}</p>
             {item.data.note && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.note)}</p>}
             {item.data.resolution && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Last resolution:</strong> {String(item.data.resolution)}</p>}
+            <details className={bench.history}><summary>Assigned repair visits ({history?.visits.filter(v=>v.data.claimId===item.id).length ?? 0})</summary>
+              <p>Dispatch a named lead, then record arrival and repair evidence. Completing a visit does not determine coverage or close the callback.</p>
+              {history?.visits.filter(v=>v.data.claimId===item.id).map(v=><article key={v.id}>
+                <h5>{v.title} · {titleOf(v.status)}</h5>
+                <p>{String(v.data.assignee)} · Appointment {String(v.data.appointment)}</p>
+                {v.data.arrival && <p>Arrived {String(v.data.arrival)}</p>}
+                {v.data.completed && <p>Completed {String(v.data.completed)} · {String(v.data.summary)} · Evidence: {String(v.data.evidence)}</p>}
+                {canWrite && v.status==='assigned' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(v,{status:'arrived',data:{...v.data,arrival:value(f,'arrival')}}))}>
+                  <label>Arrival date <input type="date" name="arrival" min={String(v.data.appointment)} required /></label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record arrival</button>
+                </form>}
+                {canWrite && v.status==='arrived' && <form style={stack} onSubmit={e=>afterSubmit(e,f=>update(v,{status:'completed',data:{
+                  ...v.data,completed:value(f,'completed'),summary:value(f,'summary'),evidence:value(f,'evidence'),
+                }}))}>
+                  <label>Completion date <input type="date" name="completed" min={String(v.data.arrival)} required /></label>
+                  <label>Repair details <textarea name="summary" required maxLength={750} /></label>
+                  <label>Repair evidence reference <input name="evidence" required maxLength={240} /></label>
+                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Complete repair visit</button>
+                </form>}
+              </article>)}
+              {canWrite && item.status!=='resolved' && <form style={stack} onSubmit={e=>add(e,'warranty_visit','assigned',f=>({
+                claimId:item.id,appointment:value(f,'appointment'),assignee:value(f,'assignee'),arrival:'',completed:'',summary:'',evidence:'',
+              }))}>
+                <label>Visit title <input name="title" required minLength={2} maxLength={160} /></label>
+                <label>Assigned technician or trade <input name="assignee" required maxLength={120} /></label>
+                <label>Appointment date <input type="date" name="appointment" required /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Record assigned visit</button>
+              </form>}
+            </details>
             <details className={bench.history}><summary>Look up originating job evidence</summary>
               <p>Records from {selected.title}. Use the inspection or document reference to check the original finding; this is not a coverage decision.</p>
               <strong>Coverage windows on the reported date</strong>
