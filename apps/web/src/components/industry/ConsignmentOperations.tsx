@@ -15,7 +15,7 @@ import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTe
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords } from './useIndustryRecords';
-import { consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
+import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
 const panel:CSSProperties = {...cardStyle, padding:space.md, display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -128,11 +128,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const selectedItem=stock.find(r=>r.id===selected);
   const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
-  function downloadStockTag(record:typeof stock[number]) {
+  function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard') {
     if(!canWrite||ops.refreshRequired||record.tenantId!==tenantId||!['received','on_floor'].includes(record.status))return;
-    const html=consignmentLabelDocument(record.title,String(record.data.sku),money(Number(record.data.askingPriceCents)));
+    const html=consignmentLabelDocument(record.title,String(record.data.sku),money(Number(record.data.askingPriceCents)),format);
+    if(!html)return;
     const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
-    const link=document.createElement('a'); link.href=url; link.download='consignment-stock-tag.html';
+    const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
     document.body.append(link);
     try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
   }
@@ -275,7 +276,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
               {record.status==='held'&&(record.data.heldByMe===true||holdExpired(record))&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>{holdExpired(record)?'Release expired hold':'Release hold'}</button>}
               {canLogSale(record) && !basketIds.includes(record.id)&&<button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
-              {['received','on_floor'].includes(record.status)&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>}
+              {['received','on_floor'].includes(record.status)&&<>
+                <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>
+                {typeof record.data.sku==='string'&&canPrintThermalStockTag(record.data.sku)&&<button type="button" style={buttonStyles.secondary}
+                  disabled={!canEdit} onClick={()=>downloadStockTag(record,'thermal')}>Download 4 × 2-inch tag</button>}
+              </>}
             </div>}
           </li>)}
         </ul>

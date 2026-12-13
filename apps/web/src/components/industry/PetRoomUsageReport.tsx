@@ -1,7 +1,7 @@
 'use client';
 
 import {useState,type CSSProperties} from 'react';
-import {cardStyle,semantic} from '@/lib/design-tokens';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 import {buildPetRoomUsage} from './pet-room-usage-report';
 
@@ -14,8 +14,11 @@ const css={
     borderRadius:7,border:'1px solid '+semantic.border},
 } satisfies Record<string,CSSProperties>;
 
-export function PetRoomUsageReport({store,defaultDay}:{store:Store;defaultDay:string}){
+export function PetRoomUsageReport({store,defaultDay,onInspect}:{store:Store;defaultDay:string;
+  onInspect?(id:string,version:number,roomId:string,date:string):void;
+}){
   const [roomId,setRoom]=useState('');
+  const [expanded,setExpanded]=useState<Record<string,boolean>>({});
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [start,setStart]=useState('09:00'),[end,setEnd]=useState('17:00');
   if(!store.canManage)return null;
@@ -26,7 +29,7 @@ export function PetRoomUsageReport({store,defaultDay}:{store:Store;defaultDay:st
   catch(failure){error=failure instanceof Error?failure.message:'Could not calculate room usage.';}
   return <details aria-label="Managed room usage report" style={css.panel}>
     <summary>Managed room usage</summary>
-    <p>Planning view only. These are scheduled seat-minutes for this room in the local window you choose, not hours actually worked, rental hours, or confirmed availability. A seat-minute is one room place for one scheduled minute.</p>
+    <p>Planning view only. These are scheduled seat-minutes for this room in the local window you choose, not hours actually worked, rental hours, or confirmed availability. Inspecting a booking does not change it. A seat-minute is one room place for one scheduled minute.</p>
     {!room?<p>Add a managed room to review its booking ledger.</p>:<>
       <div style={css.fields}>
         <label style={css.field}>Report room<select value={room.id} onChange={event=>setRoom(event.target.value)} style={css.input}>
@@ -39,6 +42,7 @@ export function PetRoomUsageReport({store,defaultDay}:{store:Store;defaultDay:st
       </div>
       {room.status==='retired'&&<p>This room is retired. Use this report for historical review, not booking.</p>}
       {error&&<p role="alert">{error}</p>}
+      {(store.loading||store.working||store.refreshRequired)&&<p role="status">Refresh the workspace before inspecting individual booking records.</p>}
       {report&&<section aria-label="Room usage evidence" style={css.panel}>
         <p>{report.capacity} places · {report.buffer} minute turnaround · {report.planningSeatMinutes} seat-minutes in the selected planning window.</p>
         <h3>{report.totals.scheduledSeatMinutes} scheduled + {report.totals.turnaroundSeatMinutes} turnaround seat-minutes</h3>
@@ -48,11 +52,28 @@ export function PetRoomUsageReport({store,defaultDay}:{store:Store;defaultDay:st
         {report.estimatedOpenSeatMinutes===null?<p role="alert">Unverified room records: {report.totals.unverified}. Remaining planning capacity cannot be estimated until these are reviewed.</p>
           :<p>{report.estimatedOpenSeatMinutes} seat-minutes not reserved in the selected window.</p>}
         {report.totals.overCapacitySeatMinutes>0&&<p role="alert">{report.totals.overCapacitySeatMinutes} seat-minutes exceed configured capacity. Review the affected dates.</p>}
-        {report.days.map(day=><details key={day.date}>
+        {report.days.map(day=><details key={room.id+day.date} onToggle={event=>{
+          const open=event.currentTarget.open,key=room.id+day.date;
+          setExpanded(prev=>prev[key]===open?prev:{...prev,[key]:open});
+        }}>
           <summary>{day.date} · {day.scheduledSeatMinutes} scheduled · {day.turnaroundSeatMinutes} turnaround</summary>
           <p>{day.counts.booked} booked · {day.counts.arrived} checked in · {day.counts.completed} completed · {day.counts.cancelled} cancelled · {day.counts.no_show} no-show</p>
           <p>Peak {day.peak}{day.overCapacitySeatMinutes>0?' · '+day.overCapacitySeatMinutes+' seat-minutes over capacity':''}{
             day.unverified?' · '+day.unverified+' unverified records':''}.</p>
+          {expanded[room.id+day.date]&&!day.blocks.length&&<p>No verified appointment holds the room in this window.</p>}
+          {expanded[room.id+day.date]&&day.blocks.map(block=><article key={block.id} style={{...css.panel,overflowWrap:'anywhere',marginBottom:8}}
+            aria-label={block.title+' room block'}>
+            <strong>{block.title}</strong>
+            <p>{block.status==='arrived'?'Checked in':block.status==='completed'?'Completed':'Booked'} · {block.serviceFrom}–{block.serviceThrough}
+              {' · '+block.serviceInWindow+' service min in this window'}</p>
+            {block.turnaroundThrough!==block.serviceThrough&&<p>Turnaround to {block.turnaroundThrough} · {block.turnaroundInWindow} min in this window.</p>}
+            {block.turnaroundMinutesAtCapacity===null?<p>Capacity at turnaround is unverified.</p>:
+              block.turnaroundMinutesAtCapacity>0?<p>The room is at configured capacity for {block.turnaroundMinutesAtCapacity} min of this turnaround in the window.</p>:null}
+            {onInspect&&block.version!==null&&<button type="button" style={buttonStyles.secondary}
+              disabled={store.loading||store.working||store.refreshRequired} onClick={()=>{if(block.version!==null)onInspect(block.id,block.version,room.id,day.date);}}>
+              Inspect in visit agenda
+            </button>}
+          </article>)}
         </details>)}
       </section>}
     </>}

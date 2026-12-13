@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { randomInt, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
@@ -145,6 +146,20 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       await scan.fill(sku.toLowerCase());
       await scan.press('Enter');
       await expect(inventory.getByText('One exact tag match.')).toBeVisible();
+      if(sku===skuA){
+        const downloaded=page.waitForEvent('download');
+        await inventory.getByRole('button',{name:'Download 4 × 2-inch tag',exact:true}).click();
+        const tag=await downloaded;
+        expect(tag.suggestedFilename()).toBe('consignment-stock-tag-4x2.html');
+        const file=await tag.path();
+        expect(file).toBeTruthy();
+        const bytes=await readFile(file!,'utf8');
+        expect(bytes).toContain('@page{size:101.6mm 50.8mm;margin:0}');
+        expect(bytes).toContain('SKU '+skuA);
+        expect(bytes).toContain('$11.00');
+        expect(bytes).not.toContain('Synthetic checkout consignor');
+        expect(bytes).not.toContain(cashierEmail);
+      }
       await page.getByRole('button', { name: 'Hold and add to checkout' }).click();
       await expect(page.getByRole('button', { name: 'In checkout', exact: true })).toBeVisible();
     }

@@ -1172,7 +1172,8 @@ test('pet manager approves internal graduation only after attendance and measure
 test('pet room planning report distinguishes reserved, turnaround and released seat-minutes',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const appointment=(id:string,status:string,startTime:string,duration:number,roomId='room')=>row(id,'service_booking','Private fixture booking '+id,status,
-    {petId:'pet',roomId,date:'2027-06-10',startTime,duration,staff:'Private staff identity'});
+    {petId:'pet',roomId,date:'2027-06-10',startTime,duration,staff:'Private staff identity',
+      instruction:'Private room report note',location:'Private visit address'});
   const records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
     row('room','pet_room','Managed planning room','available',{roomLabel:'Managed planning room',capacity:2,turnaroundMinutes:10}),
     row('incomplete','pet_room','Room with incomplete evidence','available',{roomLabel:'Room with incomplete evidence',capacity:1,turnaroundMinutes:0}),
@@ -1192,9 +1193,26 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(evidence.getByText('30 seat-minutes not reserved in the selected window.')).toBeVisible();
   await expect(evidence.getByText('1 booked · 1 checked in · 1 completed · 1 cancelled · 1 no-show').first()).toBeVisible();
   await expect(evidence.getByText(/Private fixture booking|Private staff identity/)).toHaveCount(0);
+  await evidence.getByText('2027-06-10 · 70 scheduled · 20 turnaround',{exact:true}).click();
+  const block=evidence.getByRole('article',{name:'Private fixture booking booked room block'});
+  await expect(block.getByText(/Booked · 09:00–09:30 · 30 service min/)).toBeVisible();
+  await expect(block.getByText('Turnaround to 09:40 · 10 min in this window.')).toBeVisible();
+  await expect(block.getByText(/at configured capacity for 10 min/)).toBeVisible();
+  await expect(evidence.getByRole('article',{name:/cancelled room block|noshow room block/})).toHaveCount(0);
+  await expect(evidence.getByText(/Private staff identity|Private room report note|Private visit address/)).toHaveCount(0);
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
+  const target=page.getByRole('region',{name:'Visit agenda'}).getByRole('article',{name:'Private fixture booking booked',exact:true});
+  await expect(target).toBeFocused();
+  await expect(page.getByRole('form',{name:'Reschedule visit'})).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await desk.getByLabel('Report room').selectOption('incomplete');
   await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
   await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
+  await openFixture(page,'pet',records,{userId:'synthetic-staff',manager:false});
+  await expect(page.getByLabel('Managed room usage report')).toHaveCount(0);
 });
 
 test('pet manager retains an exact practice acknowledgement without claiming owner receipt',async({page})=>{

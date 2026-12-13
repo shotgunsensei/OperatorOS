@@ -28,14 +28,25 @@ export function stockTagBarcode(input:string) {
   return { value, width:width+12, bars };
 }
 const html=(value:string)=> value.replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]??char));
-export function consignmentLabelDocument(name:string,sku:string,price:string) {
+// A 4 × 2-inch sheet with 3 mm margins has 95.6 mm of usable width.
+const thermalContentWidthMm=95.6;
+export function canPrintThermalStockTag(sku:string):boolean {
   const barcode=stockTagBarcode(sku);
+  return barcode!==null&&barcode.width/4<=thermalContentWidthMm;
+}
+export function consignmentLabelDocument(name:string,sku:string,price:string):string;
+export function consignmentLabelDocument(name:string,sku:string,price:string,format:'standard'|'thermal'):string|null;
+export function consignmentLabelDocument(name:string,sku:string,price:string,format:'standard'|'thermal'='standard') {
+  const barcode=stockTagBarcode(sku);
+  if(format==='thermal'&&(!barcode||barcode.width/4>thermalContentWidthMm))return null;
   const image=barcode ? '<svg role="img" aria-label="Code 39 barcode" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+barcode.width+' 48" width="'+(barcode.width/4)+'mm" height="12mm" shape-rendering="crispEdges">'+
     barcode.bars.map(bar=>'<rect x="'+bar.x+'" y="0" width="'+bar.width+'" height="48"/>').join('')+'</svg>'
     : '<small>Text-only tag. A barcode requires 1–32 standard Code 39 characters.</small>';
+  const standardStyle='html{color:#000;background:#fff;font:14px system-ui}body{margin:12mm}article{border:1px solid;display:inline-grid;gap:2mm;padding:3mm;justify-items:start}strong,span{overflow-wrap:anywhere;max-width:90mm}svg{display:block}p{margin:0 0 4mm}@media print{body{margin:0}p{display:none}article{break-inside:avoid}}';
+  const thermalStyle='@page{size:101.6mm 50.8mm;margin:0}html{color:#000;background:#fff;font:12px system-ui}body{margin:0}article{box-sizing:border-box;width:101.6mm;height:50.8mm;padding:3mm;display:grid;gap:1.5mm;align-content:center;justify-items:start;break-inside:avoid;overflow:hidden}strong,span{overflow-wrap:anywhere}strong:first-child{line-height:4mm;max-height:8mm;overflow:hidden}span{font:11px monospace}svg{display:block}p{margin:3mm}@media print{p{display:none}}';
   return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'+
-    '<title>Consignment stock tag</title><style>html{color:#000;background:#fff;font:14px system-ui}body{margin:12mm}article{border:1px solid;display:inline-grid;gap:2mm;padding:3mm;justify-items:start}strong,span{overflow-wrap:anywhere;max-width:90mm}svg{display:block}p{margin:0 0 4mm}@media print{body{margin:0}p{display:none}article{break-inside:avoid}}</style></head><body>'+
-    '<p>Print at actual size (100%).</p><article><strong>'+html(name)+'</strong><span>SKU '+html(sku)+'</span>'+image+
+    '<title>Consignment stock tag</title><style>'+(format==='thermal'?thermalStyle:standardStyle)+'</style></head><body>'+
+    (format==='thermal'?'<p>Select 4 × 2-inch label stock and print at 100%. Check alignment on one label first.</p>':'<p>Print at actual size (100%).</p>')+'<article><strong>'+html(name)+'</strong><span>SKU '+html(sku)+'</span>'+image+
     '<strong>'+html(price)+'</strong></article></body></html>';
 }
