@@ -76,14 +76,15 @@ async function exercise(browser:Browser) {
       writes.push({actor,body});
       if(method==='POST'&&url.pathname===routeBase&&actor==='assigner'&&!record&&body.action==='assign'){
         expect(body).toEqual({action:'assign',failureId:'failure',assigneeId:'worker',instructions:'Secure the bracket and record the repair.'});
-        record={id:'correction',status:'assigned',version:1,data:{failureId:'failure',assigneeId:'worker',due:'2026-12-13',instructions:body.instructions}};
+        record={id:'correction',status:'assigned',version:1,data:{projectId:'site-a',failureId:'failure',assigneeId:'worker',due:'2026-12-13',instructions:body.instructions}};
         return route.fulfill({status:201,json:{record}});
       }
       if(method==='PATCH'&&url.pathname===routeBase+'/correction'&&record&&body.expectedVersion===record.version){
         if(actor==='worker'&&body.action==='submit'&&record.status==='assigned'){
           expect(body).toEqual({action:'submit',expectedVersion:1,evidenceId:'proof'});
-          record={...record,version:2,status:'submitted',data:{...record.data,evidenceId:'proof',submittedBy:'worker'}};
-          return route.fulfill({json:{record}});
+          record={...record,version:2,status:'submitted',data:{...record.data,evidenceId:'proof',submittedBy:'worker',submittedAt:'2026-12-11T18:00:00Z'}};
+          // The server commits, then the response is lost before the phone receives it.
+          return route.abort('connectionreset');
         }
         if(actor==='reviewer'&&body.action==='verify'&&record.status==='submitted'){
           expect(body).toEqual({action:'verify',expectedVersion:2,reinspectionId:'result'});
@@ -127,7 +128,9 @@ async function exercise(browser:Browser) {
     await expect(work.getByRole('option',{name:/unrelated repair|private field note/i})).toHaveCount(0);
     await work.getByLabel('Your recorded repair reference').selectOption('proof');
     await work.getByRole('button',{name:'Submit repair proof'}).click();
-    await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review.');
+    await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
+    await expect(work.getByRole('alert')).toHaveCount(0);
+    await expect(work.locator('#construction-record-correction')).toBeFocused();
     await expect(work.getByText(/REPAIR-11/)).toBeVisible();
     await expect(work.getByRole('button',{name:'Verify repair & reinspection'})).toHaveCount(0);
     await expect(work.getByRole('button',{name:'Submit repair proof'})).toHaveCount(0);
