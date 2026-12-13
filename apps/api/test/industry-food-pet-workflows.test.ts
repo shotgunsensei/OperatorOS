@@ -758,6 +758,38 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const priorFreeze=walletRows.find((r:{id:string})=>r.id===activeFreeze.id);
     assert.deepEqual([priorFreeze.status,priorFreeze.data.from,priorFreeze.data.through,priorFreeze.data.reason],
       ['thawed','2027-12-05','2027-12-06','client_pause']);
+    const careVisit=(startTime:string,assignedWorker=true)=>({...visit,data:{...visit.data,petId:practicePet.id,date:'2027-06-09',
+      startTime,staff:assignedWorker?'Backup Jules':'Named worker',
+      ...(assignedWorker?{workerQualificationId:backupPass.id}:{})}});
+    const activeCare={careWater:'offered',careActivity:'adapted',careCondition:'needs_followup',shareCareChecklist:false};
+    const finishCare={status:'completed',data:{followUp:'Private synthetic care detail',...activeCare}};
+    const signedBooking=check(await post(pet,careVisit('09:00')),201);
+    check(await patch(pet,signedBooking,{status:'arrived',data:activeCare},backupActor),409);
+    const signedArrival=check(await patch(pet,signedBooking,{status:'arrived'},backupActor),200);
+    check(await patch(pet,signedArrival,finishCare,staff),404);
+    check(await patch(pet,signedArrival,finishCare,owner),404);
+    check(await patch(pet,signedArrival,{...finishCare,data:{...finishCare.data,careWater:'unsupported'}},backupActor),400);
+    check(await patch(pet,signedArrival,{...finishCare,data:{...finishCare.data,shareCareChecklist:true}},backupActor),400);
+    check(await patch(pet,signedArrival,{...finishCare,data:{...finishCare.data,careRecordedBy:staff.id,
+      careRecordedAt:'2027-06-09T09:45:00.000Z'}},backupActor),409);
+    const signRace=await Promise.all([patch(pet,signedArrival,finishCare,backupActor),patch(pet,signedArrival,finishCare,backupActor)]);
+    assert.deepEqual(signRace.map(r=>r.statusCode).sort(),[200,409]);
+    const careReceipt=signRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(careReceipt.data.careRecordedBy,backupActor.id);
+    assert.ok(Date.parse(careReceipt.data.careRecordedAt));
+    assert.deepEqual([careReceipt.data.careWater,careReceipt.data.careActivity,careReceipt.data.careCondition,
+      careReceipt.data.shareCareChecklist],['offered','adapted','needs_followup',false]);
+    check(await patch(pet,careReceipt,{data:{careCondition:'settled'}},backupActor),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===careReceipt.id),false);
+    const secondCareBooking=check(await post(pet,careVisit('10:00')),201);
+    const secondArrival=check(await patch(pet,secondCareBooking,{status:'arrived'},backupActor),200);
+    const reported=check(await patch(pet,secondArrival,{...finishCare,data:{...finishCare.data,shareCareChecklist:true,
+      careOutcome:'adapted',ownerSummary:'We followed the shorter care plan.'}},backupActor),200);
+    assert.equal(reported.data.shareCareChecklist,true);
+    const namedCare=check(await post(pet,careVisit('11:00',false),staff),201);
+    const namedArrival=check(await patch(pet,namedCare,{status:'arrived'},staff),200);
+    check(await patch(pet,namedArrival,finishCare,staff),409);
+    check(await patch(pet,namedArrival,{status:'completed',data:{followUp:'Legacy completion without attestation'}},staff),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

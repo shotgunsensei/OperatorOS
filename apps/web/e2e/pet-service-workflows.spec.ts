@@ -75,6 +75,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
           minimumTrialsSnapshot:goal.data.minimumTrials});
       }
 
+      if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.careWater)
+        Object.assign(saved.data,{careRecordedAt:'2027-06-09T13:45:00.000Z',careRecordedBy:'not-for-owner-export'});
       if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.homeworkEditionId){
         const edition=rows.find(r=>r.id===body.data.homeworkEditionId&&r.kind==='homework_edition');
         if(edition)Object.assign(saved.data,{homeworkLabelSnapshot:edition.data.label,homeworkRevisionSnapshot:edition.data.revision,
@@ -638,4 +640,47 @@ test('pet manager freezes and thaws package dates without changing available cre
   await expect(status.getByText(/Thawed/)).toBeVisible();
   await expect(choices.getByRole('option',{name:'Winter training · 3 available'})).toHaveCount(1);
   expect(records.find(item=>item.kind==='visit_package')?.data.validThrough).toBe('2027-12-31');
+});
+
+test('pet assigned care checklist is timestamped and only explicitly shared observations export',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling detail'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'not-for-owner-export',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    row('visit','service_booking','Assigned care visit','arrived',{petId:'pet',workerQualificationId:'worker',
+      date:'2027-06-09',startTime:'09:00',duration:45,staff:'Morgan',location:'North studio',instruction:'Private care instructions',followUp:''}),
+    row('prior','service_booking','Previously completed visit','completed',{petId:'pet',workerQualificationId:'worker',
+      date:'2027-06-08',startTime:'09:00',duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:'Private prior notes',
+      careOutcome:'as_planned',ownerSummary:'Prior owner summary.',careWater:'not_needed',careActivity:'completed',careCondition:'settled',
+      careRecordedAt:'2027-06-08T13:45:00.000Z',careRecordedBy:'not-for-owner-export',shareCareChecklist:false})];
+  await openFixture(page,'pet',records);
+  await page.getByLabel('Agenda date').fill('2027-06-09');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const form=page.getByRole('form',{name:'Complete visit'});
+  await form.getByLabel('Record the care I provided on this visit').check();
+  await form.getByLabel('Water',{exact:true}).selectOption('offered');
+  await form.getByLabel('Planned activity').selectOption('adapted');
+  await form.getByLabel('End-of-visit observation').selectOption('needs_followup');
+  await form.getByLabel('Follow-up for staff').fill('Internal care memo');
+  await form.getByLabel('Add an owner-facing visit report').check();
+  await form.getByLabel('Visit outcome').selectOption('adapted');
+  await form.getByLabel('Summary to share with owner').fill('We followed the shorter care plan.');
+  const share=form.getByLabel('Include these observations and the timestamp in the owner report');
+  await expect(share).not.toBeChecked();
+  await share.check();
+  await form.getByRole('button',{name:'Complete visit'}).click();
+  await page.getByText('Internal care checklist history',{exact:true}).click();
+  await expect(page.getByRole('article',{name:'Care checklist from 2027-06-08'}).getByText('Internal checklist only',{exact:true})).toBeVisible();
+  await page.getByText('Owner visit reports',{exact:true}).click();
+  const fresh=page.getByRole('article',{name:'Visit report from 2027-06-09'});
+  const prior=page.getByRole('article',{name:'Visit report from 2027-06-08'});
+  for(const [report,expected] of [
+    [fresh,'Visit report for Moss\nVisit date: 2027-06-09\nOutcome: Completed with adjustments\n\nWe followed the shorter care plan.\n\nCare checklist\nWater: Offered\nPlanned activity: Adapted\nEnd-of-visit observation: Needs follow-up\nRecorded by the assigned worker at 2027-06-09T13:45:00.000Z (UTC)\n'],
+    [prior,'Visit report for Moss\nVisit date: 2027-06-08\nOutcome: Completed as planned\n\nPrior owner summary.\n'],
+  ] as const){
+    const [file]=await Promise.all([page.waitForEvent('download'),report.getByRole('button',{name:'Download owner report'}).click()]);
+    const chunks:Buffer[]=[];
+    for await(const chunk of await file.createReadStream())chunks.push(Buffer.from(chunk));
+    expect(Buffer.concat(chunks).toString('utf8')).toBe(expected);
+  }
 });

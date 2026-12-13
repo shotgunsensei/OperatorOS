@@ -2,6 +2,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {assertPetWorkerNotAbsent,enforcePetWorkerTimeOff} from './pet-worker-time-off.js';
+import {attestPetCareChecklist} from './pet-care-checklist.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -41,7 +42,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   if(prior!==chosen && (!manager || (current && (current.status!=='booked'||next.status!=='booked'))))
     throw badState('Only a manager can assign a qualified worker before check-in.');
   const assigned=chosen??prior;
-  if(typeof assigned!=='string')return; // Legacy named-worker bookings retain their existing behavior.
+  if(typeof assigned!=='string'){
+    attestPetCareChecklist({next,current,actorId,badState}); // Named staff cannot prove who attested.
+    return;
+  }
   const [record]=await tx.select().from(items).where(and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,type),eq(items.id,assigned))).limit(1);
   if(!record)throw notFound();
@@ -57,5 +61,6 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   if(!available)throw badState('The assigned worker is not qualified for this visit date.');
   if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
   if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');
+  attestPetCareChecklist({next,current,actorId,assignedWorkerId:record.data.workerId,badState});
 
 }
