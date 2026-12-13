@@ -202,10 +202,45 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByRole('status')).toContainText('Internal task completed.');
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
+    const campus=await record('church_campus','Synthetic eastern campus',{code:'EAST-EXACT',timeZone:'America/New_York'});
+    const room=async(title:string,code:string)=>record('church_resource',title,{code,category:'room',
+      location:'Exact fixture campus',campusId:campus.id,campusTimeZone:'America/New_York'});
+    const sourceRoom=await room('Original synthetic room','SRC-1');
+    const availableRoom=await room('Available same-campus room','CLEAR-1');
+    const originalBooking=await record('resource_reservation','Exact outage booking',{
+      resourceId:sourceRoom.id,date,setupStart:'09:00',useStart:'09:15',useEnd:'10:00',resetEnd:'10:30',
+    });
+    const approved=await requestJson(page,tenant,operational+'/'+originalBooking.id,'PATCH',{
+      status:'approved',expectedVersion:originalBooking.version,
+    });
+    expect(approved.status,JSON.stringify(approved.body)).toBe(200);
+    const outage=await record('church_resource_outage','Exact synthetic outage',{
+      resourceId:sourceRoom.id,startDate:date,startTime:'10:15',endDate:date,endTime:'12:00',reason:'maintenance',
+    });
+    const query=new URLSearchParams({reservationId:originalBooking.id,reservationVersion:String(approved.body.version),
+      outageId:outage.id,outageVersion:String(outage.version)});
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(app+'/app/apps/'+slug);
+    await page.getByRole('button',{name:'Rooms and equipment',exact:true}).click();
+    const schedule=page.getByRole('region',{name:'Resource schedule',exact:true});
+    await schedule.getByLabel('Reservation date',{exact:true}).fill(date);
+    await schedule.getByText('Review same-campus alternatives',{exact:true}).click();
+    const [altRead]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===operational+'/resource-alternatives'),
+      schedule.getByRole('button',{name:'Check alternatives now',exact:true}).click()]);
+    expect(altRead.status()).toBe(200);
+    expect(altRead.request().method()).toBe('GET');
+    expect(altRead.headers()['cache-control']).toContain('no-store');
+    expect(await altRead.json()).toMatchObject({reservationId:originalBooking.id,reservationVersion:approved.body.version,
+      outageId:outage.id,alternatives:[{id:availableRoom.id,status:'clear'}]});
+    await expect(schedule.getByRole('list',{name:'Alternative resources',exact:true})).toContainText('Available same-campus room');
+    await expect(schedule.getByText('Approved booking intersects an outage. It stays approved until a manager explicitly changes it.',{exact:true})).toBeVisible();
+    expect(await requestJson(volunteer,tenant,operational+'/resource-alternatives?'+query)).toMatchObject({status:403});
+
     const managerView=await requestJson(page,tenant,operational);
     expect(managerView.status,JSON.stringify(managerView.body)).toBe(200);
     expect(managerView.body.records).toEqual(expect.arrayContaining([
       expect.objectContaining({id:ownSlot.id,status:'confirmed'}),
+      expect.objectContaining({id:originalBooking.id,status:'approved',version:approved.body.version,data:expect.objectContaining({resourceId:sourceRoom.id})}),
       expect.objectContaining({kind:'coverage_receipt',data:expect.objectContaining({coverageId:ownSlot.id,source:'volunteer-self-accept'})}),
     ]));
   } finally {

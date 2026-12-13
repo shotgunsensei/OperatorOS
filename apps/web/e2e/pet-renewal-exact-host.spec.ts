@@ -159,6 +159,33 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await review.click();
     await expect(packageAudit.getByText('Future records are unknown. Choose a period that ends today or earlier.',{exact:true})).toBeVisible();
     expect((await current()).find(row=>row.id===original.id)).toMatchObject({version:original.version,data:{credits:3}});
+    const scheduled=await post('service_booking','Synthetic exact Pet visit',{petId:p.id,date:date(4),startTime:'09:00',
+      duration:30,staff:'Private schedule staff',location:'Private address',instruction:'Private note',followUp:''});
+    await page.reload({waitUntil:'domcontentloaded'});
+    const intake=page.getByLabel('Staff-recorded Pet requests',{exact:true});
+    await intake.getByText('Staff-recorded visit requests',{exact:true}).click();
+    await intake.getByRole('button',{name:'Record staff intake',exact:true}).click();
+    const intakeForm=intake.getByRole('form',{name:'Record a verified visit request',exact:true});
+    await intakeForm.getByRole('combobox',{name:/Exact booked visit/}).selectOption(scheduled.id);
+    await intakeForm.getByRole('combobox',{name:/^How staff verified the request/}).selectOption('in_person_verified');
+    await intakeForm.getByLabel('Preferred date',{exact:true}).fill(date(5));
+    await intakeForm.getByRole('combobox',{name:/^Preferred time window/}).selectOption('afternoon');
+    await intakeForm.getByRole('checkbox').check();
+    await intakeForm.getByRole('button',{name:'Record as pending',exact:true}).click();
+    const requestCard=intake.getByRole('article',{name:'Alternate timing request',exact:true});
+    await expect(requestCard.getByText(/Pending staff review/)).toBeVisible();
+    await requestCard.getByRole('combobox',{name:/Review outcome/}).selectOption('follow_up_reviewed');
+    await requestCard.getByRole('button',{name:'Record review outcome',exact:true}).click();
+    await expect(requestCard.getByText(/Reviewed: staff follow-up needed/)).toBeVisible();
+    await page.reload({waitUntil:'domcontentloaded'});
+    await intake.getByText('Staff-recorded visit requests',{exact:true}).click();
+    await expect(requestCard.getByText(/No appointment or billing change was made/)).toBeVisible();
+    const reviewedRows=await current();
+    expect(reviewedRows.filter(row=>row.kind==='staff_request_intake')).toEqual([expect.objectContaining({status:'follow_up_reviewed',
+      data:expect.objectContaining({visitId:scheduled.id,visitVersion:scheduled.version})})]);
+    expect(reviewedRows.find(row=>row.id===scheduled.id)).toMatchObject({status:'booked',version:scheduled.version,
+      data:{date:date(4),startTime:'09:00'}});
+
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally {

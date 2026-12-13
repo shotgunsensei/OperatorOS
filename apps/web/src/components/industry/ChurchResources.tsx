@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
-import type { IndustryCreate, IndustryPatch } from '@/lib/auth';
+import { getActiveTenantId, type IndustryCreate, type IndustryPatch } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
 import { churchEffectiveResourceOutage,churchReservationNextDate,churchResourceOutageOverlaps,churchResourceWindow } from '@operatoros/sdk/church-resource-window';
 
@@ -14,14 +14,55 @@ const statusLabel:Record<string,string>={requested:'Requested; not held',approve
 const val=(record:IndustryRecord,key:string)=>String(record.data[key]??'');
 const optionName=(record:IndustryRecord)=>record.title+' · '+val(record,'code');
 type Props={
-  records:readonly IndustryRecord[]; today:string; canWrite:boolean; canManage:boolean; disabled:boolean;
+  tenantId:string; records:readonly IndustryRecord[]; today:string; canWrite:boolean; canManage:boolean; disabled:boolean;
   create:(draft:IndustryCreate)=>Promise<unknown>;
   update:(record:IndustryRecord,change:IndustryPatch)=>Promise<unknown>;
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<void>;
 };
 type Decision={id:string;status:'retired'|'cancelled'|'completed'|'released'};
 
-export default function ChurchResources({records,today,canWrite,canManage,disabled,create,update,run}:Props) {
+type Alternative={id:string;title:string;code:string;status:'clear'|'unavailable';reason?:string};
+const alternativesPath='/api/modules/church-ops/industry-operations/resource-alternatives';
+
+function OutageAlternativeReview({tenantId,booking,outage,disabled}:{tenantId:string;booking:IndustryRecord;outage:IndustryRecord;disabled:boolean}) {
+  const [result,setResult]=useState<{checkedAt:string;alternatives:Alternative[]}|null>(null);
+  const [working,setWorking]=useState(false);
+  const [error,setError]=useState('');
+  async function check(){
+    setWorking(true);setError('');setResult(null);
+    try{
+      if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before checking.');
+      const query=new URLSearchParams({reservationId:booking.id,reservationVersion:String(booking.version),
+        outageId:outage.id,outageVersion:String(outage.version)});
+      const response=await fetch(alternativesPath+'?'+query,{headers:{'X-Tenant-Id':tenantId},
+        credentials:'same-origin',cache:'no-store',redirect:'error'});
+      if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check again.');
+      const body=await response.json();
+      if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Unable to review alternatives.');
+      if(body.reservationId!==booking.id||body.reservationVersion!==booking.version||body.outageId!==outage.id||
+        body.outageVersion!==outage.version||!Array.isArray(body.alternatives))throw new Error('The booking or outage changed. Refresh and check again.');
+      setResult(body);
+    }catch(e){setError(e instanceof Error?e.message:'Unable to review alternatives.');}
+    finally{setWorking(false);}
+  }
+  return <details style={{marginBlock:space.sm}}>
+    <summary>Review same-campus alternatives</summary>
+    <p>Checks the same setup, use and reset times for resources of the same type. No space is held and the existing approval stays in place.</p>
+    <button type="button" style={buttonStyles.secondary} disabled={disabled||working} onClick={()=>void check()}>
+      {working?'Checking schedule…':'Check alternatives now'}
+    </button>
+    {error&&<p role="alert">{error}</p>}
+    {result&&<div aria-live="polite">
+      <p>Schedule checked at {new Date(result.checkedAt).toISOString().replace('T',' ').replace('Z',' UTC')}. Use the reservation form to request an alternative; it must be reviewed and approved separately.</p>
+      {result.alternatives.length===0?<p>No active alternatives of this type on the same campus.</p>:<ul aria-label="Alternative resources">
+        {result.alternatives.map(item=><li key={item.id}><strong>{item.title} · {item.code}</strong>:{' '}
+          {item.status==='clear'?'No conflict found at check time':item.reason||'Not available for this window'}</li>)}
+      </ul>}
+    </div>}
+  </details>;
+}
+
+export default function ChurchResources({tenantId,records,today,canWrite,canManage,disabled,create,update,run}:Props) {
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
   const [requestResource,setRequestResource]=useState('');
@@ -67,13 +108,13 @@ export default function ChurchResources({records,today,canWrite,canManage,disabl
       setDate(data.startDate);form.reset();setShowOutageForm(false);
     });
   }
-  function interrupts(reservation:IndustryRecord,resource:IndustryRecord|undefined) {
-    if(typeof resource?.data.campusTimeZone!=='string')return false;
+  function intersectingOutages(reservation:IndustryRecord,resource:IndustryRecord|undefined) {
+    if(typeof resource?.data.campusTimeZone!=='string')return [];
     try {
       const window=churchResourceWindow(reservation.data,resource.data.campusTimeZone);
-      return outages.filter(row=>row.data.resourceId===resource.id).some(row=>
+      return outages.filter(row=>row.data.resourceId===resource.id&&
         churchResourceOutageOverlaps(churchEffectiveResourceOutage(row.data),window));
-    }catch{return false;}
+    }catch{return [];}
   }
   function release(record:IndustryRecord,status:Decision['status'],label:string) {
     const asks=decision?.id===record.id&&decision.status===status;
@@ -114,15 +155,20 @@ export default function ChurchResources({records,today,canWrite,canManage,disabl
       {reservations.length===0 ? <p>No reservations for this date and resource filter.</p> : <ul>
         {reservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
+          const affected=intersectingOutages(record,resource);
+          const futureOutages=affected.filter(item=>item.status==='active'&&Number(item.data.endEpoch)>Date.now());
           return <li key={record.id} style={{marginBlock:space.md}}>
             <strong>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
             <p>Booking window: {val(record,'date')} {val(record,'setupStart')} to {val(record,'resetDate')||val(record,'date')} {val(record,'resetEnd')} · In use: {val(record,'useDate')||val(record,'date')} {val(record,'useStart')} to {val(record,'useEndDate')||val(record,'date')} {val(record,'useEnd')} {resource?.data.campusTimeZone?' · '+String(resource.data.campusTimeZone):''}</p>
-            {interrupts(record,resource)&&<p>{record.status==='approved'
+            {affected.length>0&&<p>{record.status==='approved'
               ?'Approved booking intersects an outage. It stays approved until a manager explicitly changes it.'
               :'This booking window intersects an outage; approval is blocked.'}</p>}
+            {canWrite&&canManage&&record.status==='approved'&&futureOutages.slice(0,1).map(outage=>
+              <OutageAlternativeReview key={record.id+':'+record.version+':'+outage.id+':'+outage.version}
+                tenantId={tenantId} booking={record} outage={outage} disabled={disabled}/>)}
             {canWrite&&canManage&&<div style={row}>
               {record.status==='requested'&&<>
-                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||interrupts(record,resource)}
+                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||affected.length>0}
                   onClick={()=>void run(()=>update(record,{status:'approved'}))}>Approve {record.title}</button>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}
                   onClick={()=>void run(()=>update(record,{status:'rejected'}))}>Reject {record.title}</button>
