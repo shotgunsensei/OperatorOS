@@ -291,6 +291,27 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const otherReceipt=await call('POST',inventory,rec,outsider);
     assert.equal(otherReceipt.statusCode,201,otherReceipt.body);
     assert.notEqual(otherReceipt.json().id,receipt.id);
+    const proof={kind:'pos_evidence_review',title:'Normalized register evidence',data:{
+      sourceSha256:rec.data.sourceSha256,mappingVersion:'normalized-pos-v1',evidenceA:'M+00002sU+000000D+000000C+000000',
+      evidenceB:'',evidenceC:'',evidenceD:'',totalRows:4,reviewed:1,duplicates:1,conflicts:1,invalid:0,unresolved:1,saleBasisCents:100,refundBasisCents:0,
+    }};
+    assert.equal((await call('POST',inventory,proof,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,{...proof,data:{...proof.data,saleBasisCents:101}})).statusCode,400);
+    const durable=await Promise.all([call('POST',inventory,proof),call('POST',inventory,proof)]);
+    assert.deepEqual(durable.map(r=>r.statusCode).sort(),[200,201],durable.map(r=>r.body).join(' '));
+    const storedProof=durable[0].json();
+    assert.equal(storedProof.id,durable[1].json().id);
+    assert.notEqual(storedProof.id,receipt.id);
+    assert.deepEqual(storedProof.data,proof.data);
+    const different=await call('POST',inventory,{...proof,data:{...proof.data,evidenceA:'M+00002sA+000000D+000000C+000000'}});
+    assert.equal(different.statusCode,409,different.body);
+    assert.equal((await call('PATCH',inventory+'/'+storedProof.id,{expectedVersion:storedProof.version,title:'rewrite'})).statusCode,409);
+    const refreshed=await checked('GET',inventory);
+    assert.deepEqual(refreshed.records.find((r:IndustryRow)=>r.id===storedProof.id),storedProof);
+    const staffRead=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert(!staffRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
+    const outsiderRead=await call('GET',inventory,undefined,outsider);
+    assert(!outsiderRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
     const property=root+'hoa-property-management/industry-operations';
     const unit=await checked('POST',property,{kind:'unit',title:'Redwood HOA / B2',data:{propertyName:'Redwood HOA',unitCode:'B2'}});
     const reported=await checked('POST',property,{kind:'maintenance',title:'Check exterior supply',data:{

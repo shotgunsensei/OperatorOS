@@ -57,10 +57,12 @@ export function buildConstructionCloseout(scope:ConstructionPacketScope,records:
       reference:get(row,'note')})),
     ...crew.map(row=>({kind:'crew_proof',id:row.id,title:row.title,rowVersion:row.version,reference:get(row,'proofRef')})),
   ];
+  const sourceCanonical=JSON.stringify({projectId,projectTitle:project.title,projectVersion:project.version,entries});
+  const sourceSha256=createHash('sha256').update(sourceCanonical,'utf8').digest('hex');
   const packet={format:'operatoros-permit-closeout-v1',tenantId,projectId,projectTitle:project.title,
-    attestedBy,attestedAt,version:prior?prior.version+1:1,previousSha256:prior?.sha256??null,
+    attestedBy,attestedAt,sourceSha256,version:prior?prior.version+1:1,previousSha256:prior?.sha256??null,
     documentPolicy:'References only. Original files and external signatures are not embedded.',entries};
   const canonical=JSON.stringify(packet);
   if(Buffer.byteLength(canonical,'utf8')>64*1024)throw new Error('This manifest exceeds the supported closeout packet size.');
-  return {packet,canonical,sha256:createHash('sha256').update(canonical,'utf8').digest('hex')};
+  return {packet,canonical,sourceSha256,sha256:createHash('sha256').update(canonical,'utf8').digest('hex')};
 }

@@ -127,6 +127,18 @@ test('withdrawal never auto-donates; witnessed pickup and authorized donation ne
   assert.throws(()=>stock.validateState(donated,donated),/cannot be rewritten/);
 });
 
+test('persisted POS evidence validates canonical mapping and server-recomputed aggregates',()=>{
+  const proof={sourceSha256:'f'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+00002sU+000000D+000000C+000000',
+    evidenceB:'',evidenceC:'',evidenceD:'',totalRows:4,reviewed:1,duplicates:1,conflicts:1,invalid:0,unresolved:1,saleBasisCents:100,refundBasisCents:0};
+  const contract=consignmentContract.pos_evidence_review;
+  assert.deepEqual(contract.parse(proof),proof);
+  assert.throws(()=>contract.parse({...proof,saleBasisCents:101}),/EVIDENCE_INVALID/);
+  assert.throws(()=>contract.parse({...proof,mappingVersion:'unreviewed'}),/EVIDENCE_INVALID/);
+  assert.throws(()=>contract.parse({...proof,evidenceA:proof.evidenceA.replace('U+000000','U+000001')}),/EVIDENCE_INVALID/);
+  assert.throws(()=>contract.parse({...proof,rawFile:'reference,person'}),/FIELDS_INVALID/);
+  assert.throws(()=>contract.validateState({status:'recorded',data:proof},{status:'recorded',data:proof}),/cannot be rewritten/);
+});
+
 const jobs=propertyContract.maintenance;
 const report={unitId:'unit-1',category:'plumbing',priority:'urgent',description:'Repair basement water supply',dueDate:'2026-12-05',assignee:null,scheduledDate:null,resolution:null,reviewNote:null};
 const assigned={...report,assignee:'Holt Plumbing'};

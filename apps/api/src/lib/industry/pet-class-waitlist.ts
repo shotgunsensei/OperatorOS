@@ -35,9 +35,9 @@ export async function forbidDirectReservationWhenQueued(tx:Tx,tenantId:string,cl
 
 // Runs under the same tenant/module lock and transaction as direct enrollment.
 // The acceptance write, capacity claim and audit commit together.
-export async function enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity,seats,verifyMember,badState}:{
+export async function enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,current,capacity,seats,verifyMember,eligible,badState}:{
   tx:Tx;tenantId:string;classId:string;actorId:string;next:{status:string;data:Data};current?:Item;
-  capacity:number;seats:Seat[];verifyMember():Promise<void>;badState(message:string):Error;
+  capacity:number;seats:Seat[];verifyMember():Promise<void>;eligible():Promise<boolean>;badState(message:string):Error;
 }){
   const {rows,active,now}=await readClassQueue(tx,tenantId,classId);
   const {petId}=next.data;
@@ -53,6 +53,16 @@ export async function enforcePetClassWaitlist({tx,tenantId,classId,actorId,next,
     return;
   }
   if(next.status==='withdrawn')return;
+  if(next.status==='deferred'){
+    const first=active.filter(row=>row.status==='queued').sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition))[0];
+    if(current.status==='queued'&&first?.id!==current.id)
+      throw badState('Only the first queued pet can be deferred.');
+    if(current.status==='offered'&&!isLivePetClassOffer(current.status,current.data.offerExpiresAt,now))
+      throw badState('This offer already expired.');
+    if(await eligible())throw badState('This pet is cleared for this class date and cannot be deferred for clearance.');
+    // Preserve the original position/offer without carrying review details into the shared roster.
+    return;
+  }
   const live=isLivePetClassOffer(current.status,current.data.offerExpiresAt,now);
   if(next.status==='expired'){
     if(live)throw badState('The offer has not expired.');

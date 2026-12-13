@@ -8,9 +8,11 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
+import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
+import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -203,6 +205,8 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  registerConstructionCloseoutRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -348,9 +352,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               Object.assign(data,totals,{sourceDigest,consignorTitle:party.title,consignorReference:String(party.data.reference)});
             } catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
-          if (slug === 'consignment' && input.kind === 'pos_review') {
+          if (slug === 'consignment' && (input.kind === 'pos_review' || input.kind === 'pos_evidence_review')) {
             const [prior] = await tx.select().from(items).where(and(
-              ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
+              ...scope(tenantId, slug), eq(items.itemType, typeName(input.kind)),
               sql`${items.data} ->> 'sourceSha256' = ${data.sourceSha256}`,
             )).limit(1);
             if (prior) {

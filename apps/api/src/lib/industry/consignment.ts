@@ -1,3 +1,5 @@
+import { CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
+
 type Data = Record<string, string | number | boolean | null>;
 type Stage = {status:string; data:Data};
 
@@ -262,6 +264,20 @@ export const consignmentContract = {
       return {...r,saleBasisCents,refundBasisCents};
     },
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
+  },
+  pos_evidence_review: {
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},
+    parse(raw:unknown):Data{
+      const r=strict(raw,['sourceSha256','mappingVersion',...CONSIGNMENT_POS_CHUNKS,
+        'totalRows','reviewed','duplicates','conflicts','invalid','unresolved','saleBasisCents','refundBasisCents']);
+      if(typeof r.sourceSha256!=='string'||!/^[0-9a-f]{64}$/.test(r.sourceSha256))throw new Error('CONSIGNMENT_FINGERPRINT_INVALID');
+      const {summary}=decodeConsignmentPosEvidence(r);
+      if(Object.entries(summary).some(([key,value])=>r[key]!==value))throw new Error('CONSIGNMENT_EVIDENCE_INVALID');
+      return {...r,...summary};
+    },
+    validateState(_next:Stage,current?:Stage){
+      if(current)throw new Error('A recorded POS evidence snapshot cannot be rewritten.');
+    },
   },
   consignor: {
     parse(raw:unknown):Data {

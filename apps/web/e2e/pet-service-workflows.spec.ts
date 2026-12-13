@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_dispatch'){
        const visit=rows.find(r=>r.id===body.data.visitId)!;
@@ -366,4 +366,60 @@ test('pet manager records a coverage incident and assigns a qualified backup on 
   await page.getByLabel('Agenda date').fill('2027-07-09');
   await expect(page.getByText('Casey · Blue studio',{exact:true})).toBeVisible();
   expect(records.filter(r=>r.kind==='service_booking').map(r=>r.id)).toEqual(['affected']);
+});
+
+test('pet class desk defers a live clearance hold and offers the next pet the seat',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+    row('class','group_class','Clearance desk','open',{classLabel:'Clearance desk',date:'2027-09-05',startTime:'15:00',duration:45,capacity:1}),
+    row('offer','class_waitlist','Waitlist entry','offered',{classId:'class',petId:'moss',queuePosition:1,
+      offerExpiresAt:new Date(Date.now()+15*60*1000).toISOString()}),
+    row('queued','class_waitlist','Waitlist entry','queued',{classId:'class',petId:'birch',queuePosition:2})];
+  await openFixture(page,'pet',records);
+  const roster=page.getByRole('article',{name:'Clearance desk'});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  await expect(roster.getByRole('button',{name:'Offer seat'})).toHaveCount(0);
+  const offer=roster.getByText('Moss · Offered',{exact:true}).locator('..');
+  await offer.getByRole('button',{name:'Check clearance and defer'}).click();
+  await expect(roster.getByText('Moss · Deferred · clearance pending',{exact:true})).toBeVisible();
+  await expect(roster.getByText(/1 seat\(s\) available/)).toBeVisible();
+  await roster.getByRole('button',{name:'Offer seat'}).click();
+  await roster.getByRole('button',{name:'Record acceptance'}).click();
+  await expect(roster.getByText('Birch · Reserved',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='class_enrollment').map(r=>r.data.petId)).toEqual(['birch']);
+});
+
+test('pet manager records two pets against exact waiver terms and keeps private history',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private household intake');
+  await desk.getByText('Household intake and waiver',{exact:true}).click();
+  await desk.getByRole('button',{name:'Prepare waiver edition'}).click();
+  await desk.getByLabel('Waiver terms').fill('Synthetic edition: use the quiet entry.');
+  await desk.getByLabel(/I understand this replaces/).check();
+  await desk.getByRole('button',{name:'Publish edition 1'}).click();
+  await desk.getByLabel('Intake household').selectOption('house');
+  await desk.getByRole('checkbox',{name:'Birch',exact:true}).check();
+  await desk.getByRole('checkbox',{name:'Moss',exact:true}).check();
+  await desk.getByLabel('Emergency contact name').fill('Synthetic contact');
+  await desk.getByLabel('Emergency contact phone').fill('+1 202 555 0102');
+  await desk.getByLabel('Private intake note').fill('Synthetic private notes');
+  await desk.getByRole('button',{name:'Record intake for edition 1'}).click();
+  const intake=desk.getByRole('article',{name:'Birch, Moss intake'});
+  await intake.getByText('Review these exact terms',{exact:true}).click();
+  await expect(intake.getByText('Synthetic edition: use the quiet entry.')).toBeVisible();
+  await intake.getByLabel('Person who acknowledged').fill('Synthetic owner');
+  await intake.getByLabel('Evidence source').selectOption('written_record');
+  await intake.getByLabel('Evidence reference').fill('Local synthetic reference D01');
+  await intake.getByLabel(/I reviewed the edition/).check();
+  await intake.getByRole('button',{name:'Record acknowledgement'}).click();
+  await expect(intake.getByText('Acknowledgement recorded')).toBeVisible();
+  await intake.getByText('Private intake record',{exact:true}).click();
+  await expect(intake.getByText('Synthetic private notes')).toBeVisible();
+  expect(records.find(item=>item.kind==='household_intake')?.data.waiverId).toBe(records.find(item=>item.kind==='waiver_edition')?.id);
 });

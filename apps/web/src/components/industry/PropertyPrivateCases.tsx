@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
+import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
@@ -385,7 +386,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
-  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'>('operations');
+  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'>('operations');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -414,6 +415,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
       <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>setView('operations')}>Property operations</button>
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
+      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
       {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
@@ -424,6 +426,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
+    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId}/>}
     {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;

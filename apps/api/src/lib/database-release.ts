@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
+import { applyPropertyPreventiveSchema, verifyPropertyPreventiveSchema } from './industry/property-preventive.js';
 import { applyPropertyVendorWorkSchema, verifyPropertyVendorWorkSchema } from './industry/property-vendor-work.js';
 import { applyPropertyCasesSchema, verifyPropertyCasesSchema, applyPropertyCaseFollowupSchema, verifyPropertyCaseFollowupSchema } from './industry/property-cases-db.js';
 import { ensureBaseTables, ensureExtendedTables } from './db-init.js';
@@ -182,6 +183,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_offline_kitchen_recovery: ensureFoodRegisterKitchenRecovery,
   food_register_cash_refunds: ensureFoodRegisterCashRefunds,
   hoa_private_vendor_work: () => applyPropertyVendorWorkSchema(databasePool),
+  hoa_private_preventive_maintenance: () => applyPropertyPreventiveSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -783,6 +785,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterKitchenRecovery();
   await verifyFoodRegisterCashRefunds();
   await verifyPropertyVendorWorkSchema(databasePool);
+  await verifyPropertyPreventiveSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

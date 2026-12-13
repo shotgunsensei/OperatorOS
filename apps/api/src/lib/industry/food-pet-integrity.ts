@@ -5,6 +5,7 @@ import { enforcePetGroupClass } from './pet-group-class.js';
 import { enforcePetVisitDispatch } from './pet-visit-dispatch.js';
 import { enforcePetTrainingProgress } from './pet-training-progress.js';
 import { enforcePetRoomCapacity } from './pet-room-capacity.js';
+import { enforcePetIntake } from './pet-intake.js';
 import { enforcePetEligibility } from './pet-eligibility.js';
 
 type Data = Record<string, string | number | boolean | null>;
@@ -47,6 +48,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     }
   }
   if (slug === 'pet-service-manager') {
+    await enforcePetIntake({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
     await enforcePetVisitDispatch({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
