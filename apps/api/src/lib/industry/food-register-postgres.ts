@@ -1,0 +1,113 @@
+import type { Pool, PoolClient } from 'pg';
+import {
+  postRegisterCash,
+  type CashCommand, type CashPosting, type LockedCashOrder,
+  type RegisterCashResult, type SettlementScope, type SettlementTransaction,
+} from './food-register-settlement.js';
+
+export class PgSettlementTransaction implements SettlementTransaction {
+  constructor(private readonly client: PoolClient) {}
+
+  async lockAuthorizedOrder(s: SettlementScope, orderId: string): Promise<LockedCashOrder | null> {
+    // Lock the assigned drawer before the order; closing must use the same
+    // sequence. A live tenant membership is required even for exact retries.
+    const drawer = await this.client.query<{ open: boolean }>(
+      `SELECT d.closed_at IS NULL AS open
+       FROM food_register_drawers d
+       JOIN tenant_users m ON m.tenant_id = d.tenant_id AND m.user_id = d.cashier_id
+       WHERE d.tenant_id = $1 AND d.id = $2 AND d.cashier_id = $3
+         AND m.role IN ('owner','admin','member')
+       FOR UPDATE OF d FOR SHARE OF m`, [s.tenantId,s.drawerId,s.actorId]);
+    if (!drawer.rows[0]) return null;
+    const order = await this.client.query<{ version: number; remaining_cents: number; voided: boolean }>(
+      `SELECT version, remaining_cents, voided_at IS NOT NULL AS voided FROM food_register_orders
+       WHERE tenant_id = $1 AND drawer_id = $2 AND id = $3 FOR UPDATE`,
+      [s.tenantId,s.drawerId,orderId]);
+    const row = order.rows[0];
+    return row ? { version: row.version, remainingCents: row.remaining_cents, drawerOpen: drawer.rows[0].open, voided: row.voided } : null;
+  }
+
+  async findPosting(s: SettlementScope, orderId: string, key: string): Promise<CashPosting | null> {
+    const result = await this.client.query<{
+      expected_version: number; received_cents: number; applied_cents: number;
+      remaining_cents: number; receipt_id: string | null;
+    }>(`SELECT expected_version, received_cents, applied_cents, remaining_cents, receipt_id
+       FROM food_register_cash_postings
+       WHERE tenant_id = $1 AND drawer_id = $2 AND order_id = $3 AND operation_id = $4`,
+      [s.tenantId,s.drawerId,orderId,key]);
+    const r = result.rows[0];
+    return r ? { expectedVersion: r.expected_version, result: {
+      receivedCents: r.received_cents,
+      appliedCents: r.applied_cents,
+      changeCents: r.received_cents - r.applied_cents,
+      remainingCents: r.remaining_cents,
+      version: r.expected_version + 1,
+      receiptId: r.receipt_id,
+    } } : null;
+  }
+
+  async commitPosting(s: SettlementScope, cmd: CashCommand, r: RegisterCashResult): Promise<void> {
+    const update = await this.client.query<{ with_routed_lines: boolean }>(
+      `UPDATE food_register_orders SET remaining_cents = $1, version = $2, updated_at = now()
+       WHERE tenant_id = $3 AND drawer_id = $4 AND id = $5 AND version = $6
+       RETURNING jsonb_path_exists(quote, '$.lines[*] ? (@.prepLane == "hot" || @.prepLane == "cold")') AS with_routed_lines`,
+      [r.remainingCents,r.version,s.tenantId,s.drawerId,cmd.orderId,cmd.expectedVersion]);
+    if (update.rowCount !== 1) throw new Error('Locked register order changed unexpectedly');
+    // The append-only posting carries both the cash audit and final receipt
+    // snapshot. A successful final posting never depends on a subsequent write.
+    const posting = await this.client.query(
+      `INSERT INTO food_register_cash_postings
+       (tenant_id,drawer_id,order_id,operation_id,actor_id,expected_version,
+        received_cents,applied_cents,remaining_cents,receipt_id,receipt_quote)
+       SELECT tenant_id,drawer_id,id,$4,$5,$6,$7,$8,$9,$10::varchar,
+         CASE WHEN $10::varchar IS NOT NULL THEN quote ELSE NULL END
+       FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2 AND id=$3`,
+      [s.tenantId,s.drawerId,cmd.orderId,cmd.operationId,s.actorId,cmd.expectedVersion,
+        r.receivedCents,r.appliedCents,r.remainingCents,r.receiptId]);
+    if (posting.rowCount !== 1) throw new Error('Locked register posting was not inserted');
+
+    // Use only the immutable original order. No price, identity, note, or
+    // tender data enters the prep queue. Partial payment and exact replay do
+    // not enter this branch. Failure to enqueue rolls payment back as well.
+    if (r.receiptId !== null && update.rows[0]?.with_routed_lines) {
+      const queued = await this.client.query(`
+        INSERT INTO food_register_kitchen_tickets (tenant_id,station_id,drawer_id,order_id,lane,lines)
+        SELECT o.tenant_id,o.station_id,o.drawer_id,o.id,parts.lane,parts.lines
+        FROM food_register_orders o
+        CROSS JOIN LATERAL (
+          SELECT line->>'prepLane' AS lane, jsonb_agg(jsonb_build_object(
+            'name',line->'name','variantName',line->'variantName',
+            'quantity',line->'quantity','allergyNotes',line->'allergyNotes',
+            'modifiers',coalesce((
+              SELECT jsonb_agg(modifier->'name' ORDER BY position)
+              FROM jsonb_array_elements(line->'modifiers') WITH ORDINALITY AS chosen(modifier,position)
+            ),'[]'::jsonb)
+          ) ORDER BY position) AS lines
+          FROM jsonb_array_elements(o.quote->'lines') WITH ORDINALITY AS quoted(line,position)
+          WHERE line->>'prepLane' IN ('hot','cold')
+          GROUP BY line->>'prepLane'
+        ) parts
+        WHERE o.tenant_id=$1 AND o.drawer_id=$2 AND o.id=$3 AND o.station_id IS NOT NULL
+      `, [s.tenantId,s.drawerId,cmd.orderId]);
+      if (!queued.rowCount) throw new Error('Paid routed ticket did not reach a prep lane');
+    }
+  }
+}
+
+/** Only the trusted API session resolver may construct the scope. */
+export async function registerCashInDatabase(pool: Pool, scope: SettlementScope, command: CashCommand) {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    await client.query('BEGIN');
+    const result = await postRegisterCash(new PgSettlementTransaction(client), scope, command);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); }
+    catch (rollbackError) { destroy = true; throw new AggregateError([error, rollbackError], 'Register transaction rollback failed'); }
+    throw error;
+  } finally {
+    client.release(destroy);
+  }
+}

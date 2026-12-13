@@ -3,6 +3,8 @@
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
+import FoodTruckRegister from './FoodTruckRegister';
+import FoodTruckKitchen from './FoodTruckKitchen';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -35,6 +37,8 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const { records, loading, error, working, reload } = store;
+  const [desk,setDesk]=useState<'schedule'|'register'|'kitchen'>('schedule');
+  const registerOpen=desk==='register',kitchenOpen=desk==='kitchen';
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
   const [stopView,setStopView] = useState<'active'|'blocked'|'history'|'missingActuals'>('active');
@@ -158,11 +162,17 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       <div style={css.pills}>
         <span style={css.chip}>{active.length} active {active.length === 1 ? 'stop' : 'stops'} in this view</span>
         <span style={css.chip}>{active.filter(row => row.status === 'serving').length} serving</span>
-        {canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
+        <button type="button" style={{...buttonStyles.primary,minHeight:46}} aria-expanded={registerOpen}
+          onClick={()=>setDesk(registerOpen?'schedule':'register')}>{registerOpen?'Back to stop schedule':'Open register'}</button>
+        {canWrite && <button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={kitchenOpen}
+          onClick={()=>setDesk(kitchenOpen?'schedule':'kitchen')}>{kitchenOpen?'Close kitchen':'Open kitchen'}</button>}
+        {desk==='schedule' && canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
 
+    {registerOpen ? <FoodTruckRegister key={tenantId} tenantId={tenantId} canWrite={canWrite} canManage={store.canManage}/> : kitchenOpen&&canWrite ?
+      <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage}/> : <>
     {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}
 
@@ -263,5 +273,6 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         {selected.status === 'closed' && <aside style={css.row}><strong>Service recap: {str(selected, 'ordersServed')} orders</strong><p style={css.small}>{str(selected, 'closeout')}</p></aside>}
       </section>}
     </div>
+    </>}
   </section>;
 }

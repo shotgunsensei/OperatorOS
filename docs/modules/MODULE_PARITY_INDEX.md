@@ -1,3 +1,43 @@
+## 2026-12-12 - Food Truck offline drawer isolation
+
+The v81 candidate adds disposable-only internal enrollment and a durable drawer guard. This is not offline cashier acceptance, payment support, production deployment or hosted parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#offline-drawer-isolation-checkpoint).
+
+## 2026-12-12 - Food Truck station availability
+
+Station-level sold-out/restock is implemented in the pilot register. It gates new orders only and does not imply inventory tracking, online ordering, offline checkout or hosted parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#register-item-availability-checkpoint).
+
+## 2026-12-12 - Food Truck kitchen ready and recall
+
+Additive v79 enables assigned kitchen staff to mark paid tickets ready or recall them to prep. Verified conditional actions and immutable retry receipts on synthetic data. No release to production or offline cashier acceptance. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-ready-and-recall-checkpoint).
+
+## 2026-12-12 - Food Truck staff kitchen display
+
+Additive v78 adds station/lane assignments and a read-only paid prep display using current workspace access. Role isolation and revocation were verified on synthetic data. Ready/recall, offline checkout, physical tablet and production acceptance remain open. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-lane-access-checkpoint).
+
+## 2026-12-12 - Food Truck paid prep routing
+
+Additive v77 writes scoped Hot and Cold prep tickets atomically after final cash settlement. The signed-in synthetic API proves original menu routing, retry safety, and rollback. This is queue persistence, not a released kitchen-display workflow or parity promotion. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#paid-kitchen-routing-checkpoint).
+
+## 2026-12-11 - Food Truck manager station and menu setup
+
+Manager station/cashier setup and menu revision now operate through existing scoped APIs. Database-backed phone browser fixture passed with preserved old-order price. No deployment or module parity promotion. [Evidence](../FOOD_TRUCK_REGISTER_PHASE1.md#manager-station-and-menu-checkpoint).
+
+## 2026-12-11 - Food Truck mobile cash register
+
+Mobile cashier desk is connected to authorized PostgreSQL-backed register APIs; includes held orders, cash, immutable receipts and blind close. Signed-in synthetic browser passed in a local component shell, not the production host. Manager setup, complete phase acceptance and publication remain pending. [Evidence](../FOOD_TRUCK_REGISTER_PHASE1.md#mobile-register-checkpoint).
+
+## 2026-12-11 - Food Truck register cash movements
+
+Cash movement and blind close API behavior verified together on disposable PostgreSQL. No UI, production release or parity promotion. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#cash-movements-checkpoint).
+
+## 2026-12-11 - Food Truck untouched ticket void
+
+OperatorOS register APIs support audited void for an unpaid order, with void and payment mutually exclusive in disposable PostgreSQL tests. No change to the manual event workflow or to deployment parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#untouched-ticket-void-checkpoint).
+
+## 2026-12-10 - Food Truck register stations, menus, recoverable orders, receipts and blind drawer close
+
+Additive release 70 integrates the new cash order, posting and receipt schemas. Disposable PostgreSQL validates replay, scoped deletion, read-only release verification and apply/reapply. The manual event workflow is unchanged; signed-in station opening, menu, order recovery, cash, receipt and drawer close APIs are tested on disposable PostgreSQL, but no Register UI, target deployment or parity promotion. [Evidence and remaining work](../FOOD_TRUCK_REGISTER_PHASE1.md#ordered-release-and-lifecycle-checkpoint).
+
 ## 2026-12-06 - PulseDesk saved request queue handoff
 
 Saved views loaded from the existing personal/team endpoint can now be applied to the desktop or mobile request list. Unsupported filters are excluded as whole views, so operators don't unknowingly broaden the results. Fixture exercise only; no full-product parity change. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---pulsedesk-saved-request-queue-recall).
