@@ -1448,6 +1448,8 @@ test('Pet manager checks two candidate times against a verified pending request 
     row('intake','staff_request_intake','Staff-recorded request','pending',{
       householdId:'house',petId:'pet',visitId:'booking',visitVersion:1,requestType:'alternate_time',source:'in_person_verified',
       staffVerified:true,preferredDate:'2027-06-12',preferredWindow:'afternoon',originalDate:'2027-06-10',originalTime:'09:00'}),
+    row('000-stale-review','request_slot_review','Older candidate review','recorded',{requestId:'intake',visitVersion:1,
+      checkedAt:'2027-06-01T12:00:00Z',results:JSON.stringify([{time:'12:15',verdict:'recorded_checks_passed',blocked:[],unknown:[]}])}),
   ];
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
@@ -1455,12 +1457,14 @@ test('Pet manager checks two candidate times against a verified pending request 
   const desk=page.getByLabel('Staff-recorded Pet requests');
   await desk.getByText('Staff-recorded visit requests',{exact:true}).click();
   const review=desk.getByRole('region',{name:'Check requested timing alternatives'});
+  await expect(review.getByRole('article',{name:'12:15 candidate'})).toContainText('Recorded checks passed');
   await review.getByLabel('First candidate time').fill('13:00');
   await review.getByLabel('Second candidate time (optional)').fill('14:00');
   await review.getByRole('button',{name:'Record slot check'}).click();
   const first=review.getByRole('article',{name:'13:00 candidate'});
   await expect(first.getByText(/Managed room or turnaround blocks this slot/)).toBeVisible();
   await expect(review.getByRole('article',{name:'14:00 candidate'}).getByText(/Recorded checks passed/)).toBeVisible();
+  await expect(review.getByRole('article',{name:'12:15 candidate'})).toHaveCount(0);
   await expect(review.getByText(/does not reserve or confirm a time/)).toBeVisible();
   expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:1});
   expect(records.find(row=>row.id==='intake')).toMatchObject({status:'pending',version:1});

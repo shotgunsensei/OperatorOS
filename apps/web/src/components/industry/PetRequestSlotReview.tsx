@@ -39,8 +39,16 @@ const label=(value:string)=>Object.hasOwn(paths,value)?paths[value as keyof type
 
 export function PetRequestSlotReview({request,store,current,canWrite}:{request:IndustryRecord;store:Store;current:boolean;canWrite:boolean}){
   const [intent,setIntent]=useState<{id:string;first:string;second:string}|null>(null);
-  const receipts=store.records.filter(row=>row.kind==='request_slot_review'&&row.data.requestId===request.id);
-  const latest=receipts[0];
+  const receipts=store.records.filter(row=>row.kind==='request_slot_review'&&row.status==='recorded'&&row.data.requestId===request.id);
+  const dated=receipts.flatMap(row=>{
+    const value=row.data.checkedAt;
+    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value))return [];
+    const checked=Date.parse(value);
+    if(!Number.isFinite(checked)||new Date(checked).toISOString()!==(value.includes('.')?value:value.replace('Z','.000Z')))return [];
+    return [{row,checked}];
+  });
+  const newest=dated.reduce((best,{checked})=>Math.max(best,checked),Number.NEGATIVE_INFINITY);
+  const latest=dated.filter(({checked})=>checked===newest).sort((a,b)=>a.row.id.localeCompare(b.row.id));
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const f=new FormData(event.currentTarget), first=String(f.get('first')??''),second=String(f.get('second')??'');
@@ -63,12 +71,14 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
         disabled={store.loading||store.working||store.refreshRequired}>Record slot check</button></div>
     </form>}
     {(!current||request.status!=='pending')&&<p style={css.quiet}>The request is no longer current and pending. Previous checks are historical only.</p>}
-    {latest&&<div aria-label="Latest recorded slot check">
-      <p>Prior check saved {String(latest.data.checkedAt??'')} · exact booking version {latest.data.visitVersion}. Recheck before acting.</p>
-      {results(latest.data.results).map(item=><article key={item.time} style={css.panel} aria-label={item.time+' candidate'}>
+    {dated.length<receipts.length&&<p role="status">Some saved checks are missing a verified time. Recheck before acting.</p>}
+    {latest.length>1&&<p role="status">{latest.length} checks share the most recent recorded time; their order is unknown.</p>}
+    {latest.slice(0,2).map(({row})=><div key={row.id} aria-label="Latest recorded slot check">
+      <p>Prior check saved {String(row.data.checkedAt)} · exact booking version {row.data.visitVersion}. Recheck before acting.</p>
+      {results(row.data.results).map(item=><article key={item.time} style={css.panel} aria-label={item.time+' candidate'}>
         <strong>{item.time} · {item.verdict==='blocked'?'Blocked':item.verdict==='unknown'?'Unknown':'Recorded checks passed'}</strong>
         {[...item.blocked,...item.unknown].map(code=><p style={css.quiet} key={code}>{label(code)}</p>)}
       </article>)}
-    </div>}
+    </div>)}
   </section>;
 }
