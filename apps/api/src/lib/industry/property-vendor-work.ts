@@ -128,6 +128,25 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         return {created:false,work:routingView(prior)};
       });
     },
+    visibility(actor:PropertyActor,allowVendorWorkspace:boolean){
+      return inTenant(actor,async db=>{
+        const role=await member(db,actor.tenantId,actor.userId);
+        const restricted=await isPropertyPortalOnly(db,actor.tenantId,actor.userId);
+        const canDispatchVendorWork=actor.manager&&role!=='viewer'&&!restricted;
+        if(!allowVendorWorkspace||!restricted||role!=='member')return {canDispatchVendorWork,canVendorWork:false};
+        const eligible=await db.query(`
+          SELECT 1 FROM hoa_vendor_work w
+          JOIN module_workflow_items u ON u.id=w.unit_id AND u.tenant_id=w.tenant_id
+          WHERE w.tenant_id=$1 AND w.vendor_id=$2 AND w.revoked_at IS NULL
+            AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit'
+            AND u.status='active' AND u.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM hoa_case_residents r
+              WHERE r.tenant_id=w.tenant_id AND r.user_id=w.vendor_id AND r.active)
+          LIMIT 1
+        `,[actor.tenantId,actor.userId]);
+        return {canDispatchVendorWork,canVendorWork:eligible.rows.length>0};
+      });
+    },
     options(actor:PropertyActor){
       return inTenant(actor,async db=>{
         await manager(db,actor);

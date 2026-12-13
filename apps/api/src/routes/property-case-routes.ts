@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { databasePool } from '../db.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 import { propertyModuleSlug as slug } from '../lib/industry/property-case-fence.js';
+import { propertyVendorWorkService } from '../lib/industry/property-vendor-work.js';
 import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../lib/industry/property-cases.js';
 
 const base = `/v1/modules/${slug}/private-cases`;
@@ -39,7 +40,7 @@ function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
 }
 
 /** Register only after the resident/vendor role fences cover other module surfaces. */
-export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool),options:{followups?:boolean}={}) {
+export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool),options:{followups?:boolean;vendorWork?:boolean}={}) {
   const read = {
     onRequest: async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
@@ -51,7 +52,13 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       const {canFollowupAsResident,...access}=await service.access(actor(request),options.followups===true);
       const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
       const canReview=access.canReview&&(level==='user'||level==='manager');
-      return {...access,canReview,...(options.followups&&(canFollowupAsResident||canReview)?{followups:true}:{})};
+      const vendor=options.vendorWork
+        ?await propertyVendorWorkService(databasePool).visibility(actor(request),level==='user'||level==='manager')
+        :null;
+      return {...access,canReview,
+        ...(options.followups&&(canFollowupAsResident||canReview)?{followups:true}:{}),
+        ...(vendor?.canVendorWork?{canVendorWork:true}:{}),
+        ...(vendor?.canDispatchVendorWork?{canDispatchVendorWork:true}:{})};
     } catch(error){return respond(reply,request,error);}
   });
   if(options.followups) {
