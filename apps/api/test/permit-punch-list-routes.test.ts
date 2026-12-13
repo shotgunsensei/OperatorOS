@@ -107,7 +107,28 @@ test('signed field punch list preserves before and after references with indepen
     assert.equal(ready.data.afterReference,'SYN-AFTER');
     assert.equal(ready.data.submittedBy,staff.id);
     expectStatus(await call(owner,'GET',reviewPath),409);
-    const accept={action:'accept',expectedVersion:ready.version,acceptance:'Reviewed both work references.'};
+    const needsRework={action:'return',expectedVersion:ready.version,reason:'Provide evidence that the second bracket was also secured.'};
+    expectStatus(await call(staff,'PATCH',rowPath,needsRework),403);
+    const returnedWrites=await Promise.all([call(owner,'PATCH',rowPath,needsRework),call(owner,'PATCH',rowPath,needsRework)]);
+    assert.deepEqual(returnedWrites.map(r=>r.statusCode).sort(),[200,409],returnedWrites.map(r=>r.body).join(' / '));
+    const rework=returnedWrites.find(r=>r.statusCode===200)!.json().record;
+    assert.equal(rework.status,'rework');
+    assert.equal(rework.data.lastReturnedEvidenceId,after.id);
+    assert.equal(rework.data.afterEvidenceId,undefined);
+    expectStatus(await call(owner,'GET',reviewPath),409);
+    expectStatus(await call(staff,'PATCH',rowPath,submit(after.id,rework.version)),409);
+    const archived=expectStatus(await call(staff,'GET',punch),200).records.find((r:{id:string})=>r.id===opened.id);
+    assert.equal(archived.canSubmit,true);
+    assert.equal(archived.reviewHistory[0].status,'returned');
+    assert.equal(archived.reviewHistory[0].afterReference,'SYN-AFTER');
+    assert.equal(archived.reviewHistory[0].reviewNote,needsRework.reason);
+    assert.equal(archived.reviewHistory[0].reviewedBy,owner.id);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+archived.reviewHistory[0].id,{title:'Rewrite rejected proof',expectedVersion:1}),404);
+
+    const replaced=expectStatus(await evidence(staff,inspectionId,'SYN-REWORK-AFTER','2026-12-05'),201);
+    const newReady=expectStatus(await call(staff,'PATCH',rowPath,submit(replaced.id,rework.version)),200).record;
+    assert.equal(newReady.data.attempt,2);
+    const accept={action:'accept',expectedVersion:newReady.version,acceptance:'Reviewed both work references.'};
     expectStatus(await call(staff,'PATCH',rowPath,accept),403);
     expectStatus(await call(owner,'PATCH',rowPath,{...accept,expectedVersion:1}),409);
     const accepted=expectStatus(await call(owner,'PATCH',rowPath,accept),200).record;
@@ -117,12 +138,16 @@ test('signed field punch list preserves before and after references with indepen
     expectStatus(await call(owner,'PATCH','/industry-operations/'+opened.id,{title:'Try rewriting immutable proof',expectedVersion:accepted.version}),404);
     const review=expectStatus(await call(owner,'GET',reviewPath),200);
     assert.ok(review.entries.some((entry:{id:string;reference:string})=>entry.id===opened.id+':before'&&entry.reference==='SYN-BEFORE'));
-    assert.ok(review.entries.some((entry:{id:string;reference:string})=>entry.id===opened.id+':after'&&entry.reference==='SYN-AFTER'));
+    assert.ok(review.entries.some((entry:{id:string;reference:string})=>entry.id===opened.id+':after'&&entry.reference==='SYN-REWORK-AFTER'));
+    const history=expectStatus(await call(owner,'GET',punch),200).records.find((r:{id:string})=>r.id===opened.id).reviewHistory;
+    assert.deepEqual(history.map((r:{status:string;afterReference:string;attempt:number})=>[r.status,r.afterReference,r.attempt]),
+      [['returned','SYN-AFTER',1],['accepted','SYN-REWORK-AFTER',2]]);
     const own=expectStatus(await call(owner,'POST',punch,{...input,requestId:randomUUID(),assigneeId:owner.id}),201).record;
     const selfProof=expectStatus(await evidence(owner,inspectionId,'SYN-SELF-PROOF','2026-12-05'),201);
     const selfSubmitted=expectStatus(await call(owner,'PATCH',punch+'/'+own.id,submit(selfProof.id,own.version)),200).record;
     assert.equal(selfSubmitted.canAccept,false);
     expectStatus(await call(owner,'PATCH',punch+'/'+own.id,{...accept,expectedVersion:selfSubmitted.version}),409);
+    expectStatus(await call(owner,'PATCH',punch+'/'+own.id,{...needsRework,expectedVersion:selfSubmitted.version}),409);
   }finally{
     await app.close();
     for(const membership of memberships){

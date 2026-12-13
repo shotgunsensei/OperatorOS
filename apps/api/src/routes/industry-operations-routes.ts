@@ -18,6 +18,7 @@ import { checkConstructionChangeOrderBaseline } from '../lib/industry/constructi
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
+import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -281,6 +282,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchReadiness({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:readinessManagerRequired});
           await enforceChurchAdultAttendance({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='payout_worksheet')return createConsignmentPayoutWorksheet(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='recorded_batch_payout')return recordConsignmentBatchPayout(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -414,6 +417,11 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
+          if(slug==='consignment'&&(kind==='markdown_plan'||kind==='markdown_application'))
+            throw badState('Markdown plans and applications cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='on_floor'&&
+            input.data?.askingPriceCents!==undefined&&input.data.askingPriceCents!==current.data.askingPriceCents)
+            throw badState('Use a reviewed markdown to lower an on-floor asking price.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');
           if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;

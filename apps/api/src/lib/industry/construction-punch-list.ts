@@ -1,17 +1,18 @@
 import {createHash} from 'node:crypto';
-import {and,eq,isNull,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items,tenantUsers} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 const slug='permit-warranty';
 const kind='construction_field_punch_v1';
+const decisionType='construction_punch_review_v1';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
 type Row=typeof items.$inferSelect;
 type Proof={id:string;reference:string;observed:string;creator:string;recordedAt:number};
 type Create={requestId:string;title:string;location:string;trade:string;assigneeId:string;beforeEvidenceId:string;instructions:string};
-type Action={action:'submit';expectedVersion:number;afterEvidenceId:string}|{action:'accept';expectedVersion:number;acceptance:string};
+type Action={action:'submit';expectedVersion:number;afterEvidenceId:string}|{action:'accept';expectedVersion:number;acceptance:string}|{action:'return';expectedVersion:number;reason:string};
 export class PunchError extends Error{
   constructor(readonly status:404|403|409,message:string){super(message);}
 }
@@ -23,7 +24,7 @@ const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext
 const display=(p:Row,s:Scope)=>{
   const {requestId:_,intakeDigest:__,...data}=p.data;
   return {id:p.id,title:p.title,version:p.version,status:p.status,data,
-    canSubmit:p.status==='open'&&p.data.assigneeId===s.actorId,
+    canSubmit:['open','rework'].includes(p.status)&&p.data.assigneeId===s.actorId,
     canAccept:p.status==='ready'&&s.manager&&p.data.assigneeId!==s.actorId};
 };
 async function project(tx:Tx,s:Scope){
@@ -53,7 +54,14 @@ export async function listPunch(s:Scope){
     const rows=await tx.select().from(items).where(and(privatePunch(s),
       s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`)).orderBy(items.createdAt,items.id).limit(201);
     if(rows.length>200)throw blocked('This job exceeds the punch review limit.');
-    return rows.map(p=>display(p,s));
+    const ids=rows.map(r=>r.id);
+    const reviews=ids.length?await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,decisionType),
+      sql`${items.data}->>'projectId'=${s.projectId}`,inArray(sql`${items.data}->>'punchId'`,ids)))
+      .orderBy(items.createdAt,items.id).limit(1001):[];
+    if(reviews.length>1000)throw blocked('This job exceeds the punch decision history limit.');
+    return rows.map(p=>({...display(p,s),reviewHistory:reviews.filter(review=>review.data.punchId===p.id).map(review=>({
+      id:review.id,status:review.status,reviewedAt:review.createdAt.toISOString(),...review.data,
+    }))}));
   });
 }
 export async function createPunch(s:Scope,input:Create){
@@ -86,7 +94,7 @@ async function audit(tx:Tx,s:Scope,row:Row,stage:string) {
     action:'permit_punch_'+stage,metadata:{projectId:s.projectId,version:row.version}});
 }
 export async function changePunch(s:Scope,id:string,c:Action){
-  if(c.action==='accept'&&!s.manager)throw new PunchError(403,'A manager accepts completed punch work.');
+  if(c.action!=='submit'&&!s.manager)throw new PunchError(403,'A manager reviews submitted punch work.');
   return db.transaction(async tx=>{
     await lock(tx,s);
     const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
@@ -95,22 +103,40 @@ export async function changePunch(s:Scope,id:string,c:Action){
     const data={...row.data};
     if(c.action==='submit'){
       if(row.data.assigneeId!==s.actorId)throw new PunchError(403,'Only the assigned worker can submit after-work proof.');
-      if(row.status!=='open')throw blocked('This punch item already has after-work proof.');
+      if(!['open','rework'].includes(row.status))throw blocked('This punch item already has after-work proof.');
       const before=await resolveProof(tx,s,String(data.beforeEvidenceId)),after=await resolveProof(tx,s,c.afterEvidenceId);
       if(after.creator!==s.actorId||after.id===before.id||after.recordedAt<=before.recordedAt||after.observed<before.observed)
         throw blocked('Record your own separate, later after-work reference for this exact job.');
-      Object.assign(data,{afterEvidenceId:after.id,afterReference:after.reference,afterObserved:after.observed,
+      if(row.status==='rework'){
+        const previous=await resolveProof(tx,s,String(data.lastReturnedEvidenceId));
+        if(after.id===previous.id||after.recordedAt<=previous.recordedAt)
+          throw blocked('Rework needs a new evidence reference recorded after the returned proof.');
+      }
+      Object.assign(data,{attempt:(Number(data.attempt)||(row.status==='rework'?1:0))+1,afterEvidenceId:after.id,afterReference:after.reference,afterObserved:after.observed,
         submittedBy:s.actorId,submittedAt:new Date().toISOString()});
     }else{
-      if(row.data.assigneeId===s.actorId||row.data.submittedBy===s.actorId)throw blocked('A manager other than the worker must accept the work.');
+      if(row.data.assigneeId===s.actorId||row.data.submittedBy===s.actorId)throw blocked('A manager other than the worker must review the work.');
       if(row.status!=='ready')throw blocked('The worker must submit after-work proof first.');
       // Both source rows are append-only; reconfirm exact job and captured reference at review.
       const first=await resolveProof(tx,s,String(data.beforeEvidenceId)),last=await resolveProof(tx,s,String(data.afterEvidenceId));
       if(first.reference!==data.beforeReference||last.reference!==data.afterReference||last.creator!==data.submittedBy)
         throw blocked('The evidence changed. Reopen the punch review.');
-      Object.assign(data,{acceptance:c.acceptance,acceptedBy:s.actorId,acceptedAt:new Date().toISOString()});
+      const decision=c.action==='return'?'returned':'accepted';
+      const reviewNote=c.action==='return'?c.reason:c.acceptance;
+      const reviewedAt=new Date().toISOString();
+      await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:decisionType,createdByUserId:s.actorId,
+        title:'Independent punch review',status:decision,data:{projectId:s.projectId,punchId:id,
+          attempt:Number(data.attempt)||1,reviewedVersion:row.version,reviewedBy:s.actorId,reviewedAt,reviewNote,
+          beforeEvidenceId:first.id,beforeReference:first.reference,afterEvidenceId:last.id,afterReference:last.reference,
+          submittedBy:String(data.submittedBy),submittedAt:String(data.submittedAt),assigneeId:String(data.assigneeId)}});
+      if(c.action==='return'){
+        delete data.afterEvidenceId;delete data.afterReference;delete data.afterObserved;delete data.submittedBy;delete data.submittedAt;
+        Object.assign(data,{reviewNote,lastReturnedEvidenceId:last.id,lastReviewedBy:s.actorId,lastReviewedAt:reviewedAt});
+      }else{
+        Object.assign(data,{acceptance:reviewNote,acceptedBy:s.actorId,acceptedAt:reviewedAt});
+      }
     }
-    const status=c.action==='submit'?'ready':'accepted';
+    const status=c.action==='submit'?'ready':c.action==='return'?'rework':'accepted';
     const [updated]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:new Date()}).where(and(privatePunch(s),
       eq(items.id,row.id),eq(items.version,row.version))).returning();
     if(!updated)throw blocked('The punch item changed. Reload before retrying.');

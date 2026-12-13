@@ -3,6 +3,7 @@ import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
 import {assertPetEligibleOnDate,petEligibleOnDate} from './pet-eligibility.js';
 import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
+import {checkPetClassPrerequisite,petHasClassPrerequisite} from './pet-class-prerequisite.js';
 import {enforcePetClassSeries} from './pet-class-series.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
@@ -16,6 +17,8 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }) {
   if(kind==='class_series'){
+    if(next.status!=='cancelled')await checkPetClassPrerequisite(tx,tenantId,next.data.prerequisiteId,
+      String(next.data.startsOn),badState,notFound);
     await enforcePetClassSeries({tx,tenantId,next,current,actorId,badState});
     return;
   }
@@ -24,6 +27,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
   if(kind==='group_class'&&!current){
+    await checkPetClassPrerequisite(tx,tenantId,next.data.prerequisiteId,String(next.data.date),badState,notFound);
     const [seriesCollision]=await tx.select({id:items.id}).from(items).where(and(scope('group_class'),
       sql`${items.status}<>'cancelled' and ${items.data}->>'seriesId' is not null`,
       sql`lower(${items.data}->>'classLabel')=lower(${next.data.classLabel})`,
@@ -71,6 +75,8 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
   const [pet]=await tx.select({id:items.id}).from(items).where(and(scope('pet_profile'),eq(items.id,petId))).limit(1);
   if(!pet)throw notFound();
   await assertPetEligibleOnDate(tx,tenantId,petId,String(session.data.date),badState);
+  if(!await petHasClassPrerequisite(tx,tenantId,session.data.prerequisiteId,petId))
+    throw badState('This pet has no attended record for the required prerequisite class.');
   const overlaps=await classConflict(petId,session.data,classId);
   const visits=await tx.select({data:items.data}).from(items).where(and(scope('service_booking'),
     sql`${items.data}->>'petId'=${petId}`,sql`${items.data}->>'date'=${String(session.data.date)}`,

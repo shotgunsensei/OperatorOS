@@ -6,9 +6,10 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Evidence={id:string;title:string;data:Fields};
-type Punch={id:string;title:string;status:'open'|'ready'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean};
+type Review={id:string;status:'returned'|'accepted';attempt:number;reviewNote:string;afterReference:string;reviewedAt:string};
+type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;reviewHistory?:Review[]};
 type Team={id:string;name:string};
-const stages={open:'Assigned',ready:'Ready for acceptance',accepted:'Accepted'};
+const stages={open:'Assigned',ready:'Ready for acceptance',rework:'Returned for rework',accepted:'Accepted'};
 const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 const form={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
@@ -114,13 +115,20 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     </details>:<p>Add a photo, report, or correction reference to this job’s inspection register before assigning punch work.</p>)}
     {records?.map(row=>{
       const m=team.find(person=>person.id===row.data.assigneeId);
-      const after=sources.filter(src=>src.id!==row.data.beforeEvidenceId&&String(src.data.observed)>=String(row.data.beforeObserved));
+      const after=sources.filter(src=>src.id!==row.data.beforeEvidenceId&&src.id!==row.data.lastReturnedEvidenceId&&String(src.data.observed)>=String(row.data.beforeObserved));
       return <article key={row.id} style={{...form,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <h4>{row.title} · {stages[row.status]}</h4>
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+m.name:''}</p>
         <p>{String(row.data.instructions)}</p>
         <small>Before-work reference: {String(row.data.beforeReference)} · {String(row.data.beforeObserved)}</small>
         {row.data.afterReference&&<small>After-work reference: {String(row.data.afterReference)} · {String(row.data.afterObserved)}</small>}
+        {row.status==='rework'&&<p>Rework requested: {String(row.data.reviewNote)}</p>}
+        {row.reviewHistory?.length?<details><summary>Independent review history ({row.reviewHistory.length})</summary>
+          <ol>{row.reviewHistory.map(decision=><li key={decision.id}>
+            <strong>Attempt {decision.attempt} · {decision.status==='returned'?'Returned for rework':'Accepted'}</strong>
+            <p>{decision.reviewNote}</p><small>Reviewed after-work reference: {decision.afterReference}</small>
+          </li>)}</ol>
+        </details>:null}
         {row.status==='accepted'&&<p>Accepted notes: {String(row.data.acceptance)}</p>}
         {canWrite&&row.canSubmit&&(after.length?<form style={form}
           onSubmit={e=>void save(e,'/'+row.id,f=>({action:'submit',expectedVersion:row.version,afterEvidenceId:val(f,'after')}),'After-work proof recorded.')}>
@@ -133,7 +141,14 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
           <label>Independent acceptance notes <textarea name="acceptance" required maxLength={750}/></label>
           <button style={buttonStyles.secondary} disabled={working} type="submit">Accept punch work</button>
         </form>}
-        {row.status==='ready'&&canManage&&!row.canAccept&&<p>A different manager must accept this work.</p>}
+        {canWrite&&row.canAccept&&<details><summary>Return for rework</summary>
+          <form style={form}
+            onSubmit={e=>void save(e,'/'+row.id,f=>({action:'return',expectedVersion:row.version,reason:val(f,'reason')}),'Punch work returned. Prior proof and review were kept.')}>
+            <label>What needs to change <textarea name="reason" required maxLength={750}/></label>
+            <button style={buttonStyles.secondary} disabled={working} type="submit">Return punch work to the worker</button>
+          </form>
+        </details>}
+        {row.status==='ready'&&canManage&&!row.canAccept&&<p>A different manager must review this work.</p>}
       </article>;
     })}
   </section>;

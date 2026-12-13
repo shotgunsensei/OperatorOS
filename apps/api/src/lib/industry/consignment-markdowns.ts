@@ -1,0 +1,100 @@
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import type {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Failure=(message:string)=>Error;
+type Data=Record<string,string|number|boolean|null>;
+type Scope={tenantId:string;actorId:string};
+const moduleSlug='consignment',stockType='industry_v1:stock_item',planType='industry_v1:markdown_plan',eventType='industry_v1:markdown_application';
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const isId=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
+const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=max;
+const validDay=(v:unknown):v is string=>{
+  if(typeof v!=='string'||!/^20\d\d-\d\d-\d\d$/.test(v))return false;
+  const parsed=new Date(v+'T00:00:00Z');
+  return Number.isFinite(+parsed)&&parsed.toISOString().slice(0,10)===v;
+};
+function required(raw:unknown,keys:string[]) {
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==keys.length||
+    keys.some(key=>!Object.hasOwn(raw,key)))throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  return raw as Record<string,unknown>;
+}
+export function parseConsignmentMarkdownPlan(raw:unknown):Data {
+  const row=required(raw,['stockId','expectedVersion','oldCents','newCents','effectiveOn','reference','reason','reviewed']);
+  if(!isId(row.stockId)||!count(row.expectedVersion,2147483647)||!count(row.oldCents,99_999_999)||
+    !count(row.newCents,99_999_999)||row.newCents>=row.oldCents||!validDay(row.effectiveOn)||
+    typeof row.reference!=='string'||typeof row.reason!=='string'||row.reviewed!==true)
+    throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  const reference=row.reference.trim().toUpperCase(),reason=row.reason.trim();
+  if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(reference)||reason.length<5||reason.length>180)
+    throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  return {stockId:row.stockId,expectedVersion:row.expectedVersion,oldCents:row.oldCents,newCents:row.newCents,
+    effectiveOn:row.effectiveOn,reference,reason};
+}
+export function parseConsignmentMarkdownApply(raw:unknown):Data {
+  const row=required(raw,['planId','reviewed']);
+  if(!isId(row.planId)||row.reviewed!==true)throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  return {planId:row.planId};
+}
+export function markdownStockStillExact(plan:Data, stock:{status:string;version:number;data:Record<string,unknown>}) {
+  return stock.status==='on_floor'&&stock.version===plan.expectedVersion&&stock.data.askingPriceCents===plan.oldCents;
+}
+const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
+const day=(now:Date)=>now.toISOString().slice(0,10);
+
+/** Both commands are invoked under the existing tenant + Consignment advisory lock. */
+export async function scheduleConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Failure,notFound:()=>Error){
+  const scope=lane(tenantId);
+  const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,planType),
+    sql`${items.data}->>'reference' = ${data.reference}`)).limit(1);
+  if(prior){
+    if(prior.createdByUserId===actorId&&Object.entries(data).every(([key,value])=>prior.data[key]===value))
+      return {record:prior,replay:true};
+    throw badState('This markdown reference already identifies a different plan.');
+  }
+  const now=new Date();
+  if(String(data.effectiveOn)<=day(now))throw badState('Schedule a markdown for a future UTC date.');
+  const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,String(data.stockId)))).limit(1);
+  if(!stock)throw notFound();
+  if(!markdownStockStillExact(data,stock))throw badState('Stock is no longer on the same floor price/version. Refresh before scheduling.');
+  const [record]=await tx.insert(items).values({
+    tenantId,createdByUserId:actorId,moduleSlug,itemType:planType,status:'scheduled',title:'Scheduled markdown',
+    data:{...data,sku:String(stock.data.sku),stockTitle:stock.title},
+  }).returning();
+  await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_markdown_scheduled',entityType:planType,
+    entityId:record.id,metadata:{moduleSlug,stockId:stock.id,oldCents:data.oldCents,newCents:data.newCents,effectiveOn:data.effectiveOn}});
+  return {record,replay:false};
+}
+export async function applyConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Failure,notFound:()=>Error){
+  const scope=lane(tenantId),planId=String(data.planId);
+  const [plan]=await tx.select().from(items).where(and(...scope,eq(items.itemType,planType),eq(items.id,planId))).limit(1);
+  if(!plan)throw notFound();
+  const [prior]=await tx.select().from(items).where(and(...scope,eq(items.itemType,eventType),
+    sql`${items.data}->>'planId' = ${planId}`)).limit(1);
+  if(prior){
+    if(prior.createdByUserId===actorId)return {record:prior,replay:true};
+    throw badState('Another manager already applied this markdown. Review the original application.');
+  }
+  const now=new Date(),appliedOn=day(now);
+  if(appliedOn<String(plan.data.effectiveOn))throw badState('This markdown is not due yet (UTC).');
+  const stockId=String(plan.data.stockId);
+  const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,stockId))).limit(1);
+  if(!stock)throw notFound();
+  const newCents=plan.data.newCents;
+  if(!markdownStockStillExact(plan.data,stock)||!count(newCents,99_999_999)||newCents>=Number(stock.data.askingPriceCents))
+    throw badState('The original floor price/version is no longer eligible. No price was changed.');
+  const [changed]=await tx.update(items).set({
+    data:{...stock.data,askingPriceCents:newCents},version:stock.version+1,updatedAt:now,
+  }).where(and(...scope,eq(items.id,stockId),eq(items.itemType,stockType),eq(items.status,'on_floor'),eq(items.version,stock.version)))
+    .returning({id:items.id});
+  if(!changed)throw badState('The stock changed. Refresh before reviewing another markdown.');
+  const [record]=await tx.insert(items).values({
+    tenantId,createdByUserId:actorId,moduleSlug,itemType:eventType,status:'applied',title:'Applied markdown',
+    data:{planId,stockId,appliedOn,reference:plan.data.reference,oldCents:plan.data.oldCents,newCents,
+      priorVersion:stock.version,newVersion:stock.version+1},
+  }).returning();
+  await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_markdown_applied',entityType:eventType,
+    entityId:record.id,metadata:{moduleSlug,planId,stockId,oldCents:plan.data.oldCents,newCents}});
+  return {record,replay:false};
+}

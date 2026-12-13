@@ -221,7 +221,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const receiptId = (await receipt.getByText(/^Receipt [a-f0-9-]{36}$/i).innerText()).slice(8);
   await page.getByText('Stock and recipes',{exact:true}).click();
   await stockDesk.getByRole('button',{name:'Load ingredients'}).click();
-  await stockDesk.getByLabel('Ingredient',{exact:true}).selectOption({label:'Brewed tea · mL'});
+  await stockDesk.getByRole('combobox',{name:'Ingredient',exact:true}).selectOption({label:'Brewed tea · mL'});
   await expect(teaStock.getByText('600 mL on hand',{exact:true})).toBeVisible();
   await teaStock.getByRole('button',{name:'View stock movement history'}).click();
   await expect(teaStock.getByText('Sale usage · -250 mL · 600 on hand · Paid recipe usage')).toBeVisible();

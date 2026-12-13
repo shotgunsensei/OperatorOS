@@ -30,11 +30,13 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
   const [zone,setZone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   if(!store.canManage)return null;
   const series=store.records.filter(row=>row.kind==='class_series');
+  const prerequisites=store.records.filter(row=>row.kind==='group_class'&&row.status==='completed');
   async function draft(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const f=new FormData(event.currentTarget),classLabel=text(f,'classLabel');
     try {
       const saved=await store.create({kind:'class_series',title:classLabel,status:'draft',data:{
+        ...(text(f,'prerequisite')?{prerequisiteId:text(f,'prerequisite')}:{}),
         classLabel,startsOn:text(f,'startsOn'),startTime:text(f,'startTime'),duration:Number(text(f,'duration')),
         capacity:Number(text(f,'capacity')),sessions:Number(text(f,'sessions')),timeZone:text(f,'timeZone'),
       }});
@@ -59,6 +61,9 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
         <label style={css.field}>Number of sessions<input name="sessions" type="number" min={2} max={12} defaultValue={4} required style={css.input}/></label>
         <label style={css.field}>Minutes per class<input name="duration" type="number" min={5} max={480} defaultValue={45} required style={css.input}/></label>
         <label style={css.field}>Seats per class<input name="capacity" type="number" min={1} max={20} defaultValue={6} required style={css.input}/></label>
+        <label style={css.field}>Series prerequisite<select name="prerequisite" style={css.input} defaultValue="">
+          <option value="">No prerequisite</option>{prerequisites.map(row=><option key={row.id} value={row.id}>{row.data.classLabel} · {row.data.date}</option>)}
+        </select></label>
         <label style={css.field}>Business time zone<input name="timeZone" value={zone} onChange={event=>setZone(event.target.value)} placeholder="America/New_York" maxLength={100} required style={css.input}/></label>
       </div>
       <div><button style={buttonStyles.primary} disabled={!ready}>Save schedule preview</button></div>
@@ -66,9 +71,11 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
     {!series.length&&<p style={css.quiet}>No series or drafts yet.</p>}
     {series.map(row=>{
       const plan=preview(row.data.preview);
+      const prior=prerequisites.find(item=>item.id===row.data.prerequisiteId);
       return <article key={row.id} aria-label={String(row.data.classLabel)+' series'} style={css.panel}>
         <div style={css.row}><strong>{row.data.classLabel}</strong><span>{row.status==='draft'?'Draft':row.status==='published'?'Published':'Cancelled'}</span></div>
         <p style={css.quiet}>{row.data.startTime} · {row.data.timeZone} · {row.data.sessions} session(s)</p>
+        {row.data.prerequisiteId&&<p style={css.quiet}>All sessions require attendance in {prior?.data.classLabel??'the selected earlier class'}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===row.id}
           onClick={()=>setSelected(selected===row.id?'':row.id)}>{selected===row.id?'Hide schedule':'Review schedule'}</button></div>
         {selected===row.id&&<>

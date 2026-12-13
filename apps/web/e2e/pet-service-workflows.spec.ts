@@ -581,3 +581,29 @@ test('pet manager approves an exact-cent internal invoice and downloads only bil
     'Private training · 3 × $10.05','Subtotal: $30.15','Discount: $0.17','Total before any applicable tax: $29.98','Currency: USD','',
   ]);
 });
+
+test('pet class desk reserves prerequisite seats only for pets marked attended',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+    row('entry','group_class','Entry skills','completed',{classLabel:'Entry skills',date:'2027-10-01',startTime:'14:00',duration:45,capacity:3}),
+    row('moss-entry','class_enrollment','Class reservation','attended',{classId:'entry',petId:'moss'}),
+    row('birch-entry','class_enrollment','Class reservation','no_show',{classId:'entry',petId:'birch'})];
+  await openFixture(page,'pet',records);
+  await page.getByRole('button',{name:'Schedule class'}).click();
+  const form=page.getByRole('form',{name:'Schedule group class'});
+  await form.getByLabel('Class name').fill('Advanced skills');
+  await form.getByLabel('Class date').fill('2027-10-04');
+  await form.getByLabel('Local class time').fill('14:00');
+  await form.getByLabel('Required prior class').selectOption('entry');
+  await form.getByRole('button',{name:'Open class roster'}).click();
+  const roster=page.getByRole('article',{name:'Advanced skills'});
+  await expect(roster.getByText(/Required attendance: Entry skills/)).toBeVisible();
+  const pets=roster.getByLabel('Pet for class');
+  await expect(pets.getByRole('option',{name:'Birch'})).toHaveCount(0);
+  await pets.selectOption({label:'Moss'});
+  await roster.getByRole('button',{name:'Reserve seat'}).click();
+  await expect(roster.getByText('Moss · Reserved',{exact:true})).toBeVisible();
+  expect(records.find(item=>item.title==='Advanced skills')?.data.prerequisiteId).toBe('entry');
+});

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
+import { applyPropertyBoardMinutesSchema, verifyPropertyBoardMinutesSchema } from './industry/property-board-minutes.js';
 import { applyPropertyAssessmentReviewSchema, verifyPropertyAssessmentReviewSchema } from './industry/property-assessment-review.js';
 import { applyPropertyOwnershipSchema, verifyPropertyOwnershipSchema } from './industry/property-ownership.js';
 import { applyPropertyPreventiveSchema, verifyPropertyPreventiveSchema } from './industry/property-preventive.js';
@@ -194,6 +195,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_pickup_display: ensureFoodRegisterPickupDisplay,
   hoa_private_assessment_review: () => applyPropertyAssessmentReviewSchema(databasePool),
   food_register_sale_ingredient_usage: ensureFoodRegisterSaleUsage,
+  hoa_private_board_minutes: () => applyPropertyBoardMinutesSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -801,6 +803,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterPickupDisplay();
   await verifyPropertyAssessmentReviewSchema(databasePool);
   await verifyFoodRegisterSaleUsage();
+  await verifyPropertyBoardMinutesSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {
