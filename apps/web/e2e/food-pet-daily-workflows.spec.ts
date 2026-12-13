@@ -72,6 +72,9 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
  await page.getByLabel('Follow-up for staff').fill('Repeat calm entry next session.');
  await page.getByLabel('At-home practice for the pet owner (optional)').fill('Practice a calm sit twice before opening the door.');
+ await page.getByLabel('Add an owner-facing visit report').check();
+ await page.getByLabel('Visit outcome').selectOption('adapted');
+ await page.getByLabel('Summary to share with owner').fill('We practiced shorter leash sessions today.');
  await page.getByRole('button',{name:'Complete visit'}).click();
  await expect(page.getByText('Studio pass · Credit used')).toBeVisible();
  await page.getByRole('button',{name:'Refresh'}).click();await page.getByText('Booking ledger (1)').click();
@@ -86,6 +89,14 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  const pieces:Buffer[] = [];
  for await (const piece of stream) pieces.push(Buffer.from(piece));
  expect(Buffer.concat(pieces).toString('utf8')).toBe('At-home practice for Moss\nVisit date: 2026-12-06\n\nPractice a calm sit twice before opening the door.\n');
+ await page.getByText('Owner visit reports',{exact:true}).click();
+ const report = page.getByRole('article',{name:'Visit report from 2026-12-06'});
+ await expect(report.getByText('We practiced shorter leash sessions today.')).toBeVisible();
+ const [ownerReport] = await Promise.all([page.waitForEvent('download'),report.getByRole('button',{name:'Download owner report'}).click()]);
+ expect(ownerReport.suggestedFilename()).toBe('pet-visit-2026-12-06.txt');
+ const shared:Buffer[] = [];
+ for await (const part of await ownerReport.createReadStream()) shared.push(Buffer.from(part));
+ expect(Buffer.concat(shared).toString('utf8')).toBe('Visit report for Moss\nVisit date: 2026-12-06\nOutcome: Completed with adjustments\n\nWe practiced shorter leash sessions today.\n');
  await page.getByRole('region',{name:'Pet visit packages'}).screenshot({path:info.outputPath('pet-visit-wallet.png')});
 });
 test('pet front desk can isolate a staff agenda and jump past days with no active visits', async ({page}) => {

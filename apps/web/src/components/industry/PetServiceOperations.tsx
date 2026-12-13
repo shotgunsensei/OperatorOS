@@ -21,6 +21,8 @@ const css = {
   badge: { fontSize: 12, border: '1px solid ' + semantic.border, borderRadius: 16, padding: '4px 8px' },
 } satisfies Record<string, CSSProperties>;
 
+const outcomes: ReadonlyArray<readonly [string,string]> = [['as_planned','Completed as planned'],['adapted','Completed with adjustments'],['ended_early','Ended early']];
+const outcomeLabel = (value: string) => outcomes.find(([key]) => key === value)?.[1];
 const visitState: Record<string, string> = { booked: 'Booked', arrived: 'Checked in', completed: 'Completed', cancelled: 'Cancelled', no_show: 'No-show' };
 const s = (row: Row, key: string) => String(row.data[key] ?? '');
 const get = (data: FormData, key: string) => String(data.get(key) ?? '').trim();
@@ -36,16 +38,29 @@ function localDate() {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
 
-function downloadHomework(petName: string, visitDate: string, instructions: string) {
-  const url = URL.createObjectURL(new Blob(
-    ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'],
-    { type: 'text/plain;charset=utf-8' },
-  ));
+function downloadText(filename: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'pet-practice-' + visitDate + '.txt';
+  link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadHomework(petName: string, visitDate: string, instructions: string) {
+  downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
+}
+
+function VisitReportFields() {
+  const [enabled, setEnabled] = useState(false);
+  return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
+    <legend>Visit report</legend>
+    <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
+    {enabled && <>
+      <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+      <Field label="Summary to share with owner"><textarea name="ownerSummary" required maxLength={1000} style={css.input} placeholder="What you worked on and how the pet responded" /></Field>
+    </>}
+  </fieldset>;
 }
 
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
@@ -142,7 +157,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   async function complete(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
-      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework') } });
+      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary') } : {}) } });
       setShowRecorded(true); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -214,7 +229,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                <p style={css.quiet}>Only this optional practice note, the pet name, and the visit date go into the downloadable handout. Nothing is sent automatically.</p>
+                <VisitReportFields />
+                <p style={css.quiet}>The practice handout is separate. The owner report includes the pet name, date, outcome, and shared summary only. Nothing is sent automatically.</p>
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
             </article>;
@@ -261,6 +277,21 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{s(row, 'ownerHomework')}</p>
                 <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadHomework(pet.title, s(row, 'date'), s(row, 'ownerHomework'))}>Download practice note</button></div>
               </article>)}
+            </details>}
+            {petHistory.some(row => row.status === 'completed' && row.data.ownerSummary && outcomeLabel(s(row, 'careOutcome'))) && <details>
+              <summary>Owner visit reports</summary>
+              <p style={css.quiet}>Review the summary before sharing. Staff notes and handling instructions are not included.</p>
+              {petHistory.filter(row => row.status === 'completed' && row.data.ownerSummary && outcomeLabel(s(row, 'careOutcome'))).map(row => {
+                const visitDate = s(row, 'date');
+                const outcome = outcomeLabel(s(row, 'careOutcome'));
+                const summary = s(row, 'ownerSummary');
+                return <article key={row.id} style={css.day} aria-label={'Visit report from ' + visitDate}>
+                  <strong>{visitDate} · {outcome}</strong>
+                  <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{summary}</p>
+                  <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadText('pet-visit-' + visitDate + '.txt',
+                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n'].join(''))}>Download owner report</button></div>
+                </article>;
+              })}
             </details>}
             {petHistory.length > 0 && <details><summary>Recent visit history</summary><ul>
               {petHistory.slice(0, 5).map(row => <li key={row.id}>{s(row, 'date')} · {row.title} · {visitState[row.status]}{row.data.followUp ? ' · ' + s(row, 'followUp') : ''}</li>)}
