@@ -33,8 +33,15 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='worker_time_off'){
+       const worker=rows.find(item=>item.id===body.data.qualificationId)!;
+       const matched=rows.filter(item=>item.kind==='service_booking'&&item.data.workerQualificationId===worker.id&&
+         String(item.data.date)>=body.data.from&&String(item.data.date)<=body.data.through&&['booked','arrived'].includes(item.status));
+       Object.assign(saved.data,{workerId:worker.data.workerId,workerLabel:worker.title,reviewCount:matched.length,
+         reviewVisits:JSON.stringify(matched.map(item=>({date:item.data.date,time:item.data.startTime,title:item.title})))});
+     }
      if(body.kind==='visit_dispatch'){
        const visit=rows.find(r=>r.id===body.data.visitId)!;
        const original=rows.find(r=>r.id===visit.data.workerQualificationId)!;
@@ -497,4 +504,34 @@ test('pet dated wallet offers only a matching booking and records a separate cor
   await expect(wallet.getByText('Credit corrections (2)',{exact:true})).toBeVisible();
   expect(records.find(item=>item.id==='visit')?.status).toBe('no_show');
   expect(records.filter(item=>item.kind==='package_adjustment').map(item=>item.data.action)).toEqual(['restore','reverse']);
+});
+
+test('pet manager reviews an assigned appointment before blocking worker time off',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('worker','worker_qualification','Morgan','qualified',{workerId:'account',effectiveFrom:'2027-06-01',validThrough:'2027-06-15'}),
+    row('visit','service_booking','Assigned visit','booked',{petId:'pet',workerQualificationId:'worker',date:'2027-06-12',
+      startTime:'10:00',duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:''})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Worker time off');
+  await desk.getByText('Worker time off',{exact:true}).click();
+  await desk.getByLabel('Qualified worker').selectOption('worker');
+  await desk.getByLabel('First day off').fill('2027-06-12');
+  await desk.getByLabel('Last day off').fill('2027-06-13');
+  await desk.getByLabel('Private scheduling note').fill('Synthetic private schedule note');
+  await desk.getByRole('button',{name:'Review assigned visits'}).click();
+  const record=desk.getByRole('article',{name:'Morgan time off'});
+  await expect(record.getByLabel('Current assigned visit conflicts').getByText(/Assigned visit/)).toBeVisible();
+  await expect(record.getByRole('button',{name:'Activate time off'})).toBeDisabled();
+  await page.getByLabel('Agenda date').fill('2027-06-12');
+  page.once('dialog',dialog=>void dialog.accept());
+  await page.getByRole('button',{name:'Cancel visit',exact:true}).click();
+  await record.getByRole('button',{name:'Activate time off'}).click();
+  await expect(record.getByText(/Blocked for assignments/)).toBeVisible();
+  await record.getByText('Private note and original review (1)',{exact:true}).click();
+  await expect(record.getByText('Synthetic private schedule note')).toBeVisible();
+  await expect(record.getByText(/Assigned visit/)).toBeVisible();
+  await record.getByRole('button',{name:'Withdraw time off'}).click();
+  await expect(record.getByText(/Withdrawn/)).toBeVisible();
 });

@@ -7,6 +7,7 @@ import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
+import { PetWorkerTimeOff } from './PetWorkerTimeOff';
 import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
 import { PetGroupClasses } from './PetGroupClasses';
 import { PetPackageWallet, VisitPackagePicker, creditState,petVisitServices } from './PetPackageWallet';
@@ -321,6 +322,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
+    <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
     <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     <div style={css.row}>
       {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??'');setBookingDate(day);setBookingService('');setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}

@@ -3299,7 +3299,11 @@ export const industryOperationsApi = {
 };
 
 export interface FoodRegisterDrawer { id: string; floatCents: number; closedAt: string | null }
-export interface FoodRegisterStation { id: string; label: string; assignedToYou: boolean; activeDrawer: FoodRegisterDrawer | null }
+export interface FoodRegisterStation {
+  id:string; label:string; assignedToYou:boolean; activeDrawer:FoodRegisterDrawer|null;
+  /** Present only for eligible staff at a selected pickup pilot station. */
+  pickupDisplayAvailable?:true;
+}
 export type FoodRegisterPrepLane = 'hot' | 'cold';
 export interface FoodRegisterItem {
   id: string; name: string; allergyNotes: string; prepLane?: FoodRegisterPrepLane;
@@ -3411,6 +3415,13 @@ export const foodRegisterApi = {
       stockRecipes(station,menu)+'?'+new URLSearchParams({itemId,variantId,...(after?{after}:{})})),
   publishRecipe:(tenant:string,station:string,menu:string,id:string,command:FoodRecipeInput)=>
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
+  pickupBoard:(tenant:string,station:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{ready:string[]}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/board','GET',undefined,signal),
+  admitPickup:(tenant:string,station:string,receipt:string)=>
+    foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt),'PUT',{}),
+  endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string})=>
+    foodRegisterFetch<{code:string;action:'collected'|'dismissed'}>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'PUT',command),
   stations: (tenant: string, after?: string, signal?: AbortSignal) =>
     foodRegisterFetch<{stations:FoodRegisterStation[];nextCursor:string|null}>(tenant,'/stations'+registerParams(after),'GET',undefined,signal),
   cashiers:(tenant:string,after?:string,signal?:AbortSignal)=>

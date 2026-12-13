@@ -1,0 +1,71 @@
+'use client';
+
+import type {CSSProperties,FormEvent} from 'react';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import type {useIndustryRecords} from './useIndustryRecords';
+
+type Store=ReturnType<typeof useIndustryRecords>;
+const css={
+  panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
+  fields:{display:'grid',gap:9},
+  label:{display:'grid',gap:4},
+  input:{width:'100%',minHeight:40,boxSizing:'border-box',padding:8,color:semantic.text,background:semantic.bg,
+    border:'1px solid '+semantic.border,borderRadius:7},
+  buttons:{display:'flex',flexWrap:'wrap',gap:8},
+} satisfies Record<string,CSSProperties>;
+const get=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const statuses:Record<string,string>={draft:'Review required',active:'Blocked for assignments',withdrawn:'Withdrawn'};
+
+export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
+  if(!store.canManage)return null;
+  const roster=store.records.filter(row=>row.kind==='worker_qualification');
+  const qualifying=roster.filter(row=>row.status==='qualified');
+  const periods=store.records.filter(row=>row.kind==='worker_time_off');
+  const assignments=store.records.filter(row=>row.kind==='service_booking'&&['booked','arrived'].includes(row.status));
+  async function preview(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const form=event.currentTarget,f=new FormData(form);
+    try{
+      await store.create({kind:'worker_time_off',title:'Worker time off',status:'draft',data:{qualificationId:get(f,'qualification'),
+        from:get(f,'from'),through:get(f,'through'),privateReason:get(f,'reason')}});
+      form.reset();
+    }catch{}
+  }
+  return <details aria-label="Worker time off" style={css.panel}>
+    <summary>Worker time off</summary>
+    <p>Record all-day local dates against the worker’s account. Preview includes assigned bookings; move, reassign, or cancel them before activating. This does not apply to visits booked only with a typed staff name.</p>
+    {canWrite&&qualifying.length>0&&<form aria-label="Review worker time off" style={css.fields} onSubmit={event=>void preview(event)}>
+      <label style={css.label}>Qualified worker<select name="qualification" style={css.input} required defaultValue="">
+        <option value="">Choose a worker</option>{qualifying.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
+      </select></label>
+      <label style={css.label}>First day off<input type="date" name="from" style={css.input} required/></label>
+      <label style={css.label}>Last day off<input type="date" name="through" style={css.input} required/></label>
+      <label style={css.label}>Private scheduling note<textarea name="reason" style={css.input} maxLength={300} required/></label>
+      <div><button style={buttonStyles.primary} disabled={!ready}>Review assigned visits</button></div>
+    </form>}
+    {!qualifying.length&&<p>Qualify a worker before reviewing their time off.</p>}
+    {periods.map(period=>{
+      const activeAssignment=assignments.filter(visit=>String(visit.data.date)>=String(period.data.from)&&
+        String(visit.data.date)<=String(period.data.through)&&
+        roster.find(pass=>pass.id===visit.data.workerQualificationId)?.data.workerId===period.data.workerId);
+      const previewList=JSON.parse(String(period.data.reviewVisits)) as {date:string;time:string;title:string}[];
+      return <article key={period.id} aria-label={String(period.data.workerLabel)+' time off'} style={css.panel}>
+        <strong>{period.data.workerLabel} · {period.data.from} to {period.data.through} · {statuses[period.status]}</strong>
+        <details><summary>Private note and original review ({Number(period.data.reviewCount)>25?'25+':period.data.reviewCount})</summary>
+          <p>{period.data.privateReason}</p>
+          {previewList.length>0&&<ul>{previewList.map((entry,index)=><li key={index}>{entry.date} · {entry.time} · {entry.title}</li>)}</ul>}
+        </details>
+        {period.status==='draft'&&<div aria-label="Current assigned visit conflicts">
+          {activeAssignment.length?<ul>{activeAssignment.map(visit=><li key={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</li>)}</ul>
+            :<p>No open conflicts in the currently loaded agenda. The server checks again before activation.</p>}
+        </div>}
+        {canWrite&&<div style={css.buttons}>
+          {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||activeAssignment.length>0}
+            onClick={()=>void store.update(period,{status:'active'}).catch(()=>{})}>Activate time off</button>}
+          {period.status!=='withdrawn'&&<button type="button" style={buttonStyles.secondary} disabled={!ready}
+            onClick={()=>void store.update(period,{status:'withdrawn'}).catch(()=>{})}>Withdraw time off</button>}
+        </div>}
+      </article>;
+    })}
+  </details>;
+}

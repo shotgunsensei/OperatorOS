@@ -37,6 +37,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterStock();
   await ensureFoodRegisterStock();
   await verifyFoodRegisterStock();
+  const {ensureFoodRegisterPickupDisplay,verifyFoodRegisterPickupDisplay}=
+    await import('../src/lib/industry/food-register-pickup-schema.js');
+  await ensureFoodRegisterPickupDisplay();
+  await ensureFoodRegisterPickupDisplay();
+  await verifyFoodRegisterPickupDisplay();
   await ensureFoodRegisterMovements();
   await ensureFoodRegisterKitchenTickets();
   await ensureFoodRegisterKitchenTickets();
@@ -66,11 +71,12 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   const actor = async () => {
     const user = await createTestUser(); actors.push(user); return user;
   };
-  let tenantId: string | undefined, moduleId: string | undefined;
+  let tenantId: string | undefined, neighborTenantId: string | undefined, moduleId: string | undefined;
   const slug = 'food-truck-ops', base = `/v1/modules/${slug}/register`;
   try {
     const manager = await actor(), cashier = await actor(), coworker = await actor(), outsider = await actor();
     const t = tenantId = manager.currentTenantId;
+    neighborTenantId=outsider.currentTenantId;
     const m = moduleId = (await createTestModule(slug)).id;
     for (const u of [cashier, coworker]) {
       await db.insert(tenantUsers).values({ tenantId: t, userId: u.id, role: 'member' });
@@ -87,10 +93,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       await registerFoodRegisterRoutes(unarmed);
       assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/drawers/:drawerId/offline/setup'}),false);
+      const {registerFoodRegisterStationRoutes}=await import('../src/routes/food-register-station-routes.js');
+      await registerFoodRegisterStationRoutes(unarmed,{});
+      assert.equal(unarmed.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),false);
+      assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),false);
+      assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),false);
+      const malformed=Fastify();
+      try{
+        await registerFoodRegisterStationRoutes(malformed,{OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID:t+','+outsider.currentTenantId});
+        assert.equal(malformed.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),false);
+      }finally{await malformed.close();}
     } finally { await unarmed.close(); }
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
+    process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     try { await registerModuleShellRoutes(app); }
-    finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
+    finally {
+      delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
+      delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
+    }
+    assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
+    assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
+    assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),true);
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
       app.inject({ method, url: base + path, payload, headers: {
@@ -122,6 +145,27 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT', spot, manager, { ...setup, label: 'Different setup' }), 409);
     assert.deepEqual(check(await call('GET','/stations', coworker),200), { stations: [], nextCursor: null });
     assert.deepEqual(check(await call('GET','/stations', outsider, undefined, outsider.currentTenantId),200), { stations: [], nextCursor: null });
+    for(const selected of [manager,cashier]){
+      assert.equal(check(await call('GET','/stations',selected),200).stations[0].pickupDisplayAvailable,true);
+    }
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
+    const viewerStation=check(await call('GET','/stations',cashier),200).stations[0];
+    assert.ok(viewerStation.assignedToYou);
+    assert.equal('pickupDisplayAvailable' in viewerStation,false);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
+    // A fully authorized owner/cashier in another workspace still cannot
+    // discover or reach any pickup endpoint. Malformed values must remain
+    // 404 there, not disclose pilot validators or state.
+    const outside=outsider.currentTenantId;
+    const outsideDesk='/stations/'+randomUUID();
+    check(await call('PUT',outsideDesk,outsider,{...setup,label:'Non-pilot register',cashierId:outsider.id},outside),201);
+    const otherStation=check(await call('GET','/stations',outsider,undefined,outside),200).stations[0];
+    assert.ok(otherStation.assignedToYou);
+    assert.equal('pickupDisplayAvailable' in otherStation,false);
+    assert.equal(check(await call('GET',outsideDesk+'/pickup-display/board?unknown=1',outsider,undefined,outside),404).code,'REGISTER_PICKUP_NOT_FOUND');
+    assert.equal(check(await call('PUT',outsideDesk+'/pickup-display/receipts/not-a-receipt',outsider,{unverified:true},outside),404).code,'REGISTER_PICKUP_NOT_FOUND');
+    assert.equal(check(await call('PUT',outsideDesk+'/pickup-display/entries/not-a-code',outsider,{unverified:true},outside),404).code,'REGISTER_PICKUP_NOT_FOUND');
+    assert.equal(check(await call('GET',spot+'/pickup-display/board',outsider,undefined,outside),404).code,'REGISTER_PICKUP_NOT_FOUND');
     const open = (user: User, drawer: string, cash: number, tenant = t) =>
       call('PUT', spot + '/drawers/' + drawer, user, { floatCents: cash }, tenant);
     const d = randomUUID();
@@ -139,7 +183,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await open(cashier,d,5001),409);
     assert.equal(check(await open(cashier, randomUUID(), 5000),409).code,'REGISTER_STATION_HAS_OPEN_DRAWER');
     const list = check(await call('GET','/stations', cashier),200);
-    assert.deepEqual(list,{ stations:[{ ...configured, assignedToYou:true, activeDrawer:session }], nextCursor: null });
+    assert.deepEqual(list,{ stations:[{ ...configured, assignedToYou:true, activeDrawer:session, pickupDisplayAvailable:true }], nextCursor: null });
     const totals = await db.execute(sql`SELECT count(*)::int AS count FROM food_register_drawers WHERE tenant_id=${t}`);
     assert.deepEqual(totals.rows,[{ count:1 }]);
     const stationTwo = randomUUID(), second = '/stations/' + stationTwo;
@@ -465,6 +509,70 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     ]);
     assert.ok(receipt.tenders.every((row: Record<string,unknown>)=>!('operationId' in row)&&!('actorId' in row)));
     assert.equal('note' in receipt,false);
+    const pickup=spot+'/pickup-display', board=pickup+'/board', admit=pickup+'/receipts/'+receipt.id;
+    const publicGet=await app.inject({method:'GET',url:base+board});
+    assert.equal(publicGet.statusCode,401);
+    assert.equal(publicGet.headers['cache-control'],'no-store');
+    check(await call('GET',board,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',board,coworker),404);
+    check(await call('GET',board+'?tenantId='+t,cashier),400);
+    check(await call('PUT',second+'/pickup-display/receipts/'+receipt.id,manager,{}),404);
+    check(await call('PUT',admit,coworker,{}),404);
+    check(await call('PUT',admit,cashier,{code:'CUSTOMER_NAME'}),400);
+    const admissions=await Promise.all([call('PUT',admit,cashier,{}),call('PUT',admit,cashier,{})]);
+    assert.deepEqual(admissions.map(r=>r.statusCode).sort(),[200,201]);
+    const assigned=admissions[0].json();
+    assert.deepEqual(admissions[1].json(),assigned);
+    assert.deepEqual(Object.keys(assigned),['code']);
+    assert.match(assigned.code,/^[2-9A-HJKMNP-Z]{6}$/);
+    assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
+    const remove=pickup+'/entries/'+assigned.code, done={action:'collected',commandId:randomUUID()};
+    assert.equal(check(await call('PUT',remove,cashier,done),409).code,'REGISTER_PICKUP_NOT_READY');
+    const coldAction=cold+'/tickets/'+d+'/'+orderId+'/action';
+    check(await call('PUT',ticketPath,cashier,{action:'ready',revision:2,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
+    check(await call('PUT',coldAction,manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('GET',board,manager),200),{ready:[assigned.code]});
+    assert.deepEqual(check(await call('GET',second+'/pickup-display/board',manager),200),{ready:[]});
+    check(await call('PUT',coldAction,manager,{action:'recall',revision:1,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
+    assert.equal(check(await call('PUT',remove,cashier,done),409).code,'REGISTER_PICKUP_NOT_READY');
+    check(await call('PUT',coldAction,manager,{action:'ready',revision:2,commandId:randomUUID()}),200);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
+    check(await call('GET',board,cashier),403);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
+    const collects=await Promise.all([call('PUT',remove,cashier,done),call('PUT',remove,cashier,done)]);
+    assert.deepEqual(collects.map(r=>r.statusCode).sort(),[200,201]);
+    assert.deepEqual(collects[0].json(),{code:assigned.code,action:'collected'});
+    assert.deepEqual(collects[1].json(),collects[0].json());
+    assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
+    check(await call('PUT',remove,cashier,{...done,action:'dismissed'}),409);
+    assert.deepEqual(check(await call('PUT',admit,manager,{}),200),assigned);
+    const neighborDrawer=race.find(r=>r.statusCode===201)?.json().id;
+    const neighborOrder=randomUUID(), neighborTicket='/drawers/'+neighborDrawer+'/orders/'+neighborOrder;
+    check(await call('PUT',neighborTicket,cashier,{...orderInput,expectedMenuId:secondMenuId}),201);
+    const neighborReceipt=check(await call('POST',neighborTicket+'/cash',cashier,
+      {operationId:'pickup-privacy-refund-fixture',expectedVersion:1,receivedCents:700}),200).receiptId;
+    const neighborPickup=second+'/pickup-display', neighborBoard=neighborPickup+'/board';
+    const neighborCode=check(await call('PUT',neighborPickup+'/receipts/'+neighborReceipt,cashier,{}),201).code;
+    for(const lane of ['hot','cold']){
+      check(await call('PUT',second+'/kitchen/'+lane+'/tickets/'+neighborDrawer+'/'+neighborOrder+'/action',manager,
+        {action:'ready',revision:0,commandId:randomUUID()}),200);
+    }
+    assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[neighborCode]});
+    await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()-interval '5 hours'
+      WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
+    assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
+    await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()
+      WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
+    assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[neighborCode]});
+    check(await call('PUT','/drawers/'+neighborDrawer+'/receipts/'+neighborReceipt+'/cash-refunds/'+randomUUID(),manager,
+      {amountCents:1,reason:'Synthetic pickup privacy check'}),201);
+    assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
+    assert.equal(check(await call('PUT',neighborPickup+'/entries/'+neighborCode,cashier,
+      {action:'collected',commandId:randomUUID()}),409).code,'REGISTER_PICKUP_NOT_READY');
+    check(await call('PUT',neighborPickup+'/entries/'+neighborCode,manager,
+      {action:'dismissed',commandId:randomUUID()}),201);
     assert.equal(check(await call('GET',receipts+'?orderId='+orderId,cashier),200).receipts[0].id,receipt.id);
     assert.deepEqual(check(await call('GET',receipts+'?after='+receipt.id,cashier),200),{ receipts:[], nextCursor:null });
     const missing = check(await call('GET',receipts+'/'+randomUUID(),cashier),404);
@@ -751,6 +859,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(posted.sales[0].changeCents,133);
       const receiptId=posted.sales[0].receiptId;
       assert.ok(receiptId);
+      check(await call('PUT',pickup+'/receipts/'+receiptId,cashier,{}),404);
+      assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
       const rows=await db.execute(sql`SELECT 1 FROM food_register_cash_postings WHERE tenant_id=${t}
         AND drawer_id=${offlineDrawer} AND order_id=${sale.orderId} AND receipt_id=${receiptId}`);
       assert.equal(rows.rows.length,1);
@@ -833,6 +943,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const t = tenantId;
       await db.transaction(tx => deleteFoodRegisterTenantData(tx,t));
       await db.delete(tenantUsers).where(eq(tenantUsers.tenantId,t));
+    }
+    if(neighborTenantId){
+      const neighbor=neighborTenantId;
+      await db.transaction(tx=>deleteFoodRegisterTenantData(tx,neighbor));
     }
     for (const user of actors.reverse()) await cleanupUser(user.id);
     if (moduleId) await cleanupModule(moduleId);

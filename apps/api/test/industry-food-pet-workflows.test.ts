@@ -600,6 +600,52 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual([original.status,original.version,original.data.packageId],['no_show',chargedNoShow.version,datedPack.id]);
     assert.deepEqual(endRecords.filter((r:{kind:string;data:{packageId:string}})=>r.kind==='package_adjustment'&&r.data.packageId===datedPack.id)
       .map((r:{data:{action:string}})=>r.data.action).sort(),['restore','reverse']);
+    const workerTimeOff=(from:string,through:string,qualificationId=backupPass.id)=>({
+      kind:'worker_time_off',title:'Synthetic time off',data:{qualificationId,from,through,privateReason:'Manager-only scheduling marker'},
+    });
+    const designated=(date:string,startTime:string)=>({...visit,data:{...visit.data,petId:practicePet.id,date,startTime,
+      staff:'Backup Jules',workerQualificationId:backupPass.id}});
+    check(await post(pet,workerTimeOff('2027-06-01','2027-10-02')),400);
+    check(await post(pet,workerTimeOff('2027-06-12','2027-06-13'),staff),403);
+    check(await post(pet,workerTimeOff('2027-06-12','2027-06-13'),other),404);
+    const reviewInput=workerTimeOff('2027-06-12','2027-06-13');
+    check(await post(pet,{...reviewInput,data:{...reviewInput.data,workerId:backupActor.id,workerLabel:'Forged',reviewCount:0,reviewVisits:'[]'}}),409);
+    const conflictBooking=check(await post(pet,designated('2027-06-12','09:00')),201);
+    const reviewedAbsence=check(await post(pet,reviewInput),201);
+    assert.equal(reviewedAbsence.data.reviewCount,1);
+    assert.deepEqual(JSON.parse(reviewedAbsence.data.reviewVisits).map((item:{date:string;time:string})=>[item.date,item.time]),[['2027-06-12','09:00']]);
+    check(await patch(pet,reviewedAbsence,{status:'active'},staff),404);
+    check(await patch(pet,reviewedAbsence,{status:'active'}),409);
+    check(await patch(pet,conflictBooking,{status:'cancelled'}),200);
+    const competingBooking=check(await post(pet,designated('2027-06-13','12:45')),201);
+    check(await patch(pet,reviewedAbsence,{status:'active'}),409);
+    check(await patch(pet,competingBooking,{data:{date:'2027-06-14'}}),200);
+    const absenceRace=await Promise.all([patch(pet,reviewedAbsence,{status:'active'}),patch(pet,reviewedAbsence,{status:'active'})]);
+    assert.deepEqual(absenceRace.map(r=>r.statusCode).sort(),[200,409]);
+    const activeAbsence=absenceRace.find(r=>r.statusCode===200)!.json();
+    assert.equal(activeAbsence.data.workerId,backupActor.id);
+    assert.equal(activeAbsence.data.reviewVisits,reviewedAbsence.data.reviewVisits);
+    const unavailable=await post(pet,designated('2027-06-12','09:15'));
+    check(unavailable,409);
+    assert.equal(unavailable.body.includes(reviewInput.data.privateReason),false);
+    check(await post(pet,designated('2027-06-13','09:15')),409);
+    const neighbouring=check(await post(pet,designated('2027-06-11','09:15')),201);
+    check(await patch(pet,neighbouring,{data:{date:'2027-06-12'}}),409);
+    const otherAssigned=check(await post(pet,{...designated('2027-06-12','10:15'),
+      data:{...designated('2027-06-12','10:15').data,workerQualificationId:replacement.id,staff:worker.name}}),201);
+    const backupUnavailable=check(await post(pet,reportDispatch(otherAssigned.id)),201);
+    check(await patch(pet,backupUnavailable,decision(backupPass.id)),409);
+    const overlapsAbsence=check(await post(pet,workerTimeOff('2027-06-13','2027-06-13')),201);
+    check(await patch(pet,overlapsAbsence,{status:'active'}),409);
+    check(await patch(pet,activeAbsence,{status:'withdrawn',data:{privateReason:'Rewrite note'}},owner),409);
+    check(await patch(pet,activeAbsence,{status:'withdrawn'}),200);
+    check(await patch(pet,backupUnavailable,decision(backupPass.id)),200);
+    assert.equal(check(await list(pet,backupActor),200).records.some((r:{kind:string})=>r.kind==='worker_time_off'),false);
+    const emptyReview=check(await post(pet,workerTimeOff('2027-06-15','2027-06-15')),201);
+    assert.equal(emptyReview.data.reviewCount,0);
+    const bookingVsAbsence=await Promise.all([patch(pet,emptyReview,{status:'active'}),post(pet,designated('2027-06-15','09:00'))]);
+    assert.equal(bookingVsAbsence.filter(r=>r.statusCode===409).length,1);
+    assert.equal(bookingVsAbsence.filter(r=>r.statusCode===200||r.statusCode===201).length,1);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

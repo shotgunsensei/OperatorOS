@@ -12,11 +12,11 @@ process.env.SESSION_SECRET ||= 'database-release-contract-test-secret-32-plus';
 test('database release plan is explicit, ordered, additive, and reusable by startup', async () => {
   const release = await import('../src/lib/database-release.js');
   assert.equal(release.DATABASE_RELEASE_CONTRACT.contractVersion, 1);
-  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 90);
+  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 91);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, release.DATABASE_RELEASE_STEPS.length);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.destructive, false);
-  assert.equal(release.DATABASE_RELEASE_STEPS.length, 90);
-  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 90);
+  assert.equal(release.DATABASE_RELEASE_STEPS.length, 91);
+  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 91);
   assert.equal(release.DATABASE_RELEASE_STEPS[0].id, 'base_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[58].id, 'core_suite_trial_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[59].id, 'forward_commerce_contract');
@@ -27,6 +27,9 @@ test('database release plan is explicit, ordered, additive, and reusable by star
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[70], { id: 'food_register_stations', kind: 'ddl' });
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[71], { id: 'food_register_menus', kind: 'ddl' });
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[72], { id: 'food_register_order_scope', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[90], { id: 'food_register_pickup_display', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,90))).digest('hex'),
+    '0942a48bb97410c9ca417dc6e6d47df76839dbe0db507cdb340e62ecab45f794', 'v91 preserves every v90 step');
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[89], { id: 'hoa_private_primary_ownership', kind: 'ddl' });
   assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,89))).digest('hex'),
     '416ec65709307c80c275137ba61d1beccfbe0a0e0ddd3a72c25ad8daeaf7edd1', 'v90 preserves every v89 step');

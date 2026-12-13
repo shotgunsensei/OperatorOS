@@ -7,6 +7,8 @@ import { publishRegisterMenu, readActiveRegisterMenu, registerMenuDefinition, Re
 import { RegisterAvailabilityError, setRegisterAvailability } from '../lib/industry/food-register-availability.js';
 import { changeKitchenTicket } from '../lib/industry/food-register-kitchen-actions.js';
 import { registerFoodRegisterStockRoutes } from './food-register-stock-routes.js';
+import { registerFoodRegisterPickupRoutes } from './food-register-pickup-routes.js';
+import { foodPickupPilotTenant,pickupPilotAuthority } from '../lib/industry/food-register-pickup-pilot.js';
 import { KitchenAccessError, readKitchenAssignment, readKitchenLanes, readKitchenQueue, updateKitchenAssignment } from '../lib/industry/food-register-kitchen-access.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess, type TenantContext } from '../lib/tenant-auth.js';
 
@@ -91,8 +93,10 @@ function invalid(reply: FastifyReply) {
   return reply.code(400).send({ code: 'REGISTER_INVALID_STATION_COMMAND', error: 'Check the station or opening cash details.' });
 }
 
-export async function registerFoodRegisterStationRoutes(app: FastifyInstance): Promise<void> {
+export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env:NodeJS.ProcessEnv=process.env): Promise<void> {
   await registerFoodRegisterStockRoutes(app);
+  const pickupTenantId=foodPickupPilotTenant(env);
+  await registerFoodRegisterPickupRoutes(app,{pilotTenantId:pickupTenantId});
   const noStore = async (_request: FastifyRequest, reply: FastifyReply) => { reply.header('Cache-Control','no-store'); };
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess('food-truck-ops')] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess], bodyLimit: 2048 };
@@ -138,9 +142,14 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance): P
   app.get(root, read, async (request, reply) => {
     const input = pageQuery.safeParse(request.query);
     if (!input.success) return invalid(reply);
-    const { tenantContext, user } = context(request);
-    try { return await readRegisterStations(tenantContext.tenantId, user.id, manager(request), input.data.after); }
-    catch (error) { return errorResponse(request,reply,error); }
+    const { tenantContext,user,tenantModuleAccessLevel }=context(request);
+    try {
+      const result=await readRegisterStations(tenantContext.tenantId,user.id,manager(request),input.data.after);
+      const access=pickupPilotAuthority(tenantContext,tenantModuleAccessLevel,pickupTenantId);
+      if(!access)return result;
+      return {...result,stations:result.stations.map(station=>access.manager||station.assignedToYou
+        ?{...station,pickupDisplayAvailable:true as const}:station)};
+    } catch(error){return errorResponse(request,reply,error);}
   });
   app.get(root + '/cashiers', read, async (request, reply) => {
     if (!manager(request)) return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to list cashiers.'});

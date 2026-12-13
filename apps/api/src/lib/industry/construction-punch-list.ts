@@ -1,0 +1,120 @@
+import {createHash} from 'node:crypto';
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items,tenantUsers} from '../../schema.js';
+import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
+
+const slug='permit-warranty';
+const kind='construction_field_punch_v1';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
+type Row=typeof items.$inferSelect;
+type Proof={id:string;reference:string;observed:string;creator:string;recordedAt:number};
+type Create={requestId:string;title:string;location:string;trade:string;assigneeId:string;beforeEvidenceId:string;instructions:string};
+type Action={action:'submit';expectedVersion:number;afterEvidenceId:string}|{action:'accept';expectedVersion:number;acceptance:string};
+export class PunchError extends Error{
+  constructor(readonly status:404|403|409,message:string){super(message);}
+}
+const missing=()=>new PunchError(404,'Punch item or proof reference not found.');
+const blocked=(message:string)=>new PunchError(409,message);
+const privateRows=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
+const privatePunch=(s:Scope)=>and(privateRows(s),eq(items.itemType,kind),sql`${items.data}->>'projectId'=${s.projectId}`);
+const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+const display=(p:Row,s:Scope)=>{
+  const {requestId:_,intakeDigest:__,...data}=p.data;
+  return {id:p.id,title:p.title,version:p.version,status:p.status,data,
+    canSubmit:p.status==='open'&&p.data.assigneeId===s.actorId,
+    canAccept:p.status==='ready'&&s.manager&&p.data.assigneeId!==s.actorId};
+};
+async function project(tx:Tx,s:Scope){
+  const [row]=await tx.select({id:items.id}).from(items).where(and(privateRows(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  if(!row)throw missing();
+}
+async function resolveProof(tx:Tx,s:Scope,id:string):Promise<Proof>{
+  const result=await tx.execute<Proof>(sql`
+    SELECT proof.id,proof.created_by_user_id AS creator,proof.data->>'reference' AS reference,
+      proof.data->>'observed' AS observed,(extract(epoch FROM proof.created_at)*1000000)::double precision AS "recordedAt"
+    FROM module_workflow_items proof
+    JOIN module_workflow_items inspection ON inspection.id::text=proof.data->>'inspectionId'
+    JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
+    WHERE proof.id=${id} AND proof.tenant_id=${s.tenantId} AND proof.module_slug=${slug}
+      AND proof.item_type='industry_v1:inspection_evidence' AND proof.status='recorded' AND proof.deleted_at IS NULL
+      AND proof.data->>'category' IN ('photo_reference','report_reference','correction') AND nullif(btrim(proof.data->>'reference'),'') IS NOT NULL
+      AND inspection.tenant_id=proof.tenant_id AND inspection.module_slug=proof.module_slug
+      AND inspection.item_type='industry_v1:inspection' AND inspection.deleted_at IS NULL
+      AND permit.tenant_id=proof.tenant_id AND permit.module_slug=proof.module_slug AND permit.item_type='industry_v1:permit'
+      AND permit.deleted_at IS NULL AND permit.data->>'projectId'=${s.projectId}`);
+  if(!result.rows.length)throw missing();
+  return result.rows[0];
+}
+export async function listPunch(s:Scope){
+  return db.transaction(async tx=>{
+    if(s.manager)await project(tx,s);
+    const rows=await tx.select().from(items).where(and(privatePunch(s),
+      s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`)).orderBy(items.createdAt,items.id).limit(201);
+    if(rows.length>200)throw blocked('This job exceeds the punch review limit.');
+    return rows.map(p=>display(p,s));
+  });
+}
+export async function createPunch(s:Scope,input:Create){
+  if(!s.manager)throw new PunchError(403,'A manager assigns punch items.');
+  await db.transaction(tx=>project(tx,s));
+  const access=await resolveTenantModuleAccess(input.assigneeId,s.tenantId,slug);
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('Choose a team member with Permit & Warranty write access.');
+  const {title,requestId,...fields}=input;
+  const intakeDigest=createHash('sha256').update(JSON.stringify({title,...fields})).digest('hex');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await project(tx,s);
+    const [prior]=await tx.select().from(items).where(and(privatePunch(s),sql`${items.data}->>'requestId'=${requestId}`)).limit(1);
+    if(prior){
+      if(prior.createdByUserId!==s.actorId||prior.data.intakeDigest!==intakeDigest)throw blocked('That request was already used for a different punch item.');
+      return {record:display(prior,s),replayed:true};
+    }
+    const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,input.assigneeId))).limit(1);
+    if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
+    const proof=await resolveProof(tx,s,input.beforeEvidenceId);
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,
+      title,status:'open',createdByUserId:s.actorId,data:{...fields,projectId:s.projectId,requestId,intakeDigest,
+        beforeReference:proof.reference,beforeObserved:proof.observed,assignedBy:s.actorId}}).returning();
+    await audit(tx,s,saved,'assigned');
+    return {record:display(saved,s),replayed:false};
+  });
+}
+async function audit(tx:Tx,s:Scope,row:Row,stage:string) {
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:kind,entityId:row.id,
+    action:'permit_punch_'+stage,metadata:{projectId:s.projectId,version:row.version}});
+}
+export async function changePunch(s:Scope,id:string,c:Action){
+  if(c.action==='accept'&&!s.manager)throw new PunchError(403,'A manager accepts completed punch work.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const [row]=await tx.select().from(items).where(and(privatePunch(s),eq(items.id,id))).limit(1);
+    if(!row||(!s.manager&&row.data.assigneeId!==s.actorId))throw missing();
+    if(row.version!==c.expectedVersion)throw blocked('The punch item changed. Reload before retrying.');
+    const data={...row.data};
+    if(c.action==='submit'){
+      if(row.data.assigneeId!==s.actorId)throw new PunchError(403,'Only the assigned worker can submit after-work proof.');
+      if(row.status!=='open')throw blocked('This punch item already has after-work proof.');
+      const before=await resolveProof(tx,s,String(data.beforeEvidenceId)),after=await resolveProof(tx,s,c.afterEvidenceId);
+      if(after.creator!==s.actorId||after.id===before.id||after.recordedAt<=before.recordedAt||after.observed<before.observed)
+        throw blocked('Record your own separate, later after-work reference for this exact job.');
+      Object.assign(data,{afterEvidenceId:after.id,afterReference:after.reference,afterObserved:after.observed,
+        submittedBy:s.actorId,submittedAt:new Date().toISOString()});
+    }else{
+      if(row.data.assigneeId===s.actorId||row.data.submittedBy===s.actorId)throw blocked('A manager other than the worker must accept the work.');
+      if(row.status!=='ready')throw blocked('The worker must submit after-work proof first.');
+      // Both source rows are append-only; reconfirm exact job and captured reference at review.
+      const first=await resolveProof(tx,s,String(data.beforeEvidenceId)),last=await resolveProof(tx,s,String(data.afterEvidenceId));
+      if(first.reference!==data.beforeReference||last.reference!==data.afterReference||last.creator!==data.submittedBy)
+        throw blocked('The evidence changed. Reopen the punch review.');
+      Object.assign(data,{acceptance:c.acceptance,acceptedBy:s.actorId,acceptedAt:new Date().toISOString()});
+    }
+    const status=c.action==='submit'?'ready':'accepted';
+    const [updated]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:new Date()}).where(and(privatePunch(s),
+      eq(items.id,row.id),eq(items.version,row.version))).returning();
+    if(!updated)throw blocked('The punch item changed. Reload before retrying.');
+    await audit(tx,s,updated,status);
+    return display(updated,s);
+  });
+}

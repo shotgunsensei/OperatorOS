@@ -146,6 +146,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   });
   await page.reload();
   await page.getByRole('button', { name: 'Open register' }).click();
+  const configuredPickupTenant=process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
+  await expect(page.getByRole('region',{name:'Pickup display controls'}))
+    .toHaveCount(configuredPickupTenant===actor.tenant_id?1:0);
   await page.getByRole('button', { name: 'Edit station menu' }).click();
   const editor = page.getByRole('form', { name: 'Station menu editor' });
   await editor.getByLabel('Kitchen routing').selectOption('cold');
