@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { once } from 'node:events';
 
 const scope='/food-register-offline/';
-const names=new Map([['index.html','text/html'],['register.css','text/css'],['register.js','text/javascript'],['sw.js','text/javascript']]);
+const names=new Map([['index.html','text/html'],['register.css','text/css'],['register.js','text/javascript'],['pilot.js','text/javascript'],['sw.js','text/javascript']]);
 const assets=resolve(import.meta.dirname,'../public/food-register-offline');
 let server:ReturnType<typeof createServer>;
 let origin:string;
@@ -41,13 +41,13 @@ test('only the verified shell starts offline after closing its tab',async({conte
   } finally {await fresh.close();}
   await page.goto(origin+scope+'index.html');
   await expect(page.getByRole('status')).toHaveText('Offline screen verified');
-  await expect(page.getByText('Cash entry is not enabled on this screen.')).toBeVisible();
+  await expect(page.getByText('Real cash entry is not enabled on this screen.')).toBeVisible();
   expect(await page.evaluate(async()=>{
     const result=await fetch('/api/private-probe',{credentials:'same-origin'});
     const keys=(await Promise.all((await caches.keys()).map(async key=>(await (await caches.open(key)).keys())
       .map(request=>new URL(request.url).pathname)))).flat().sort();
     return {probe:await result.json(),keys,controller:navigator.serviceWorker.controller?.scriptURL};
-  })).toEqual({probe:{private:true},keys:['index.html','register.css','register.js'].map(name=>scope+name),controller:origin+scope+'sw.js'});
+  })).toEqual({probe:{private:true},keys:['index.html','pilot.js','register.css','register.js'].map(name=>scope+name),controller:origin+scope+'sw.js'});
   await page.close();
   await context.setOffline(true);
   const reopened=await context.newPage();

@@ -635,7 +635,7 @@ async function createLinkedTradeFlowKitCustomer(
 export async function registerModuleShellRoutes(app: FastifyInstance) {
   await registerIndustryOperationsRoutes(app);
   await registerFoodRegisterRoutes(app);
-  registerPropertyCaseRoutes(app);
+  registerPropertyCaseRoutes(app,undefined,{followups:true});
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);

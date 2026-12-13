@@ -18,7 +18,7 @@ function parseSetup(value:unknown):Setup {
   return setup as Setup;
 }
 
-export async function stageWorkspaceOfflineSetup(tenant:string,drawer:string,signal?:AbortSignal) {
+export async function readWorkspaceOfflineSetup(tenant:string,drawer:string,signal?:AbortSignal) {
   if(!isSecureContext||location.href!==origin+workspace||!uuid.test(tenant)||!uuid.test(drawer))
     throw new Error('OFFLINE_WORKSPACE_REQUIRED');
   const endpoint='/api/modules/food-truck-ops/register/drawers/'+drawer+'/offline/setup';
@@ -30,6 +30,11 @@ export async function stageWorkspaceOfflineSetup(tenant:string,drawer:string,sig
     throw new Error('OFFLINE_SETUP_UNCONFIRMED');
   const setup=parseSetup(await response.json());
   if(tenant!==setup.tenant||drawer!==setup.drawer)throw new Error('OFFLINE_SETUP_UNCONFIRMED');
+  return setup;
+}
+
+export async function stageWorkspaceOfflineSetup(tenant:string,drawer:string,signal?:AbortSignal) {
+  const setup=await readWorkspaceOfflineSetup(tenant,drawer,signal);
   const staged={...setup,grantId:crypto.randomUUID(),at:Date.now()};
   sessionStorage.setItem(slot,JSON.stringify(staged));
   return {path:offlineRegisterLauncherPath};

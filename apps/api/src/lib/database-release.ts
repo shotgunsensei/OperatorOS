@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
-import { applyPropertyCasesSchema, verifyPropertyCasesSchema } from './industry/property-cases-db.js';
+import { applyPropertyCasesSchema, verifyPropertyCasesSchema, applyPropertyCaseFollowupSchema, verifyPropertyCaseFollowupSchema } from './industry/property-cases-db.js';
 import { ensureBaseTables, ensureExtendedTables } from './db-init.js';
 import {
   backfillFreeAccountAppsForAllTenants,
@@ -175,6 +175,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_register_offline_grants: ensureFoodRegisterOffline,
   food_register_offline_cash_batches: ensureFoodRegisterOfflineCash,
   hoa_private_case_portal: () => applyPropertyCasesSchema(databasePool),
+  hoa_private_case_followups: () => applyPropertyCaseFollowupSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -772,6 +773,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodRegisterOffline();
   await verifyFoodRegisterOfflineCash();
   await verifyPropertyCasesSchema(databasePool);
+  await verifyPropertyCaseFollowupSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

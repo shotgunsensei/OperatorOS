@@ -97,3 +97,33 @@ export async function verifyPropertyCasesSchema(db: Pick<PoolClient, 'query'>) {
   `);
   if(!result.rows[0]?.ready) throw new Error('Database release verification failed: HOA private case schema is incomplete');
 }
+
+/** Separate ordered addition: the first private-case release does not require this table. */
+export async function applyPropertyCaseFollowupSchema(db: Pick<PoolClient, 'query'>) {
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_case_followups (
+      tenant_id varchar(36) NOT NULL,
+      case_id uuid NOT NULL,
+      followup_id uuid NOT NULL,
+      note text NOT NULL,
+      received_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT hoa_case_followups_pkey PRIMARY KEY (tenant_id,case_id,followup_id),
+      CONSTRAINT hoa_case_followups_case_fk FOREIGN KEY (tenant_id,case_id)
+        REFERENCES hoa_private_cases (tenant_id,case_id) ON DELETE CASCADE,
+      CONSTRAINT hoa_case_followups_note_length CHECK (char_length(note) BETWEEN 1 AND 1500)
+    );
+  `);
+}
+
+export async function verifyPropertyCaseFollowupSchema(db: Pick<PoolClient, 'query'>) {
+  const result=await db.query<{ready:boolean}>(`
+    SELECT count(*)=3 AS ready
+    FROM pg_constraint
+    WHERE conrelid=to_regclass('hoa_case_followups') AND convalidated
+      AND ((conname='hoa_case_followups_pkey' AND contype='p')
+        OR (conname='hoa_case_followups_case_fk' AND contype='f' AND confdeltype='c'
+            AND confrelid=to_regclass('hoa_private_cases'))
+        OR (conname='hoa_case_followups_note_length' AND contype='c'))
+  `);
+  if(!result.rows[0]?.ready) throw new Error('Database release verification failed: HOA follow-up schema is incomplete');
+}

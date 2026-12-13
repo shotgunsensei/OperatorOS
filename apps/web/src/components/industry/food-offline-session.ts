@@ -10,7 +10,7 @@ type Grant=Parameters<Journal['confirm']>[0];
 type Receipt=Parameters<Journal['confirmReceipt']>[0];
 const path=offlineRegisterLauncherPath;
 const worker='/food-register-offline/sw.js';
-const version='1';
+const version='2';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function isLauncher() {
@@ -118,6 +118,16 @@ export function beginOfflineRegisterHandoff(scope:Scope,sale:Sale) {
 // The cashier must confirm money changed hands. A pending marker proves neither paid nor unpaid.
 export function recordReceivedOfflineCash(scope:Scope,sale:Sale) {
   return useSelected(scope,journal=>journal.record(sale));
+}
+
+export function readOfflineRegisterDesk(scope:Scope) {
+  return useSelected(scope,async journal=>({
+    journal:await journal.inspect(), menu:await journal.readMenu(), recovery:await journal.readRecovery(),
+  }));
+}
+
+export function quoteOfflineRegisterSale(scope:Scope,input:Parameters<Journal['quote']>[0]) {
+  return useSelected(scope,journal=>journal.quote(input));
 }
 
 export function inspectOfflineRegister(scope:Scope) {

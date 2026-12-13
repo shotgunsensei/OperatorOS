@@ -91,6 +91,7 @@ function batchPayload(grant:Grant,sales:Sale[],signature:string) {
 
 type Journal = {
   inspect:()=>Promise<{state:'missing'|'prepared'|'active'|'handoff_pending'|'sealed'|'settled';orderIds:string[];pendingOrderId?:string}>;
+  readRecovery:()=>Promise<{sale:Sale|null;receipt:Receipt|null}>;
   beginHandoff:(sale:Sale)=>Promise<'collect'|'pending'|'recorded'>;
   prepare:(menuId:string,grantId:string,stationId:string)=>Promise<Enrollment>;
   readMenu:()=>Promise<Pick<Grant,'menuId'|'stationId'|'definition'|'soldOutItemIds'>>;
@@ -171,6 +172,10 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
           return;
         }
         await persist(db,{...e,grant:pinned});
+      }),
+      readRecovery:()=>use(async()=>{
+        const e=await required();
+        return {sale:e.handoff?.sale??null,receipt:e.receipt??null};
       }),
       readMenu:()=>use(async()=>{
         const {grant}=await required();

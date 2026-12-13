@@ -59,3 +59,22 @@ total before offering to collect; the server still computes it independently
 from its own stored menu when syncing. Nothing from the grant is stored in
 the public shell cache. No database migration or live cashier feature is
 introduced here.
+
+## Disposable cashier view (shell version 2)
+
+The signed-in Workspace offers the launcher only when the assigned open
+drawer passes the server's disposable setup read. The handoff contains
+short-lived tab-local identifiers, not credentials. Enrollment still checks
+the authoritative scope before an offline journal can offer collection.
+The cashier view is explicitly marked for disposable test cash. Cash from
+actual customers is not eligible. It never claims to have sent prep to the
+kitchen while disconnected. The paid cash records and original receipts
+still settle via a manually confirmed sync with the current signed-in user.
+
+The build generates `pilot.js` from its checked-in TypeScript, verifies
+the worker pins for all four public assets, and writes the bundle only
+after verification. To refresh intentional source changes, run
+`node scripts/build-food-offline-pilot.mjs --refresh-pins` and then the
+production build and browser suite. A normal build does not rewrite pins.
+Increment the shell version when changing cache compatibility. Do not
+commit generated bundles, authenticated response data, or journal contents.

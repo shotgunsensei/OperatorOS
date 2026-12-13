@@ -13,7 +13,9 @@ type Unit={id:string;property:string;code:string};
 type Choice={id:string;name:string};
 type Mode='resident'|'reviewer'|'manager';
 type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
-type Props={tenantId:string;mode:Mode;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
+type Followup={id:string;note:string;receivedAt:string};
+type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean};
+type Props={tenantId:string;mode:Mode;followups?:boolean;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
 class CaseError extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
@@ -51,9 +53,13 @@ export default function PropertyPrivateCases(props:Props) {
   return <Cases key={props.tenantId+':'+props.mode} {...props}/>;
 }
 
-function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=[]}:Props) {
+function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],residentChoices=[]}:Props) {
   const [overview,setOverview]=useState<Overview|null>(null);
   const [selected,setSelected]=useState<Review|null>(null);
+  const [thread,setThread]=useState<{caseId:string;notes:Followup[]}|null>(null);
+  const [retryFollowup,setRetryFollowup]=useState(false);
+  const followupForm=useRef<HTMLFormElement|null>(null);
+  const pendingFollowup=useRef<{caseId:string;id:string;note:string}|null>(null);
   const [error,setError]=useState('');
   const [announcement,setAnnouncement]=useState('');
   const [busy,setBusy]=useState(false);
@@ -75,7 +81,7 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
     try{await operation(controller.signal);}
     catch(problem){
       if(!controller.signal.aborted){
-        if(problem instanceof CaseError && [401,403,404].includes(problem.status))setSelected(null);
+        if(problem instanceof CaseError && [401,403,404].includes(problem.status)){setSelected(null);setThread(null);}
         setError(problem instanceof CaseError?problem.message:fallback);
       }
     }finally{
@@ -92,11 +98,12 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
       active.current?.abort();
       active.current=null;
       unresolved.current=null;
+      pendingFollowup.current=null;
     };
   },[load,run]);
 
   function refresh() {
-    setSelected(null);
+    setSelected(null);setThread(null);
     void run(async signal=>{const next=await load(signal);if(!signal.aborted)setOverview(next);});
   }
   function submitReport(event?:FormEvent<HTMLFormElement>) {
@@ -152,10 +159,48 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
       if(!signal.aborted){setOverview(next);setAnnouncement(user?'Reviewer assigned.':'Assignment removed.');}
     });
   }
+  const threadPath=(id:string)=>reference(id)+'/follow-ups';
+  async function readThread(id:string,signal:AbortSignal) {
+    const result=await request<{followups:Followup[]}>(tenantId,threadPath(id),signal);
+    if(!signal.aborted)setThread({caseId:id,notes:result.followups});
+  }
+  function openFollowups(id:string) {
+    setThread(null);
+    void run(signal=>readThread(id,signal));
+  }
+  function sendFollowup(caseId:string,event?:FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if(event && !pendingFollowup.current) {
+      pendingFollowup.current={caseId,id:crypto.randomUUID(),note:text(new FormData(event.currentTarget),'followup')};
+    }
+    const draft=pendingFollowup.current;
+    if(!draft||draft.caseId!==caseId)return;
+    void run(async signal=>{
+      try{
+        const saved=await request<Followup>(tenantId,threadPath(caseId)+reference(draft.id),signal,'PUT',{note:draft.note});
+        if(signal.aborted)return;
+        pendingFollowup.current=null;setRetryFollowup(false);followupForm.current?.reset();
+        setThread(current=>current?.caseId===caseId?{caseId,notes:[...current.notes.filter(row=>row.id!==saved.id),saved]}:current);
+        setAnnouncement('Follow-up received.');
+      }catch(problem){
+        if(!signal.aborted){
+          if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+            pendingFollowup.current=null;setRetryFollowup(false);
+          }else setRetryFollowup(true);
+        }
+        throw problem;
+      }
+    });
+  }
+  const noteList=(notes:Followup[])=>notes.length?<ul style={{paddingInlineStart:20}}>
+    {notes.map(note=><li key={note.id}><time dateTime={note.receivedAt}>{new Date(note.receivedAt).toLocaleString()}</time><p style={wrap}>{note.note}</p></li>)}
+  </ul>:<p>No follow-ups yet.</p>;
+
   function openReview(id:string) {
-    setSelected(null);
+    setSelected(null);setThread(null);
     void run(async signal=>{
       const detail=await request<Review>(tenantId,reference(id)+'/review',signal);
+      if(followups)await readThread(id,signal);
       if(!signal.aborted)setSelected(detail);
     });
   }
@@ -177,7 +222,7 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
       <h1 style={{margin:0}}>{mode==='resident'?'Private concerns':mode==='manager'?'Route private cases':'Assigned private reviews'}</h1>
       <p style={{margin:0,color:semantic.textMuted}}>{mode==='resident'?'Report a concern and track the status privately. Not an emergency service.':
         mode==='manager'?'Designate a reviewer. This queue does not show the report or board notes.':'Only open cases that you are assigned to review.'}</p>
-      <button type="button" disabled={busy} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
+      <button type="button" disabled={busy||retryFollowup} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
     </header>
     {busy&&<p role="status">Working…</p>}
     {error&&<p role="alert">{error}</p>}
@@ -200,7 +245,19 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
         <h2 style={{margin:0}}>Your report receipts</h2>
         {!overview.reports?.length?<p>No report receipts to show.</p>:<ul style={{display:'grid',gap:space.sm,paddingInlineStart:20}}>
           {overview.reports.map(row=><li key={row.id} style={wrap}><strong>{statuses[row.status]}</strong>
-            <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}</li>)}
+            <div>Reference: {row.id}</div>{row.update&&<p>{row.update}</p>}
+            {followups&&<button type="button" style={buttonStyles.secondary} disabled={busy||retryFollowup}
+              onClick={()=>openFollowups(row.id)}>View follow-ups</button>}
+            {followups&&thread?.caseId===row.id&&<section aria-label="Private follow-ups" style={card}>
+              {noteList(thread.notes)}
+              {row.status!=='closed'&&<form ref={followupForm} onSubmit={event=>sendFollowup(row.id,event)} style={label}>
+                <label style={label}>Follow-up note<textarea name="followup" required maxLength={1500} rows={3} disabled={busy||retryFollowup}/></label>
+                <small>Only you and the reviewer assigned to this report can see the note.</small>
+                {retryFollowup?<button type="button" style={buttonStyles.primary} disabled={busy}
+                  onClick={()=>sendFollowup(row.id)}>Retry the same follow-up</button>:
+                  <button style={buttonStyles.primary} disabled={busy}>Send follow-up</button>}
+              </form>}
+            </section>}</li>)}
         </ul>}
       </section>
     </div>}
@@ -254,6 +311,7 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
       {selected&&<section style={card} aria-label="Private evidence">
         <h2 style={{margin:0}}>Resident’s report</h2>
         <p style={wrap}>{selected.description}</p>
+        {followups&&thread?.caseId===selected.id&&<section aria-label="Resident follow-ups"><h3>Resident follow-ups</h3>{noteList(thread.notes)}</section>}
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
           <form style={label} onSubmit={event=>saveReview(event,selected)}>
@@ -279,7 +337,7 @@ export function PropertyResidentPortal({tenantId}:{tenantId:string}) {
 }
 
 function ResidentPortal({tenantId}:{tenantId:string}) {
-  const [ready,setReady]=useState<{portalOnly:boolean;canReview:boolean}|null>(null);
+  const [ready,setReady]=useState<CaseAccess|null>(null);
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
   const [mode,setMode]=useState<'resident'|'reviewer'>('resident');
@@ -287,7 +345,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
   useEffect(()=>{
     const controller=new AbortController();
     setReady(null);setError('');setMode('resident');
-    void request<{portalOnly:boolean;canReview:boolean}>(tenantId,'/access',controller.signal)
+    void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setReady(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
     return ()=>controller.abort();
@@ -305,7 +363,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
         <button type="button" style={mode==='reviewer'?buttonStyles.primary:buttonStyles.secondary}
           aria-pressed={mode==='reviewer'} onClick={()=>setMode('reviewer')}>Assigned reviews</button>
       </nav>}
-      <PropertyPrivateCases tenantId={tenantId} mode={ready.canReview?mode:'resident'}/>
+      <PropertyPrivateCases tenantId={tenantId} mode={ready.canReview?mode:'resident'} followups={ready.followups}/>
     </>}
   </section>;
 }
@@ -318,7 +376,7 @@ export function PropertyWorkspaceEntry(props:EntryProps) {
 }
 
 function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
-  const [access,setAccess]=useState<{portalOnly:boolean;canRoute:boolean;canReview:boolean}|null>(null);
+  const [access,setAccess]=useState<CaseAccess|null>(null);
   const [choices,setChoices]=useState<{units:Choice[];residents:Choice[];reviewers:Choice[]}|null>(null);
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
@@ -328,7 +386,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   useEffect(()=>{
     const controller=new AbortController();
     setAccess(null);setError('');setDirectoryError('');setChoices(null);setView('operations');
-    void request<{portalOnly:boolean;canRoute:boolean;canReview:boolean}>(tenantId,'/access',controller.signal)
+    void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setAccess(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
     return ()=>controller.abort();
@@ -361,6 +419,6 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
-    {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer"/>}
+    {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
 }

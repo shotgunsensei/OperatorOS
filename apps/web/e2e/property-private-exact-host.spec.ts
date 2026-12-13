@@ -88,6 +88,14 @@ test('HOA exact-host resident uses private receipts without opening the general 
     await expect(residentPage.getByText(/Private report received/)).toBeVisible();
     await residentPage.reload();
     await expect(residentPage.getByRole('region',{name:'Your report receipts'}).locator('li')).toHaveCount(1);
+    const note='Fictional update: the first check is complete.';
+    await residentPage.getByRole('button',{name:'View follow-ups'}).click();
+    await residentPage.getByLabel('Follow-up note').fill(note);
+    await residentPage.getByRole('button',{name:'Send follow-up'}).click();
+    await expect(residentPage.getByText('Follow-up received.')).toBeVisible();
+    await residentPage.reload();
+    await residentPage.getByRole('button',{name:'View follow-ups'}).click();
+    await expect(residentPage.getByText(note,{exact:true})).toHaveCount(1);
     const denied=await requestJson(residentPage,tenant,operational);
     expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
     expect(await residentPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
