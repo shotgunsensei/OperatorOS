@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {renderVendorCostReview,type VendorCostReview} from './property-vendor-cost-review-print';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/vendor-closeout-reviews';
 const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
@@ -18,7 +19,7 @@ type Job={id:string;state:'dispatched'|'proof_submitted'|'accepted'};
 type Review={id:string;jobId:string;quoteReference:string;quoteCents:number;quoteAt:string;invoiceReference:string|null;
   invoiceCents:number|null;invoiceAt:string|null;varianceReason:string|null;varianceCents:number|null;approvedAt:string|null;digest:string;
   state:'quoted'|'invoice_recorded'|'reviewed'};
-type Snapshot={review:Review;workAccepted:boolean;canReview:boolean};
+type Snapshot={review:Review;workAccepted:boolean;canReview:boolean;internalCostReview?:VendorCostReview|null};
 type Draft={id:string;path:string;body:unknown;kind:'quote'|'invoice'|'confirm'};
 const messages:Record<number,string>={400:'Check the references and exact dollar amounts.',401:'Sign in again.',
   403:'Current HOA manager access is required.',404:'This work or review is no longer available.',
@@ -123,6 +124,27 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const review=snapshot?.review;
   const locked=busy||Boolean(retry);
+  function downloadCostReview(){
+    const pinned=snapshot?.internalCostReview;
+    if(!review||!pinned||locked)return;
+    void run(async signal=>{
+      const fresh=await request<Snapshot>(tenantId,ref(review.id),signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      const packet=fresh.internalCostReview;
+      if(!packet||packet.reviewId!==review.id||packet.jobId!==review.jobId||packet.sourceDigest!==review.digest||packet.sourceSeal!==pinned.sourceSeal){
+        setSnapshot(fresh);
+        setError('The exact reviewed work evidence is no longer available. Nothing was downloaded.');
+        return;
+      }
+      const data=new Blob([renderVendorCostReview(packet)],{type:'text/html;charset=utf-8'});
+      const url=URL.createObjectURL(data);
+      try{
+        const link=document.createElement('a');link.href=url;link.download='hoa-internal-work-cost-'+review.id+'.html';
+        document.body.append(link);link.click();link.remove();
+        setNotice('Internal work-cost review downloaded. Open the file and use Print. Keep it within authorized staff.');
+      }finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    });
+  }
   const actualCents=toCents(actual.trim(),0);
   const variance=review&&actualCents!==null?actualCents-review.quoteCents:null;
   return <section aria-label="Private vendor quote and actual closeout" style={card}>
@@ -172,6 +194,10 @@ function Desk({tenantId}:{tenantId:string}){
       </form>}
       {review.state==='invoice_recorded'&&!snapshot.canReview&&<p>Another eligible manager must independently review the exact comparison.</p>}
       {review.approvedAt&&<p>Review receipt: <time dateTime={review.approvedAt}>{review.approvedAt}</time></p>}
+      {snapshot.internalCostReview&&<div>
+        <p>Internal staff record only. Not proof of payment or an accounting entry.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={downloadCostReview}>Download printable work-cost review</button>
+      </div>}
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(review.id)}>Reload this closeout</button>
     </section>}
   </section>;

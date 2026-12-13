@@ -112,6 +112,7 @@ test('HOA vendor quote/actual closeout checks acceptance, exact cents and indepe
     const secondQuote=await call('PUT','/'+secondId,manager,{...quote,jobId:secondJob});
     assert.equal(secondQuote.statusCode,201,secondQuote.body);
     assert.equal((await call('PUT','/'+secondId+'/invoice',manager,{...invoice,invoiceReference:'reference-i01'})).statusCode,409);
+    assert.equal((await call('GET','/'+id,manager)).json().internalCostReview,null);
     const ack={digest:recorded.json().digest,internalOnlyConfirmed:true};
     assert.equal((await call('PUT','/'+id+'/confirm',manager,ack)).statusCode,409);
     assert.equal((await call('PUT','/'+id+'/confirm',reviewer,{...ack,digest:'0'.repeat(64)})).statusCode,409);
@@ -122,7 +123,26 @@ test('HOA vendor quote/actual closeout checks acceptance, exact cents and indepe
     assert.deepEqual(reviewed[0].json(),reviewed[1].json());
     assert.equal(reviewed[0].json().state,'reviewed');
     assert.ok(reviewed[0].json().approvedAt);
-    assert.equal((await call('GET','/'+id,manager)).json().review.varianceCents,788);
+    const final=await call('GET','/'+id,manager);
+    assert.equal(final.statusCode,200,final.body);
+    assert.equal(final.headers['cache-control'],'no-store');
+    const packet=final.json().internalCostReview;
+    assert.deepEqual(Object.keys(packet).sort(),['invoiceCents','jobId','quoteCents','reviewId','reviewedAt','sourceDigest','sourceSeal','varianceCents'].sort());
+    assert.equal(packet.jobId,jobId);
+    assert.equal(packet.reviewId,id);
+    assert.equal(packet.quoteCents,10001);
+    assert.equal(packet.invoiceCents,10789);
+    assert.equal(packet.varianceCents,788);
+    assert.equal(packet.sourceDigest,ack.digest);
+    assert.match(packet.sourceSeal,/^[a-f0-9]{64}$/);
+    assert.deepEqual((await call('GET','/'+id,reviewer)).json().internalCostReview,packet);
+    for(const [user,scope] of [[vendor,tenant],[resident,tenant],[outsider,outsider.currentTenantId]] as const){
+      const denial=await call('GET','/'+id,user,undefined,scope);
+      assert.ok([403,404].includes(denial.statusCode),denial.body);
+      assert.equal(denial.json().internalCostReview,undefined);
+    }
+    await databasePool.query("UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
+    assert.equal((await call('GET','/'+id,manager)).json().internalCostReview,null);
   } finally {
     await app?.close();
     if(tenants.length){

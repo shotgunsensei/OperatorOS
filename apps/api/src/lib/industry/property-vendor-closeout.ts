@@ -108,8 +108,8 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
     }finally{db.release();}
   }
   async function job(db:Query,tenant:string,id:string){
-    const found=await db.query<{vendor_id:string|null;state:string;accepted_at:Date|null;proof:string|null}>(`
-      SELECT vendor_id,state,accepted_at,proof FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR SHARE
+    const found=await db.query<{vendor_id:string|null;state:string;accepted_at:Date|null;proof:string|null;unit_id:string|null;revoked_at:Date|null}>(`
+      SELECT vendor_id,state,accepted_at,proof,unit_id,revoked_at FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2 FOR SHARE
     `,[tenant,id]);
     if(!found.rows[0])throw missing();
     return found.rows[0];
@@ -150,8 +150,23 @@ export function propertyVendorCloseoutService(pool:Pick<Pool,'connect'>){
         if(!row)throw missing();
         const work=await job(db,actor.tenantId,row.job_id);
         const eligible=work.state==='accepted'&&work.vendor_id===row.vendor_key&&Boolean(work.accepted_at&&work.proof);
+        let internalCostReview=null;
+        if(eligible&&!work.revoked_at&&work.unit_id&&work.accepted_at&&row.invoice_at&&row.approved_at&&row.quote_by&&row.invoice_by&&row.approved_by
+          &&row.approved_by!==row.quote_by&&row.approved_by!==row.invoice_by&&row.invoice_cents!==null
+          &&row.invoice_at>=work.accepted_at&&row.invoice_at>=row.quote_at&&row.approved_at>=row.invoice_at){
+          const unit=await db.query(`SELECT 1 FROM module_workflow_items WHERE id=$1 AND tenant_id=$2
+            AND module_slug='hoa-property-management' AND item_type='industry_v1:unit'
+            AND status='active' AND deleted_at IS NULL FOR SHARE`,[work.unit_id,actor.tenantId]);
+          if(unit.rows.length===1){
+            const sourceDigest=digest(row), reviewedAt=row.approved_at.toISOString();
+            const sourceSeal=createHash('sha256').update(JSON.stringify(['hoa-work-cost-review-v1',actor.tenantId,
+              work.unit_id,row.job_id,row.review_id,sourceDigest,work.accepted_at.toISOString(),row.invoice_at.toISOString(),reviewedAt,row.approved_by])).digest('hex');
+            internalCostReview={reviewId:row.review_id,jobId:row.job_id,quoteCents:row.quote_cents,invoiceCents:row.invoice_cents,
+              varianceCents:row.invoice_cents-row.quote_cents,reviewedAt,sourceDigest,sourceSeal};
+          }
+        }
         return {review:view(row),workAccepted:eligible,canReview:eligible&&Boolean(row.invoice_at&&!row.approved_at&&row.quote_by&&row.invoice_by
-          &&row.quote_by!==actor.userId&&row.invoice_by!==actor.userId)};
+          &&row.quote_by!==actor.userId&&row.invoice_by!==actor.userId),internalCostReview};
       });
     },
     quote(actor:PropertyActor,input:Quote){

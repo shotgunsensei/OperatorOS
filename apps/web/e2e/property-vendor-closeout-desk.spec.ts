@@ -55,6 +55,7 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   let accepted=false;
   let independent=false;
   let approved=0;
+  let withheld=false;
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path==='/work-options')return {status:200,body:{jobs:view?[]:[{id:jobId,state:'dispatched'}]}};
@@ -81,7 +82,9 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
       return {status:200,body:view};
     }
     if(method==='GET'&&view&&path==='/'+view.id)return {status:200,body:{review:view,
-      workAccepted:accepted,canReview:independent&&view.state==='invoice_recorded'}};
+      workAccepted:accepted,canReview:independent&&view.state==='invoice_recorded',
+      internalCostReview:!withheld&&view.state==='reviewed'?{reviewId:view.id,jobId,quoteCents:10001,invoiceCents:10789,
+        varianceCents:788,reviewedAt:view.approvedAt,sourceDigest:view.digest,sourceSeal:'c'.repeat(64)}:null}};
     return {status:404};
   });
   await openFixture(page);
@@ -107,5 +110,20 @@ test('390px closeout desk matches an exact quote and accepted invoice for an ind
   await expect(page.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
   expect(approved).toBe(1);
+  const handoff=page.getByRole('button',{name:'Download printable work-cost review',exact:true});
+  const [file]=await Promise.all([page.waitForEvent('download'),handoff.click()]);
+  expect(file.suggestedFilename()).toMatch(/^hoa-internal-work-cost-[a-f0-9-]+\.html$/);
+  const stream=await file.createReadStream();
+  let contents='';
+  for await(const chunk of stream)contents+=String(chunk);
+  expect(contents).toContain('No paid status, funds transfer, amount due, tax advice, or accounting entry is asserted.');
+  expect(contents).toContain('$7.88');
+  expect(contents).not.toContain('Synthetic invoice 14');
+  expect(contents).not.toContain('Fasteners');
+  expect(contents).not.toContain('<script');
+  withheld=true;
+  await handoff.click();
+  await expect(page.getByRole('alert')).toContainText('Nothing was downloaded.');
+  await expect(handoff).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
