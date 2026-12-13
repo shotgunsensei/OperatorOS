@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type FormEvent } from 'react';
+import { PetPackageRenewal } from './PetPackageRenewal';
 import { buttonStyles, semantic } from '@/lib/design-tokens';
 import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
 
@@ -129,6 +130,7 @@ export function PetPackageWallet({pet,packages,bookings,adjustments,freezes,stor
       {store.canManage&&balance.entries.length>0&&<details><summary>Credit corrections ({balance.entries.length})</summary><ul>
         {balance.entries.map(entry=><li key={entry.id}>{entry.data.action==='restore'?'+1 restored':'−1 reversal'} · {String(entry.data.reason).replaceAll('_',' ')}
           {' · '}{balance.visits.find(visit=>visit.id===entry.data.visitId)?.data.date??'Original visit'}</li>)}</ul></details>}
+      <PetPackageRenewal pack={p} store={store} canWrite={canWrite}/>
       <PackageFreeze pack={p} bookings={bookings} freezes={freezes} store={store} canWrite={canWrite}/>
       {issueAllowed&&<PackageCorrection pack={p} balance={balance} store={store}/>}</article>;})}
     {issueAllowed&&<div><button type="button" style={buttonStyles.secondary} aria-expanded={issue} onClick={()=>setIssue(!issue)}>{issue?'Close issue form':'Issue visit package'}</button></div>}

@@ -4,6 +4,7 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import { ensureFoodPickupMenu, verifyFoodPickupMenu } from './industry/food-pickup-menu-schema.js';
 import { ensureFoodRecipeYield, verifyFoodRecipeYield } from './industry/food-recipe-yield-schema.js';
 import { ensureFoodCateringReadiness, verifyFoodCateringReadiness } from './industry/food-catering-readiness-schema.js';
 import { ensureFoodPickupCapacity, verifyFoodPickupCapacity } from './industry/food-pickup-capacity-schema.js';
@@ -220,6 +221,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   food_private_pickup_capacity: ensureFoodPickupCapacity,
   food_catering_readiness: ensureFoodCateringReadiness,
   food_recipe_batch_yield: ensureFoodRecipeYield,
+  food_pickup_reviewed_menu: ensureFoodPickupMenu,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -840,6 +842,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyFoodPickupCapacity();
   await verifyFoodCateringReadiness();
   await verifyFoodRecipeYield();
+  await verifyFoodPickupMenu();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

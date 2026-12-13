@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodPickupCapacity,type FoodPickupCapacityReview,type FoodRegisterStation} from '@/lib/auth';
+import FoodTruckPickupMenu from './FoodTruckPickupMenu';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -98,6 +99,8 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
             {slot.start}–{slot.end} · Planned limit {slot.limit}
           </li>)}</ul>}
         </>}
+        {report.status==='reviewed'&&<FoodTruckPickupMenu key={station+':'+report.revision}
+          tenant={tenant} stop={stop} station={station} revision={report.revision} canManage={canManage}/>}
         {canManage&&report.status!=='closed'&&<form aria-label="Review pickup slot plan" key={epoch} style={panel} onSubmit={submit}>
           <label>Station time zone<input style={field} name="timezone" required maxLength={64} placeholder="America/New_York"
             defaultValue={report.plan?.timezone??''} disabled={disabled}/></label>

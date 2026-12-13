@@ -40,8 +40,16 @@ const visible=(p:Plan)=>({revision:p.revision,stopVersion:p.stopVersion,date:p.d
 const current=async(tx:Tx,s:Scope)=>(await tx.execute<Plan>(sql`SELECT ${columns} FROM food_pickup_capacity_plans
   WHERE ${inScope(s)} ORDER BY revision DESC LIMIT 1`)).rows[0];
 const inactive=(stop:Stop)=>stop.status==='closed'||stop.status==='cancelled';
-const validPlan=(row:Plan)=>pickupSlotPlan.parse({stopVersion:row.stopVersion,date:row.date,timezone:row.timezone,
+export const validatePersistedPickupCapacity=(row:Plan)=>pickupSlotPlan.parse({stopVersion:row.stopVersion,date:row.date,timezone:row.timezone,
   baseRevision:row.revision-1,paused:row.paused,reviewed:true,slots:row.slots});
+
+// Share the same transaction, station assignment, and stop revision locks with related planning desks.
+export type PickupPlanningScope=Scope;
+export type PickupPlanningTransaction=Tx;
+export async function readLockedPickupCapacity(tx:Tx,s:Scope,write:boolean){
+  const stop=await lockScope(tx,s,write),row=await current(tx,s);
+  return {stop,row,available:Boolean(row&&!inactive(stop)&&row.stopVersion===stop.version&&row.date===stop.date&&!row.paused)};
+}
 
 export async function readPickupCapacity(s:Scope){
   return db.transaction(async tx=>{
@@ -52,7 +60,7 @@ export async function readPickupCapacity(s:Scope){
     else if(row.stopVersion!==stop.version||row.date!==stop.date)status='stale';
     else status=row.paused?'paused':'reviewed';
     return {status,stop,revision:row?.revision??0,
-      plan:row&&(status==='reviewed'||(status==='paused'&&s.manager))?{...visible(row),slots:validPlan(row).slots}:null};
+      plan:row&&(status==='reviewed'||(status==='paused'&&s.manager))?{...visible(row),slots:validatePersistedPickupCapacity(row).slots}:null};
   });
 }
 export async function reviewPickupCapacity(s:Scope,id:string,input:PickupSlotPlan){
@@ -62,7 +70,7 @@ export async function reviewPickupCapacity(s:Scope,id:string,input:PickupSlotPla
       AND command_id=${id}::uuid`)).rows[0];
     if(existing){
       if(existing.reviewedBy!==s.actor||existing.stopId!==s.stop||existing.stationId!==s.station||
-        JSON.stringify(validPlan(existing))!==JSON.stringify(input))throw refuse('PICKUP_PLAN_COMMAND_CONFLICT');
+        JSON.stringify(validatePersistedPickupCapacity(existing))!==JSON.stringify(input))throw refuse('PICKUP_PLAN_COMMAND_CONFLICT');
       return {created:false,value:{revision:existing.revision}};
     }
     if(inactive(stop)||input.stopVersion!==stop.version||input.date!==stop.date)throw refuse('PICKUP_PLAN_SCOPE_CHANGED');

@@ -49,6 +49,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodPickupCapacity();
   await ensureFoodPickupCapacity();
   await verifyFoodPickupCapacity();
+  const {ensureFoodPickupMenu,verifyFoodPickupMenu}=await import('../src/lib/industry/food-pickup-menu-schema.js');
+  await ensureFoodPickupMenu();
+  await ensureFoodPickupMenu();
+  await verifyFoodPickupMenu();
   const {ensureFoodRegisterCostEvidence,verifyFoodRegisterCostEvidence}=await import('../src/lib/industry/food-register-cost-evidence-schema.js');
   await ensureFoodRegisterCostEvidence();
   await ensureFoodRegisterCostEvidence();
@@ -1202,8 +1206,46 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(capacityStaff.status,'reviewed');
     assert.deepEqual(capacityStaff.plan.slots,capacityInput.slots);
     assert.equal('reviewedBy' in capacityStaff.plan,false);
+    const menuReviewPath=planPath+'/menu-review';
+    const capacityFitMenu=randomUUID();
+    check(await call('PUT',menus+capacityFitMenu,manager,{...definition,effectiveAt:'2090-10-19T20:00:00.000Z'}),201);
+    const menuCandidate=check(await call('GET',menuReviewPath,manager),200);
+    assert.equal(menuCandidate.status,'candidate');
+    assert.equal(menuCandidate.menu.id,capacityFitMenu);
+    assert.equal(menuCandidate.windowStart,'2090-10-19T21:15:00.000Z');
+    assert.equal(menuCandidate.windowEnd,'2090-10-19T22:00:00.000Z');
+    assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'awaiting_review',menu:null,planRevision:1});
+    check(await call('GET',menuReviewPath,coworker),404);
+    check(await call('GET',menuReviewPath,outsider,undefined,outsider.currentTenantId),404);
+    const bindRef=menuReviewPath+'/'+randomUUID(), bindInput={planRevision:1,menuId:capacityFitMenu,reviewed:true};
+    check(await call('PUT',bindRef,cashier,bindInput),403);
+    check(await call('PUT',bindRef,manager,{...bindInput,menuId:secondMenuId}),409);
+    check(await call('PUT',bindRef,manager,{...bindInput,planRevision:2}),409);
+    const bindRace=await Promise.all([call('PUT',bindRef,manager,bindInput),call('PUT',bindRef,manager,bindInput)]);
+    assert.deepEqual(bindRace.map(reply=>reply.statusCode).sort(),[200,201]);
+    assert.deepEqual(bindRace[0].json(),bindRace[1].json());
+    const assignedMenu=check(await call('GET',menuReviewPath,cashier),200);
+    assert.equal(assignedMenu.status,'reviewed');
+    assert.equal(assignedMenu.menu.id,capacityFitMenu);
+    assert.ok(assignedMenu.menu.items.every((item:Record<string,unknown>)=>Object.keys(item).sort().join(',')==='name,variants'));
+    check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:'2090-10-19T21:45:00.000Z'}),201);
+    assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'schedule_changed',menu:null,planRevision:1});
+    assert.deepEqual(check(await call('PUT',bindRef,manager,bindInput),200),{planRevision:1,menuId:capacityFitMenu});
+
+    const dstDay=new Date(Date.UTC(2090,10,1));
+    dstDay.setUTCDate(1+(7-dstDay.getUTCDay())%7);
+    const dstDate=dstDay.toISOString().slice(0,10),dstStop=randomUUID();
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES (${dstStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','DST private planning test','planned',
+        ${JSON.stringify({date:dstDate,startTime:'00:00',location:'Synthetic stop',lead:'Fixture staff',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+    const dstPlan='/stops/'+dstStop+'/stations/'+capacityStation+'/pickup-plan';
+    check(await call('PUT',dstPlan+'/'+randomUUID(),manager,{...capacityInput,date:dstDate,slots:[{start:'01:10',end:'01:30',limit:1}]}),201);
+    assert.equal(check(await call('GET',dstPlan+'/menu-review',manager),200).status,'ambiguous_time');
+    check(await call('PUT',dstPlan+'/menu-review/'+randomUUID(),manager,bindInput),409);
+
     const pauseRef=planPath+'/'+randomUUID(),pauseInput={...capacityInput,baseRevision:1,paused:true};
     assert.deepEqual(check(await call('PUT',pauseRef,manager,pauseInput),201),{revision:2});
+    assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'plan_unavailable',menu:null,planRevision:2});
     const pickupPaused=check(await call('GET',planPath,cashier),200);
     assert.equal(pickupPaused.status,'paused');
     assert.equal(pickupPaused.plan,null);

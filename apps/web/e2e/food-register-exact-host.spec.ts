@@ -222,6 +222,22 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await capacityForm.getByRole('button',{name:'Save reviewed pickup plan'}).click();
   await expect(capacityDesk.getByText('Revision 3 · America/New_York',{exact:true})).toBeVisible();
   await expect(capacityDesk.getByText('17:15–17:45 · Planned limit 12',{exact:true})).toBeVisible();
+  const scheduledPickupMenu={label:'Private pickup candidate',taxBasisPoints:0,effectiveAt:'2090-10-19T20:00:00.000Z',
+    favoriteItemIds:['pickup-tea'],items:[{id:'pickup-tea',name:'Future pickup lemonade',allergyNotes:'',
+      variants:[{id:'standard',name:'Standard',priceCents:300}],modifierGroups:[]}]};
+  await write(station+'/menus/'+randomUUID(),scheduledPickupMenu);
+  const scheduledReview=capacityDesk.getByRole('region',{name:'Pickup menu review'});
+  await scheduledReview.getByRole('button',{name:'Check scheduled pickup menu'}).click();
+  await expect(scheduledReview.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
+  const scheduleConfirm=scheduledReview.getByRole('form',{name:'Confirm pickup menu'});
+  await scheduleConfirm.getByRole('checkbox').check();
+  await scheduleConfirm.getByRole('button',{name:'Confirm scheduled pickup menu',exact:true}).click();
+  await expect(scheduledReview.getByText('Reviewed station menu for this pickup plan.',{exact:true})).toBeVisible();
+  await expect(scheduledReview.getByText(/2090-10-19 21:15 UTC to 2090-10-19 21:45 UTC/)).toBeVisible();
+  await write(station+'/menus/'+randomUUID(),{...scheduledPickupMenu,effectiveAt:'2090-10-19T21:30:00.000Z'});
+  await scheduledReview.getByRole('button',{name:'Refresh pickup menu review'}).click();
+  await expect(scheduledReview.getByText(/The station menu schedule changed/)).toBeVisible();
+  await expect(scheduledReview.getByText('Future pickup lemonade · Standard',{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Open register',exact:true}).click();
   await write(station + '/menus/' + randomUUID() + '?base=none', {
