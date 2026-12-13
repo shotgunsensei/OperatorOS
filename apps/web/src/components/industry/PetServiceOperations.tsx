@@ -363,7 +363,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetEligibilityDesk key={tenantId} store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready}/>
     <PetStaffRequestIntake key={tenantId} store={store} canWrite={canWrite}/>
     <PetWorkerCoverage key={tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
-    <PetVisitDispatch key={tenantId} store={store} ready={ready} canWrite={canWrite}/>
+    <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>

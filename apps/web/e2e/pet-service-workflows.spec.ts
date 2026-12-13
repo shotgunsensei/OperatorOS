@@ -639,6 +639,36 @@ test('pet manager records a coverage incident and assigns a qualified backup on 
   expect(records.filter(r=>r.kind==='service_booking').map(r=>r.id)).toEqual(['affected']);
 });
 
+test('Pet manager records exact elapsed offer and the next pet can reserve on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const expires=new Date(Date.now()-60_000).toISOString();
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+    row('class','group_class','Expiry desk','open',{classLabel:'Expiry desk',date:'2027-09-05',startTime:'15:00',duration:45,capacity:1}),
+    row('elapsed-offer','class_waitlist','Waitlist entry','offered',{classId:'class',petId:'moss',queuePosition:1,offerExpiresAt:expires}),
+    row('queued','class_waitlist','Waitlist entry','queued',{classId:'class',petId:'birch',queuePosition:2})];
+  await openFixture(page,'pet',records);
+  const roster=page.getByRole('article',{name:'Expiry desk'});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  await expect(roster.getByText('Moss · Offer elapsed · not booked',{exact:true})).toBeVisible();
+  await expect(roster.getByRole('button',{name:'Record acceptance'})).toHaveCount(0);
+  await expect(roster.getByRole('button',{name:'Offer seat'})).toBeEnabled();
+  const [saved]=await Promise.all([page.waitForResponse(response=>response.request().method()==='PATCH'
+    &&new URL(response.url()).pathname.endsWith('/elapsed-offer')),
+    roster.getByRole('button',{name:'Record offer expiry'}).click()]);
+  expect(saved.request().postDataJSON()).toEqual({status:'expired',expectedVersion:1});
+  expect(records.find(r=>r.id==='elapsed-offer')).toMatchObject({status:'expired',version:2,data:{offerExpiresAt:expires,queuePosition:1}});
+  await expect(roster.getByText('Moss · Expiry recorded',{exact:true})).toBeVisible();
+  await expect(roster.getByRole('button',{name:'Record offer expiry'})).toHaveCount(0);
+  expect(records.filter(r=>r.kind==='class_enrollment')).toEqual([]);
+  await roster.getByRole('button',{name:'Offer seat'}).click();
+  await roster.getByRole('button',{name:'Record acceptance'}).click();
+  await expect(roster.getByText('Birch · Reserved',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='class_enrollment').map(r=>r.data.petId)).toEqual(['birch']);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('pet class desk defers a live clearance hold and offers the next pet the seat',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{}),
@@ -653,6 +683,7 @@ test('pet class desk defers a live clearance hold and offers the next pet the se
   await roster.getByRole('button',{name:'Show class roster'}).click();
   await expect(roster.getByRole('button',{name:'Offer seat'})).toHaveCount(0);
   const offer=roster.getByText('Moss · Offered',{exact:true}).locator('..');
+  await expect(roster.getByRole('button',{name:'Record offer expiry'})).toHaveCount(0);
   await offer.getByRole('button',{name:'Check clearance and defer'}).click();
   await expect(roster.getByText('Moss · Deferred · clearance pending',{exact:true})).toBeVisible();
   await expect(roster.getByText(/1 seat\(s\) available/)).toBeVisible();
