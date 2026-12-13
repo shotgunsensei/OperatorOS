@@ -11,7 +11,7 @@ const cases=[
   ['hoa-property-management','HOA & Small Property','Maintenance due queue'],['pet-service-manager','Pet Service Manager','Visit agenda'],
 ] as const;
 test('Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in',async({page,context,request})=>{
-  test.setTimeout(85_000);
+  test.setTimeout(120_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const email='six-workspaces-'+randomUUID()+'@example.test',password='Fixture-Desktop-Six-112!';
   const ip='10.78.99.112';
@@ -48,14 +48,26 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
     await page.getByTestId('input-password').fill(password);
     await page.getByTestId('button-login').click();
     await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-    for(const [slug,label,heading] of cases){
-      await page.goto(app+'/app');
-      const card=page.getByRole('region',{name:'Industry apps',exact:true}).getByRole('link',{name:label,exact:true});
-      await expect(card,slug).toHaveAttribute('href','/app/apps/'+slug);
-      await card.click();
-      await expect(page).toHaveURL(app+'/app/apps/'+slug);
-      await expect(page.getByRole('heading',{name:heading,exact:true}),slug).toBeVisible();
-      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
+      await page.setViewportSize(viewport);
+      for(const [slug,label,heading] of cases){
+        await test.step(viewport.width+'px '+slug,async()=>{
+          await page.goto(app+'/app');
+          const card=page.getByRole('region',{name:'Industry apps',exact:true}).getByRole('link',{name:label,exact:true});
+          await expect(card,slug).toHaveAttribute('href','/app/apps/'+slug);
+          await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
+            {message:'Launchpad should fit before opening '+slug}).toBeLessThanOrEqual(1);
+          if(viewport.width===1440){
+            await card.focus();
+            await expect(card).toBeFocused();
+            await page.keyboard.press('Enter');
+          }else await card.click();
+          await expect(page).toHaveURL(app+'/app/apps/'+slug);
+          await expect(page.getByRole('heading',{name:heading,exact:true}),slug).toBeVisible();
+          await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
+            {message:'Native industry desk should fit after opening '+slug}).toBeLessThanOrEqual(1);
+        });
+      }
     }
     expect(logins).toBe(1);
   }finally{

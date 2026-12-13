@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { stopChild } from './lib/process.mjs';
+import { signalRuntimeChildren } from '../start-unified-runtime.mjs';
 
 test('already signal-terminated child neither receives another signal nor creates a grace timer', async () => {
   const child = Object.assign(new EventEmitter(), {exitCode:null,signalCode:'SIGTERM'});
@@ -36,4 +37,20 @@ test('Linux stubborn child is reaped before the helper returns', {skip:process.p
   }finally{
     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
   }
+});
+
+test('unified runtime sends its forced signal when SIGTERM did not actually exit the owned child', () => {
+  const delivered=[];
+  const child={
+    exitCode:null, signalCode:null, killed:false,
+    kill(signal){
+      delivered.push(signal);
+      this.killed=true; // Node marks signal delivery, not an exit.
+      return true;
+    },
+  };
+  const exited={exitCode:null,signalCode:'SIGTERM',killed:true,kill:()=>assert.fail('already exited')};
+  signalRuntimeChildren(new Set([child,exited]),'SIGTERM');
+  signalRuntimeChildren(new Set([child,exited]),'SIGKILL');
+  assert.deepEqual(delivered,['SIGTERM','SIGKILL']);
 });
