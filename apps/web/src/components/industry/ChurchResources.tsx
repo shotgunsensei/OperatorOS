@@ -1,5 +1,7 @@
 'use client';
 
+import { ChurchReschedule, ChurchRescheduleHistory, ChurchRescheduleSummary, type RescheduleReceipt } from './ChurchResourceReschedule';
+
 import { useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
 import { getActiveTenantId, type IndustryCreate, type IndustryPatch } from '@/lib/auth';
@@ -134,6 +136,7 @@ function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced}:{
 }
 
 export default function ChurchResources({tenantId,records,today,canWrite,canManage,disabled,reload,create,update,run}:Props) {
+  const [latestReschedule,setLatestReschedule]=useState<RescheduleReceipt|null>(null);
   const [latestMove,setLatestMove]=useState<ReplacementReceipt|null>(null);
   const [date,setDate]=useState(today);
   const [filter,setFilter]=useState('');
@@ -202,6 +205,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
   return <section aria-label="Rooms and equipment" style={grid}>
     <section aria-label="Resource schedule" style={pane}>
       <h3>Room and equipment reservations</h3>
+      {canWrite&&canManage&&latestReschedule&&<div role="status"><ChurchRescheduleSummary receipt={latestReschedule}/></div>}
       {canWrite&&canManage&&latestMove&&<div role="status"><ReplacementReceiptText receipt={latestMove}/></div>}
       <p>Only approved reservations hold a resource, from setup start through reset end. Campus-clock resources support the setup date and following date, with at most 36 elapsed hours and DST validation. Legacy resources use one local date. No external calendar sync.</p>
       <div style={row}>
@@ -240,6 +244,11 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
               <OutageAlternativeReview key={record.id+':'+record.version+':'+outage.id+':'+outage.version}
                 tenantId={tenantId} booking={record} outage={outage} disabled={disabled}
                 onReplaced={receipt=>{setLatestMove(receipt);reload();}}/>)}
+            {canWrite&&canManage&&record.status==='approved'&&resource?.status==='active'&&typeof resource.data.campusTimeZone==='string'&&
+              <ChurchReschedule key={record.id+':'+record.version} booking={record} tenantId={tenantId} disabled={disabled}
+                onMoved={receipt=>{setLatestReschedule(receipt);reload();}}/>}
+            {canWrite&&canManage&&record.status==='cancelled'&&
+              <ChurchRescheduleHistory booking={record} tenantId={tenantId} disabled={disabled}/>}
             {canWrite&&canManage&&record.status==='cancelled'&&
               <ReplacementHistory tenantId={tenantId} booking={record} disabled={disabled}/>}
             {canWrite&&canManage&&<div style={row}>

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assignWarrantyService,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+import {assignWarrantyService,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
@@ -26,6 +26,12 @@ const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),
   z.object({action:z.literal('accept'),expectedVersion:version,ackReference:reference,ackDate:day}).strict(),
 ]);
+const holdFields=z.object({requestId:uuid,expectedVisitVersion:version,expectedClaimVersion:version,previousReviewId:uuid.nullable(),reason:z.string().trim().min(6).max(400)}).strict();
+const holdDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;
+});
+const holdCommand=z.discriminatedUnion('action',[holdFields.extend({action:z.literal('hold'),reviewOn:holdDate}),
+  holdFields.extend({action:z.literal('release')})]);
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_WARRANTY_SERVICE_INVALID',error:'Check the service visit request.'});
 function failure(reply:FastifyReply,error:unknown){
@@ -65,6 +71,17 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
     }catch(e){
       if(e instanceof WarrantyServiceError)return failure(reply,e);
       return reply.code(500).send({code:'PERMIT_WARRANTY_RESOLUTION_UNAVAILABLE',error:'The exact callback resolution could not be recorded.'});
+    }
+  });
+  app.post(base+'/:id/handback-review',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=holdCommand.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data,result=await reviewWarrantyHandbackHold(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof WarrantyServiceError)return failure(reply,e);
+      return reply.code(500).send({code:'PERMIT_WARRANTY_HOLD_UNAVAILABLE',error:'The internal handback review could not be confirmed.'});
     }
   });
   app.post(base+'/:id/reopen',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{

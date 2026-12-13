@@ -25,7 +25,7 @@ const rootScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug
 const visitScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`,
   sql`${items.data}->>'claimId'=${s.claimId}`);
 const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
-function view(row:Row,s:Scope){
+function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistory:ReturnType<typeof holdView>[]=[]){
   const {requestId:_,commandDigest:__,...data}=row.data;
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
@@ -33,7 +33,8 @@ function view(row:Row,s:Scope){
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
     canResolve:row.status==='accepted'&&s.manager&&row.data.assigneeId!==s.actorId,
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
-    canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId};
+    holdReview:holdReview??null,holdHistory,canReviewHold:row.status==='handed_back'&&s.manager&&row.data.assigneeId!==s.actorId,
+    canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId&&holdReview?.action!=='hold'};
 }
 async function claim(tx:Tx,s:Scope){
   const [job]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
@@ -57,7 +58,8 @@ export async function listWarrantyService(s:Scope){
     const rows=await tx.select().from(items).where(and(visitScope(s),s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
     if(rows.length>50)throw blocked('This warranty claim has reached the service review limit.');
-    return rows.map(r=>view(r,s));
+    const controls=s.manager?await holds(tx,s):[];
+    return rows.map(r=>view(r,s,r.status==='handed_back'?currentHold(controls,r):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView)));
   });
 }
 export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
@@ -87,6 +89,8 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
         .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
       if(latest?.id!==prior.id)throw blocked('Reopen the latest recorded service visit.');
     }
+    if(prior?.status==='handed_back'&&currentHold(await holds(tx,s),prior)?.action==='hold')
+      throw blocked('Release the current manager hold before assigning a follow-up visit.');
     if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
     const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
     if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
@@ -210,5 +214,66 @@ export async function resolveWarrantyFromVisit(s:Scope,id:string,c:Resolve){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:resolutionType,entityId:receipt.id,
       action:'permit_warranty_callback_resolved_from_service',metadata:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,version:updated.version}});
     return {receipt:storedResolution(receipt),replayed:false};
+  });
+}
+
+const holdType='construction_warranty_service_handback_hold_v1';
+type HoldCommand={requestId:string;expectedVisitVersion:number;expectedClaimVersion:number;previousReviewId:string|null;reason:string}&
+  ({action:'hold';reviewOn:string}|{action:'release'});
+const holdScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,holdType),sql`${items.data}->>'projectId'=${s.projectId}`,
+  sql`${items.data}->>'claimId'=${s.claimId}`);
+async function holds(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(holdScope(s)).orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(51);
+  if(rows.length>50)throw blocked('This claim exceeds the internal hold review limit.');
+  return rows;
+}
+function holdView(r:Row){
+  const {payload,sha256}=r.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)
+    throw blocked('The internal hold review could not be verified.');
+  const f=JSON.parse(payload);
+  if(!f||f.projectId!==r.data.projectId||f.claimId!==r.data.claimId||f.visitId!==r.data.visitId||f.managerId!==r.createdByUserId||
+    !['hold','release'].includes(f.action)||f.action==='hold'&&typeof f.reviewOn!=='string')
+    throw blocked('The internal hold review could not be verified.');
+  return {id:r.id,createdAt:r.createdAt.toISOString(),action:f.action as 'hold'|'release',reviewOn:f.reviewOn as string|null,reason:f.reason as string};
+}
+function currentHold(rows:Row[],visit:Row){
+  const current=rows.find(r=>r.data.visitId===visit.id&&r.data.visitVersion===visit.version);
+  return current?holdView(current):undefined;
+}
+export async function reviewWarrantyHandbackHold(s:Scope,visitId:string,c:HoldCommand){
+  if(!s.manager)throw new WarrantyServiceError(403,'An independent manager reviews a handed-back visit.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const source=await claim(tx,s),v=await visit(tx,s,visitId);
+    if(v.data.assigneeId===s.actorId)throw new WarrantyServiceError(403,'The assigned technician cannot review their own handback.');
+    const records=await holds(tx,s),inputSha256=createHash('sha256').update(JSON.stringify(c)).digest('hex');
+    const retry=records.find(r=>r.data.requestId===c.requestId);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputSha256!==inputSha256||retry.data.visitId!==v.id)
+        throw blocked('This handback review request already records different details.');
+      return {review:holdView(retry),replayed:true};
+    }
+    const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
+      .orderBy(sql`${items.createdAt} DESC`,sql`${items.id} DESC`).limit(1);
+    const previous=currentHold(records,v);
+    if(records.length>=50||source.version!==c.expectedClaimVersion||!['reported','scheduled'].includes(source.status)||
+      v.version!==c.expectedVisitVersion||v.status!=='handed_back'||v.data.handbackBy!==v.data.assigneeId||
+      latest?.id!==v.id||(previous?.id??null)!==c.previousReviewId)
+      throw blocked('Review the exact current open callback, latest handed-back visit and prior manager review.');
+    if(c.action==='hold'&&c.reviewOn<new Date().toISOString().slice(0,10))throw blocked('Choose an internal review date on or after today.');
+    if(c.action==='hold'&&previous?.action==='hold'&&previous.reviewOn===c.reviewOn&&previous.reason===c.reason)
+      throw blocked('This exact hold is already recorded.');
+    if(c.action==='release'&&previous?.action!=='hold')throw blocked('No current manager hold can be released.');
+    const prior=records.find(r=>r.id===previous?.id),reviewOn=c.action==='hold'?c.reviewOn:null;
+    const payload=JSON.stringify({projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,visitId:v.id,visitVersion:v.version,
+      managerId:s.actorId,action:c.action,reviewOn,reason:c.reason,previousId:previous?.id??null,previousSha256:prior?.data.sha256??null,
+      coverageChanged:false,noticeSent:false});
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:holdType,title:'Internal warranty handback review',
+      status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,visitVersion:v.version,
+        requestId:c.requestId,inputSha256,payload,sha256:createHash('sha256').update(payload).digest('hex')}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:holdType,entityId:saved.id,
+      action:'permit_warranty_handback_'+c.action,metadata:{projectId:s.projectId,claimId:s.claimId,visitId:v.id,version:v.version}});
+    return {review:holdView(saved),replayed:false};
   });
 }
