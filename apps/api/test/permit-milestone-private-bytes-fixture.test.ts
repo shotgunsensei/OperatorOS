@@ -197,12 +197,22 @@ test('signed milestone PNG uses separate current-assignment receipts and project
     assert.equal(sibling.statusCode,200,sibling.body);assert.deepEqual(sibling.rawPayload,bytes);
     expectStatus(await call(owner,'POST',action,{...review,action:'revoke'}),200);
     assert.deepEqual(await fixture.counts(),{blobs:0,receipts:0});
-    // Revoking the exact dispatch removes access even to an established completed-manager bridge.
+    // With a current named dispatch, the completed version cannot find an active capture receipt.
+    const completedCapture=a+'/'+saved.id+'/content'+versions(changed.version,firstAck.version);
+    const absent=await call(owner,'GET',completedCapture);
+    expectStatus(absent,404);
+    assert.equal(absent.headers['x-evidence-sha256'],undefined);
+    // Cancelling the dispatch changes the scope check before any lookup of bytes or revocation.
     expectStatus(await call(owner,'PATCH',first.basePath+'/'+first.a.id,
       {action:'cancel',expectedVersion:firstAck.version,reason:'Synthetic linked assignment revoked after completion.'}),200);
     expectStatus(await call(owner,'GET',custody),404);
     expectStatus(await call(staff,'GET',original),409);
-    expectStatus(await call(owner,'GET',a+'/'+saved.id+'/content'+versions(changed.version,firstAck.version)),404);
+    const staleCapture=await call(owner,'GET',completedCapture);
+    assert.deepEqual(expectStatus(staleCapture,409),{error:'The exact milestone or active named assignment changed.'});
+    assert.equal(staleCapture.headers['x-evidence-sha256'],undefined);
+    assert.equal(staleCapture.headers['content-disposition'],undefined);
+    expectStatus(await call(other,'GET',completedCapture),404);
+    assert.deepEqual(await fixture.counts(),{blobs:0,receipts:0});
     scanner='hold';
     const scanning=new Promise<void>(resolve=>{entered=resolve;});
     const request=Promise.resolve(call(staff,'POST',d,cmd(alternate,m4.version,fourthAck.version)));
