@@ -1,0 +1,99 @@
+import { expect, test, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+
+const slug='hoa-property-management';
+const app='https://app.operatoros.net';
+const privateRoute='/api/modules/'+slug+'/private-cases';
+const operational='/api/modules/'+slug+'/industry-operations';
+
+async function login(page:Page,root:string,email:string,password:string) {
+  await page.goto(root+'/app');
+  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+  await page.getByTestId('input-email').fill(email);
+  await page.getByTestId('input-password').fill(password);
+  await page.getByTestId('button-login').click();
+  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
+  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+}
+
+async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
+  return page.evaluate(async ({tenant,path,method,body})=>{
+    const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+    return {status:response.status,body:await response.json(),cache:response.headers.get('cache-control')};
+  },{tenant,path,method,body});
+}
+
+test('HOA exact-host resident uses private receipts without opening the general board',async({page,request,browser,context})=>{
+  test.setTimeout(70_000);
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
+  const residentEmail='hoa-resident-'+randomUUID()+'@example.test';
+  const password='Hoa-Private-Disposable-842!';
+  for(const [index,email] of [managerEmail,residentEmail].entries()){
+    const res=await request.post(apiUrl+'/v1/auth/register',{headers:{
+      host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
+      'x-forwarded-for':'10.78.26.'+(33+index),
+    },data:{email,password,name:index?'Synthetic Resident':'Synthetic Manager'}});
+    expect(res.status(),await res.text()).toBe(202);
+  }
+  const pg=new Client({connectionString:database.url});
+  const residentContext=await browser.newContext({viewport:{width:390,height:844}});
+  await pg.connect();
+  let promoted=false;
+  let moduleId:string|undefined;
+  const permitted=new Set([rootUrl,app,'https://auth.operatoros.net']);
+  try{
+    for(const c of [context,residentContext])await c.route('**/*',route=>
+      permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    const {rows}=await pg.query<{id:string;current_tenant_id:string;email:string}>(
+      'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,residentEmail]]);
+    const manager=rows.find(row=>row.email===managerEmail)!;
+    const resident=rows.find(row=>row.email===residentEmail)!;
+    expect(manager.id).not.toEqual(resident.id);
+    const tenant=manager.current_tenant_id;
+    const found=await pg.query<{id:string;status:string}>(`SELECT id,status FROM modules
+      WHERE slug=$1 AND base_url='/app/apps/hoa-property-management' AND archived_at IS NULL`,[slug]);
+    expect(found.rows).toHaveLength(1);
+    moduleId=found.rows[0].id;
+    if(found.rows[0].status==='coming_soon'){
+      const promotion=await pg.query("UPDATE modules SET status='beta' WHERE id=$1 AND status='coming_soon'",[moduleId]);
+      promoted=promotion.rowCount===1;
+    }
+    await pg.query("INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members) VALUES ($1,$2,'enabled','admin',true)",[tenant,moduleId]);
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,resident.id]);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[tenant,resident.id]);
+
+    await page.setViewportSize({width:390,height:844});
+    await login(page,rootUrl,managerEmail,password);
+    const unit=await requestJson(page,tenant,operational,'POST',{
+      kind:'unit',status:'active',title:'Synthetic unit',data:{propertyName:'Synthetic Pines',unitCode:'TEST-1'},
+    });
+    expect(unit.status,JSON.stringify(unit.body)).toBe(201);
+    const grant=await requestJson(page,tenant,privateRoute+'/residency/'+unit.body.id+'/'+resident.id,'PUT',{active:true});
+    expect(grant.status,JSON.stringify(grant.body)).toBe(200);
+
+    const residentPage=await residentContext.newPage();
+    await login(residentPage,rootUrl,residentEmail,password);
+    await residentPage.goto(app+'/app/apps/'+slug);
+    await expect(residentPage.getByRole('heading',{name:'Private concerns'})).toBeVisible();
+    await expect(residentPage.getByText('Earlier v2 records')).toHaveCount(0);
+    await expect(residentPage.getByRole('button',{name:'Property operations'})).toHaveCount(0);
+    await residentPage.getByRole('combobox',{name:'Unit'}).selectOption(unit.body.id);
+    await residentPage.getByLabel('Concern',{exact:true}).fill('A fictional report for the private case integration test.');
+    await residentPage.getByRole('button',{name:'Send private report'}).click();
+    await expect(residentPage.getByText(/Private report received/)).toBeVisible();
+    await residentPage.reload();
+    await expect(residentPage.getByRole('region',{name:'Your report receipts'}).locator('li')).toHaveCount(1);
+    const denied=await requestJson(residentPage,tenant,operational);
+    expect(denied).toMatchObject({status:403,body:{code:'HOA_PORTAL_ONLY'}});
+    expect(await residentPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  } finally {
+    await residentContext.close();
+    try {if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[moduleId]);}
+    finally {await pg.end();}
+  }
+});
