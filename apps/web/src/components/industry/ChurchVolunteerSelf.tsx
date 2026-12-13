@@ -1,0 +1,119 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { getActiveTenantId } from '@/lib/auth';
+import type { IndustryRecord } from './useIndustryRecords';
+
+const base='/api/modules/church-ops/industry-operations/volunteer-self';
+type Assignment={coverageId:string;coverageVersion:number;serviceVersion:number;role:string;service:string;
+  date:string;time:string;location:string;status:'assigned'|'confirmed'};
+type Response='accept'|'decline';
+type Pending={coverageId:string;coverageVersion:number;serviceVersion:number;response:Response;requestId:string};
+class Failure extends Error { constructor(readonly status:number,message:string){super(message);} }
+async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
+  if(getActiveTenantId()!==tenant)throw new Error('Select this organization again.');
+  const result=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before proceeding.');
+  const payload=await result.json();
+  if(!result.ok)throw new Failure(result.status,typeof payload.error==='string'?payload.error:'Could not verify this request.');
+  return payload as T;
+}
+export function ChurchVolunteerAccountLinks({tenantId,roster,disabled}:{tenantId:string;roster:IndustryRecord[];disabled:boolean}) {
+  const [message,setMessage]=useState(''),[working,setWorking]=useState(false);
+  const busy=useRef(false);
+  async function change(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(busy.current||disabled)return;
+    const form=new FormData(event.currentTarget);
+    const action=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='revoke'?'revoke':'link';
+    busy.current=true;setWorking(true);setMessage('');
+    try {
+      const result=await request<{linked:boolean}>(tenantId,'/link',{action,userId:String(form.get('userId')).trim(),volunteerId:String(form.get('volunteerId'))});
+      setMessage(result.linked?'Link saved. The volunteer can open My Church assignments after signing in.':'Link revoked.');
+    } catch(error) {setMessage(error instanceof Error?error.message:'The link change was not confirmed.');}
+    finally {busy.current=false;setWorking(false);}
+  }
+  return <details>
+    <summary>Link a volunteer to an existing account</summary>
+    <p>Use the exact user ID of the confirmed member in this organization, not a name or email guess. Linking does not give the volunteer access to the full Church Ops workspace.</p>
+    <form onSubmit={change}>
+      <label>Roster entry <select name="volunteerId" required defaultValue="">
+        <option value="">Choose an exact roster entry</option>
+        {roster.map(row=><option key={row.id} value={row.id}>{row.title} · {String(row.data.team)} · {row.status} · {row.id.slice(0,8)}</option>)}
+      </select></label>
+      <label>Existing tenant member user ID <input name="userId" required maxLength={36} autoComplete="off"/></label>
+      <button type="submit" value="link" disabled={disabled||working}>Link exact account</button>
+      <button type="submit" value="revoke" disabled={disabled||working}>Revoke exact link</button>
+    </form>
+    <p role="status">{message}</p>
+    <Link href="/church-volunteer">My Church assignments</Link>
+  </details>;
+}
+export default function ChurchVolunteerSelf() {
+  const [assignments,setAssignments]=useState<Assignment[]|null>(null);
+  const [scope,setScope]=useState('');
+  const [pending,setPending]=useState<Pending|null>(null);
+  const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
+  const busy=useRef(false);
+  useEffect(()=>{
+    const changed=(event:StorageEvent)=>{
+      if(event.key!=='activeTenantId')return;
+      setAssignments(null);setScope('');setPending(null);setResult('');setError('Organization changed. Load assignments again.');
+    };
+    window.addEventListener('storage',changed);
+    return ()=>window.removeEventListener('storage',changed);
+  },[]);
+  async function run(action:()=>Promise<void>) {
+    if(busy.current)return;
+    busy.current=true;setWorking(true);setError('');
+    try {await action();}
+    catch(e){setError(e instanceof Error?e.message:'Could not verify the request.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  async function reload() {
+    setAssignments(null);
+    const tenant=getActiveTenantId();
+    if(!tenant)throw new Error('Sign in and select your organization first.');
+    setScope(tenant);
+    const result=await request<{assignments:Assignment[]}>(tenant,'');
+    if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
+    setAssignments(result.assignments);
+  }
+  async function send() {
+    if(!pending)return;
+    try {
+      const receipt=await request<{receiptId:string;response:Response}>(scope,'/respond',pending);
+      if(!receipt.receiptId||receipt.response!==pending.response)throw new Error('Could not verify the saved response.');
+      setResult((receipt.response==='accept'?'Assignment accepted.':'Assignment declined. The role is open again.')+' Receipt: '+receipt.receiptId);
+      setPending(null);await reload();
+    } catch(e) {
+      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setAssignments(null);throw e;}
+      throw new Error('The response could not be confirmed. Retry this same response before taking another action.');
+    }
+  }
+  return <main style={{maxWidth:'42rem',margin:'auto',padding:'1rem'}}>
+    <h1>My Church assignments</h1>
+    <p>Sign in and choose the organization where your Church Ops manager linked your account to the volunteer roster.</p>
+    <button type="button" disabled={working||!!pending} onClick={()=>void run(reload)}>Load my assignments</button>
+    {error&&<p role="alert">{error}</p>}
+    {result&&<p role="status">{result}</p>}
+    {assignments?.length===0&&<p>No current assignments were found for this account.</p>}
+    {assignments?.map(row=><article key={row.coverageId} style={{paddingBlock:'1rem',borderBottom:'1px solid currentColor'}}>
+      <h2>{row.service}: {row.role}</h2>
+      <p>{row.date} at {row.time} · {row.location} · {row.status==='confirmed'?'Confirmed':'Awaiting confirmation'}</p>
+      {row.status==='assigned'&&<button type="button" disabled={working||!!pending} onClick={()=>setPending({
+        coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'accept',requestId:crypto.randomUUID(),
+      })}>Review acceptance</button>}
+      <button type="button" disabled={working||!!pending} onClick={()=>setPending({
+        coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'decline',requestId:crypto.randomUUID(),
+      })}>Review decline</button>
+    </article>)}
+    {pending&&<section aria-label="Review assignment response">
+      <p>{pending.response==='accept'?'Confirm that you can serve.':'Declining reopens the role for another volunteer.'}</p>
+      <button type="button" disabled={working} onClick={()=>void run(send)}>{error?'Retry same response':pending.response==='accept'?'Confirm acceptance':'Confirm decline'}</button>
+      {!error&&<button type="button" disabled={working} onClick={()=>setPending(null)}>Go back</button>}
+    </section>}
+  </main>;
+}

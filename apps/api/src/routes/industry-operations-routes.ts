@@ -1,3 +1,6 @@
+import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
+import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
+import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -5,6 +8,21 @@ import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
+import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
+import { enforceChurchResourceReservation } from '../lib/industry/church-resource-reservations.js';
+import { enforceChurchReadiness } from '../lib/industry/church-readiness.js';
+import { enforceChurchCommunicationDraft } from '../lib/industry/church-communication-drafts.js';
+import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
+import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
+import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
+import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
+import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
+import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
+import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
+import { registerChurchNewcomerFollowupRoutes } from './church-newcomer-followup-routes.js';
+import { enforceChurchNewcomerIntake } from '../lib/industry/church-newcomer-intake.js';
+import { archiveChurchConcludedService,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
+import { enforceChurchSmallGroupCreate } from '../lib/industry/church-small-group-integrity.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
@@ -63,6 +81,9 @@ class IndustryError extends Error {
 const invalid = (error: string) => new IndustryError(400, 'INDUSTRY_RECORD_INVALID', error);
 const notFound = () => new IndustryError(404, 'INDUSTRY_RECORD_NOT_FOUND', 'Record not found.');
 const badState = (error: string) => new IndustryError(409, 'INDUSTRY_STATE_CONFLICT', error);
+const managerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can review a substitution.');
+const resourceManagerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can decide a resource reservation.');
+const readinessManagerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can sign a readiness exception.');
 
 function respond(reply: FastifyReply, error: unknown) {
   if (error instanceof IndustryError) return reply.code(error.status).send({ code: error.code, error: error.message });
@@ -157,6 +178,7 @@ async function enforce(
     if (e instanceof Error) throw badState(e.message.slice(0, 180));
     throw e;
   }
+  await enforceChurchScheduling({tx,tenantId,slug,kind,next,current,badState,notFound});
 }
 
 // Serialize domain commands inside a tenant/module, including parent/child state
@@ -166,6 +188,14 @@ async function lockScope(tx: Transaction, tenantId: string, slug: string) {
 }
 
 export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
+  await registerChurchRosterImportRoutes(app, hasManagerAccess);
+  await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
+  await registerChurchFreeEventRoutes(app,hasManagerAccess);
+  await registerChurchSmallGroupRoutes(app);
+  await registerChurchSmallGroupJoinRoutes(app);
+  await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
+  await registerChurchNewcomerFollowupRoutes(app);
+  await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -203,6 +233,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
+          await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
+          await enforceChurchResourceReservation({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:resourceManagerRequired});
+          await enforceChurchReadiness({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:readinessManagerRequired});
+          await enforceChurchAdultAttendance({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchCommunicationDraft({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchFollowupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchNewcomerIntake({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if (slug === 'consignment' && input.kind === 'pos_review') {
             const [prior] = await tx.select().from(items).where(and(
               ...scope(tenantId, slug), eq(items.itemType, typeName('pos_review')),
@@ -251,11 +290,18 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           }
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current);
+          await enforceChurchSubstitution({tx,tenantId,slug,kind,actorId:userId,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired});
+          await enforceChurchResourceReservation({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:resourceManagerRequired});
+          await enforceChurchReadiness({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:readinessManagerRequired});
+          await enforceChurchCommunicationDraft({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
+          await enforceChurchNewcomerIntake({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),
             eq(items.version, input.expectedVersion))).returning();
           if (!updated) throw conflict();
+          await archiveChurchConcludedService({tx,tenantId,actorId:userId,slug,kind,current,updated});
           if (slug === 'church-ops' && kind === 'coverage' && (
             current.status !== updated.status || current.data.assignment !== updated.data.assignment ||
             (current.data.volunteerId || null) !== (updated.data.volunteerId || null)

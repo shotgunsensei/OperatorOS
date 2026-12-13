@@ -3,6 +3,8 @@ type Contract = {
   parse: (data: unknown) => Data;
   initial: string;
   transitions: Record<string, readonly string[]>;
+  managerWriteOnly?: boolean;
+  managerOnly?: boolean;
   parent?: { kind: string; field: string };
   validateState?: (next: { status: string; data: Data }, current?: { status: string; data: Data }) => void;
 };
@@ -33,10 +35,20 @@ const record = (schema: Record<string, Field>) => (input: unknown): Record<strin
   return fields;
 };
 const id: Field = { max: 36, required: true, check: value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) };
-const service = record({
+const optionalId:Field={max:36,check:value=>!value||!!id.check?.(value)};
+const serviceFields = record({
+  recurringCampusId:optionalId,recurringSeriesId:optionalId,recurringVersionId:optionalId,recurringDate:{...day,required:false,check:value=>!value||!!day.check?.(value)},
   date: day, time: { max: 5, required: true, check: value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) },
   location: required(120), handoff: text(600),
 });
+const provenance=['recurringCampusId','recurringSeriesId','recurringVersionId','recurringDate'] as const;
+const service=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=serviceFields({recurringCampusId:'',recurringSeriesId:'',recurringVersionId:'',recurringDate:'',...input});
+  if(provenance.every(key=>!data[key]))for(const key of provenance)delete data[key];
+  else if(provenance.some(key=>!data[key]))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return data;
+};
 const volunteer = record({ team: required(90), roleNotes: text(300) });
 const coverageFields = record({ serviceId: id, assignment: text(160), handoff: text(400), volunteerId: { max: 36, check: value => !value || id.check!(value) } });
 const coverage = (input: unknown) => {
@@ -44,7 +56,249 @@ const coverage = (input: unknown) => {
   return coverageFields({ volunteerId: '', ...input });
 };
 
+const templateFields=record({
+  serviceName:{max:160,required:true,check:value=>value.length>=2},
+  time:{max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)},
+  location:required(120),weeklyDay:{max:1,check:value=>value===''||/^[0-6]$/.test(value)},
+});
+const serviceTemplate=(input:unknown) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
+  const parsed=templateFields({weeklyDay:'',...input});
+  if (!parsed.weeklyDay) delete parsed.weeklyDay;
+  return parsed;
+};
+
+const reservationTime:Field={max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)};
+
+const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647};
+
+const contactChannel:Field={max:5,required:true,check:value=>value==='email'||value==='sms'};
+const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
+const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
+const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
+const smallGroupFields=record({leaderUserId:id,joinRequests:{max:3,required:true,check:value=>value==='on'||value==='off'}});
+const smallGroup=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return smallGroupFields({joinRequests:'off',...input});
+};
+const followupTimestamp:Field={max:24,check:value=>value===''||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)};
+const followupFields=record({serviceId:id,ownerUserId:id,team:required(90),due:day,task:required(450),
+  acknowledgedAt:followupTimestamp,completedAt:followupTimestamp});
+const followup=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return followupFields({acknowledgedAt:'',completedAt:'',...input});
+};
+const newcomerStamp:Field={max:24,check:value=>value===''||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)};
+const newcomerFields=record({reference:{max:23,required:true,check:value=>/^VC-[A-Z0-9]{6,20}$/.test(value)},
+  alias:{max:40,check:value=>value===''||/^[\p{L}][\p{L}\p{M} .'’-]{0,39}$/u.test(value)},
+  visitDate:day,ownerUserId:id,due:day,contact:{max:12,required:true,check:value=>value==='not-recorded'||value==='opted-out'},
+  acknowledgedAt:newcomerStamp,completedAt:newcomerStamp});
+const newcomer=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=input as Record<string,unknown>;
+  if(typeof data.reference!=='string')throw new Error('INDUSTRY_FIELDS_INVALID');
+  return newcomerFields({acknowledgedAt:'',completedAt:'',...data,reference:data.reference.trim().toUpperCase()});
+};
+const campusCode:Field={max:20,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,19}$/.test(value)};
+const timeZone:Field={max:60,required:true,check(value) {
+  if(!/^[A-Za-z_]+(?:\/[A-Za-z0-9_+\-]+)+$/.test(value))return false;
+  try{new Intl.DateTimeFormat('en-US',{timeZone:value}).format();return true;}catch{return false;}
+}};
+const optionalTime:Field={...reservationTime,required:false,check:value=>!value||!!reservationTime.check?.(value)};
 export const churchContract = {
+  church_campus: {
+    parse:record({code:campusCode,timeZone}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current&&(current.status==='retired'||next.status!=='retired'||next.data.code!==current.data.code||next.data.timeZone!==current.data.timeZone))
+        throw new Error('A campus code and time zone are permanent. Retire the campus to stop new planning.');
+    },
+  },
+  church_service_series: {
+    parse:record({campusId:id}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    parent:{kind:'church_campus',field:'campusId'},
+    validateState(next,current) {
+      if(current&&(current.status==='retired'||next.status!=='retired'||next.data.campusId!==current.data.campusId))
+        throw new Error('A series belongs to its original campus. Retire it to stop new planning.');
+    },
+  },
+  church_series_version: {
+    parse:record({seriesId:id,effectiveFrom:day,weeklyDay:{max:1,required:true,check:value=>/^[0-6]$/.test(value)},
+      time:reservationTime,location:required(120),serviceName:required(160)}),
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},parent:{kind:'church_service_series',field:'seriesId'},
+    validateState(_next,current) {
+      if(current)throw new Error('A saved series version is locked. Add a future-effective version instead.');
+    },
+  },
+  church_series_exception: {
+    parse:record({seriesId:id,date:day,mode:{max:8,required:true,check:value=>value==='skip'||value==='override'},
+      time:optionalTime,location:text(120)}),
+    initial:'recorded',managerOnly:true,transitions:{recorded:['withdrawn'],withdrawn:[]},parent:{kind:'church_service_series',field:'seriesId'},
+    validateState(next,current) {
+      if(next.data.mode==='skip'?!!next.data.time||!!next.data.location:!next.data.time&&!next.data.location)
+        throw new Error('Skip needs no replacement fields; override needs a new time or location.');
+      if(current&&(current.status==='withdrawn'||next.status!=='withdrawn'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('A one-date exception cannot be edited. Withdraw it and create a replacement.');
+    },
+  },
+  church_newcomer_intake: {
+    parse:newcomer,initial:'assigned',managerOnly:true,transitions:{assigned:[]},
+    validateState(next,current){
+      if(String(next.data.due)<String(next.data.visitDate))throw new Error('The internal follow-up due date cannot precede the intake date.');
+      if(!current&&(next.data.acknowledgedAt||next.data.completedAt))throw new Error('Only the exact owner can add follow-up action evidence.');
+      if(current&&(next.status!==current.status||current.data.contact!=='not-recorded'||next.data.contact!=='opted-out'||
+        Object.keys(next.data).some(key=>key!=='contact'&&next.data[key]!==current.data[key])))
+        throw new Error('Archived intake evidence is locked. Managers may record an explicit one-way opt-out.');
+    },
+  },
+  church_service_followup: {
+    parse:followup,
+    initial:'assigned',managerOnly:true,parent:{kind:'service',field:'serviceId'},transitions:{assigned:[]},
+    validateState(next,current) {
+      if(current)throw new Error('Assigned follow-ups are preserved. Only the exact owner can acknowledge and complete one.');
+      if(next.data.acknowledgedAt||next.data.completedAt)throw new Error('Only an exact owner action can produce acknowledgement or completion evidence.');
+    },
+  },
+  church_small_group: {
+    parse:smallGroup,initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current?.status==='retired')throw new Error('Retired groups are locked.');
+      if(current&&next.data.leaderUserId!==current.data.leaderUserId)
+        throw new Error('Use a separate coordinator review before reassigning a group leader.');
+    },
+  },
+  church_small_group_member: {
+    parse:record({groupId:id,volunteerId:id}),initial:'assigned',managerOnly:true,
+    transitions:{assigned:['removed'],removed:[]},parent:{kind:'church_small_group',field:'groupId'},
+    validateState(next,current) {
+      if(current&&(current.status==='removed'||next.status!=='removed'||
+        next.data.groupId!==current.data.groupId||next.data.volunteerId!==current.data.volunteerId))
+        throw new Error('Group membership changes must remove the exact existing assignment.');
+    },
+  },
+  church_group_meeting: {
+    parse:record({groupId:id,date:day,time:reservationTime}),initial:'planned',managerOnly:true,
+    parent:{kind:'church_small_group',field:'groupId'},transitions:{planned:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('Use the scoped leader workspace to close this meeting. Dated meeting records are locked.');
+    },
+  },
+  church_free_event: {
+    parse:record({date:day,time:reservationTime,location:required(120),capacity:eventCapacity}),
+    initial:'draft',managerOnly:true,transitions:{draft:['open','closed'],open:['closed'],closed:[]},
+    validateState(next,current) {
+      if(current?.status==='closed')throw new Error('A closed event is locked.');
+      if(current?.status==='open'&&(next.status!=='closed'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('Published event dates and capacity are locked. Close registration explicitly.');
+    },
+  },
+  volunteer_consent: {
+    parse:record({volunteerId:id,channel:contactChannel,attestation:{max:8,required:true,check:value=>value==='explicit'}}),initial:'opted_in',managerOnly:true,
+    transitions:{opted_in:['withdrawn'],withdrawn:[]},parent:{kind:'volunteer',field:'volunteerId'},
+    validateState(next,current) {
+      if(current&&(current.status==='withdrawn'||next.status!=='withdrawn'||next.data.volunteerId!==current.data.volunteerId||next.data.channel!==current.data.channel))
+        throw new Error('Consent cannot be edited. Withdraw the current record; document new explicit opt-in separately.');
+    },
+  },
+  communication_draft: {
+    parse:record({team:required(90),channel:contactChannel,message:required(1200),audienceDigest:reviewDigest,audienceCount}),
+    initial:'draft',managerOnly:true,transitions:{draft:['reviewed','cancelled'],reviewed:[],cancelled:[]},
+    validateState(next,current) {
+      if(current&&current.status!=='draft')throw new Error('This communication review is locked. Start a new draft.');
+      const reviewed=next.status==='reviewed', hasEvidence=!!next.data.audienceDigest&&!!next.data.audienceCount;
+      if(reviewed?!hasEvidence:!!next.data.audienceDigest||!!next.data.audienceCount)
+        throw new Error('Review evidence is required only when locking a verified audience.');
+      if(reviewed&&current&&['team','channel','message'].some(key=>current.data[key]!==next.data[key]))
+        throw new Error('Save and review the changed draft before locking it.');
+    },
+  },
+  volunteer_attendance: {
+    parse:record({serviceId:id,coverageId:id,volunteerId:id,serviceDate:day,serviceVersion:recordVersion,coverageVersion:recordVersion}),
+    initial:'checked_in',managerOnly:true,parent:{kind:'coverage',field:'coverageId'},transitions:{checked_in:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('Attendance receipts are locked and cannot be overwritten.');
+    },
+  },
+  service_blocker: {
+    parse:record({serviceId:id,owner:required(90),due:day,detail:required(450),decision:text(450)}),
+    initial:'open',parent:{kind:'service',field:'serviceId'},
+    transitions:{open:['resolved','exception'],resolved:[],exception:[]},
+    validateState(next,current) {
+      const {serviceId,owner,due,detail,decision}=next.data;
+      if(current&&current.status!=='open')throw new Error('This readiness decision is locked.');
+      if(current&&serviceId!==current.data.serviceId)throw new Error('A blocker cannot move to a different service.');
+      if(next.status==='open'?!!decision:!decision)throw new Error('Record a decision note only when resolving or signing an exception.');
+      if(current&&next.status!=='open'&&(owner!==current.data.owner||due!==current.data.due||detail!==current.data.detail))
+        throw new Error('Review the latest blocker before recording its decision.');
+    },
+  },
+  service_after_action: {
+    parse:record({serviceId:id,summary:required(800),followUp:text(450)}),
+    initial:'recorded',managerWriteOnly:true,parent:{kind:'service',field:'serviceId'},transitions:{recorded:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('A saved after-action record is locked. Add a separate follow-up record.');
+    },
+  },
+  church_resource: {
+    parse:record({code:{max:32,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(value)},
+      category:{max:9,required:true,check:value=>value==='room'||value==='equipment'},location:required(120)}),
+    initial:'active',managerWriteOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current?.status==='retired')throw new Error('A retired resource cannot be changed.');
+      if(current&&(next.data.code!==current.data.code||next.data.category!==current.data.category))
+        throw new Error('The resource code and category are permanent.');
+    },
+  },
+  resource_reservation: {
+    parse:record({resourceId:id,date:day,setupStart:reservationTime,useStart:reservationTime,
+      useEnd:reservationTime,resetEnd:reservationTime}),
+    initial:'requested',parent:{kind:'church_resource',field:'resourceId'},
+    transitions:{requested:['approved','rejected','cancelled'],approved:['completed','cancelled'],
+      rejected:[],cancelled:[],completed:[]},
+    validateState(next,current) {
+      const {setupStart,useStart,useEnd,resetEnd}=next.data;
+      if(String(setupStart)>String(useStart)||String(useStart)>=String(useEnd)||String(useEnd)>String(resetEnd))
+        throw new Error('Enter an ordered setup, use and reset window on the same day. Overnight requests are not supported.');
+      if(current&&!['requested','approved'].includes(current.status))
+        throw new Error('This reservation is closed.');
+      if(current&&Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The requested resource or window cannot be changed. Submit a new request.');
+      if(current&&next.status===current.status)throw new Error('Choose a different reservation stage to save a decision.');
+    },
+  },
+  coverage_substitution: {
+    parse:record({coverageId:id,replacementVolunteerId:id,coverageVersion:{
+      max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647,
+    }}),
+    initial:'pending',parent:{kind:'coverage',field:'coverageId'},
+    transitions:{pending:['approved','rejected'],approved:[],rejected:[]},
+    validateState(next,current) {
+      if(!current)return;
+      if(current.status!=='pending')throw new Error('This substitution has already been reviewed.');
+      if(Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The requested replacement and coverage version cannot be changed.');
+      if(next.status==='pending')throw new Error('Approve or reject the pending request.');
+    },
+  },
+  volunteer_blackout: {
+    parse: record({ volunteerId:id, from:day, through:day }),
+    initial:'blocked', managerWriteOnly:true, parent:{kind:'volunteer',field:'volunteerId'},
+    transitions:{blocked:['withdrawn'],withdrawn:[]},
+    validateState(next,current) {
+      if(current?.status==='withdrawn')throw new Error('A withdrawn date block cannot be changed.');
+      const from=Date.parse(String(next.data.from)+'T00:00:00Z');
+      const through=Date.parse(String(next.data.through)+'T00:00:00Z');
+      if(through<from)throw new Error('The last unavailable date cannot be before the first.');
+      if((through-from)/86_400_000>=366)throw new Error('Choose at most 366 unavailable dates per entry.');
+    },
+  },
+  service_template: {
+    parse: serviceTemplate,
+    initial: 'active', managerWriteOnly: true,
+    transitions: { active: ['retired'], retired: [] },
+    validateState(_next, current) {
+      if (current?.status === 'retired') throw new Error('A retired service template cannot be changed. Create a new template instead.');
+    },
+  },
   service_cue: {
     parse: record({ serviceId:id, time:{max:5, required:true, check:v => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)}, owner:required(120), instruction:required(450) }),
     initial:'waiting', parent:{kind:'service',field:'serviceId'}, transitions:{waiting:['done'],done:['waiting']},
