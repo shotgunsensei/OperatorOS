@@ -3284,10 +3284,6 @@ export interface IndustryRecord {
 export interface IndustryCreate { kind: string; title: string; status?: string; data: IndustryData }
 export interface IndustryPatch { title?: string; status?: string; data?: IndustryData }
 export const industryOperationsApi = {
-  lookupPetWorker(tenantId: string, email: string): Promise<{id: string; name: string | null}> {
-    return apiFetch('/modules/pet-service-manager/industry-operations/worker-lookup',
-      {method:'POST',headers:{'X-Tenant-Id':tenantId},cache:'no-store',body:JSON.stringify({email})});
-  },
   list(slug: IndustrySlug, tenantId: string, after?: string, signal?: AbortSignal): Promise<{ records: IndustryRecord[]; nextCursor: string | null; capabilities?: { manager: boolean } }> {
     return apiFetch(`/modules/${slug}/industry-operations${after ? '?after=' + encodeURIComponent(after) : ''}`,
       { headers: { 'X-Tenant-Id': tenantId }, cache: 'no-store', signal });

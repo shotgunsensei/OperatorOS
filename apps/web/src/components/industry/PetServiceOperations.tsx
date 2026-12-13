@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
-import { industryOperationsApi } from '@/lib/auth';
+import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -116,7 +116,7 @@ function PetWorkerRoster({tenantId, store, ready, canWrite}: {
     const form=event.currentTarget, f=fields(event);
     setNotice('');setSaving(true);
     try {
-      const worker=await industryOperationsApi.lookupPetWorker(tenantId,get(f,'email'));
+      const worker=await lookupPetWorker(tenantId,get(f,'email'));
       if(!worker.name?.trim())throw new Error('Set the worker’s account name before qualifying them.');
       await store.create({kind:'worker_qualification',title:worker.name.trim(),status:'qualified',data:{
         workerId:worker.id,effectiveFrom:get(f,'effectiveFrom'),validThrough:get(f,'validThrough'),
