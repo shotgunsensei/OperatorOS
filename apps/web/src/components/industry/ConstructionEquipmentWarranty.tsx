@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {dueWarrantyDateReviews,isCurrentWarrantyDateReview,latestWarrantyEditions} from './construction-warranty-date-review';
 
 type Packet={id:string;digest:string;serial:number;attestedAt:string;format:string};
 type Edition={id:string;recordedAt:string;data:{assetTag:string;equipment:string;startsOn:string;endsOn:string;
@@ -19,6 +20,8 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
   const [refresh,setRefresh]=useState(0);
   const request=useRef<{id:string;fingerprint:string}>();
   const busy=useRef(false);
+  const sourceRequest=useRef<AbortController>();
+  const [sourceReview,setSourceReview]=useState<{id:string;state:'checking'|'current'|'unavailable'}>();
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId);
   async function api<T>(path:string,options:RequestInit={}):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen this job.');
@@ -29,12 +32,12 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
     return result as T;
   }
   useEffect(()=>{
-    const c=new AbortController();setReady(false);setError('');
+    const c=new AbortController();setReady(false);setError('');setSourceReview(undefined);
     void Promise.all([api<{editions:Edition[]}>('/equipment-warranty-register',{signal:c.signal}),
       api<{packets:Packet[]}>('/closeout-packets',{signal:c.signal})]).then(([records,sources])=>{
         if(!c.signal.aborted){setEditions(records.editions);setPackets(sources.packets.filter(p=>p.format==='operatoros-permit-closeout-v2'));setReady(true);}
       }).catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:'Equipment records did not load.');});
-    return ()=>c.abort();
+    return ()=>{c.abort();sourceRequest.current?.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[tenantId,projectId,refresh]);
   async function submit(e:FormEvent<HTMLFormElement>){
@@ -48,6 +51,7 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
       expectedVersion:current?.data.edition??0};
     const fingerprint=JSON.stringify(payload);
     if(request.current?.fingerprint!==fingerprint)request.current={id:crypto.randomUUID(),fingerprint};
+    sourceRequest.current?.abort();setSourceReview(undefined);
     busy.current=true;setWorking(true);setError('');setFeedback('');
     try{
       const saved=await api<{edition:Edition}>('/equipment-warranty-register',{method:'POST',body:JSON.stringify({...payload,requestId:request.current.id})});
@@ -56,8 +60,25 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
     }catch(e){setError(e instanceof Error?e.message:'The review could not be confirmed. Retry the same details or reload.');}
     finally{busy.current=false;setWorking(false);}
   }
-  const latest=new Map<string,Edition>();
-  for(const e of editions){const old=latest.get(e.data.assetTag);if(!old||old.data.edition<e.data.edition)latest.set(e.data.assetTag,e);}
+  const latest=latestWarrantyEditions(editions);
+  const today=new Date().toISOString().slice(0,10);
+  const due=dueWarrantyDateReviews(latest.values(),today);
+  async function openDateReview(entry:Edition){
+    if(!ready||working||getActiveTenantId()!==tenantId)return;
+    sourceRequest.current?.abort();
+    const ctrl=new AbortController();sourceRequest.current=ctrl;
+    setSourceReview({id:entry.id,state:'checking'});
+    document.getElementById('permit-equipment-date-'+entry.id)?.focus();
+    try{
+      const saved=await api<{state:string;version:number;digest:string}>('/closeout-packets/'+encodeURIComponent(entry.data.sourceId)+
+        '/handoff?digest='+encodeURIComponent(entry.data.sourceSha256),{signal:ctrl.signal});
+      const fresh=await api<{editions:Edition[]}>('/equipment-warranty-register',{signal:ctrl.signal});
+      if(ctrl.signal.aborted)return;
+      const confirmed=isCurrentWarrantyDateReview(entry,fresh.editions,saved);
+      setEditions(fresh.editions);
+      setSourceReview({id:entry.id,state:confirmed?'current':'unavailable'});
+    }catch{if(!ctrl.signal.aborted)setSourceReview({id:entry.id,state:'unavailable'});}
+  }
   return <section style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>
     <h3>Equipment warranty register</h3>
     <p>Record the calendar dates stated in the written warranty against an exact internally attested turnover packet. Dates are for reference only, not a coverage decision.</p>
@@ -80,9 +101,23 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
       <button style={buttonStyles.primary} disabled={working}>{current?'Record corrected edition':'Record reviewed dates'}</button>
       {current&&<button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setCurrent(undefined)}>Cancel correction</button>}
     </form>}
+    {ready&&due.length>0&&<section aria-label="Upcoming stated end dates">
+      <h4>Stated end dates in the next 30 days (UTC)</h4>
+      <p>Review the recorded asset date and its exact turnover source. This does not determine coverage or send a notice.</p>
+      <ul>{due.map(entry=><li key={entry.id}>
+        <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void openDateReview(entry)}>
+          Review {entry.data.assetTag} · {entry.data.endsOn}
+        </button>
+      </li>)}</ul>
+    </section>}
+    {ready&&sourceReview?.state==='unavailable'&&<p role="status">This exact asset edition or its current turnover source could not be confirmed. Review the equipment history before relying on the recorded date.</p>}
     {ready&&latest.size===0&&<p>No equipment warranty dates recorded for this job.</p>}
-    {[...latest.values()].map(entry=><article key={entry.data.assetTag}>
-      <h4>{entry.data.assetTag} · {entry.data.equipment}</h4>
+    {ready&&[...latest.values()].map(entry=><article key={entry.data.assetTag}>
+      <h4 id={'permit-equipment-date-'+entry.id} tabIndex={-1}>{entry.data.assetTag} · {entry.data.equipment}</h4>
+      {sourceReview?.id===entry.id&&sourceReview.state==='checking'&&<p role="status">Checking the recorded date and exact turnover version…</p>}
+      {sourceReview?.id===entry.id&&sourceReview.state==='current'&&<p role="status">
+        Turnover version {entry.data.sourceSerial} verified for asset edition {entry.data.edition}. Written date source: {entry.data.warrantyReference}.
+      </p>}
       <p>Stated dates {entry.data.startsOn} to {entry.data.endsOn} · Edition {entry.data.edition}</p>
       {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setCurrent(entry)}>Correct {entry.data.assetTag}</button>}
       <details><summary>Reviewed editions for {entry.data.assetTag}</summary>
