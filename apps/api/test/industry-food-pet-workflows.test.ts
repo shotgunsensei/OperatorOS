@@ -1164,6 +1164,35 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(JSON.stringify(approvedGrade).includes('Private synthetic graduation note'),false);
     check(await patch(pet,approvedGrade,{status:'voided'}),409);
     assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='class_graduation'),false);
+    const usageRoom=check(await post(pet,{kind:'pet_room',title:'Synthetic usage room',
+      data:{roomLabel:'Synthetic usage room',capacity:1,turnaroundMinutes:10}}),201);
+    const roomUsageBooking=(startTime:string)=>({...visit,data:{...visit.data,petId:practicePet.id,date:'2027-12-20',
+      startTime,duration:30,staff:'Synthetic capacity staff',location:'Synthetic usage room',roomId:usageRoom.id}});
+    const reportBooked=check(await post(pet,roomUsageBooking('09:00'),staff),201);
+    const bookingLookup=await post(pet,roomUsageBooking('09:35'),staff);
+    check(bookingLookup,409);
+    assert.match(bookingLookup.body,/turnaround/);
+    const reportArrived=check(await post(pet,roomUsageBooking('09:40'),staff),201);
+    check(await patch(pet,reportArrived,{status:'arrived'},staff),200);
+    const reportComplete=check(await post(pet,roomUsageBooking('10:20'),staff),201);
+    const reportStarted=check(await patch(pet,reportComplete,{status:'arrived'},staff),200);
+    check(await patch(pet,reportStarted,{status:'completed',data:{followUp:'Synthetic internal note not shown in report'}},staff),200);
+    const reportCancelled=check(await post(pet,roomUsageBooking('11:00'),staff),201);
+    check(await patch(pet,reportCancelled,{status:'cancelled'},staff),200);
+    const reportNoShow=check(await post(pet,roomUsageBooking('11:00'),staff),201);
+    check(await patch(pet,reportNoShow,{status:'no_show'},staff),200);
+    const expectedRoom=[reportBooked.id,reportArrived.id,reportComplete.id,reportCancelled.id,reportNoShow.id];
+    const withRoom: {id:string;status:string}[]=[];
+    let after:string|undefined;
+    do{
+      const result=check(await app.inject({method:'GET',url:endpoint(pet)+(after?'?after='+encodeURIComponent(after):''),headers:headers(owner)}),200);
+      assert.equal(result.capabilities.manager,true);
+      withRoom.push(...result.records.filter((r:{id:string;data:{roomId?:string}})=>expectedRoom.includes(r.id)&&r.data.roomId===usageRoom.id));
+      after=result.nextCursor??undefined;
+    }while(after);
+    assert.equal(withRoom.length,5);
+    assert.deepEqual(withRoom.map(r=>r.status).sort(),['arrived','booked','cancelled','completed','no_show']);
+    assert.equal(check(await list(pet,staff),200).capabilities.manager,false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
