@@ -14,6 +14,7 @@ const allocationErrorCode=(cause:unknown):string=>
   cause&&typeof cause==='object'&&'code' in cause&&typeof cause.code==='string'?cause.code:'';
 function allocationErrorText(cause:unknown):string {
   switch(allocationErrorCode(cause)){
+    case 'PICKUP_ALLOCATION_STOCK_CLAIM': return 'Release this ticket’s private stock claim before moving or releasing its pickup slot.';
     case 'PICKUP_ALLOCATION_FULL': return 'This slot is at its planned limit. Choose another window.';
     case 'PICKUP_ALLOCATION_NOT_HELD': return 'This ticket is no longer unpaid and held. Refresh the ticket list.';
     case 'PICKUP_ALLOCATION_OFFLINE': return 'The drawer has offline work pending. Reconcile it before assigning a slot.';
@@ -43,7 +44,7 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
   };
   const load=async()=>setDesk(await api.pickupAllocations(tenant,stop,station));
   function save(current:Ticket,action:FoodPickupAllocationAction){
-    if(disabled)return;
+    if(disabled||current.stockClaimPending)return;
     const command=crypto.randomUUID();
     const work=async()=>{
       try{await api.recordPickupAllocation(tenant,stop,station,current.drawerId,current.orderId,command,action);}
@@ -86,7 +87,8 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
       {ticket.allocation&&<p>Recorded slot {ticket.allocation.localStart} local · Plan revision {ticket.allocation.planRevision}</p>}
       {ticket.assignedElsewhere&&<p>This ticket has a future slot on another stop. Release it at that stop first.</p>}
       {desk?.canAllocate&&!ticket.availableForMenu&&<p>The ticket’s original menu does not match the reviewed menu. Its price has not changed.</p>}
-      {desk?.canAllocate&&ticket.availableForMenu&&!ticket.assignedElsewhere&&<form key={ticket.orderId+':'+ticket.revision}
+      {ticket.stockClaimPending&&<p role="status">Release this ticket’s private stock claim before moving or releasing its pickup slot. Then refresh held pickup tickets.</p>}
+      {desk?.canAllocate&&ticket.availableForMenu&&!ticket.assignedElsewhere&&!ticket.stockClaimPending&&<form key={ticket.orderId+':'+ticket.revision}
         aria-label="Assign pickup slot" style={{display:'grid',gap:8}} onSubmit={e=>allocate(e,ticket)}>
         <label>Pickup slot<select style={input} name="window" required defaultValue="" disabled={disabled}>
           <option value="">Choose a planned window</option>{desk.choices.map(slot=><option key={slot.start} value={slot.start}>
@@ -95,7 +97,7 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
         </select></label>
         <button style={button} disabled={disabled}>{ticket.allocation?'Move pickup slot':'Assign pickup slot'}</button>
       </form>}
-      {ticket.allocation&&<button type="button" style={button} disabled={disabled} onClick={()=>save(ticket,{
+      {ticket.allocation&&!ticket.stockClaimPending&&<button type="button" style={button} disabled={disabled} onClick={()=>save(ticket,{
         action:'release',revision:ticket.revision,orderVersion:ticket.version})}>Release pickup slot</button>}
     </>}
   </section>;

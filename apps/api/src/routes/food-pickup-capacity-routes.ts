@@ -41,6 +41,7 @@ const allocationErrors={
   PICKUP_ALLOCATION_NOT_HELD:[409,'Only a fully unpaid, unvoided held ticket can change its slot.'],
   PICKUP_ALLOCATION_OFFLINE:[409,'Reconcile the drawer before assigning a pickup slot.'],
   PICKUP_ALLOCATION_CHANGED:[409,'The held ticket or allocation changed. Reload before changing the slot.'],
+  PICKUP_ALLOCATION_STOCK_CLAIM:[409,'Release this ticket’s private stock claim before moving or releasing its pickup slot.'],
   PICKUP_ALLOCATION_CONFLICT:[409,'This ticket is tied to a different slot or reference. Release its prior stop allocation first.'],
   PICKUP_ALLOCATION_PLAN:[409,'Choose a current, unexpired slot on the reviewed pickup plan.'],
   PICKUP_ALLOCATION_MENU:[409,'This ticket’s immutable menu must match the current reviewed stop menu.'],

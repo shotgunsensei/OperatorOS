@@ -15,7 +15,7 @@ export const pickupAllocationInput=z.discriminatedUnion('action',[
 ]);
 type Input=z.infer<typeof pickupAllocationInput>;
 type Code='PICKUP_ALLOCATION_NOT_FOUND'|'PICKUP_ALLOCATION_NOT_HELD'|'PICKUP_ALLOCATION_OFFLINE'|'PICKUP_ALLOCATION_CHANGED'|
-  'PICKUP_ALLOCATION_CONFLICT'|'PICKUP_ALLOCATION_PLAN'|'PICKUP_ALLOCATION_MENU'|'PICKUP_ALLOCATION_FULL';
+  'PICKUP_ALLOCATION_CONFLICT'|'PICKUP_ALLOCATION_STOCK_CLAIM'|'PICKUP_ALLOCATION_PLAN'|'PICKUP_ALLOCATION_MENU'|'PICKUP_ALLOCATION_FULL';
 export class PickupAllocationError extends Error{constructor(readonly code:Code){super(code);}}
 const reject=(code:Code)=>new PickupAllocationError(code);
 type Event={revision:number;planRevision:number;action:'allocate'|'release';orderVersion:number;stopId:string;stationId:string;
@@ -42,6 +42,24 @@ async function scope(tx:Tx,s:Scope,write:boolean){
   catch(e){if(e instanceof PickupCapacityError)throw reject('PICKUP_ALLOCATION_NOT_FOUND');throw e;}
 }
 
+// Claims and allocation writes hold the same tenant/station then order locks.
+async function outstandingStockClaims(tx:Tx,s:Scope,tickets:Pick<Held,'drawerId'|'orderId'>[]){
+  if(!tickets.length)return new Set<string>();
+  const present=(await tx.execute<{present:boolean}>(sql`SELECT to_regclass('food_stop_stock_events') IS NOT NULL AS present`)).rows[0];
+  if(!present?.present)return new Set<string>(); // older additive runtime has no ledger
+  // Honor real unresolved claims even if the optional stock control was subsequently disabled.
+  const rows=(await tx.execute<{drawerId:string;orderId:string}>(sql`
+    SELECT DISTINCT e.drawer_id AS "drawerId",e.order_id AS "orderId" FROM food_stop_stock_events e
+    JOIN jsonb_to_recordset(${JSON.stringify(tickets.map(({drawerId,orderId})=>({drawer:drawerId,ticket:orderId})))}::jsonb)
+      AS x(drawer varchar,ticket varchar) ON x.drawer=e.drawer_id AND x.ticket=e.order_id
+    WHERE e.tenant_id=${s.tenant} AND e.station_id=${s.station} AND e.action='claim'
+      AND NOT EXISTS(SELECT 1 FROM food_stop_stock_events released WHERE released.tenant_id=e.tenant_id AND released.cap_id=e.cap_id
+        AND released.claim_id=e.id AND released.action='release' AND released.drawer_id=e.drawer_id AND released.order_id=e.order_id
+        AND released.station_id=e.station_id AND released.stop_id=e.stop_id AND released.quantity=e.quantity
+        AND released.allocation_revision=e.allocation_revision)`)).rows;
+  return new Set(rows.map(row=>row.drawerId+':'+row.orderId));
+}
+
 export async function readPickupAllocations(s:Scope){
   return db.transaction(async tx=>{
     const {row,available}=await scope(tx,s,false);
@@ -59,11 +77,13 @@ export async function readPickupAllocations(s:Scope){
     const index=new Map(assignments.map(row=>[row.drawerId+':'+row.orderId,row]));
     const clock=(await tx.execute<{now:Date|string}>(sql`SELECT statement_timestamp() AS now`)).rows[0];
     const now=clock?iso(clock.now):null;
+    const claimed=await outstandingStockClaims(tx,s,matches.slice(0,30));
     const tickets=matches.slice(0,30).map(ticket=>{
       const assigned=index.get(ticket.drawerId+':'+ticket.orderId);
       return {drawerId:ticket.drawerId,orderId:ticket.orderId,version:ticket.version,
         availableForMenu:ticket.menuId===menuId,assignedElsewhere:!!assigned&&assigned.stopId!==s.stop&&(!now||iso(assigned.slotEnd)>now),
-        allocation:assigned?.stopId===s.stop?value(assigned):null,revision:0};
+        allocation:assigned?.stopId===s.stop?value(assigned):null,revision:0,
+        stockClaimPending:claimed.has(ticket.drawerId+':'+ticket.orderId)};
     });
     // A released row's revision is still the CAS base for a subsequent allocation.
     const revisions=(await tx.execute<{drawerId:string;orderId:string;revision:number}>(sql`WITH latest AS (${latest(s)})
@@ -104,6 +124,8 @@ export async function recordPickupAllocation(s:Scope,drawer:string,order:string,
       const elapsed=(await tx.execute<{ended:boolean}>(sql`SELECT ${iso(current.slotEnd)}::timestamptz<=statement_timestamp() AS ended`)).rows[0];
       if(!elapsed?.ended||input.action==='release')throw reject('PICKUP_ALLOCATION_CONFLICT');
     }
+    if((await outstandingStockClaims(tx,s,[{drawerId:drawer,orderId:order}])).size)
+      throw reject('PICKUP_ALLOCATION_STOCK_CLAIM');
     let slotStart:string,slotEnd:string,localStart:string,planRevision:number;
     if(input.action==='release'){
       if(!current||current.action!=='allocate')throw reject('PICKUP_ALLOCATION_CHANGED');
