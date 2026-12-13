@@ -16,6 +16,10 @@ const id=z.string().uuid();
 const keys=z.object({id});
 const managerQueueLimit=500;
 const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
+const returnKind='church_service_staffing_followup_return';
+const returnTask=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),
+  expectedCompletedAt:z.string().datetime(),archiveId:id,closeoutId:id,requestId:id,
+  reason:z.enum(['required-step-unverified','wrong-source-reviewed','operational-clarification-needed']),confirmed:z.literal(true)}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -38,7 +42,9 @@ const scope=(actor:Actor)=>[...churchScope(actor.tenantId,'church_service_follow
   sql`(${items.data} ->> 'ownerUserId') = ${actor.userId}`];
 function task(row:typeof items.$inferSelect) {
   return {id:row.id,title:row.title,status:row.status,version:row.version,team:row.data.team,due:row.data.due,task:row.data.task,
-    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
+    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null,
+    ...(row.data.staffingReturnReceiptId?{returned:{receiptId:row.data.staffingReturnReceiptId,reason:row.data.staffingReturnReason,
+      priorCompletedAt:row.data.staffingPriorCompletedAt}}:{})};
 }
 function projection(row:NonNullable<Awaited<ReturnType<typeof getChurchArchive>>>) {
   return {id:row.id,title:row.title,serviceVersion:row.data.serviceVersion,date:row.data.date,time:row.data.time,
@@ -136,6 +142,54 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
         return {archive:projection(archive)};
       });
     } catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/manager/task/:id/return',managers,async(request,reply)=>{
+    try{
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))
+        throw missing();
+      const who=auth(request),{id}=keys.parse(request.params),input=returnTask.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);await member(tx,who);
+        const [existing]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id))).limit(1);
+        if(!existing||!existing.data.staffingCloseoutId||existing.data.staffingCloseoutId!==input.closeoutId||
+          existing.data.staffingArchiveId!==input.archiveId)throw missing();
+        const owner=existing.data.ownerUserId;
+        if(typeof owner!=='string'||owner===who.userId)throw new Refusal(409,'A different authorized manager must review this completion.');
+        await member(tx,{tenantId:who.tenantId,userId:owner});
+        const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,returnKind),
+          sql`(${items.data} ->> 'taskId')=${id}`)).limit(1);
+        if(prior){
+          if(prior.createdByUserId===who.userId&&Object.entries(input).every(([field,value])=>prior.data[field]===value)&&
+            existing.data.staffingReturnReceiptId===prior.id)
+            return {task:task(existing),returnReceiptId:prior.id};
+          throw new Refusal(409,'This staffing follow-up already used its one reviewed return.');
+        }
+        if(existing.status!=='completed'||existing.version!==input.expectedVersion||existing.data.completedAt!==input.expectedCompletedAt||
+          typeof existing.data.acknowledgedAt!=='string'||!existing.data.acknowledgedAt||existing.data.staffingReturnReceiptId)throw stale();
+        const [closeout]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_staffing_closeout'),
+          eq(items.id,input.closeoutId),eq(items.status,'sealed'))).limit(1);
+        const archive=await getChurchArchive(tx,who.tenantId,String(existing.data.serviceId));
+        if(!closeout||closeout.data.serviceId!==existing.data.serviceId||closeout.data.snapshotDigest!==existing.data.staffingCloseoutDigest||
+          closeout.data.serviceVersion!==existing.data.staffingServiceVersion||!archive||archive.id!==input.archiveId||
+          archive.data.serviceVersion!==existing.data.staffingServiceVersion)
+          throw new Refusal(409,'The sealed source or its original service archive could not be verified.');
+        const now=new Date();
+        const [receipt]=await tx.insert(items).values({tenantId:who.tenantId,createdByUserId:who.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+returnKind,title:'Reviewed staffing handoff return',status:'recorded',
+          data:{...input,taskId:id,serviceId:existing.data.serviceId,serviceVersion:archive.data.serviceVersion,
+            roleId:existing.data.staffingRoleId,roleVersion:existing.data.staffingRoleVersion,ownerUserId:owner,
+            originalAcknowledgedAt:existing.data.acknowledgedAt,originalCompletedAt:existing.data.completedAt,
+            originalVersion:existing.version,returnedVersion:existing.version+1}}).returning({id:items.id});
+        const [saved]=await tx.update(items).set({status:'assigned',version:existing.version+1,updatedAt:now,
+          data:{...existing.data,acknowledgedAt:'',completedAt:'',staffingReturnReceiptId:receipt.id,
+            staffingReturnReason:input.reason,staffingPriorCompletedAt:input.expectedCompletedAt},
+        }).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id),eq(items.version,existing.version),eq(items.status,'completed'))).returning();
+        if(!saved)throw stale();
+        return reply.code(201).send({task:task(saved),returnReceiptId:receipt.id});
+      });
+    }catch(e){return fail(reply,e);}
   });
 
   app.post(base+'/:id/action',opts,async(request,reply)=>{
