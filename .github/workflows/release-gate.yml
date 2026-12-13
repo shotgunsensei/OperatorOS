@@ -99,7 +99,7 @@ jobs:
       - name: Capture the read-only migration plan
         run: |
           mkdir -p build/parity
-          pnpm db:plan > build/parity/migration-plan.json
+          node --import tsx apps/api/src/scripts/database-release.ts --plan > build/parity/migration-plan.json
 
       - name: Execute the fail-closed release contract
         run: pnpm verify:release

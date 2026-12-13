@@ -14,12 +14,14 @@ import { enforceChurchCommunicationDraft } from '../lib/industry/church-communic
 import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-attendance.js';
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
+import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { registerConstructionCloseoutRoutes } from './construction-closeout-routes.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
+import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
 import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
@@ -220,6 +222,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchRosterImportRoutes(app, hasManagerAccess);
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
+  await registerChurchFreeEventRoutes(app,hasManagerAccess);
+  registerConsignmentStockReport(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];

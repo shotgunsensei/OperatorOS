@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
+import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyVendorCloseoutSchema, verifyPropertyVendorCloseoutSchema } from './industry/property-vendor-closeout.js';
 import { applyPropertyBoardMinutesSchema, verifyPropertyBoardMinutesSchema } from './industry/property-board-minutes.js';
@@ -200,6 +201,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_board_minutes: () => applyPropertyBoardMinutesSchema(databasePool),
   food_register_stop_ledger: ensureFoodRegisterStopLedger,
   hoa_private_vendor_closeout: () => applyPropertyVendorCloseoutSchema(databasePool),
+  food_register_order_discounts: ensureFoodRegisterDiscounts,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -810,6 +812,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyBoardMinutesSchema(databasePool);
   await verifyFoodRegisterStopLedger();
   await verifyPropertyVendorCloseoutSchema(databasePool);
+  await verifyFoodRegisterDiscounts();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

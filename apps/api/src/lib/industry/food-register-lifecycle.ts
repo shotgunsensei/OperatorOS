@@ -15,6 +15,7 @@ const registerTables = [
   'food_register_sale_recipe_snapshots',
   'food_register_cash_postings',
   'food_register_movements',
+  'food_register_order_discounts',
   'food_register_orders',
   'food_register_stop_drawer_events',
   'food_register_stop_reviews',
@@ -37,7 +38,7 @@ export async function deleteFoodRegisterTenantData(
     SELECT tablename FROM pg_catalog.pg_tables
     WHERE schemaname = current_schema() AND tablename IN (
       'food_register_offline_cash_batches', 'food_register_offline_grants', 'food_register_availability', 'food_register_kitchen_actions', 'food_register_kitchen_staff', 'food_register_kitchen_tickets', 'food_register_pickup_display', 'food_register_cash_refunds', 'food_register_sale_stock_components', 'food_register_sale_stock_usage',
-      'food_register_sale_recipe_snapshots', 'food_register_cash_postings', 'food_register_movements', 'food_register_orders', 'food_register_stop_drawer_events', 'food_register_stop_reviews', 'food_register_closes', 'food_register_drawers', 'food_register_recipe_ingredients', 'food_register_recipes',
+      'food_register_sale_recipe_snapshots', 'food_register_cash_postings', 'food_register_movements', 'food_register_order_discounts', 'food_register_orders', 'food_register_stop_drawer_events', 'food_register_stop_reviews', 'food_register_closes', 'food_register_drawers', 'food_register_recipe_ingredients', 'food_register_recipes',
       'food_register_stock_movements', 'food_register_ingredients', 'food_register_menus', 'food_register_stations'
     )
   `);

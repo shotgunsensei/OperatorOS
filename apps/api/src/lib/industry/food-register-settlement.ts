@@ -19,6 +19,7 @@ export type LockedCashOrder = {
   remainingCents: number;
   drawerOpen: boolean;
   voided?: boolean;
+  discounted?: boolean;
 };
 
 export type RegisterCashResult = ReturnType<typeof applyCash> & {
@@ -45,7 +46,7 @@ export interface SettlementTransaction {
 }
 
 type Failure = 'REGISTER_ORDER_NOT_FOUND' | 'CASH_REPLAY_CONFLICT' | 'REGISTER_DRAWER_CLOSED' |
-  'REGISTER_ORDER_VOIDED' | 'REGISTER_VERSION_CONFLICT' | 'REGISTER_ORDER_SETTLED' | 'REGISTER_INVALID_CASH_COMMAND';
+  'REGISTER_ORDER_VOIDED' | 'REGISTER_VERSION_CONFLICT' | 'REGISTER_ORDER_SETTLED' | 'REGISTER_INVALID_CASH_COMMAND' | 'REGISTER_DISCOUNT_REQUIRES_FULL_TENDER';
 
 export class RegisterSettlementError extends Error {
   constructor(readonly code: Failure) { super(code); }
@@ -81,6 +82,7 @@ export async function postRegisterCash(
   if (order.version !== command.expectedVersion) throw new RegisterSettlementError('REGISTER_VERSION_CONFLICT');
   if (order.remainingCents === 0) throw new RegisterSettlementError('REGISTER_ORDER_SETTLED');
 
+  if(order.discounted&&command.receivedCents<order.remainingCents)throw new RegisterSettlementError('REGISTER_DISCOUNT_REQUIRES_FULL_TENDER');
   const tender = applyCash(order.remainingCents, command.receivedCents);
   const result: RegisterCashResult = {
     ...tender,

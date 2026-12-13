@@ -121,6 +121,26 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByText(date+' at 09:00 · Fixture Hall · Confirmed',{exact:true})).toBeVisible();
     await expect(volunteer.getByRole('button',{name:'Review acceptance',exact:true})).toHaveCount(0);
     expect(await volunteer.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+    const event=await record('church_free_event','Synthetic members-only event',
+      {date,time:'10:15',location:'Fixture Hall',capacity:'1'});
+    const open=await requestJson(page,tenant,operational+'/'+event.id,'PATCH',
+      {status:'open',expectedVersion:event.version});
+    expect(open.status,JSON.stringify(open.body)).toBe(200);
+    await volunteer.goto(app+'/church-events');
+    await expect(volunteer).toHaveURL(app+'/church-events');
+    await volunteer.getByRole('button',{name:'Load available events',exact:true}).click();
+    await expect(volunteer.getByRole('heading',{name:'Synthetic members-only event',exact:true})).toBeVisible();
+    await volunteer.getByRole('button',{name:'Request a free seat',exact:true}).click();
+    await volunteer.getByRole('button',{name:'Confirm request',exact:true}).click();
+    await expect(volunteer.getByRole('status')).toContainText(/Receipt [\da-f-]{36}/);
+    await expect(volunteer.getByText('Your registration: confirmed',{exact:true})).toBeVisible();
+    const eventView=await requestJson(volunteer,tenant,operational+'/free-events');
+    expect(eventView.status,JSON.stringify(eventView.body)).toBe(200);
+    expect(eventView.cache).toMatch(/no-store/i);
+    expect(eventView.body.events).toEqual(expect.arrayContaining([expect.objectContaining(
+      {id:event.id,registrationStatus:'confirmed'})]));
+    expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
+
     const managerView=await requestJson(page,tenant,operational);
     expect(managerView.status,JSON.stringify(managerView.body)).toBe(200);
     expect(managerView.body.records).toEqual(expect.arrayContaining([

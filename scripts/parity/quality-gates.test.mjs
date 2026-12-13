@@ -406,3 +406,19 @@ test('clean tool-release proof runs after disposable reset and before shared int
   assert.equal((proof.match(/await applyOperatorOSDatabaseRelease\(\)/g) ?? []).length, 2);
   assert.equal((proof.match(/await verifyOperatorOSDatabaseRelease\(\)/g) ?? []).length, 2);
 });
+
+test('six industry workflow databases remain required by the release gate', () => {
+  const runner = readFileSync(join(REPOSITORY_ROOT, 'scripts/parity/run-integration-tests.mjs'), 'utf8');
+  const required = [
+    'test/food-register-station-api.test.ts',
+    'test/industry-consignment-property-integration.test.ts',
+    'test/church-free-events-integration.test.ts',
+    'test/permit-crew-dispatch-routes.test.ts',
+    'test/disposable/property-vendor-closeout-http.test.ts',
+    'test/industry-food-pet-workflows.test.ts',
+  ];
+  const verifyAt = runner.indexOf("['db:verify']");
+  assert.ok(verifyAt >= 0);
+  for (const path of required) assert.ok(runner.indexOf("'" + path + "'") > verifyAt, path);
+  assert.match(runner, /requiredTestExitCode\(result.status, summary\)/u);
+});

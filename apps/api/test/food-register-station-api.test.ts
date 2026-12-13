@@ -45,6 +45,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
   await verifyFoodRegisterStopLedger();
+  const {ensureFoodRegisterDiscounts,verifyFoodRegisterDiscounts}=await import('../src/lib/industry/food-register-discount-schema.js');
+  await ensureFoodRegisterDiscounts();
+  await ensureFoodRegisterDiscounts();
+  await verifyFoodRegisterDiscounts();
   const {ensureFoodRegisterPickupDisplay,verifyFoodRegisterPickupDisplay}=
     await import('../src/lib/industry/food-register-pickup-schema.js');
   await ensureFoodRegisterPickupDisplay();
@@ -861,6 +865,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',enrollPath,coworker,enrollment(randomUUID(),{...offlineScope,actor:coworker.id})),404);
       const grant=check(await call('PUT',enrollPath,cashier,request),200);
       assert.equal(check(await call('GET',setupPath,cashier),409).code,'REGISTER_DRAWER_OFFLINE_PENDING');
+      const forbiddenDiscount=check(await call('PUT',partial+'/discount/'+randomUUID(),manager,
+        {amountCents:20,expectedVersion:3,reason:'Offline drawer fixture'}),409);
+      assert.equal(forbiddenDiscount.code,'REGISTER_DISCOUNT_OFFLINE_PENDING');
       assert.deepEqual(check(await call('PUT',enrollPath,cashier,request),200),grant);
       assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
       assert.equal(grant.menuId,next);
@@ -1076,6 +1083,75 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.ok(unallocated.cash.refundCents>0);
     assert.equal(unallocated.cash.beforeTaxAndTipsCents,null);
     assert.equal(unallocated.contributionCents,null);
+
+    const offerDrawer=randomUUID(), offerOrder=randomUUID();
+    const offerDesk='/drawers/'+offerDrawer, offerPath=offerDesk+'/orders/'+offerOrder;
+    const frozenOrder={...orderInput,expectedMenuId:cleanMenu,tipCents:100,
+      lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]};
+    check(await call('PUT',cleanStation+'/drawers/'+offerDrawer,cashier,{floatCents:10000}),201);
+    const heldForOffer=check(await call('PUT',offerPath,cashier,frozenOrder),201);
+    const offer={amountCents:500,expectedVersion:1,reason:'Manager-approved customer accommodation'};
+    const approvalPath=offerPath+'/discount/'+randomUUID();
+    check(await call('GET',offerDesk+'/discount-candidates',cashier),403);
+    const candidates=check(await call('GET',offerDesk+'/discount-candidates',manager),200).tickets;
+    assert.deepEqual(candidates,[{orderId:offerOrder,version:1,subtotalCents:2000,taxCents:160,totalCents:2260,limitCents:1000}]);
+    check(await call('PUT',approvalPath,cashier,offer),403);
+    check(await call('PUT',approvalPath,outsider,offer,outsider.currentTenantId),404);
+    check(await call('PUT',approvalPath,manager,{...offer,quote:{taxCents:0}}),400);
+    assert.equal(check(await call('PUT',approvalPath,manager,{...offer,amountCents:1001}),409).code,'REGISTER_DISCOUNT_LIMIT');
+    const approvals=await Promise.all([call('PUT',approvalPath,manager,offer),call('PUT',approvalPath,manager,offer)]);
+    assert.deepEqual(approvals.map(result=>result.statusCode).sort(),[200,201]);
+    const approved=approvals[0].json();
+    assert.deepEqual(approvals[1].json(),approved);
+    assert.equal(approved.actorId,manager.id);
+    assert.deepEqual(approved.originalQuote,heldForOffer.quote);
+    assert.deepEqual(approved.discountedQuote,{...heldForOffer.quote,discountCents:500,taxableCents:1500,taxCents:120,totalCents:1720});
+    assert.equal(approved.version,2);
+    assert.equal(check(await call('GET',offerPath,cashier),200).remainingCents,1720);
+    assert.equal(check(await call('POST',offerPath+'/cash',cashier,{operationId:'old-undiscounted',expectedVersion:1,receivedCents:2500}),409).code,
+      'REGISTER_VERSION_CONFLICT');
+    assert.equal(check(await call('POST',offerPath+'/cash',cashier,{operationId:'discount-split',expectedVersion:2,receivedCents:500}),409).code,
+      'REGISTER_DISCOUNT_REQUIRES_FULL_TENDER');
+    const stillUnpaid=check(await call('GET',offerPath,cashier),200);
+    assert.equal(stillUnpaid.version,2);assert.equal(stillUnpaid.remainingCents,1720);
+    const settledOffer=check(await call('POST',offerPath+'/cash',cashier,
+      {operationId:'discount-full',expectedVersion:2,receivedCents:2000}),200);
+    assert.equal(settledOffer.changeCents,280);
+    const saleReceiptPath=offerDesk+'/receipts/'+settledOffer.receiptId;
+    const saleReceipt=check(await call('GET',saleReceiptPath,cashier),200);
+    assert.deepEqual(saleReceipt.quote,approved.discountedQuote);
+    assert.equal(saleReceipt.totalCents,1720);
+    assert.equal(JSON.stringify(saleReceipt).includes(offer.reason),false);
+    assert.deepEqual(check(await call('GET',offerPath+'/discount',manager),200),approved);
+    check(await call('GET',offerPath+'/discount',cashier),403);
+    assert.deepEqual(check(await call('PUT',approvalPath,manager,offer),200),approved);
+    assert.equal(check(await call('PUT',offerPath+'/discount/'+randomUUID(),manager,{...offer,expectedVersion:3}),409).code,
+      'REGISTER_DISCOUNT_TENDER_PRESENT');
+    check(await call('PUT',approvalPath,manager,{...offer,reason:'Different approval'}),409);
+    const partialOffer=offerDesk+'/orders/'+randomUUID();
+    check(await call('PUT',partialOffer,cashier,frozenOrder),201);
+    check(await call('POST',partialOffer+'/cash',cashier,{operationId:'before-discount',expectedVersion:1,receivedCents:100}),200);
+    assert.equal(check(await call('PUT',partialOffer+'/discount/'+randomUUID(),manager,{...offer,expectedVersion:2}),409).code,
+      'REGISTER_DISCOUNT_TENDER_PRESENT');
+    check(await call('PUT',saleReceiptPath+'/cash-refunds/'+randomUUID(),manager,{amountCents:1,reason:'Independent refund test'}),201);
+    assert.deepEqual(check(await call('GET',saleReceiptPath,cashier),200),saleReceipt);
+    const raceOrder=offerDesk+'/orders/'+randomUUID();
+    check(await call('PUT',raceOrder,cashier,frozenOrder),201);
+    const [outApproval,outCash]=await Promise.all([
+      call('PUT',raceOrder+'/discount/'+randomUUID(),manager,offer),
+      call('POST',raceOrder+'/cash',cashier,{operationId:'discount-race',expectedVersion:1,receivedCents:2500}),
+    ]);
+    if(outApproval.statusCode===201){
+      assert.equal(check(outCash,409).code,'REGISTER_VERSION_CONFLICT');
+      const adjusted=check(await call('GET',raceOrder,cashier),200);
+      assert.equal(adjusted.remainingCents,1720);
+      assert.equal(check(await call('GET',raceOrder+'/discount',manager),200).version,2);
+    }else{
+      assert.ok(check(outCash,200).receiptId);
+      assert.equal(check(outApproval,409).code,'REGISTER_DISCOUNT_TENDER_PRESENT');
+      assert.equal(check(await call('GET',raceOrder,cashier),200).quote.discountCents,0);
+      check(await call('GET',raceOrder+'/discount',manager),404);
+    }
 
 
   } finally {

@@ -3324,7 +3324,7 @@ export interface FoodRegisterOrderInput {
   expectedMenuId: string; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
 }
 export interface FoodRegisterQuote {
-  totalCents: number; taxCents: number; tipCents: number;
+  totalCents: number; taxCents: number; tipCents: number; discountCents?:number;
   lines: { name: string; quantity: number; lineCents: number; variantName?: string;
     modifiers?: { name: string; cents: number }[] }[];
 }
@@ -3332,6 +3332,10 @@ export interface FoodRegisterOrder {
   id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
+export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number};
+export type FoodRegisterDiscountCommand={amountCents:number;reason:string;expectedVersion:number};
+export type FoodRegisterDiscountAudit=FoodRegisterDiscountCommand & {id:string;orderId:string;actorId:string|null;approvedAt:string;
+  version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
@@ -3465,6 +3469,13 @@ export const foodRegisterApi = {
       '?base='+encodeURIComponent(base??'none'),'PUT',definition),
   open: (tenant: string, station: string, drawer: string, floatCents: number) =>
     foodRegisterFetch<FoodRegisterDrawer>(tenant,'/stations/'+encodeURIComponent(station)+registerDrawer(drawer),'PUT',{floatCents}),
+  discountCandidates:(tenant:string,drawer:string,after?:string)=>
+    foodRegisterFetch<{tickets:FoodRegisterDiscountCandidate[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/discount-candidates'+registerParams(after)),
+  approveDiscount:(tenant:string,drawer:string,order:string,id:string,command:FoodRegisterDiscountCommand)=>
+    foodRegisterFetch<FoodRegisterDiscountAudit>(tenant,registerOrder(drawer,order)+'/discount/'+encodeURIComponent(id),'PUT',command),
+  discountAudit:(tenant:string,drawer:string,order:string)=>
+    foodRegisterFetch<FoodRegisterDiscountAudit>(tenant,registerOrder(drawer,order)+'/discount'),
+  order:(tenant:string,drawer:string,order:string)=>foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,order)),
   orders: (tenant: string,drawer: string,after?: string,signal?: AbortSignal) =>
     foodRegisterFetch<{orders:FoodRegisterOrder[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/orders'+registerParams(after),'GET',undefined,signal),
   create: (tenant: string, drawer: string, id: string, order: FoodRegisterOrderInput) =>

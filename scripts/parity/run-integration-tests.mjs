@@ -34,7 +34,7 @@ const applyEnv = {
 // The tool-release proof requires a genuinely empty schema. Run it here,
 // immediately after the guarded disposable reset, not in the shared API fixtures.
 const toolRelease = await runCaptured(PNPM, [
-  '--dir', 'apps/api', 'exec', 'tsx', '--test', '--test-concurrency=1',
+  '--dir', 'apps/api', 'exec', 'node', '--import', 'tsx', '--test', '--test-concurrency=1',
   'test/integration/tool-commerce-release.test.ts',
 ], { env: applyEnv });
 const toolSummary = parseNodeTestSummary(`${toolRelease.stdout}\n${toolRelease.stderr}`);
@@ -48,7 +48,7 @@ if (code === 0) code = run(PNPM, ['db:apply'], { env: applyEnv });
 if (code === 0) code = run(PNPM, ['db:verify'], { env: applyEnv });
 if (code === 0) {
   const result = await runCaptured(PNPM, [
-    '--dir', 'apps/api', 'exec', 'tsx', '--test', '--test-concurrency=1',
+    '--dir', 'apps/api', 'exec', 'node', '--import', 'tsx', '--test', '--test-concurrency=1',
     'test/database-release-contract.test.ts',
     'test/techdeck-resolution-contract.test.ts',
     'test/techdeck-resolution-database.test.ts',
@@ -64,6 +64,20 @@ if (code === 0) {
     'test/shared-platform.test.ts',
     'test/shared-platform-routes.test.ts',
     'test/shared-platform-ui-static.test.ts',
+    // The approved industry apps must exercise real authenticated record
+    // operations on the disposable database, not only route rendering.
+    'test/food-register-discount-quote.test.ts',
+    'test/food-register-station-api.test.ts',
+    'test/industry-consignment-property-integration.test.ts',
+    'test/church-adult-attendance-integration.test.ts',
+    'test/church-communication-integration.test.ts',
+    'test/church-free-events-integration.test.ts',
+    'test/permit-punch-list-routes.test.ts',
+    'test/permit-crew-dispatch-routes.test.ts',
+    'test/disposable/property-board-minutes-http.test.ts',
+    'test/disposable/property-vendor-closeout-http.test.ts',
+    'test/industry-food-pet-workflows.test.ts',
+    'test/platform-tenant-hard-delete.test.ts',
   ], { env: applyEnv });
   const summary = parseNodeTestSummary(`${result.stdout}\n${result.stderr}`);
   code = requiredTestExitCode(result.status, summary);

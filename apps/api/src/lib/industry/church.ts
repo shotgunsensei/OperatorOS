@@ -65,7 +65,17 @@ const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(v
 const contactChannel:Field={max:5,required:true,check:value=>value==='email'||value==='sms'};
 const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
 const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
+const eventCapacity:Field={max:3,required:true,check:value=>/^[1-9]\d{0,2}$/.test(value)&&Number(value)<=200};
 export const churchContract = {
+  church_free_event: {
+    parse:record({date:day,time:reservationTime,location:required(120),capacity:eventCapacity}),
+    initial:'draft',managerOnly:true,transitions:{draft:['open','closed'],open:['closed'],closed:[]},
+    validateState(next,current) {
+      if(current?.status==='closed')throw new Error('A closed event is locked.');
+      if(current?.status==='open'&&(next.status!=='closed'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('Published event dates and capacity are locked. Close registration explicitly.');
+    },
+  },
   volunteer_consent: {
     parse:record({volunteerId:id,channel:contactChannel,attestation:{max:8,required:true,check:value=>value==='explicit'}}),initial:'opted_in',managerOnly:true,
     transitions:{opted_in:['withdrawn'],withdrawn:[]},parent:{kind:'volunteer',field:'volunteerId'},

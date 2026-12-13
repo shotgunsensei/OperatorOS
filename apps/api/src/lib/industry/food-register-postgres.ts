@@ -20,12 +20,13 @@ export class PgSettlementTransaction implements SettlementTransaction {
          AND m.role IN ('owner','admin','member')
        FOR UPDATE OF d FOR SHARE OF m`, [s.tenantId,s.drawerId,s.actorId]);
     if (!drawer.rows[0]) return null;
-    const order = await this.client.query<{ version: number; remaining_cents: number; voided: boolean }>(
-      `SELECT version, remaining_cents, voided_at IS NOT NULL AS voided FROM food_register_orders
+    const order = await this.client.query<{ version: number; remaining_cents: number; voided: boolean; discounted: boolean }>(
+      `SELECT version, remaining_cents, voided_at IS NOT NULL AS voided,
+       coalesce(quote->>'discountCents' ~ '^[1-9][0-9]{0,8}$',false) AS discounted FROM food_register_orders
        WHERE tenant_id = $1 AND drawer_id = $2 AND id = $3 FOR UPDATE`,
       [s.tenantId,s.drawerId,orderId]);
     const row = order.rows[0];
-    return row ? { version: row.version, remainingCents: row.remaining_cents, drawerOpen: drawer.rows[0].open, voided: row.voided } : null;
+    return row ? { version: row.version, remainingCents: row.remaining_cents, drawerOpen: drawer.rows[0].open, voided: row.voided, discounted:row.discounted } : null;
   }
 
   async findPosting(s: SettlementScope, orderId: string, key: string): Promise<CashPosting | null> {

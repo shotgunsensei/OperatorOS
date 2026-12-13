@@ -4,10 +4,11 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
-  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation } from '@/lib/auth';
+  type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit } from '@/lib/auth';
 
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckCashRefunds from './FoodTruckCashRefunds';
+import FoodTruckDiscountDesk, { FoodTruckDiscountAudit } from './FoodTruckDiscountDesk';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
@@ -44,6 +45,7 @@ function downloadReceipt(receipt:FoodRegisterReceipt) {
       line.quantity+' × '+line.name+(line.variantName?' · '+line.variantName:'')+'  '+usd(line.lineCents),
       ...(line.modifiers??[]).map(m=>'  '+m.name+' '+usd(m.cents)),
     ]),
+    ...((receipt.quote.discountCents??0)>0?['Discount −'+usd(receipt.quote.discountCents??0)]:[]),
     'Tax '+usd(receipt.quote.taxCents),'Tip '+usd(receipt.quote.tipCents),'Total '+usd(receipt.totalCents),
     ...receipt.tenders.map(t=>'Cash '+usd(t.receivedCents)+' | Applied '+usd(t.appliedCents)+' | Change '+usd(t.changeCents)),
   ];
@@ -106,8 +108,12 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         <FoodTruckPickupDisplayPilot key={tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
       {station.assignedToYou&&canWrite
-        ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch}/>
-        :<p role="status">Only the assigned cashier can take orders on this register.</p>}
+        ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage}/>
+        :<>
+          {canManage&&canWrite&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
+            tenant={tenantId} drawer={station.activeDrawer.id}/>}
+          <p role="status">Only the assigned cashier can take orders on this register.</p>
+        </>}
     </>)}
   </section>;
 }
@@ -158,6 +164,8 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       {original&&<article style={{overflowWrap:'anywhere'}}>
         <p>Original receipt {original.id}</p><p>Total {usd(original.totalCents)}</p>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
+        {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
+          tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
@@ -187,7 +195,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   </details>;
 }
 
-function Station({tenant,station,menuEpoch}:{tenant:string;station:FoodRegisterStation;menuEpoch:number}) {
+function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:FoodRegisterStation;menuEpoch:number;canManage:boolean}) {
   const [drawer,setDrawer]=useState(station.activeDrawer);
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
   const [menuState,setMenuState]=useState('Loading the current menu…');
@@ -240,7 +248,7 @@ function Station({tenant,station,menuEpoch}:{tenant:string;station:FoodRegisterS
     </form>}
     {drawer&&<>
       <OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />
-      <Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
+      <Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} canManage={canManage} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
     </>}
   </>;
 }
@@ -282,7 +290,7 @@ function loadCash(tenant:string,drawer:string):Recovery {
   } catch {return {command:null,unreadable:true};}
 }
 
-function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void}) {
+function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [pendingLoaded,setPendingLoaded]=useState(false);
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
@@ -352,8 +360,39 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
       }
     });
   }
+  function discountApplied(approval:FoodRegisterDiscountAudit) {
+    const update=(order:FoodRegisterOrder)=>order.id===approval.orderId&&order.version<approval.version
+      ?{...order,quote:approval.discountedQuote,version:approval.version,remainingCents:approval.discountedQuote.totalCents}:order;
+    setOrders(current=>current.map(update));
+    setTicket(current=>current?update(current):current);
+    setCashValue('');
+  }
+  async function refreshHeldOrder(orderId:string) {
+    const updated=await api.order(tenant,drawer.id,orderId);
+    if(updated.voidedAt||updated.remainingCents===0){
+      setOrders(current=>current.filter(item=>item.id!==orderId));
+      setTicket(null);
+    }else{
+      setOrders(current=>current.map(item=>item.id===orderId?updated:item));
+      setTicket(updated);
+    }
+    setCashValue('');
+  }
   async function recover(pending:PendingCash) {
-    const result=await api.cash(tenant,drawer.id,pending.orderId,pending.command);
+    let result:Awaited<ReturnType<typeof api.cash>>;
+    try{result=await api.cash(tenant,drawer.id,pending.orderId,pending.command);}
+    catch(error){
+      const refusal=code(error);
+      // These explicit app refusals occur only after checking for a committed
+      // replay, so this reference cannot have posted any cash. Transport or
+      // receipt-read failures still retain the stored original command.
+      if(refusal==='REGISTER_VERSION_CONFLICT'||refusal==='REGISTER_DISCOUNT_REQUIRES_FULL_TENDER'){
+        sessionStorage.removeItem(cashStorage(tenant,drawer.id));
+        setRecovery({command:null,unreadable:false});setCashValue('');
+        if(refusal==='REGISTER_VERSION_CONFLICT')await refreshHeldOrder(pending.orderId);
+      }
+      throw error;
+    }
     if(result.receiptId) {
       setReceipt(await api.receipt(tenant,drawer.id,result.receiptId));
       setTicket(null);setOrders(value=>value.filter(o=>o.id!==pending.orderId));
@@ -375,6 +414,9 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
     if(!ticket||recovery.command||recovery.unreadable||closing||closePending!==null)return;
     const amount=cents(cashValue);
     if(!amount){setFault('Enter the cash received, greater than zero.');return;}
+    if((ticket.quote.discountCents??0)>0&&amount<ticket.remainingCents){
+      setFault('A discounted ticket must be paid in one cash tender. No cash was posted.');return;
+    }
     await run(async()=>{
       const pending={orderId:ticket.id,command:{operationId:key(),expectedVersion:ticket.version,receivedCents:amount}};
       // Store only the cash command, not credentials, notes or receipt data.
@@ -440,6 +482,8 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
   return <div style={{display:'grid',gap:12,minWidth:0}}>
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
+    {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&
+      <FoodTruckDiscountDesk tenant={tenant} drawer={drawer.id} onApplied={discountApplied}/>}
     {notice&&<p role="status">{notice}</p>}
     {fault&&<p role="alert">{fault}</p>}
     {recovery.unreadable&&<p role="alert">This tab cannot verify its last cash command. Do not take another payment; check this drawer’s original receipts.</p>}
@@ -454,6 +498,7 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
         {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}
       </div>)}
+      {(receipt.quote.discountCents??0)>0&&<p>Approved discount {usd(receipt.quote.discountCents??0)}</p>}
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
@@ -463,6 +508,8 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
       <h3 style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
+      {(ticket.quote.discountCents??0)>0&&<p>Manager discount {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} onChange={e=>setCashValue(e.target.value)} required/></label>

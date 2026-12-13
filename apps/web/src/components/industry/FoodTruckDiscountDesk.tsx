@@ -1,0 +1,112 @@
+'use client';
+
+import { useRef,useState,type FormEvent } from 'react';
+import { foodRegisterApi as api,type FoodRegisterDiscountAudit,type FoodRegisterDiscountCommand } from '@/lib/auth';
+import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
+
+const button={...buttonStyles.secondary,minHeight:46} as const;
+const field={boxSizing:'border-box',width:'100%',minHeight:44,padding:8,background:semantic.bg,color:semantic.text,
+  border:'1px solid '+semantic.border,borderRadius:6} as const;
+const panel={...cardStyle,display:'grid',gap:8,padding:12,minWidth:0} as const;
+const money=(value:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value/100);
+const message=(error:unknown)=>error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'
+  ?error.error:'Could not confirm the discount. Retry the original reference.';
+const known=(error:unknown)=>error&&typeof error==='object'&&'code' in error&&typeof error.code==='string'&&!error.code.endsWith('_RETRY');
+type Attempt={orderId:string;id:string;command:FoodRegisterDiscountCommand};
+
+export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
+  tenant:string;drawer:string;onApplied?:(approval:FoodRegisterDiscountAudit)=>void;
+}){
+  const [page,setPage]=useState<Awaited<ReturnType<typeof api.discountCandidates>>|null>(null);
+  const [orderId,setOrderId]=useState('');
+  const [approved,setApproved]=useState<FoodRegisterDiscountAudit|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [pending,setPending]=useState<Attempt|null>(null);
+  const lock=useRef(false);
+  const chosen=page?.tickets.find(ticket=>ticket.orderId===orderId);
+  const disabled=busy||!!pending;
+
+  async function run(work:()=>Promise<void>){
+    if(lock.current)return;
+    lock.current=true;setError('');setBusy(true);
+    try{await work();}catch(err){setError(message(err));}
+    finally{lock.current=false;setBusy(false);}
+  }
+  const load=(after?:string)=>void run(async()=>{
+    const result=await api.discountCandidates(tenant,drawer,after);
+    setPage(prior=>({...result,tickets:after?[...(prior?.tickets??[]),...result.tickets]:result.tickets}));
+    if(!after)setOrderId('');
+  });
+  function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!pending&&!chosen)return;
+    const form=new FormData(event.currentTarget);
+    const amount=/^(\d{1,2})(?:\.(\d{1,2}))?$/.exec(String(form.get('amount')??'').trim());
+    const amountCents=amount?Number(amount[1])*100+Number((amount[2]??'').padEnd(2,'0')):0;
+    const reason=String(form.get('reason')??'').trim();
+    if(!pending&&(!chosen||amountCents<=0||amountCents>chosen.limitCents||!reason)){
+      setError('Enter a positive discount within the ticket limit and a reason.');return;
+    }
+    const request=pending??(chosen?{id:crypto.randomUUID(),orderId:chosen.orderId,
+      command:{amountCents,expectedVersion:chosen.version,reason}}:null);
+    if(!request)return;
+    void run(async()=>{
+      setPending(request);setApproved(null);
+      try{
+        const saved=await api.approveDiscount(tenant,drawer,request.orderId,request.id,request.command);
+        setPending(null);setApproved(saved);setOrderId('');onApplied?.(saved);
+        setPage(data=>data?{...data,tickets:data.tickets.filter(ticket=>ticket.orderId!==request.orderId)}:data);
+      }catch(err){if(known(err)){setPending(null);setPage(null);setOrderId('');}throw err;}
+    });
+  }
+
+  return <details>
+    <summary>Manager discounts</summary>
+    <section aria-label="Manager discounts" style={panel}>
+      <p>One reasoned discount on an unpaid ticket: at most half the pre-tax subtotal and no more than $50. Discounted tickets need a single cash tender.</p>
+      <button type="button" style={button} disabled={disabled} onClick={()=>load()}>{page?'Refresh unpaid tickets':'Find eligible unpaid tickets'}</button>
+      {error&&<p role="alert">{error}</p>}
+      {approved&&<p role="status">Discount approved: {money(approved.amountCents)} · New total {money(approved.discountedQuote.totalCents)}</p>}
+      {page?.tickets.length===0&&<p>No eligible unpaid tickets on this page.</p>}
+      {(page&&page.tickets.length>0||pending)&&<form aria-label="Authorize register discount" onSubmit={submit} style={panel}>
+        {pending?<p>Retry this original approval without entering another discount.</p>:<>
+          <label>Unpaid ticket<select style={field} value={orderId} required disabled={disabled} onChange={e=>setOrderId(e.currentTarget.value)}>
+            <option value="">Choose a ticket</option>
+            {page?.tickets.map(t=><option key={t.orderId} value={t.orderId}>Ticket {t.orderId.slice(-6).toUpperCase()} · {money(t.totalCents)}</option>)}
+          </select></label>
+          {chosen&&<>
+            <p>Pre-tax subtotal {money(chosen.subtotalCents)} · Maximum discount {money(chosen.limitCents)}</p>
+            <label>Discount amount<input name="amount" style={field} inputMode="decimal" maxLength={5} required disabled={disabled}/></label>
+            <label>Approval reason<input name="reason" style={field} maxLength={240} required disabled={disabled} placeholder="No personal details"/></label>
+          </>}
+        </>}
+        <button style={button} disabled={busy||(!chosen&&!pending)}>{pending?'Retry original discount approval':'Approve discount'}</button>
+      </form>}
+      {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>load(page.nextCursor??undefined)}>More unpaid tickets</button>}
+    </section>
+  </details>;
+}
+
+export function FoodTruckDiscountAudit({tenant,drawer,order}:{tenant:string;drawer:string;order:string}){
+  const [audit,setAudit]=useState<FoodRegisterDiscountAudit|null>(null);
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const lock=useRef(false);
+  async function load(){
+    if(lock.current)return;
+    lock.current=true;setBusy(true);setError('');
+    try{setAudit(await api.discountAudit(tenant,drawer,order));}
+    catch(err){setError(message(err));}
+    finally{lock.current=false;setBusy(false);}
+  }
+  return <section aria-label="Manager discount journal" style={panel}>
+    <button type="button" style={button} disabled={busy} onClick={()=>void load()}>View discount approval</button>
+    {error&&<p role="alert">{error}</p>}
+    {audit&&<>
+      <p>Approved discount {money(audit.amountCents)} · Original {money(audit.originalQuote.totalCents)} · After discount {money(audit.discountedQuote.totalCents)}</p>
+      <p>Approval reason: {audit.reason}</p>
+      <time dateTime={audit.approvedAt}>{new Date(audit.approvedAt).toLocaleString()}</time>
+    </>}
+  </section>;
+}

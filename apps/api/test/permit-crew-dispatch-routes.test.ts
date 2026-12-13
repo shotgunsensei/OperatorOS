@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
+
+test('signed field dispatch serializes cross-job conflicts and preserves exact appointment replacements',async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const actors:Actor[]=[];
+  const memberships:{tenantId:string;userId:string}[]=[];
+  let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty';
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(u:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>
+    app.inject({method,url:base+path,headers:auth(u),payload});
+  const expectStatus=(r:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(r.statusCode,status,r.body);return r.json();
+  };
+  try{
+    const owner=await createTestUser();actors.push(owner);
+    const other=await createTestUser();actors.push(other);
+    const staffAccount=await createTestUser();actors.push(staffAccount);
+    const staff={...staffAccount,currentTenantId:owner.currentTenantId};
+    const unrelatedAccount=await createTestUser();actors.push(unrelatedAccount);
+    const unassigned={...unrelatedAccount,currentTenantId:owner.currentTenantId};
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id});
+    fixtureModule=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values([owner,other].map(u=>({
+      tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUsers).values(memberships.map(m=>({...m,role:'member' as const})));
+    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:'user' as const})));
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    // The root registration passes its existing effective manager resolver.
+    if(!app.hasRoute({method:'POST',url:base+'/projects/:projectId/closeout-packets'})){
+      registerConstructionCloseoutRoutes(app,(raw:unknown)=>{
+        const request=raw as {tenantModuleAccessLevel?:string;tenantContext?:{role:string}};
+        return request.tenantModuleAccessLevel==='manager'||(request.tenantModuleAccessLevel==='user'&&
+          ['owner','admin'].includes(request.tenantContext?.role??''));
+      });
+    }
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>)=>call(owner,'POST','/industry-operations',{kind,title,data});
+    const projectData={site:'Synthetic dispatch worksite',owner:'Synthetic contractor',targetDate:'2026-12-23'};
+    const jobA=expectStatus(await add('project','Job A',projectData),201);
+    const jobB=expectStatus(await add('project','Job B',projectData),201);
+    const milestone=(projectId:string,title:string)=>add('crew_milestone',title,{projectId,crew:'Example electrical crew',
+      workArea:'North hall',start:'2026-12-17',due:'2026-12-20',blocker:'',completed:'',completionNote:'',proofRef:''});
+    const m1=expectStatus(await milestone(jobA.id,'Electrical milestone A'),201);
+    const m2=expectStatus(await milestone(jobB.id,'Electrical milestone B'),201);
+    const m3=expectStatus(await milestone(jobA.id,'Electrical milestone C'),201);
+    const a='/projects/'+jobA.id+'/crew-dispatch',b='/projects/'+jobB.id+'/crew-dispatch';
+    const time=(hour:string)=>'2026-12-17T'+hour+':00.000Z';
+    const appointment={requestId:randomUUID(),milestoneId:m1.id,assigneeId:staff.id,
+      startsAt:time('09:00'),endsAt:time('11:00'),assignmentNote:'Bring the synthetic work order'};
+    expectStatus(await call(staff,'POST',a,appointment),403);
+    expectStatus(await call(other,'GET',a),404);
+    expectStatus(await call(owner,'POST',b,appointment),404);
+    expectStatus(await call(owner,'POST',a,{...appointment,assigneeId:other.id}),409);
+    expectStatus(await call(owner,'POST',a,{...appointment,endsAt:appointment.startsAt}),409);
+    const otherRequest={...appointment,requestId:randomUUID(),milestoneId:m2.id,startsAt:time('10:00'),endsAt:time('12:00')};
+    const concurrent=await Promise.all([call(owner,'POST',a,appointment),call(owner,'POST',b,otherRequest)]);
+    assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[201,409],concurrent.map(r=>r.body).join(' / '));
+    const winningIndex=concurrent[0].statusCode===201?0:1;
+    const winningPath=winningIndex===0?a:b;
+    const winningRequest=winningIndex===0?appointment:otherRequest;
+    const winning=concurrent[winningIndex].json().appointment;
+    const replay=expectStatus(await call(owner,'POST',winningPath,winningRequest),200);
+    assert.deepEqual(replay.appointment,winning);
+    const index=expectStatus(await call(staff,'GET',winningPath),200);
+    assert.equal(index.appointments[0].canAcknowledge,true);
+    assert.equal(index.appointments[0].data.workArea,'North hall');
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',winningPath),200).appointments,[]);
+    expectStatus(await call(unassigned,'PATCH',winningPath+'/'+winning.id,{action:'acknowledge',expectedVersion:winning.version}),404);
+    expectStatus(await call(owner,'PATCH',winningPath+'/'+winning.id,{action:'acknowledge',expectedVersion:winning.version}),403);
+    const accepted=expectStatus(await call(staff,'PATCH',winningPath+'/'+winning.id,{action:'acknowledge',expectedVersion:winning.version}),200).appointment;
+    assert.equal(accepted.data.acknowledgedBy,staff.id);
+    expectStatus(await call(staff,'PATCH',winningPath+'/'+winning.id,{action:'cancel',expectedVersion:accepted.version,reason:'Not allowed'}),403);
+
+    // Exact boundary adjacency is valid; the end of one window is not an overlap.
+    const adjacent={...appointment,requestId:randomUUID(),milestoneId:m3.id,startsAt:winningRequest.endsAt,endsAt:time('13:00')};
+    const following=expectStatus(await call(owner,'POST',a,adjacent),201).appointment;
+    const movePath=winningPath+'/'+winning.id+'/replace';
+    const conflict={...winningRequest,requestId:randomUUID(),expectedVersion:accepted.version,reason:'Move the crew window',
+      startsAt:time('12:00'),endsAt:time('14:00')};
+    expectStatus(await call(owner,'POST',movePath,conflict),409);
+    const kept=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===winning.id);
+    assert.deepEqual(kept,accepted.canChange?accepted:{...accepted,canChange:true});
+    const revise={...conflict,requestId:randomUUID(),startsAt:time('13:00'),endsAt:time('15:00')};
+    const replacement=expectStatus(await call(owner,'POST',movePath,revise),201).appointment;
+    assert.notEqual(replacement.id,winning.id);
+    assert.equal(replacement.data.replacesId,winning.id);
+    assert.equal(replacement.status,'scheduled');
+    assert.equal(expectStatus(await call(owner,'POST',movePath,revise),200).appointment.id,replacement.id);
+    const history=expectStatus(await call(owner,'GET',winningPath),200).appointments.find((r:{id:string})=>r.id===winning.id);
+    assert.equal(history.status,'replaced');
+    assert.equal(history.data.acknowledgedBy,staff.id);
+    assert.equal(history.data.startsAt,winningRequest.startsAt);
+    assert.equal(history.data.replacementId,replacement.id);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+winning.id,{title:'Overwrite dispatch receipt',expectedVersion:3}),404);
+    const cancelled=expectStatus(await call(owner,'PATCH',a+'/'+following.id,{action:'cancel',expectedVersion:following.version,reason:'Synthetic cancellation'}),200).appointment;
+    assert.equal(cancelled.status,'cancelled');
+    assert.equal(cancelled.data.cancellationReason,'Synthetic cancellation');
+  }finally{
+    await app.close();
+    for(const membership of memberships){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
+    }
+    const ids=actors.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...actors].reverse())await cleanupUser(user.id);
+    if(fixtureModule)await cleanupModule(fixtureModule.id);
+  }
+});
