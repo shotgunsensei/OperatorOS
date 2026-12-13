@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import { ConstructionSubcontractorOrders } from './ConstructionSubcontractorOrders';
 import { ConstructionWarrantyAssignedService } from './ConstructionWarrantyAssignedService';
 import { ConstructionUnitPriceTemplates } from './ConstructionUnitPriceTemplates';
 import { ConstructionEstimateRevisions } from './ConstructionEstimateRevisions';
@@ -42,6 +43,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [revisionEstimate,setRevisionEstimate]=useState('');
   const [unitEstimate,setUnitEstimate]=useState('');
   const [activeServiceClaim,setActiveServiceClaim]=useState('');
+  const [showWorkOrders,setShowWorkOrders]=useState(false);
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
@@ -162,6 +164,11 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         <p>Keep an internal work plan with crew, dates, holds and proof. This does not reserve external crew calendars or dispatch notifications.</p>
         {history&&<ConstructionCrewDispatch key={'dispatch:'+tenantId+':'+selected.id} tenantId={tenantId}
           projectId={selected.id} canWrite={canWrite} canManage={canManage} milestones={history.milestones}/>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showWorkOrders} onClick={()=>setShowWorkOrders(value=>!value)}>
+          {showWorkOrders?'Hide subcontractor work orders':'Subcontractor work orders'}
+        </button>
+        {showWorkOrders&&<ConstructionSubcontractorOrders key={'work-orders:'+tenantId+':'+selected.id}
+          tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}/>}
         {history?.milestones.length===0 && <p>No crew work is scheduled for this project.</p>}
         <div style={grid}>
           {history?.milestones.map(m=><article key={m.id} style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}}>

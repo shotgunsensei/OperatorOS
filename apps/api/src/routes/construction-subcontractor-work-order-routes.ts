@@ -1,0 +1,60 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {acknowledgeSubcontractorOrder,issueSubcontractorOrder,listSubcontractorOrders,WorkOrderError} from '../lib/industry/construction-subcontractor-work-orders.js';
+
+const slug='permit-warranty';
+const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
+const uuid=z.string().uuid().transform(value=>value.toLowerCase());
+const project=z.object({projectId:uuid}).strict();
+const order=project.extend({id:uuid});
+const empty=z.object({}).strict();
+const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
+  const date=new Date(value+'T00:00:00Z');return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value;
+});
+const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const issue=z.object({requestId:uuid,dispatchId:uuid,title:z.string().trim().min(2).max(160),trade:z.string().trim().min(1).max(120),
+  workRole:z.string().trim().min(1).max(120),scope:z.string().trim().min(1).max(1800),due:day}).strict();
+const replace=issue.extend({expectedVersion:version,reason:z.string().trim().min(1).max(750)});
+const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(['acknowledged','clarification_requested']),
+  note:z.string().trim().max(750)}).strict();
+const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_WORK_ORDER_INVALID',error:'Check the work order request.'});
+function failure(reply:FastifyReply,e:unknown){
+  if(!(e instanceof WorkOrderError))throw e;
+  return reply.code(e.status).send({code:'PERMIT_WORK_ORDER_REJECTED',error:e.message});
+}
+export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  const scope=(request:FastifyRequest,projectId:string)=>{
+    const actor=request as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+    return {tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(request),projectId};
+  };
+  app.get(path,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=project.safeParse(r.params);if(!p.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listSubcontractorOrders(scope(r,p.data.projectId)));}catch(e){return failure(reply,e);}
+  });
+  app.post(path,{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    const p=project.safeParse(r.params),c=issue.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const result=await issueSubcontractorOrder(scope(r,p.data.projectId),c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
+  });
+  app.post(path+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    const p=order.safeParse(r.params),c=replace.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {expectedVersion,reason,...input}=c.data;
+      const result=await issueSubcontractorOrder(scope(r,p.data.projectId),input,{id:p.data.id,expectedVersion,reason});
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
+  });
+  app.post(path+'/:id/respond',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=order.safeParse(r.params),c=response.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await acknowledgeSubcontractorOrder(scope(r,p.data.projectId),p.data.id,c.data));}
+    catch(e){return failure(reply,e);}
+  });
+}
