@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
+import type { SaleUsageStatus } from './food-register-sale-usage.js';
 
 type Scope={tenant:string;station:string;actor:string};
 type Executor=Pick<typeof db,'execute'>;
@@ -25,7 +26,8 @@ export const recipeInput=z.object({
 type IngredientInput=z.infer<typeof ingredientInput>;
 type Ingredient=IngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
 type MovementInput=z.infer<typeof stockMovementInput>;
-type Movement=MovementInput & {id:string;delta:number;onHand:number;recordedBy:string|null;recordedAt:Date|string};
+type Movement=Omit<MovementInput,'kind'> & {kind:MovementInput['kind']|'sale';id:string;delta:number;onHand:number;
+  recordedBy:string|null;recordedAt:Date|string};
 type RecipeInput=z.infer<typeof recipeInput>;
 type Recipe=Omit<RecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;
   publishedAt:Date|string;ingredients:Array<RecipeInput['ingredients'][number] & Pick<IngredientInput,'name'|'unit'>>};
@@ -136,18 +138,46 @@ export async function listStockMovements(s:Scope,ingredient:string,after?:string
   await authorize(db,s,false);
   if(!(await db.execute(sql`SELECT 1 FROM food_register_ingredients WHERE ${scoped(s)} AND id=${ingredient}::uuid`)).rows.length)
     throw notFound();
+  const history=sql`WITH timeline AS (
+    SELECT ${movementColumns} FROM food_register_stock_movements m
+    WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid
+    UNION ALL
+    SELECT c.id,'sale',c.quantity,-c.quantity,c.on_hand,c.revision,'Paid recipe usage',u.recorded_by,u.recorded_at
+    FROM food_register_sale_stock_components c JOIN food_register_sale_stock_usage u
+      ON u.tenant_id=c.tenant_id AND u.station_id=c.station_id AND u.drawer_id=c.drawer_id AND u.receipt_id=c.receipt_id
+    WHERE c.tenant_id=${s.tenant} AND c.station_id=${s.station} AND c.ingredient_id=${ingredient}::uuid
+  )`;
   let revision:number|null=null;
   if(after){
-    const anchor=(await db.execute<{revision:number}>(sql`SELECT revision FROM food_register_stock_movements
-      WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid AND id=${after}::uuid`)).rows[0];
+    const anchor=(await db.execute<{revision:number}>(sql`${history} SELECT revision FROM timeline WHERE id=${after}::uuid`)).rows[0];
     if(!anchor)throw notFound();
     revision=anchor.revision;
   }
-  const page=await db.execute<Movement>(sql`SELECT ${movementColumns} FROM food_register_stock_movements m
-    WHERE ${scoped(s)} AND ingredient_id=${ingredient}::uuid AND (${revision}::int IS NULL OR revision<${revision}::int)
-    ORDER BY revision DESC LIMIT 26`);
+  const page=await db.execute<Movement>(sql`${history} SELECT * FROM timeline
+    WHERE (${revision}::int IS NULL OR revision<${revision}::int) ORDER BY revision DESC LIMIT 26`);
   const movements=page.rows.slice(0,25).map(movementValue);
   return {movements,nextCursor:page.rows.length>25?movements.at(-1)?.id??null:null};
+}
+
+export async function listRegisterSaleUsage(s:Scope,after?:string){
+  await authorize(db,s,false);
+  const marker=after??null;
+  const observed=await db.execute<{
+    receiptId:string|null;status:SaleUsageStatus;recordedAt:Date|string;cursorOk:boolean;
+  }>(sql`WITH anchor AS (
+    SELECT recorded_at,receipt_id FROM food_register_sale_stock_usage WHERE ${scoped(s)} AND receipt_id=${marker}
+  )
+  SELECT page.*,(${marker}::varchar IS NULL OR EXISTS(SELECT 1 FROM anchor)) AS "cursorOk"
+  FROM (SELECT 1) base LEFT JOIN LATERAL (
+    SELECT receipt_id AS "receiptId",status,recorded_at AS "recordedAt"
+    FROM food_register_sale_stock_usage WHERE ${scoped(s)}
+      AND (${marker}::varchar IS NULL OR (recorded_at,receipt_id)<(SELECT recorded_at,receipt_id FROM anchor))
+    ORDER BY recorded_at DESC,receipt_id DESC LIMIT 26
+  ) page ON true ORDER BY page."recordedAt" DESC,page."receiptId" DESC`);
+  if(!observed.rows[0]?.cursorOk)throw notFound();
+  const entries=observed.rows.filter(row=>row.receiptId!==null).slice(0,25)
+    .map(({receiptId,status,recordedAt})=>({receiptId,status,recordedAt:new Date(recordedAt).toISOString()}));
+  return {entries,nextCursor:observed.rows.length>25?entries.at(-1)?.receiptId??null:null};
 }
 
 const forVariant=(menu:string,item:string,variant:string)=>sql`r.menu_id=${menu} AND r.item_id=${item} AND r.variant_id=${variant}`;

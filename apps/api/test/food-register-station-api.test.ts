@@ -37,6 +37,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterStock();
   await ensureFoodRegisterStock();
   await verifyFoodRegisterStock();
+  const {ensureFoodRegisterSaleUsage,verifyFoodRegisterSaleUsage}=await import('../src/lib/industry/food-register-sale-usage-schema.js');
+  await ensureFoodRegisterSaleUsage();
+  await ensureFoodRegisterSaleUsage();
+  await verifyFoodRegisterSaleUsage();
   const {ensureFoodRegisterPickupDisplay,verifyFoodRegisterPickupDisplay}=
     await import('../src/lib/industry/food-register-pickup-schema.js');
   await ensureFoodRegisterPickupDisplay();
@@ -288,7 +292,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(available,{itemId:'taco',soldOut:false,revision:2});
     assert.deepEqual(check(await call('PUT',availability,manager,winning),200),soldState);
     assert.deepEqual(check(await call('GET',menus+'active',cashier),200).availability,[available]);
-    const stock=spot+'/stock', beansId=randomUUID(), coldId=randomUUID(), foreignId=randomUUID();
+    const stock=spot+'/stock', beansId=randomUUID(), coldId=randomUUID(), foreignId='00000000-0000-4000-8000-000000000002';
     const beans=stock+'/ingredients/'+beansId, coldIngredient=stock+'/ingredients/'+coldId;
     const ingredient={name:'Prepared beans',unit:'g',lowStockAt:500};
     check(await call('PUT',beans,cashier,ingredient),403);
@@ -342,6 +346,66 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(secondRecipe.revision,2);
     assert.equal(check(await call('PUT',recipePath+'/'+randomUUID(),manager,{...recipe,baseRecipeId:recipeId}),409).code,'REGISTER_RECIPE_CHANGED');
     assert.deepEqual(check(await call('GET',recipePath+'?itemId=taco&variantId=regular',manager),200).recipes,[secondRecipe,firstRecipe]);
+    // A separate synthetic drawer proves recipe pinning and leaves original
+    // sale, cash close, pickup, refund, and offline scenarios unchanged.
+    const usageDrawer=race.find(r=>r.statusCode===201)?.json().id;
+    const usageStock=second+'/stock', usageList=usageStock+'/sale-usage';
+    const supply=usageStock+'/ingredients/'+foreignId;
+    check(await call('PUT',move(supply),manager,{kind:'count',quantity:1200,revision:0,reason:'Opening measured stock'}),201);
+    const companionId='00000000-0000-4000-8000-000000000001', companion=usageStock+'/ingredients/'+companionId;
+    check(await call('PUT',companion,manager,{name:'Recipe liquid',unit:'mL',lowStockAt:null}),201);
+    check(await call('PUT',move(companion),manager,{kind:'count',quantity:1000,revision:0,reason:'Opening measured liquid'}),201);
+    const usageRecipe=usageStock+'/menus/'+secondMenuId+'/recipes', pinnedId=randomUUID();
+    const usageDefinition={baseRecipeId:null,itemId:'salsa',variantId:'regular',
+      ingredients:[{ingredientId:foreignId,quantity:200},{ingredientId:companionId,quantity:100}]};
+    check(await call('PUT',usageRecipe+'/'+pinnedId,manager,usageDefinition),201);
+    const salsaOrder=(quantity:number)=>({...orderInput,expectedMenuId:secondMenuId,
+      lines:[{itemId:'salsa',variantId:'regular',quantity,modifierIds:[]}]});
+    const usagePath='/drawers/'+usageDrawer+'/orders/', soldId=randomUUID(), useOrder=usagePath+soldId;
+    check(await call('PUT',useOrder,cashier,salsaOrder(2)),201);
+    const partialUsage=check(await call('POST',useOrder+'/cash',cashier,{operationId:'usage-partial',expectedVersion:1,receivedCents:100}),200);
+    assert.equal(partialUsage.receiptId,null);
+    assert.deepEqual(check(await call('GET',usageList,manager),200).entries,[]);
+    assert.equal(check(await call('GET',supply+'/movements',manager),200).movements[0].onHand,1200);
+    const newerId=randomUUID();
+    check(await call('PUT',usageRecipe+'/'+newerId,manager,{...usageDefinition,baseRecipeId:pinnedId,
+      ingredients:[{ingredientId:foreignId,quantity:300},{ingredientId:companionId,quantity:50}]}),201);
+    assert.deepEqual(check(await call('PUT',useOrder,cashier,salsaOrder(2)),200).quote.totalCents,216);
+    const finalUse={operationId:'usage-final',expectedVersion:2,receivedCents:200};
+    const receiptsUse=(await Promise.all([call('POST',useOrder+'/cash',cashier,finalUse),call('POST',useOrder+'/cash',cashier,finalUse)]))
+      .map(result=>check(result,200));
+    assert.deepEqual(receiptsUse[0],receiptsUse[1]);
+    const usedReceipt=receiptsUse[0].receiptId;
+    const entries=check(await call('GET',usageList,manager),200).entries;
+    assert.deepEqual(entries.map(({receiptId,status}:{receiptId:string;status:string})=>[receiptId,status]),[[usedReceipt,'deducted']]);
+    const pinned=await db.execute(sql`SELECT recipe_lines,requirements FROM food_register_sale_recipe_snapshots
+      WHERE tenant_id=${t} AND drawer_id=${usageDrawer} AND order_id=${soldId}`);
+    assert.deepEqual(pinned.rows[0].recipe_lines,[{itemId:'salsa',variantId:'regular',quantity:2,recipeId:pinnedId,recipeRevision:1}]);
+    assert.deepEqual(pinned.rows[0].requirements,[
+      {ingredientId:companionId,unit:'mL',quantity:200},{ingredientId:foreignId,unit:'g',quantity:400},
+    ]);
+    const usedMovements=check(await call('GET',supply+'/movements',manager),200).movements;
+    assert.deepEqual(usedMovements.map(({kind,delta,onHand}:{kind:string;delta:number;onHand:number})=>[kind,delta,onHand]),
+      [['sale',-400,800],['count',1200,1200]]);
+    const dry=usagePath+randomUUID();
+    check(await call('PUT',dry,cashier,salsaOrder(3)),201);
+    const dryReceipt=check(await call('POST',dry+'/cash',cashier,{operationId:'usage-shortage',expectedVersion:1,receivedCents:400}),200).receiptId;
+    const dryStatus=check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt);
+    assert.equal(dryStatus.status,'insufficient_stock');
+    // The well-stocked mL component sorts before the short g component.
+    // It was deducted only on the covered sale, never alone on the shortage.
+    const liquidMovements=check(await call('GET',companion+'/movements',manager),200).movements;
+    assert.deepEqual(liquidMovements.map(({kind,delta,onHand}:{kind:string;delta:number;onHand:number})=>[kind,delta,onHand]),
+      [['sale',-200,800],['count',1000,1000]]);
+    const canceled=usagePath+randomUUID();
+    check(await call('PUT',canceled,cashier,salsaOrder(1)),201);
+    check(await call('PUT',canceled+'/void',cashier,{expectedVersion:1,reason:'Unpaid order canceled'}),201);
+    assert.equal(check(await call('GET',usageList,manager),200).entries.length,2);
+    check(await call('PUT','/drawers/'+usageDrawer+'/receipts/'+usedReceipt+'/cash-refunds/'+randomUUID(),manager,
+      {amountCents:1,reason:'Refund has no stock effect'}),201);
+    assert.deepEqual(check(await call('GET',supply+'/movements',manager),200).movements,usedMovements);
+    check(await call('GET',usageList,cashier),403);
+    check(await call('GET',usageList,outsider,undefined,outsider.currentTenantId),404);
     const receipts = '/drawers/'+d+'/receipts';
     const closePath = '/drawers/'+d+'/close', countInput = { countedCents:5550 };
     check(await call('GET',closePath,cashier),404);
@@ -404,7 +468,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const final = check(result,200);
     assert.deepEqual(check(replay,200),final);
     const manualBalances=check(await call('GET',stock+'/ingredients',manager),200).ingredients;
-    assert.equal(manualBalances.find((i:{id:string})=>i.id===beansId).onHand,1150,'sales never deduct pilot stock');
+    assert.equal(manualBalances.find((i:{id:string})=>i.id===beansId).onHand,1150,'unsupported modifier orders never deduct stock');
+    const modifierGap=check(await call('GET',stock+'/sale-usage',manager),200).entries.find((e:{receiptId:string})=>e.receiptId===final.receiptId);
+    assert.equal(modifierGap.status,'unsupported_modifiers');
     assert.equal(manualBalances.find((i:{id:string})=>i.id===coldId).onHand,null,'unmeasured stock stays unknown');
     assert.deepEqual((await prep()).rows,[
       {lane:'cold',lines:[{name:'Cold salsa',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]},
@@ -859,6 +925,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(posted.sales[0].changeCents,133);
       const receiptId=posted.sales[0].receiptId;
       assert.ok(receiptId);
+      const offlineUsage=check(await call('GET',stock+'/sale-usage',manager),200).entries.find((e:{receiptId:string})=>e.receiptId===receiptId);
+      assert.equal(offlineUsage.status,'offline_untracked');
       check(await call('PUT',pickup+'/receipts/'+receiptId,cashier,{}),404);
       assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
       const rows=await db.execute(sql`SELECT 1 FROM food_register_cash_postings WHERE tenant_id=${t}

@@ -2,7 +2,7 @@
 
 import { useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
-  type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit } from '@/lib/auth';
+  type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -21,7 +21,18 @@ const errorMessage=(error:unknown)=>{
   return 'Could not confirm this request. Try again.';
 };
 const rejected=(e:unknown)=>e&&typeof e==='object'&&'code' in e&&typeof e.code==='string'&&!e.code.endsWith('_RETRY');
-const names={count:'Physical count',receive:'Received stock',waste:'Waste recorded'} as const;
+const names={count:'Physical count',receive:'Received stock',waste:'Waste recorded',sale:'Sale usage'} as const;
+const usageLabels:Record<FoodSaleUsageStatus,string>={
+  deducted:'Recipe ingredients deducted',
+  missing_recipe:'Not deducted: at least one item had no published recipe when the order was accepted.',
+  unsupported_modifiers:'Not deducted: the order has modifiers not covered by this recipe system.',
+  quantity_limit:'Not deducted: the recipe exceeds supported stock limits.',
+  offline_untracked:'Not deducted: offline cash has no pinned recipe plan.',
+  no_accepted_snapshot:'Not deducted: no accepted recipe snapshot was available.',
+  uncounted_stock:'Not deducted: at least one ingredient had no physical count.',
+  insufficient_stock:'Not deducted: recorded stock was insufficient for the full recipe.',
+  ingredient_changed:'Not deducted: an ingredient or its unit no longer matched the accepted recipe.',
+};
 type Attempt=()=>Promise<string>;
 
 export default function FoodTruckStock({tenant,station}:{tenant:string;station:string}) {
@@ -29,6 +40,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [menu,setMenu]=useState<FoodRegisterMenu|null>(null);
   const [selected,setSelected]=useState('');
   const [history,setHistory]=useState<Awaited<ReturnType<typeof api.stockMovements>>|null>(null);
+  const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
@@ -68,6 +80,10 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     const result=await api.stockIngredients(tenant,station,after);
     setStock(prev=>({...result,ingredients:after?[...(prev?.ingredients??[]),...result.ingredients]:result.ingredients}));
     if(!after)setHistory(null);
+  });
+  const loadUsage=(after?:string)=>void run(async()=>{
+    const result=await api.stockSaleUsage(tenant,station,after);
+    setUsage(prev=>({...result,entries:after?[...(prev?.entries??[]),...result.entries]:result.entries}));
   });
   function create(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(disabled)return;
@@ -140,13 +156,26 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   return <details>
     <summary>Stock and recipes</summary>
     <section style={panel} aria-label="Stock and recipes">
-      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Sales do not deduct stock, and recipes do not change the register or kitchen.</p>
+      <p>Track counts, deliveries, and waste in grams, milliliters, or whole units. Fully paid cash orders on a connected register deduct ingredients only when every line has a pinned recipe, no modifiers, and enough counted stock. Offline cash, refunds, and skipped deductions do not change stock.</p>
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
       {pending&&<button type="button" style={button} disabled={busy} onClick={()=>attempt(pending)}>Retry original stock action</button>}
       <div style={row}>
         <button type="button" style={button} disabled={disabled} onClick={()=>loadStock()}>{stock?'Refresh ingredients':'Load ingredients'}</button>
         {stock?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>loadStock(stock.nextCursor??undefined)}>More ingredients</button>}
       </div>
+      <section style={panel} aria-label="Cash sale ingredient usage">
+        <h3>Cash sale ingredient usage</h3>
+        <button type="button" style={button} disabled={disabled} onClick={()=>loadUsage()}>
+          {usage?'Refresh cash usage':'View cash sale usage'}
+        </button>
+        {usage?.entries.length===0&&<p>No tracked paid cash receipts in this station.</p>}
+        {usage&&<ul>{usage.entries.map(entry=><li key={entry.receiptId} style={{overflowWrap:'anywhere'}}>
+          <strong>{usageLabels[entry.status]??'Ingredient usage could not be confirmed.'}</strong>
+          <p>Receipt {entry.receiptId} · <time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time></p>
+        </li>)}</ul>}
+        {usage?.nextCursor&&<button type="button" style={button} disabled={disabled}
+          onClick={()=>loadUsage(usage.nextCursor??undefined)}>Older cash usage</button>}
+      </section>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>
           <label>Ingredient name<input style={field} name="name" required maxLength={80} disabled={disabled}/></label>

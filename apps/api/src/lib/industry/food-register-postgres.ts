@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { postRegisterSaleUsage } from './food-register-sale-usage.js';
 import {
   postRegisterCash,
   type CashCommand, type CashPosting, type LockedCashOrder,
@@ -47,10 +48,12 @@ export class PgSettlementTransaction implements SettlementTransaction {
   }
 
   async commitPosting(s: SettlementScope, cmd: CashCommand, r: RegisterCashResult): Promise<void> {
-    const update = await this.client.query<{ with_routed_lines: boolean }>(
+    const update = await this.client.query<{ with_routed_lines: boolean; register_quote: boolean }>(
       `UPDATE food_register_orders SET remaining_cents = $1, version = $2, updated_at = now()
        WHERE tenant_id = $3 AND drawer_id = $4 AND id = $5 AND version = $6
-       RETURNING jsonb_path_exists(quote, '$.lines[*] ? (@.prepLane == "hot" || @.prepLane == "cold")') AS with_routed_lines`,
+       RETURNING jsonb_path_exists(quote, '$.lines[*] ? (@.prepLane == "hot" || @.prepLane == "cold")') AS with_routed_lines,
+         jsonb_typeof(quote->'lines')='array' AND jsonb_array_length(CASE WHEN jsonb_typeof(quote->'lines')='array'
+           THEN quote->'lines' ELSE '[]'::jsonb END)>0 AS register_quote`,
       [r.remainingCents,r.version,s.tenantId,s.drawerId,cmd.orderId,cmd.expectedVersion]);
     if (update.rowCount !== 1) throw new Error('Locked register order changed unexpectedly');
     // The append-only posting carries both the cash audit and final receipt
@@ -93,6 +96,13 @@ export class PgSettlementTransaction implements SettlementTransaction {
         WHERE o.tenant_id=$1 AND o.drawer_id=$2 AND o.id=$3 AND o.station_id IS NOT NULL
       `, requiresReview?[s.tenantId,s.drawerId,cmd.orderId,r.receiptId]:[s.tenantId,s.drawerId,cmd.orderId]);
       if (!queued.rowCount) throw new Error('Paid routed ticket did not reach a prep lane');
+    }
+    // Keep old pre-station settlement fixtures and retained orders with empty
+    // legacy quotes out of ingredient accounting; all modern accepted quotes
+    // have a nonempty canonical lines array.
+    if(r.receiptId!==null&&update.rows[0]?.register_quote){
+      await postRegisterSaleUsage(this.client,{tenant:s.tenantId,drawer:s.drawerId,order:cmd.orderId,
+        receipt:r.receiptId,actor:s.actorId,offline:this.mode==='offline-recovery'});
     }
   }
 }

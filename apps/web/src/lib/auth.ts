@@ -3356,7 +3356,12 @@ export type FoodStockUnit='g'|'mL'|'each';
 export type FoodStockIngredientInput={name:string;unit:FoodStockUnit;lowStockAt:number|null};
 export type FoodStockIngredient=FoodStockIngredientInput & {id:string;onHand:number|null;revision:number;createdBy:string|null};
 export type FoodStockMovementInput={kind:'count'|'receive'|'waste';quantity:number;revision:number;reason:string};
-export type FoodStockMovement=FoodStockMovementInput & {id:string;delta:number;onHand:number;recordedBy:string|null;recordedAt:string};
+export type FoodStockMovement=Omit<FoodStockMovementInput,'kind'> & {
+  kind:FoodStockMovementInput['kind']|'sale';id:string;delta:number;onHand:number;recordedBy:string|null;recordedAt:string;
+};
+export type FoodSaleUsageStatus='deducted'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'|'offline_untracked'|
+  'no_accepted_snapshot'|'uncounted_stock'|'insufficient_stock'|'ingredient_changed';
+export type FoodSaleUsageEntry={receiptId:string;status:FoodSaleUsageStatus;recordedAt:string};
 export type FoodRecipeLine={ingredientId:string;quantity:number};
 export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[]};
 export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;
@@ -3405,6 +3410,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
+  stockSaleUsage:(tenant:string,station:string,after?:string)=>
+    foodRegisterFetch<{entries:FoodSaleUsageEntry[];nextCursor:string|null}>(tenant,stockPath(station)+'/sale-usage'+registerParams(after)),
   stockMovements:(tenant:string,station:string,ingredient:string,after?:string)=>
     foodRegisterFetch<{movements:FoodStockMovement[];nextCursor:string|null}>(tenant,
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),

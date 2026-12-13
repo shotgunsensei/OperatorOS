@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import {
   createIngredient,ingredientInput,listIngredients,listStockMovements,recordStockMovement,
-  listRegisterRecipes,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
+  listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
 } from '../lib/industry/food-register-stock.js';
 
 const slug='food-truck-ops';
@@ -82,6 +82,12 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
       const out=await recordStockMovement(scope(request,stationId),ingredientId,movementId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/sale-usage',guard,async(request,reply)=>{
+    const path=station.safeParse(request.params),query=page.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await listRegisterSaleUsage(scope(request,path.data.stationId),query.data.after);}
+    catch(error){return fail(request,reply,error);}
   });
   app.get(recipePath,guard,async(request,reply)=>{
     const path=menu.safeParse(request.params),query=forRecipe.safeParse(request.query);

@@ -50,6 +50,37 @@ function homeworkVideo(value:unknown){
 }
 
 export const petContract = {
+  visit_invoice: {
+    managerOnly:true, initial:'draft', transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const server=['invoiceRevision','subtotalCents','totalCents','petName','visitDate'];
+      const approval=['approvedAt','approvedBy'];
+      const present=(fields:string[])=>!!raw&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['visitId','lineLabel','quantity','unitCents','discountCents',...(present(server)?server:[]),
+        ...(present(approval)?approval:[])]);
+      function integer(value:unknown,max:number,min=0){
+        if(typeof value!=='number'||!Number.isSafeInteger(value)||value<min||value>max)throw new Error('PET_INVOICE_AMOUNT_INVALID');
+        return value;
+      }
+      const label=string(r.lineLabel,120);
+      if(/[\x00-\x1f\x7f]/.test(label))throw new Error('PET_INVOICE_LABEL_INVALID');
+      const quantity=integer(r.quantity,20,1),unitCents=integer(r.unitCents,1000000,1),discountCents=integer(r.discountCents,20000000);
+      if(unitCents*quantity<=discountCents)throw new Error('PET_INVOICE_DISCOUNT_INVALID');
+      const data:Data={visitId:id(r.visitId),lineLabel:label,quantity,unitCents,discountCents};
+      if(present(server))Object.assign(data,{invoiceRevision:integer(r.invoiceRevision,1000000,1),
+        subtotalCents:integer(r.subtotalCents,20000000,1),totalCents:integer(r.totalCents,20000000,1),
+        petName:string(r.petName,160),visitDate:date(r.visitDate)});
+      if(present(approval))Object.assign(data,{approvedAt:string(r.approvedAt,32),approvedBy:id(r.approvedBy)});
+      return data;
+    },
+    validateState(next:{status:string;data:Data}, current?:{status:string;data:Data}){
+      if(current&&(current.status!=='draft'||!['approved','voided'].includes(next.status)))
+        throw new Error('Retain this draft; void and replace it to correct the review.');
+      if(current&&['visitId','lineLabel','quantity','unitCents','discountCents'].some(k=>current.data[k]!==next.data[k]))
+        throw new Error('Invoice figures cannot be edited. Void and create another draft.');
+    },
+  },
   homework_edition: {
     managerWriteOnly:true,initial:'approved',transitions:{approved:['retired'],retired:[]},
     parse(raw:unknown):Data{

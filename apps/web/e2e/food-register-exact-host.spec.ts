@@ -219,6 +219,16 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await availability.getByRole('button',{name:'Restock Iced tea'}).click();
   await expect(tiles.getByRole('button',{name:/Iced tea.*2.50/})).toBeEnabled();
   const receiptId = (await receipt.getByText(/^Receipt [a-f0-9-]{36}$/i).innerText()).slice(8);
+  await page.getByText('Stock and recipes',{exact:true}).click();
+  await stockDesk.getByRole('button',{name:'Load ingredients'}).click();
+  await stockDesk.getByLabel('Ingredient',{exact:true}).selectOption({label:'Brewed tea · mL'});
+  await expect(teaStock.getByText('600 mL on hand',{exact:true})).toBeVisible();
+  await teaStock.getByRole('button',{name:'View stock movement history'}).click();
+  await expect(teaStock.getByText('Sale usage · -250 mL · 600 on hand · Paid recipe usage')).toBeVisible();
+  const ingredientUsage=stockDesk.getByRole('region',{name:'Cash sale ingredient usage'});
+  await ingredientUsage.getByRole('button',{name:'View cash sale usage'}).click();
+  await expect(ingredientUsage.getByText('Recipe ingredients deducted',{exact:true})).toBeVisible();
+  await expect(ingredientUsage.getByText('Receipt '+receiptId,{exact:false})).toBeVisible();
   const auditDb = new Client({ connectionString:database.url });
   await auditDb.connect();
   try {

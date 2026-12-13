@@ -4,6 +4,7 @@ import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { registerMenuDefinition, type RegisterMenuDefinition } from './food-register-menu.js';
 import { latestAvailability } from './food-register-availability.js';
+import { pinRegisterSaleRecipe } from './food-register-sale-usage.js';
 import { quoteRegisterMenuSelection } from '@operatoros/sdk/food-register-pricing';
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
@@ -94,6 +95,7 @@ export async function createRegisterOrder(scope: Scope, order: string, input: In
         ${quote.totalCents},${quote.totalCents},${JSON.stringify(quote)}::jsonb)
       ON CONFLICT (tenant_id,drawer_id,id) DO NOTHING RETURNING ${columns}`);
     if (!inserted.rows[0]) throw new RegisterOrderError('REGISTER_ORDER_CONFLICT');
+    await pinRegisterSaleRecipe(tx,{tenant:scope.tenant,drawer:scope.drawer,station:drawer.stationId,menu:menu.id,order},input.lines);
     return { created: true, value: serialize(inserted.rows[0]) };
   });
 }

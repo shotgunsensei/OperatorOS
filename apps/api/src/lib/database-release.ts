@@ -81,6 +81,7 @@ import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './
 import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
 import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from './industry/food-register-availability.js';
 import { ensureFoodRegisterPickupDisplay, verifyFoodRegisterPickupDisplay } from './industry/food-register-pickup-schema.js';
+import { ensureFoodRegisterSaleUsage, verifyFoodRegisterSaleUsage } from './industry/food-register-sale-usage-schema.js';
 import { ensureFoodRegisterStock, verifyFoodRegisterStock } from './industry/food-register-stock-schema.js';
 import { ensureFoodRegisterCashRefunds, verifyFoodRegisterCashRefunds } from './industry/food-register-refunds-db-init.js';
 import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } from './industry/food-register-kitchen-recovery-db-init.js';
@@ -192,6 +193,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_primary_ownership: () => applyPropertyOwnershipSchema(databasePool),
   food_register_pickup_display: ensureFoodRegisterPickupDisplay,
   hoa_private_assessment_review: () => applyPropertyAssessmentReviewSchema(databasePool),
+  food_register_sale_ingredient_usage: ensureFoodRegisterSaleUsage,
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -798,6 +800,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyOwnershipSchema(databasePool);
   await verifyFoodRegisterPickupDisplay();
   await verifyPropertyAssessmentReviewSchema(databasePool);
+  await verifyFoodRegisterSaleUsage();
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

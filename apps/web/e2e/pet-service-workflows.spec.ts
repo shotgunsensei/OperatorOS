@@ -33,8 +33,15 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='visit_invoice'){
+       const visit=rows.find(item=>item.id===body.data.visitId)!;
+       const pet=rows.find(item=>item.id===visit.data.petId)!;
+       const subtotal=body.data.unitCents*body.data.quantity;
+       Object.assign(saved.data,{invoiceRevision:rows.filter(item=>item.kind==='visit_invoice'&&item.data.visitId===visit.id).length,
+         subtotalCents:subtotal,totalCents:subtotal-body.data.discountCents,petName:pet.title,visitDate:visit.data.date});
+     }
      if(body.kind==='worker_time_off'){
        const worker=rows.find(item=>item.id===body.data.qualificationId)!;
        const matched=rows.filter(item=>item.kind==='service_booking'&&item.data.workerQualificationId===worker.id&&
@@ -73,6 +80,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
         if(edition)Object.assign(saved.data,{homeworkLabelSnapshot:edition.data.label,homeworkRevisionSnapshot:edition.data.revision,
           homeworkInstructionsSnapshot:edition.data.instructions,homeworkVideoSnapshot:edition.data.video});
       }
+      if(saved.kind==='visit_invoice'&&body.status==='approved')
+        Object.assign(saved.data,{approvedAt:'2027-12-02T12:00:00.000Z',approvedBy:'manager'});
       if(old.kind==='visit_dispatch'&&body.status==='reassigned'){
         const backup=rows.find(r=>r.id===body.data.replacementQualificationId)!;
         const booking=rows.find(r=>r.id===old.data.visitId)!;
@@ -534,4 +543,41 @@ test('pet manager reviews an assigned appointment before blocking worker time of
   await expect(record.getByText(/Assigned visit/)).toBeVisible();
   await record.getByRole('button',{name:'Withdraw time off'}).click();
   await expect(record.getByText(/Withdrawn/)).toBeVisible();
+});
+
+test('pet manager approves an exact-cent internal invoice and downloads only billing details',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Synthetic private handling details'}),
+    row('visit','service_booking','Standalone visit','completed',{petId:'pet',date:'2027-12-01',startTime:'10:00',
+      duration:45,staff:'Morgan',location:'North studio',instruction:'Private entrance instructions',followUp:'Private trainer notes'}),
+    row('package-visit','service_booking','Package visit','completed',{petId:'pet',packageId:'package',date:'2027-12-01',startTime:'11:00',
+      duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:'No follow-up'})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Pet visit invoices');
+  await desk.getByText('Visit invoices',{exact:true}).click();
+  const form=desk.getByRole('form',{name:'Draft visit invoice'});
+  await expect(form.getByRole('option',{name:/Package visit/})).toHaveCount(0);
+  await form.getByLabel('Completed visit').selectOption('visit');
+  await form.getByLabel('Billing description').fill('Private training');
+  await form.getByLabel('Units').fill('3');
+  await form.getByLabel('Unit price in USD').fill('10.05');
+  await form.getByLabel('Discount in USD (optional)').fill('0.17');
+  await form.getByRole('button',{name:'Create invoice draft'}).click();
+  const record=desk.getByRole('article',{name:'Moss invoice 1'});
+  await expect(record.getByText('Draft for internal review')).toBeVisible();
+  await expect(record.getByRole('button',{name:'Download approved record'})).toHaveCount(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await record.getByRole('button',{name:'Approve invoice'}).click();
+  await expect(record.getByText('Approved for handoff')).toBeVisible();
+  const [file]=await Promise.all([page.waitForEvent('download'),record.getByRole('button',{name:'Download approved record'}).click()]);
+  const chunks:Buffer[]=[];
+  for await(const chunk of await file.createReadStream())chunks.push(Buffer.from(chunk));
+  const exported=Buffer.concat(chunks).toString('utf8');
+  expect(exported.split('\n')).toEqual([
+    'Approved internal visit invoice','Not sent or paid by OperatorOS. Tax is not calculated here.',
+    'Invoice reference: '+records.find(item=>item.kind==='visit_invoice')?.id,
+    'Revision: 1','Approved at: 2027-12-02T12:00:00.000Z','Pet: Moss','Service date: 2027-12-01','',
+    'Private training · 3 × $10.05','Subtotal: $30.15','Discount: $0.17','Total before any applicable tax: $29.98','Currency: USD','',
+  ]);
 });
