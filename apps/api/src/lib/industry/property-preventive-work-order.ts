@@ -77,7 +77,7 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
    plan.check_scope,plan.interval_days,plan.first_due,held?.review_due??null,held?.recorded_at.toISOString()??null]);
   const status=!unit?'unit-unavailable':plan.next_due!==dueOn?'occurrence-changed':
     dueOn>plan.today?'not-due':held&&held.review_due>plan.today?'internal-review-hold':'eligible';
-  const work=prior?(await db.query<{status:string}>(`SELECT status FROM module_workflow_items
+  const work=prior&&unit&&plan.unit_id===prior.unit_key?(await db.query<{status:string}>(`SELECT status FROM module_workflow_items
     WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type='industry_v1:maintenance'
     AND data->>'unitId'=$4 AND deleted_at IS NULL`,[actor.tenantId,prior.work_key,propertyModuleSlug,prior.unit_key])).rows[0]:undefined;
   return {plan,prior,digest,status,work};
@@ -92,6 +92,8 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
      FROM hoa_preventive_work_order_receipts r
      LEFT JOIN module_workflow_items w ON w.tenant_id=r.tenant_id AND w.id=r.work_id AND w.module_slug=$3
       AND w.item_type='industry_v1:maintenance' AND w.data->>'unitId'=r.unit_key AND w.deleted_at IS NULL
+      AND EXISTS(SELECT 1 FROM module_workflow_items u WHERE u.tenant_id=r.tenant_id AND u.id=r.unit_key
+        AND u.module_slug=$3 AND u.item_type='industry_v1:unit' AND u.deleted_at IS NULL AND u.status='active')
      WHERE r.tenant_id=$1 AND r.plan_id=$2 ORDER BY r.due_on DESC LIMIT 101
     `,[actor.tenantId,planId,propertyModuleSlug]);
     return {receipts:archive.rows.slice(0,100).map(row=>({...view(row),workState:row.work_status??'work-order-unavailable'})),
