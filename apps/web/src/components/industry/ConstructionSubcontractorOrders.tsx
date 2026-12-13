@@ -5,7 +5,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean};
+type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean;canResolveClarification:boolean};
 type Binding={id:string;name:string;title:string;crew:string;workArea:string;endsAt:string};
 type Queue={orders:Order[];eligible:Binding[]};
 const deck={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
@@ -78,6 +78,13 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     void post('/'+row.id+'/respond',{expectedVersion:row.version,decision:val(f,'decision'),note:val(f,'note')},
       'Response recorded for this exact work-order edition.',target);
   }
+  function answer(event:FormEvent<HTMLFormElement>,row:Order){
+    event.preventDefault();
+    const target=event.currentTarget,f=new FormData(target);
+    void post('/'+row.id+'/resolve-clarification',{expectedVersion:row.version,
+      expectedReceiptId:String(row.data.receiptId),expectedEditionSha256:String(row.data.editionSha256),answer:val(f,'answer')},
+      'Clarification answered. The same assigned worker must acknowledge the new edition. No message was sent.',target);
+  }
   function orderForm(prior?:Order){
     return <form style={formStyle} onSubmit={e=>issue(e,prior)}>
       <label>Current named job assignment <select name="dispatch" required defaultValue={String(prior?.data.dispatchId??'')}>
@@ -106,6 +113,15 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>
       {o.data.receiptId&&<p>Recorded response: {status[String(o.data.response)]??String(o.data.response)}
         {o.data.responseNote?' · '+String(o.data.responseNote):''}</p>}
+      {o.data.clarificationReceiptId&&<p><strong>Manager clarification:</strong> {String(o.data.clarificationAnswer)}.
+        {' '}This new edition requires a fresh worker response.</p>}
+      {canWrite&&o.canResolveClarification&&<details><summary>Answer this exact worker question</summary>
+        <form style={formStyle} onSubmit={e=>answer(e,o)}>
+          <p>Answer the open clarification for this edition. The same worker and instructions are kept.</p>
+          <label>Manager clarification answer <textarea name="answer" required minLength={4} maxLength={1500}/></label>
+          <button style={buttonStyles.secondary} type="submit" disabled={working}>Issue clarified edition for reacknowledgment</button>
+        </form>
+      </details>}
       {o.data.supersededReason&&<small>Replacement reason: {String(o.data.supersededReason)}</small>}
       {canWrite&&o.canRespond&&<form style={formStyle} onSubmit={e=>response(e,o)}>
         <label>Response to this exact edition <select name="decision">
@@ -113,7 +129,8 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
         <label>Notes for the manager <textarea name="note" maxLength={750}/></label>
         <button type="submit" disabled={working} style={buttonStyles.secondary}>Record written response</button>
       </form>}
-      {canWrite&&o.canReplace&&!!queue?.eligible.length&&<details><summary>Replace this work-order edition</summary>{orderForm(o)}</details>}
+      {canWrite&&o.canReplace&&!!queue?.eligible.length&&<details><summary>Replace scope or assignment separately</summary>{o.canResolveClarification&&
+          <p>This is not an answer to the worker’s question. Use the clarification action to answer and require reacknowledgment from the same worker.</p>}{orderForm(o)}</details>}
     </article>)}
   </section>;
 }

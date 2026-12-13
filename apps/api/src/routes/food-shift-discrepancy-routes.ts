@@ -6,10 +6,14 @@ import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js
 
 import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput} from '../lib/industry/food-safe-drop-receipt.js';
 
+import {listFoodVoidReviews,recordFoodVoidReview,VoidReviewError,voidReviewInput} from '../lib/industry/food-void-review.js';
+
 const slug='food-truck-ops',path='/v1/modules/'+slug+'/register/stations/:stationId/history/:drawerId/discrepancy';
 const id=z.string().uuid().transform(value=>value.toLowerCase());
 const base=z.object({stationId:id,drawerId:id}).strict(),review=base.extend({commandId:id});
 const drops=path.replace(/discrepancy$/,"safe-drops");
+const voids=path.replace(/discrepancy$/,'void-review');
+const voidCommand=base.extend({orderId:id,commandId:id});
 const dropCommand=base.extend({movementId:id,commandId:id});
 const empty=z.object({}).strict();
 const errors={
@@ -20,6 +24,11 @@ const errors={
 } as const satisfies Record<ShiftDiscrepancyError['code'],readonly [number,string]>;
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'SHIFT_DISCREPANCY_INVALID',error:'Check the sealed close, reason and internal reference.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof VoidReviewError){
+    const mapping={VOID_REVIEW_NOT_FOUND:[404,'This sealed unpaid void is unavailable.'],VOID_REVIEW_CHANGED:[409,'The original void evidence changed.'],
+      VOID_REVIEW_INDEPENDENT:[403,'A different manager must review the original void.'],VOID_REVIEW_CONFLICT:[409,'An immutable review already exists.']} as const;
+    const [status,message]=mapping[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof SafeDropError){
     const info={DROP_NOT_FOUND:[404,'No matching safe drop on this closed drawer.'],DROP_INDEPENDENT_REQUIRED:[403,'A different manager must acknowledge this drop.'],
       DROP_BASIS_CHANGED:[409,'The amount or movement time does not match. Reload the sealed drawer.'],DROP_CONFLICT:[409,'This drop or command already has a different receipt.']} as const;
@@ -42,6 +51,21 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
   const read={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug)]};
   const write={...read,preHandler:[...read.preHandler,requireTenantModuleWriteAccess],bodyLimit:2048};
+  app.get(voids,read,async(request,reply)=>{
+    const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);
+    if(!p.success||!q.success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s)return fail(request,reply,new VoidReviewError('VOID_REVIEW_NOT_FOUND'));
+    try{return await listFoodVoidReviews(s,q.data.after);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(voids+'/:orderId/:commandId',write,async(request,reply)=>{
+    const p=voidCommand.safeParse(request.params),b=voidReviewInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s?.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to seal a void review.'});
+    try{const out=await recordFoodVoidReview(s,p.data.orderId,p.data.commandId,b.data);
+      return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
+  });
   app.get(drops,read,async(request,reply)=>{
     const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);
     if(!p.success||!q.success)return invalid(reply);

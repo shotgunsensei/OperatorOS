@@ -144,6 +144,13 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByLabel('Movement reason').fill('Moved to safe');
   await page.getByRole('button',{name:'Record cash movement'}).click();
   await expect(page.getByText('Cash movement recorded.')).toBeVisible();
+  await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Sweet tea/}).click();
+  await page.getByRole('button',{name:'Hold ticket'}).click();
+  await page.getByRole('region',{name:'Held tickets'}).getByRole('button',{name:/Resume Sweet tea/}).click();
+  await page.getByText('Void unpaid ticket',{exact:true}).click();
+  await page.getByLabel('Void reason').fill('Synthetic void for shift audit');
+  await page.getByRole('button',{name:'Confirm void'}).click();
+  await expect(page.getByText('Unpaid ticket voided.',{exact:true})).toBeVisible();
   await page.getByLabel('Counted cash').fill('35.50');
   await expect(page.getByText('Expected $35.67',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Close drawer'}).click();
@@ -154,7 +161,7 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await expect(page.getByText('Expected $35.67',{exact:true})).toBeVisible();
   expect(closeAttempts).toBe(2);
   await expect(page.getByText('Short $0.17',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Hide receipt'}).click();
+  await expect(original).toHaveCount(0);
   await page.getByText('Original receipts',{exact:true}).click();
   await page.getByRole('button',{name:'Find recent receipts'}).click();
   await expect(page.getByRole('button',{name:/Receipt .* \$5\.67/})).toHaveCount(1);
@@ -165,6 +172,12 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   const history=page.getByRole('region',{name:'Shift history and receipt lookup'});
   await history.getByRole('button',{name:'Load closed shifts'}).click();
   await expect(history.getByText('Counted $35.50 · Expected $35.67 · Short $0.17',{exact:true})).toBeVisible();
+  await history.getByText('Unpaid void review',{exact:true}).click();
+  const voidReview=history.getByRole('region',{name:'Unpaid void review'});
+  await voidReview.getByRole('button',{name:'Load unpaid voids'}).click();
+  await expect(voidReview.getByText('Original reason: Synthetic void for shift audit',{exact:true})).toBeVisible();
+  await expect(voidReview.getByText('Awaiting independent manager review.')).toBeVisible();
+  await expect(voidReview.getByRole('button',{name:'Seal void review'})).toHaveCount(0);
   await history.getByText('Blind-close discrepancy',{exact:true}).first().click();
   const discrepancy=history.getByRole('region',{name:'Blind-close discrepancy'});
   const auditResponse=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/discrepancy') && response.request().method()==='GET');

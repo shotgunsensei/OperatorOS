@@ -21,6 +21,8 @@ await verifyFoodShiftDiscrepancy();
 const {ensureFoodSafeDropReceipts,verifyFoodSafeDropReceipts}=await import('../../src/lib/industry/food-safe-drop-receipt.js');
 await ensureFoodSafeDropReceipts();
 await verifyFoodSafeDropReceipts();
+const {ensureFoodVoidReview,verifyFoodVoidReview}=await import('../../src/lib/industry/food-void-review.js');
+await ensureFoodVoidReview();await verifyFoodVoidReview();
 const {ensureFoodRegisterAvailability,ensureFoodRegisterPhysicalCount,verifyFoodRegisterPhysicalCount}=await import('../../src/lib/industry/food-register-availability.js');
 await ensureFoodRegisterAvailability();
 await ensureFoodRegisterPhysicalCount();

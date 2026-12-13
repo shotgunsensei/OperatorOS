@@ -24,6 +24,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureSchemaReady();
   await ensureFoodRegisterTables();
   await ensureFoodRegisterVoids();
+  const {ensureFoodVoidReview,verifyFoodVoidReview}=await import('../src/lib/industry/food-void-review.js');
+  await ensureFoodVoidReview();await ensureFoodVoidReview();await verifyFoodVoidReview();
   await ensureFoodRegisterStations();
   await verifyFoodRegisterStations();
   await ensureFoodRegisterMenus();
@@ -1031,6 +1033,35 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
     const nextDrawer = check(await open(cashier,randomUUID(),4500),201).id;
     const history = spot+'/history', lookup = spot+'/receipt-lookup';
+    await(async()=>{
+      const path=history+'/'+d+'/void-review',target=path+'/'+voided.orderId+'/'+randomUUID();
+      const report=check(await call('GET',path,cashier),200);
+      const source=report.entries.find((row:{id:string})=>row.id===voided.orderId);
+      assert.equal(source.reason,null);assert.equal(source.basis,null);assert.equal(source.canReview,false);
+      const original=check(await call('GET',path,manager),200).entries.find((row:{id:string})=>row.id===voided.orderId);
+      assert.equal(original.reason,reason.reason);
+      assert.equal(report.entries.some((row:{id:string})=>row.id===orderId),false);
+      const input={basis:original.basis,outcome:'confirmed_unpaid',sourceRef:'SYN-VOID-01',internalOnly:true};
+      check(await call('PUT',target,cashier,input),403);
+      check(await call('PUT',target,manager,input),403);
+      check(await call('GET',path,coworker),404);
+      check(await call('GET',path,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',second+'/history/'+d+'/void-review',manager),404);
+      check(await call('GET',history+'/'+nextDrawer+'/void-review',manager),404);
+      await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+      try{
+        check(await call('PUT',target,coworker,{...input,basis:'a'.repeat(64)}),409);
+        check(await call('PUT',path+'/'+orderId+'/'+randomUUID(),coworker,input),404);
+        const race=await Promise.all([call('PUT',target,coworker,input),call('PUT',target,coworker,input)]);
+        assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);
+        const saved=race[0].json();
+        assert.deepEqual(race[1].json(),saved);
+        assert.deepEqual(check(await call('GET',path,cashier),200).entries.find((row:{id:string})=>row.id===voided.orderId).review,{...saved,basis:null,sourceRef:null});
+        check(await call('PUT',target,coworker,{...input,sourceRef:'SYN-VOID-02'}),409);
+        assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
+        assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+      }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
+    })();
     await(async()=>{
       const safe=history+'/'+d+'/safe-drops';
       const before=check(await call('GET',safe,cashier),200);

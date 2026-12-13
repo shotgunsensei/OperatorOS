@@ -3345,6 +3345,9 @@ export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
 export type FoodStationReceiptLookup={receipt:FoodRegisterReceipt;cashRefund:{status:'none'|'partial'|'full';refundedCents:number;recordedCashAfterRefundsCents:number}|null};
+export type FoodVoidReviewInput={basis:string;outcome:'confirmed_unpaid'|'followup_required';sourceRef:string;internalOnly:true};
+export type FoodVoidReview={id:string;reason:string|null;voidedAt:string;basis:string|null;status:'awaiting_review'|'reviewed'|'mismatched';
+  canReview:boolean;review:{basis:string|null;outcome:FoodVoidReviewInput['outcome'];sourceRef:string|null;reviewedAt:string}|null};
 export type FoodSafeDrop={id:string;amountCents:number;movedAt:string;evidence:{sourceRef:string;acceptedAt:string}|null;canAccept:boolean};
 export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true};
 export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
@@ -3624,6 +3627,11 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
     foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
+  voidReviews:(tenant:string,station:string,drawer:string,after?:string)=>
+    foodRegisterFetch<{entries:FoodVoidReview[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/void-review'+registerParams(after)),
+  sealVoidReview:(tenant:string,station:string,drawer:string,order:string,id:string,input:FoodVoidReviewInput)=>
+    foodRegisterFetch<NonNullable<FoodVoidReview['review']>>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/void-review/'+encodeURIComponent(order)+'/'+encodeURIComponent(id),'PUT',input),
   safeDrops:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/safe-drops'+registerParams(after)),
   acceptSafeDrop:(tenant:string,station:string,drawer:string,movement:string,command:string,input:FoodSafeDropInput)=>

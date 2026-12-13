@@ -9,6 +9,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
+import FoodTruckVoidReviews from './FoodTruckVoidReviews';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
@@ -224,6 +225,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
         <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId}/>
+        <FoodTruckVoidReviews tenant={tenant} station={station} drawer={shift.drawerId}/>
         <button style={button} disabled={busy} onClick={()=>downloadClose(shift.drawerId)}>Download drawer close CSV</button>
         {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
           onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>
