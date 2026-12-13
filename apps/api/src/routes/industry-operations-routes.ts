@@ -7,7 +7,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -365,8 +365,16 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw invalid('The workspace calculates the accounting reversal.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
+          if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
+            &&!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record or complete a stock withdrawal.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='stock_item'){
+            if(isConsignmentCustodyStage(status)){
+              if(input.title&&input.title!==current.title)throw badState('Keep the original item title in custody records.');
+              if(['sku','askingPriceCents'].some(key=>data[key]!==current.data[key]))throw badState('Keep the original item SKU and asking price during withdrawal.');
+              try {validateConsignmentCustodyDates({status,data},new Date().toISOString().slice(0,10));}
+              catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            }
             if(status==='sale_returned'&&input.title&&input.title!==current.title)
               throw badState('Keep the original sold item title with its return.');
             if(status==='sale_returned'&&current.status==='sold'){

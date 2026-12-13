@@ -30,9 +30,17 @@ function parseStock(raw:unknown):Data {
   const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
+  const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
+  const hasHandoff=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'handoffOn');
+  const hasAuthorization=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'donationAuthorization');
   const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[]),
     ...(hasReturn?['returnDate','saleReceiptReference','refundReceiptReference','returnDisposition','refundedItemCents']:[]),
-    ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[])]);
+    ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
+    ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
+    ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
+    ...(hasAuthorization?['donationAuthorization']:[])]);
+  if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
+    throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   const holdUntil=hasHold?textField(row.holdUntil,24):null;
@@ -54,6 +62,11 @@ function parseStock(raw:unknown):Data {
       refundedItemCents:integer(row.refundedItemCents,1,dollarsLimit)}:{}),
     ...(hasReturnTotals?{returnConsignorCents:integer(row.returnConsignorCents,0,dollarsLimit),
       returnShopCents:integer(row.returnShopCents,0,dollarsLimit)}:{}),
+    ...(hasCustody?{custodyCause:row.custodyCause,noticeSentOn:date(row.noticeSentOn),
+      noticeReference:textField(row.noticeReference,90),pickupDueOn:date(row.pickupDueOn)}:{}),
+    ...(hasHandoff?{handoffOn:date(row.handoffOn),handoffReference:textField(row.handoffReference,90),
+      handoffRecipient:textField(row.handoffRecipient,80)}:{}),
+    ...(hasAuthorization?{donationAuthorization:textField(row.donationAuthorization,90)}:{}),
   };
 }
 
@@ -103,7 +116,48 @@ export function applyConsignmentSaleReturn(next:Stage,current:Stage,utcToday:str
   next.data.returnShopCents=split.shopCents;
 }
 
+export function isConsignmentCustodyStage(status:string){
+  return ['withdrawn','picked_up','donated'].includes(status);
+}
+export function validateConsignmentCustodyDates(next:Stage,utcToday:string){
+  if(!isConsignmentCustodyStage(next.status))return;
+  if(String(next.data.noticeSentOn)>utcToday)throw new Error('Record only a notice already sent.');
+  if(next.status!=='withdrawn'&&String(next.data.handoffOn)>utcToday)
+    throw new Error('Record only a handoff already completed.');
+}
+function validateCustody(next:Stage,current?:Stage){
+  const {data,status}=next;
+  const hasCase=Object.hasOwn(data,'custodyCause'),hasHandoff=Object.hasOwn(data,'handoffOn');
+  if(current&&['picked_up','donated'].includes(current.status))
+    throw new Error('A completed custody handoff cannot be rewritten.');
+  if(isConsignmentCustodyStage(status)!==hasCase)
+    throw new Error('Withdrawal requires a reason, recorded notice and pickup deadline.');
+  if(!hasCase){
+    if(hasHandoff||data.donationAuthorization)throw new Error('Only withdrawn stock can have a custody handoff.');
+    return;
+  }
+  if(String(data.pickupDueOn)<String(data.noticeSentOn))
+    throw new Error('Pickup cannot be due before the recorded notice.');
+  if(current&&current.status==='withdrawn'&&['custodyCause','noticeSentOn','noticeReference','pickupDueOn','sku','askingPriceCents']
+    .some(key=>data[key]!==current.data[key]))throw new Error('Keep the original withdrawal and stock facts.');
+  if(status==='withdrawn'){
+    if(hasHandoff||data.donationAuthorization)throw new Error('A withdrawal does not authorize any handoff.');
+    return;
+  }
+  if(!hasHandoff||String(data.handoffOn)<String(data.noticeSentOn))
+    throw new Error('Record a completed handoff on or after the original notice.');
+  if(status==='donated'){
+    if(data.custodyCause==='recall')throw new Error('Recalled stock cannot be donated through this workflow.');
+    if(String(data.handoffOn)<String(data.pickupDueOn)||!data.donationAuthorization)
+      throw new Error('Donation requires a completed handoff after the deadline and explicit authorization.');
+    if(String(data.donationAuthorization).toLowerCase()===String(data.handoffReference).toLowerCase()||
+      String(data.donationAuthorization).toLowerCase()===String(data.noticeReference).toLowerCase())
+      throw new Error('Authorization must be distinct from the notice and handoff evidence.');
+  } else if(data.donationAuthorization)throw new Error('Pickup does not need a donation authorization.');
+}
+
 function validateStock(next: Stage, current?:Stage) {
+  validateCustody(next,current);
   const data = next.data;
   if((next.status==='held')!==Boolean(data.holdBy&&data.holdUntil))
     throw new Error('A hold requires a register and an expiration time.');
@@ -255,7 +309,7 @@ export const consignmentContract = {
   stock_item: {
     parse: parseStock,
     initial: 'received',
-    transitions: {received:['on_floor','returned'],on_floor:['sold','returned','held'],held:['on_floor','sold'],sold:['settled','sale_returned'],settled:[],sale_returned:[],returned:[]},
+    transitions: {received:['on_floor','returned','withdrawn'],on_floor:['sold','returned','held','withdrawn'],held:['on_floor','sold'],sold:['settled','sale_returned'],settled:[],sale_returned:[],returned:[],withdrawn:['picked_up','donated'],picked_up:[],donated:[]},
     parent: {kind:'consignor',field:'consignorId'},
     validateState: validateStock,
   },
