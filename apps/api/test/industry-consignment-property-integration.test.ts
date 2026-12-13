@@ -818,7 +818,32 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const handoffAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
       eq(activityFeed.entityId,handoffReceipt.id),eq(activityFeed.action,'consignment_intake_handoff_reviewed')));
     assert.equal(handoffAudit.length,1);
-    const stagedBatchItem=await stage(inventory,batchStock[0],'on_floor');
+    const damagedLine=batchStock[0],presentLine=batchStock[1];
+    assert.equal((await call('PATCH',inventory+'/'+damagedLine.id,{expectedVersion:damagedLine.version,status:'on_floor'},
+      coworker,staff.currentTenantId)).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+damagedLine.id,{expectedVersion:damagedLine.version,status:'on_floor'})).statusCode,409);
+    const cleanStaged=await call('PATCH',inventory+'/'+presentLine.id,{expectedVersion:presentLine.version,status:'on_floor'},coworker,staff.currentTenantId);
+    assert.equal(cleanStaged.statusCode,200,cleanStaged.body);
+    const release={kind:'intake_floor_resolution',title:'Reviewed floor release after intake discrepancy',data:{
+      handoffId:handoffReceipt.id,handoffVersion:handoffReceipt.version,stockId:damagedLine.id,stockVersion:damagedLine.version,
+      expectedFinding:'damaged',reference:'SYNTH-FLOOR-RESOLVE-01',reason:'Verified exact original item and tag after physical inspection.',verified:true,
+    }};
+    assert.equal((await call('POST',inventory,release,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,release,outsider)).statusCode,404);
+    for(const altered of [{stockVersion:damagedLine.version+1},{handoffVersion:handoffReceipt.version+1},{expectedFinding:'not_located'}])
+      assert.equal((await call('POST',inventory,{...release,data:{...release.data,...altered}})).statusCode,409);
+    const resolution=await Promise.all([call('POST',inventory,release),call('POST',inventory,release)]);
+    assert.deepEqual(resolution.map(r=>r.statusCode).sort(),[200,201],resolution.map(r=>r.body).join(' '));
+    assert.equal(resolution[0].json().id,resolution[1].json().id);
+    const sealedResolution=resolution[0].json();
+    assert.equal(sealedResolution.data.resultingVersion,damagedLine.version+1);
+    assert.equal((await call('PATCH',inventory+'/'+sealedResolution.id,{expectedVersion:sealedResolution.version,title:'Do not rewrite'})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...release,data:{...release.data,reference:'SYNTH-CANNOT-RESOLVE-TWICE'}})).statusCode,409);
+    const afterFloor=(await checked('GET',inventory)).records as IndustryRow[];
+    const stagedBatchItem=afterFloor.find(r=>r.id===damagedLine.id)!;
+    assert.equal(stagedBatchItem.status,'on_floor');
+    assert.deepEqual(stagedBatchItem.data,damagedLine.data);
+    assert.deepEqual(afterFloor.find(r=>r.id===handoffReceipt.id),handoffReceipt);
     assert.equal(stagedBatchItem.data.batchIntakeId,batchReceipt.id);
     assert.equal(stagedBatchItem.data.custodyTermsSnapshot,batchReceipt.data.custodyTermsSnapshot);
     const batchReceiptFinal=(await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===batchReceipt.id);

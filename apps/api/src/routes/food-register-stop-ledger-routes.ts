@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import {verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
 import { compareFoodStops } from '../lib/industry/food-stop-comparison.js';
 import { stopComparisonInput } from '../lib/industry/food-stop-comparison-shape.js';
 import { readStopItemTrace } from '../lib/industry/food-stop-item-trace.js';
@@ -45,6 +46,11 @@ function scope(request:FastifyRequest,stopId:string){
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for this stop report.'});
 export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
+  let includeRefundCategories=false;
+  if(process.env.OPERATOROS_FOOD_CASH_REFUND_SPLIT_ENABLED==='1'){
+    try{await verifyFoodCashRefundSplit();includeRefundCategories=true;}
+    catch{app.log.warn('Stop refund categories remain unknown until split schema verification');}
+  }
   const guards={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
     bodyLimit:2048};
@@ -60,7 +66,7 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     const path=stop.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
-    try{return await readStopLedger(s);}
+    try{return await readStopLedger({...s,includeRefundCategories});}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/item-trace',guards,async(request,reply)=>{
@@ -91,7 +97,7 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
     try{
-      const out=await reviewStopLedger(s,path.data.reviewId,body.data);
+      const out=await reviewStopLedger({...s,includeRefundCategories},path.data.reviewId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(error){return fail(request,reply,error);}
   });

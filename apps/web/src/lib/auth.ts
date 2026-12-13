@@ -3414,6 +3414,7 @@ export type FoodStopComparison={state:'choose_stops'|'reviewed'|'withheld';stati
   rows:(FoodStopCompareCandidate & {status:'reviewed'|'other_station'|'refunds_unallocated'|'needs_review'|'overlap';
     cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null})[]};
 export type FoodStopLedgerReport={
+  refundCategories?:{itemsCents:number;taxCents:number;tipCents:number;refundCount:number};
   links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
   cash:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null;beforeTaxAndTipsCents:number|null;
     taxCents:number|null;tipCents:number|null;receipts:number;recipeCoveredReceipts:number;varianceDrawers:number};

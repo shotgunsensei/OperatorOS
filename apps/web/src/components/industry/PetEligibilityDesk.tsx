@@ -15,7 +15,7 @@ const labels={
   expiring_after_visit:'Review expires on the visit date or within seven days after it',
 };
 type Entry={visitId:string;visitVersion:number;pet:string;date:string;localTime:string;code:keyof typeof labels;
-  validThrough:string|null;proof:string;reviewed:{disposition:string;recordedAt:string}|null};
+  validThrough:string|null;proof:string;renewalEligible?:boolean;reviewed:{disposition:string;recordedAt:string}|null};
 type Queue={start:string;through:string;complete:boolean;items:Entry[]};
 const layout={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'},
@@ -30,13 +30,14 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
 }){
   const [day,setDay]=useState(defaultDay),[days,setDays]=useState('7');
   const [result,setResult]=useState<Queue|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [renewing,setRenewing]=useState<string|null>(null),[renewalNotice,setRenewalNotice]=useState('');
   const pending=useRef<AbortController|null>(null);
   useEffect(()=>{
     setResult(null);
     return ()=>pending.current?.abort();
   },[tenantId,store.canManage]);
   if(!store.canManage)return null;
-  function reset(){pending.current?.abort();setResult(null);setError('');setBusy(false);}
+  function reset(){pending.current?.abort();setResult(null);setError('');setBusy(false);setRenewing(null);setRenewalNotice('');}
   async function load(){
     if(getActiveTenantId()!==tenantId){reset();return;}
     pending.current?.abort();
@@ -64,17 +65,47 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
       await load();
     }catch {/* The shared workspace shows the exact server error; require a new scan. */ setResult(null);}
   }
+  async function renew(event:FormEvent<HTMLFormElement>,row:Entry){
+    event.preventDefault();
+    if(!ready||busy||!row.renewalEligible||!canWrite||getActiveTenantId()!==tenantId)return;
+    const form=new FormData(event.currentTarget);
+    const validThrough=String(form.get('through')??''),source=String(form.get('source')??'');
+    if(!form.has('verified')||!validThrough||!source)return;
+    pending.current?.abort();
+    const controller=new AbortController();
+    pending.current=controller;
+    setBusy(true);setError('');setRenewalNotice('');
+    try{
+      const res=await fetch('/api/modules/pet-service-manager/industry-operations/eligibility-renewal',{
+        method:'POST',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',
+        signal:controller.signal,body:JSON.stringify({visitId:row.visitId,visitVersion:row.visitVersion,proof:row.proof,
+          validThrough,source,managerVerified:true})});
+      if(!res.ok)throw new Error('Could not confirm this renewal. Check the current queue and any scheduled decisions before retrying.');
+      const response=await res.json() as {state?:string;effectiveFrom?:string;validThrough?:string};
+      if(response.state!=='recorded'||response.effectiveFrom!==row.date||response.validThrough!==validThrough)
+        throw new Error('Could not verify the recorded renewal dates.');
+      if(!controller.signal.aborted&&getActiveTenantId()===tenantId){
+        setRenewing(null);
+        setRenewalNotice('Eligibility renewal recorded from '+row.date+' through '+validThrough+'. No booking moved and no message was sent.');
+        store.reload();
+        await load();
+      }
+    }catch(err){
+      if(!controller.signal.aborted){setResult(null);setRenewing(null);setError(err instanceof Error?err.message:'Could not confirm the renewal.');}
+    }finally{if(!controller.signal.aborted)setBusy(false);}
+  }
   return <section aria-label="Private service eligibility queue" style={layout.panel}>
     <h2 style={{margin:0}}>Service eligibility queue</h2>
     <p style={layout.quiet}>Review booked visits against recorded eligibility and intake. Recording a decision does not clear a pet, move a booking, or send a message.</p>
     <form style={layout.row} onSubmit={event=>{event.preventDefault();void load();}}>
-      <label style={layout.field}>Review from<input aria-label="Review from" type="date" required value={day} style={layout.input} onChange={e=>{reset();setDay(e.target.value);}}/></label>
-      <label style={layout.field}>Review window<select style={layout.input} value={days} onChange={e=>{reset();setDays(e.target.value);}}>
+      <label style={layout.field}>Review from<input aria-label="Review from" type="date" required value={day} disabled={busy} style={layout.input} onChange={e=>{reset();setDay(e.target.value);}}/></label>
+      <label style={layout.field}>Review window<select style={layout.input} value={days} disabled={busy} onChange={e=>{reset();setDays(e.target.value);}}>
         <option value="1">One day</option><option value="7">Seven days</option><option value="30">Thirty days</option>
       </select></label>
       <button type="submit" disabled={busy} style={buttonStyles.secondary}>Scan booked visits</button>
     </form>
     {error&&<p role="alert">{error}</p>}
+    {renewalNotice&&<p role="status">{renewalNotice}</p>}
     {result&&!result.complete&&<p role="status">More than 80 visits in this window. Select a shorter window; no partial results are shown.</p>}
     {result?.complete&&!result.items.length&&<p role="status">No eligibility issues flagged in this date range.</p>}
     {result?.complete&&result.items.map(row=><article key={row.visitId} style={layout.panel} aria-label={row.pet+' eligibility'}>
@@ -88,6 +119,22 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
           </select></label>
           <button type="submit" style={buttonStyles.primary} disabled={!ready||busy}>Record review</button>
         </form>}
+      {row.renewalEligible===true&&canWrite&&<>
+        <button type="button" style={buttonStyles.secondary} disabled={!ready||busy} aria-expanded={renewing===row.visitId}
+          onClick={()=>setRenewing(renewing===row.visitId?null:row.visitId)}>Review dated renewal</button>
+        {renewing===row.visitId&&<form aria-label="Dated eligibility renewal" style={layout.row}
+          onSubmit={event=>void renew(event,row)}>
+          <p style={layout.quiet}>Adds a new clearance starting {row.date}, the booked service date. The original review remains in history. Existing holds and missing intake require their own review.</p>
+          <label style={layout.field}>New valid-through date<input style={layout.input} name="through" type="date" min={row.date} required disabled={busy}/></label>
+          <label style={layout.field}>Evidence reviewed<select name="source" style={layout.input} required defaultValue="" disabled={busy}>
+            <option value="" disabled>Select the source reviewed</option>
+            <option value="written_record_reviewed">Existing written record</option>
+            <option value="in_person_reviewed">In-person verification</option>
+          </select></label>
+          <label><input name="verified" type="checkbox" disabled={busy} required/> I reviewed the eligibility evidence and verified the new expiry.</label>
+          <button type="submit" style={buttonStyles.primary} disabled={!ready||busy}>Record dated renewal</button>
+        </form>}
+      </>}
     </article>)}
   </section>;
 }

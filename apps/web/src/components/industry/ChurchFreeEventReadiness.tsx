@@ -8,16 +8,22 @@ type Plan={eventVersion:number;roomReservationId:string;roomReservationVersion:n
   coverageId:string;coverageVersion:number;durationMinutes:number;verifiedSeatLimit:number;deskPlan:'primary-ready'|'alternate-desk-verified';
   adultLeadVerified:true;seatLimitVerified:true};
 type Checks={eventId:string;eventVersion:number;eventTitle:string;campus:string;timeZone:string;eventStartsAt:string;eventEndsAt:string;
-  seats:number;limit:number;room:string;openingDuty:string;deskPlan:Plan['deskPlan']};
+  seats:number;limit:number;room:string;openingDuty:string;coverageId:string;coverageVersion:number;deskPlan:Plan['deskPlan']};
 type Preview={checks:Checks;digest:string};
 type Latest={id:string;checks:Checks;recordedAt:string};
+type ReservePlan={releaseId:string;coverageVersion:number;candidateId:string;candidateVersion:number;reportedUnavailable:true;adultReserveVerified:true};
+type ReserveReview={eventId:string;releaseId:string;coverageId:string;coverageVersion:number;candidateLabel:string;qualificationCode:string;
+  openingDuty:string;eventStartsAt:string;eventEndsAt:string;timeZone:string;digest:string};
+type ReserveReceipt={id:string;newCoverageVersion:number;coverageReceiptId:string};
 const base='/api/modules/church-ops/industry-operations/free-events-readiness';
 export default function ChurchFreeEventReadiness({tenantId,event,records,disabled}:{
   tenantId:string;event:IndustryRecord;records:readonly IndustryRecord[];disabled:boolean;
 }){
   const [preview,setPreview]=useState<{evidence:Preview;plan:Plan}|null>(null);
-  const [latest,setLatest]=useState<{receipt:Latest;current:boolean;reason?:string}|null>(null);
+  const [latest,setLatest]=useState<{receipt:Latest;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}|null>(null);
   const [checked,setChecked]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState('');
+  const [reserveDraft,setReserveDraft]=useState<{plan:ReservePlan;review:ReserveReview}|null>(null);
+  const [reserveChecked,setReserveChecked]=useState(false);
   const inFlight=useRef(false);
   const eventsRooms=records.filter(row=>row.kind==='resource_reservation'&&row.status==='approved'&&
     String(row.data.date)<=String(event.data.date)&&String(row.data.resetDate||row.data.date)>=String(event.data.date)&&
@@ -42,8 +48,8 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     finally{setWorking(false);inFlight.current=false;}
   }
   async function load(){
-    setLatest(null);setPreview(null);setChecked(false);
-    const result=await api<{receipt:Latest|null;current:boolean;reason?:string}>('/latest');
+    setLatest(null);setPreview(null);setChecked(false);setReserveDraft(null);setReserveChecked(false);
+    const result=await api<{receipt:Latest|null;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}>('/latest');
     if(result.receipt)setLatest({...result,receipt:result.receipt});
     else setError('There is no recorded readiness decision for this event.');
   }
@@ -71,6 +77,31 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     if(receipt.checks.eventId!==event.id||receipt.checks.eventVersion!==event.version)throw new Error('The recorded event changed.');
     setLatest({receipt,current:true});setPreview(null);setChecked(false);
   }
+  const currentDuty=records.find(row=>row.kind==='coverage'&&row.id===latest?.receipt.checks.coverageId&&
+    row.version===latest.receipt.checks.coverageVersion&&row.status==='confirmed');
+  const reserves=records.filter(row=>row.kind==='volunteer'&&row.status==='active'&&row.id!==currentDuty?.data.volunteerId);
+  function proposeReserve(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!latest||latest.replacementReceipt||!currentDuty)return;
+    const data=new FormData(e.currentTarget);
+    const candidate=reserves.find(row=>row.id===data.get('candidate'));
+    if(!candidate||!data.has('reported')||!data.has('adult'))return;
+    const plan:ReservePlan={releaseId:latest.receipt.id,coverageVersion:currentDuty.version,candidateId:candidate.id,
+      candidateVersion:candidate.version,reportedUnavailable:true,adultReserveVerified:true};
+    setReserveDraft(null);setReserveChecked(false);
+    void run(async()=>{
+      const {review}=await api<{review:ReserveReview}>('/reserve/review',plan);
+      if(review.eventId!==event.id||review.releaseId!==plan.releaseId||review.coverageVersion!==plan.coverageVersion)
+        throw new Error('The exact opening duty changed. Reload the readiness record.');
+      setReserveDraft({plan,review});
+    });
+  }
+  async function confirmReserve(){
+    if(!latest||!reserveDraft||!reserveChecked)return;
+    const {receipt}=await api<{receipt:ReserveReceipt}>('/reserve/confirm',{...reserveDraft.plan,expectedDigest:reserveDraft.review.digest,confirmed:true});
+    setLatest({...latest,current:false,reason:'A reserve is assigned but not confirmed. Confirm the role and review readiness again.',
+      replacementReceipt:receipt});setReserveDraft(null);setReserveChecked(false);
+  }
   function evidence(details:Checks){
     return <p>{details.campus} · {details.room} · {details.openingDuty} · {details.seats} seats / {details.limit} verified operational limit ·{' '}
       {details.eventStartsAt} to {details.eventEndsAt} ({details.timeZone}) · {details.deskPlan==='primary-ready'?'Primary desk ready':'Verified alternate desk exception'}</p>;
@@ -83,6 +114,25 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     {latest&&<section aria-label="Recorded internal event readiness">
       <p role="status">{latest.current?'Readiness verified at this check':'Earlier readiness is no longer current'} · Receipt {latest.receipt.id}</p>
       {evidence(latest.receipt.checks)}{latest.reason&&<p>{latest.reason}</p>}
+      {latest.replacementReceipt?<p>Reserve assignment recorded · Receipt {latest.replacementReceipt.id} · Role v{latest.replacementReceipt.newCoverageVersion}.
+        This did not confirm the role or notify anyone.</p>:
+        currentDuty&&!!currentDuty.data.qualificationCode&&reserves.length>0&&<form aria-label="Review adult opening reserve" onSubmit={proposeReserve}>
+          <p>Use this only for a reported callout before the event starts. The reserve must qualify for the full window. The original release is kept.</p>
+          <label>Adult reserve roster entry <select name="candidate" required defaultValue=""><option value="">Choose roster entry</option>
+            {reserves.map(row=><option key={row.id} value={row.id}>{row.title} · Roster v{row.version}</option>)}
+          </select></label>
+          <label><input name="reported" type="checkbox" required/> The current worker reported they are unavailable.</label>
+          <label><input name="adult" type="checkbox" required/> I verified the exact adult reserve roster entry.</label>
+          <button type="submit" disabled={disabled||working}>Review qualified reserve</button>
+        </form>}
+      {reserveDraft&&<section aria-label="Confirm exact opening reserve">
+        <p>{reserveDraft.review.candidateLabel} · {reserveDraft.review.openingDuty} · {reserveDraft.review.qualificationCode} ·{' '}
+          {reserveDraft.review.eventStartsAt} to {reserveDraft.review.eventEndsAt} ({reserveDraft.review.timeZone})</p>
+        <p>The reserve will be assigned awaiting confirmation. This will not admit or notify anyone.</p>
+        <label><input type="checkbox" checked={reserveChecked} onChange={e=>setReserveChecked(e.target.checked)}/> I reviewed this exact reserve replacement.</label>
+        <button type="button" disabled={disabled||working||!reserveChecked} onClick={()=>void run(confirmReserve)}>Assign reserve awaiting confirmation</button>
+        <button type="button" disabled={working} onClick={()=>{setReserveDraft(null);setReserveChecked(false);}}>Keep current duty</button>
+      </section>}
     </section>}
     {eventsRooms.length===0&&<p>No approved matching room booking. Reserve a campus room for this event before reviewing readiness.</p>}
     {duties.length===0&&<p>No confirmed opening duty for the event date. Review the campus service staffing plan first.</p>}

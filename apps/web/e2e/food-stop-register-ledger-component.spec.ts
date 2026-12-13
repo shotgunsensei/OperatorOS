@@ -61,16 +61,18 @@ test.beforeAll(async()=>{
 type Link={action:string;revision:number;reason:string};
 type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
 
-async function mount(page:Page){
-  let linked=false,reviewed=false;
+async function mount(page:Page,refund=false){
+  let linked=refund,reviewed=false,documented=!refund;
   const reads:string[]=[];
   const blocked:string[]=[];
   const writeRequests:{id:string;body:Link|Review}[]=[];
   const fixture=()=>({
-    links:linked?[{...candidate,revision:1}]:[],state:reviewed?'reviewed':linked?'needs_review':'no_drawers',
-    basisDigest:basis,contributionCents:reviewed?1650:null,
-    cash:{grossCents:linked?2260:0,refundCents:0,netAfterRefundsCents:linked?2260:0,
-      beforeTaxAndTipsCents:linked?2000:null,taxCents:linked?160:null,tipCents:linked?100:null,
+    links:linked?[{...candidate,revision:1}]:[],state:reviewed?'reviewed':refund&&!documented?'refund_allocation_unknown':linked?'needs_review':'no_drawers',
+    basisDigest:basis,contributionCents:reviewed?(refund?1450:1650):null,
+    ...(refund&&documented?{refundCategories:{itemsCents:200,taxCents:40,tipCents:10,refundCount:1}}:{}),
+    cash:{grossCents:linked?2260:0,refundCents:refund?250:0,netAfterRefundsCents:linked?(refund?2010:2260):0,
+      beforeTaxAndTipsCents:linked&&documented?(refund?1800:2000):null,taxCents:linked&&documented?(refund?120:160):null,
+      tipCents:linked&&documented?(refund?90:100):null,
       receipts:linked?1:0,recipeCoveredReceipts:linked?1:0,varianceDrawers:0},
     costs:{foodCents:200,laborCents:100,feesCents:50},
     review:reviewed?{id:'reviewed-fixture',reviewedAt:'2026-12-13T03:29:00Z'}:null,
@@ -105,17 +107,39 @@ async function mount(page:Page){
     if(request.method()==='PUT'&&url.pathname.startsWith(path+'/reviews/')){
       const body=request.postDataJSON() as Review;
       writeRequests.push({id:url.pathname.split('/').at(-1)!,body});
-      if(!linked||reviewed||body.basisDigest!==basis||body.allCashDrawers!==true||!body.reason)
+      if(!linked||!documented||reviewed||body.basisDigest!==basis||body.allCashDrawers!==true||!body.reason)
         return route.fulfill({status:409,json:{code:'REGISTER_STOP_REVIEW_CHANGED'}});
       reviewed=true;
-      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,contributionCents:1650}});
+      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,contributionCents:refund?1450:1650}});
     }
     blocked.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
-  return {reads,blocked,writeRequests};
+  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;}};
 }
 
+test('390px documented return reveals net amounts but requires a fresh manager review',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const boundary=await mount(page,true);
+  await page.getByText('Linked register cash contribution',{exact:true}).click();
+  const report=page.getByRole('region',{name:'Linked register cash contribution',exact:true});
+  await report.getByRole('button',{name:'Load register report'}).click();
+  await expect(report.getByRole('form',{name:'Confirm register contribution'})).toHaveCount(0);
+  await expect(report.getByText('$14.50',{exact:true})).toHaveCount(0);
+  boundary.markDocumented();
+  await report.getByRole('button',{name:'Refresh register report'}).click();
+  await expect(report.getByText('Items $2.00 · Tax $0.40 · Tip $0.10',{exact:true})).toBeVisible();
+  await expect(report.getByText('$18.00',{exact:true})).toBeVisible();
+  await expect(report.getByText('$1.20 / $0.90',{exact:true})).toBeVisible();
+  await expect(report.getByText('$14.50',{exact:true})).toHaveCount(0);
+  const form=report.getByRole('form',{name:'Confirm register contribution'});
+  await form.getByLabel('Review note').fill('Verified all classified receipt returns and direct recorded costs');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Confirm register contribution'}).click();
+  await expect(report.getByText('$14.50',{exact:true})).toBeVisible();
+  expect(boundary.writeRequests).toHaveLength(1);
+  expect(boundary.blocked).toEqual([]);
+});
 test('390px closed drawer allocation withholds contribution until manager review, then shows internal $16.50',async({page})=>{
   const boundary=await mount(page);
   await page.getByText('Linked register cash contribution',{exact:true}).click();

@@ -15,7 +15,7 @@ export const validPetDeskDate=(date:string)=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&N
   new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date&&date>='2026-01-01'&&date<='2100-12-01';
 function addDays(date:string,days:number){return new Date(Date.parse(date+'T00:00:00Z')+dayMs*days).toISOString().slice(0,10);}
 
-async function appointmentProof(tx:Tx,tenantId:string,visit:Row){
+export async function appointmentProof(tx:Tx,tenantId:string,visit:Row){
   const date=String(visit.data.date),petId=String(visit.data.petId);
   const [pet]=await tx.select({id:rows.id,title:rows.title,version:rows.version}).from(rows)
     .where(and(scope(tenantId,'pet_profile'),eq(rows.id,petId))).limit(1);
@@ -33,7 +33,11 @@ async function appointmentProof(tx:Tx,tenantId:string,visit:Row){
   const [receipt]=await tx.select({id:rows.id,data:rows.data}).from(rows).where(and(scope(tenantId,'eligibility_desk_receipt'),
     sql`${rows.data}->>'visitId'=${visit.id} and ${rows.data}->>'proof'=${proof}`)).limit(1);
   return {visitId:visit.id,visitVersion:visit.version,pet:pet.title,date,localTime:String(visit.data.startTime),
-    code,validThrough:through,proof,reviewed:receipt?{disposition:receipt.data.disposition,recordedAt:receipt.data.recordedAt}:null};
+    code,validThrough:through,proof,
+    renewalEligible:(code==='expired_on_visit'||code==='expiring_after_visit')&&!!review&&review.data.decision==='cleared'&&
+      typeof review.data.effectiveFrom==='string'&&review.data.effectiveFrom<date&&date>=new Date().toISOString().slice(0,10)&&
+      !!through&&validPetDeskDate(through),
+    reviewed:receipt?{disposition:receipt.data.disposition,recordedAt:receipt.data.recordedAt}:null};
 }
 
 export async function listPetEligibilityDesk(tx:Tx,tenantId:string,start:string,days:number){

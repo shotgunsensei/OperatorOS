@@ -1,6 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {buttonStyles} from '@/lib/design-tokens';
+import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
 import type {useIndustryRecords} from './useIndustryRecords';
 type Ops=ReturnType<typeof useIndustryRecords>;
 type Line={id:string;sku:string;result?:string};
@@ -9,15 +10,15 @@ function lines(raw:unknown):Line[]{
   if(typeof raw!=='string')return [];
   try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
 }
-export default function ConsignmentIntakeReview({ops,batch}:{
-  ops:Ops;batch:Ops['records'][number];
+export default function ConsignmentIntakeReview({ops,batch,canEdit}:{
+  ops:Ops;batch:Ops['records'][number];canEdit:boolean;
 }){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   const original=lines(batch.data.receiptRows),review=ops.records.find(row=>row.kind==='intake_review'&&row.data.batchId===batch.id);
   const stock=original.map(line=>ops.records.find(row=>row.id===line.id&&row.kind==='stock_item'&&row.status==='received'&&row.data.batchIntakeId===batch.id&&row.data.sku===line.sku));
   const actionable=original.length>0&&stock.every(Boolean)&&original.length===batch.data.itemCount;
   async function submit(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(busy||!actionable)return;
+    event.preventDefault();if(!canEdit||busy||!actionable)return;
     setBusy(true);setError('');
     const data=new FormData(event.currentTarget);
     const observed=original.map((row,index)=>({id:row.id,version:stock[index]!.version,result:data.get(row.id)}));
@@ -31,7 +32,9 @@ export default function ConsignmentIntakeReview({ops,batch}:{
   }
   if(review)return <section aria-label="Sealed intake handoff" style={{overflowWrap:'anywhere'}}>
     <h4>Sealed intake handoff</h4><p>{String(review.data.reference)} · {String(review.data.discrepancies)} discrepancies</p>
-    <ul>{lines(review.data.recordedRows).map(row=><li key={row.id}>{row.sku}: {outcomes[row.result as keyof typeof outcomes]??'Unclassified'}</li>)}</ul>
+    <ul>{lines(review.data.recordedRows).map(row=><li key={row.id}>{row.sku}: {outcomes[row.result as keyof typeof outcomes]??'Unclassified'}
+      <ConsignmentIntakeFloorResolution ops={ops} review={review} canEdit={canEdit} line={row}/>
+    </li>)}</ul>
   </section>;
   return <details style={{overflowWrap:'anywhere'}}>
     <summary>Review physical intake handoff</summary>

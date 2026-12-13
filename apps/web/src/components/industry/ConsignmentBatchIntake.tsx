@@ -86,7 +86,7 @@ export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice}:{
         <ul>{proof(receipt.data.receiptRows).map(row=><li key={row.id}>
           {row.sku} · {row.title} · {usd.format(row.askingCents/100)} · {conditions[row.condition]} · {row.category}
         </li>)}</ul>
-        {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt}/>}
+        {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt} canEdit={canEdit}/>}
       </details>)}
     </section>
   </section>;

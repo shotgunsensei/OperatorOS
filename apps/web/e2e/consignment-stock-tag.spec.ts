@@ -295,6 +295,16 @@ async function start(page:Page,path:string,rows:Row[]){
       });
       rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='intake_floor_resolution'){
+      expect(d.data).toMatchObject({expectedFinding:'damaged',handoffVersion:1,verified:true});
+      const previous=rows.find(record=>record.id===d.data.stockId)!;
+      expect(previous.data.sku).toBe('BATCH-PHONE-B');
+      expect(d.data.stockVersion).toBe(previous.version);
+      rows[rows.indexOf(previous)]={...previous,status:'on_floor',version:previous.version+1};
+      const resolution=row('fixture-floor-release','intake_floor_resolution','Reviewed floor release','recorded',{
+        ...d.data,recordedOn:new Date().toISOString().slice(0,10),resultingVersion:previous.version+1});
+      rows.push(resolution);return r.fulfill({status:201,json:resolution});
+    }
     if(d.kind==='intake_review'){
       const batch=rows.find(record=>record.id===d.data.batchId)!;
       expect(d.data.batchVersion).toBe(batch.version);
@@ -795,6 +805,20 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await page.getByRole('button',{name:'Batch intake',exact:true}).click();
  await batchDetails.click();
  await expect(receipts.getByRole('region',{name:'Sealed intake handoff'})).toContainText('BATCH-PHONE-B: Damaged');
+ const inspected=receipts.getByRole('region',{name:'Sealed intake handoff'});
+ await inspected.getByText('Resolve BATCH-PHONE-B for the floor',{exact:true}).click();
+ const resolve=inspected.getByRole('form',{name:'Resolve intake tag BATCH-PHONE-B'});
+ await resolve.getByLabel('Floor resolution reference').fill('SYNTH-FLOOR-PHONE');
+ await resolve.getByLabel('What was physically verified').fill('Rechecked the same original tag and cleared the physical inspection.');
+ await resolve.getByRole('checkbox').check();
+ await resolve.getByRole('button',{name:'Seal finding and place on floor'}).click();
+ await expect.poll(()=>rows.find(item=>item.kind==='intake_floor_resolution')?.data.reference).toBe('SYNTH-FLOOR-PHONE');
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Batch intake',exact:true}).click();
+ await batchDetails.click();
+ await expect(inspected.getByText(/Floor release recorded for BATCH-PHONE-B · SYNTH-FLOOR-PHONE/)).toBeVisible();
+ expect(rows.find(item=>item.kind==='stock_item'&&item.data.sku==='BATCH-PHONE-B')?.status).toBe('on_floor');
+
  expect(rows.filter(item=>item.kind==='intake_review')).toHaveLength(1);
  expect(rows.filter(item=>item.kind==='batch_intake')).toHaveLength(1);
 });

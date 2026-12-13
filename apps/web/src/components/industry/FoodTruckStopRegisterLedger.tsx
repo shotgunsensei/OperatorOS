@@ -84,12 +84,18 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
       <button type="button" disabled={disabled} style={button} onClick={refresh}>{report?'Refresh register report':'Load register report'}</button>
       {report&&<>
         <p>{status[report.state]}</p>
+        {report.refundCategories&&<div aria-label="Documented refund categories">
+          <p>All {report.refundCategories.refundCount} recorded cash refunds have documented categories.</p>
+          <p>Items {money(report.refundCategories.itemsCents)} · Tax {money(report.refundCategories.taxCents)} · Tip {money(report.refundCategories.tipCents)}</p>
+          <p>These categories describe the cash returns only. They do not allocate refunds to specific items, restock inventory, or establish tax remittance.</p>
+        </div>}
         <dl>
           <dt>Paid cash receipts</dt><dd>{report.cash.receipts}</dd>
           <dt>Cash applied</dt><dd>{money(report.cash.grossCents)}</dd>
           <dt>Cash refunds</dt><dd>{money(report.cash.refundCents)}</dd>
           <dt>Net register cash after refunds</dt><dd>{money(report.cash.netAfterRefundsCents)}</dd>
-          <dt>Register cash before taxes and tips</dt><dd>{money(report.cash.beforeTaxAndTipsCents)}</dd>
+          <dt>{report.refundCategories?'Net cash sales before taxes and tips':'Register cash before taxes and tips'}</dt><dd>{money(report.cash.beforeTaxAndTipsCents)}</dd>
+          {report.refundCategories&&<><dt>Net recorded tax / tips</dt><dd>{money(report.cash.taxCents)} / {money(report.cash.tipCents)}</dd></>}
           <dt>Recorded direct food / labor / fees</dt><dd>{money(report.costs.foodCents)} / {money(report.costs.laborCents)} / {money(report.costs.feesCents)}</dd>
           <dt>Paid receipts with recipe deductions</dt><dd>{report.cash.recipeCoveredReceipts} of {report.cash.receipts}</dd>
           <dt>Reviewed register cash contribution</dt><dd>{money(report.contributionCents)}</dd>

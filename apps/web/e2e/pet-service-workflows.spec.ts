@@ -1818,3 +1818,52 @@ test('Pet manager confirms exact dated class trainer and replaces staffing atomi
   expect(records.some(row=>row.kind==='class_enrollment')).toBe(false);
   expect(await lane.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
+
+test('Pet manager verifies source and records an exact dated eligibility renewal on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-04-09',through='2027-05-01',proof='b'.repeat(64);
+  const records=[row('renew-visit','service_booking','Private synthetic booking','booked',{
+    date,startTime:'10:00',duration:30,petId:'pet',staff:'Synthetic staff',location:'Private address',
+  })];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  let renewed=false;
+  const commands:unknown[]=[];
+  await page.route('**/industry-operations/eligibility-desk*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    expect(req.method()).toBe('GET');
+    expect(url.searchParams.get('start')).toBe(date);
+    return route.fulfill({json:{start:date,through:date,complete:true,items:renewed?[]:[
+      {visitId:'renew-visit',visitVersion:1,pet:'Synthetic Moss',date,localTime:'10:00',
+       code:'expired_on_visit',validThrough:'2027-04-07',proof,renewalEligible:true,reviewed:null},
+      {visitId:'blocked-visit',visitVersion:1,pet:'Synthetic Pine',date,localTime:'11:00',
+       code:'on_hold',validThrough:null,proof:'c'.repeat(64),renewalEligible:false,reviewed:null},
+    ]}});
+  });
+  await page.route('**/industry-operations/eligibility-renewal',async route=>{
+    const req=route.request();
+    expect(req.method()).toBe('POST');
+    expect(req.headers()['x-tenant-id']).toBe('tenant-sample');
+    commands.push(req.postDataJSON());
+    renewed=true;
+    return route.fulfill({json:{state:'recorded',receiptId:'immutable-renewal',effectiveFrom:date,validThrough:through}});
+  });
+  const queue=page.getByRole('region',{name:'Private service eligibility queue'});
+  await queue.getByLabel('Review from').fill(date);
+  await queue.getByRole('button',{name:'Scan booked visits'}).click();
+  const valid=queue.getByRole('article',{name:'Synthetic Moss eligibility'});
+  const ineligible=queue.getByRole('article',{name:'Synthetic Pine eligibility'});
+  await expect(ineligible.getByRole('button',{name:'Review dated renewal'})).toHaveCount(0);
+  await valid.getByRole('button',{name:'Review dated renewal'}).click();
+  const form=valid.getByRole('form',{name:'Dated eligibility renewal'});
+  await form.getByLabel('New valid-through date').fill(through);
+  await form.getByLabel('Evidence reviewed').selectOption('written_record_reviewed');
+  await form.getByRole('button',{name:'Record dated renewal'}).click();
+  expect(commands).toHaveLength(0);
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record dated renewal'}).click();
+  await expect(queue.getByText('Eligibility renewal recorded from 2027-04-09 through 2027-05-01. No booking moved and no message was sent.',
+    {exact:true})).toBeVisible();
+  expect(commands).toEqual([{visitId:'renew-visit',visitVersion:1,proof,validThrough:through,source:'written_record_reviewed',managerVerified:true}]);
+  expect(records[0]).toMatchObject({status:'booked',version:1});
+  expect(await queue.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});

@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {changeCrew,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,recordCrewDependency,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
+import {changeCrew,crewFieldBlockReasons,DispatchError,listCrewDependencies,listCrewDispatch,previewCrewWindow,recordCrewDependency,scheduleCrew} from '../lib/industry/construction-crew-dispatch.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/crew-dispatch';
@@ -18,8 +18,11 @@ const appointment=z.object({requestId:uuid,milestoneId:uuid,assigneeId:uuid,star
   assignmentNote:z.string().trim().max(750)}).strict();
 const preflight=appointment.omit({requestId:true,assignmentNote:true}).extend({replacing:z.object({id:uuid,expectedVersion:version}).strict().optional()});
 const replacement=appointment.extend({expectedVersion:version,reason});
+const recovery=replacement.extend({expectedMilestoneVersion:version});
 const stage=z.discriminatedUnion('action',[
   z.object({action:z.literal('acknowledge'),expectedVersion:version}).strict(),
+  z.object({action:z.literal('report_blocker'),expectedVersion:version,expectedMilestoneVersion:version,
+    reasonCode:z.enum(crewFieldBlockReasons),reason:z.string().trim().min(6).max(300)}).strict(),
   z.object({action:z.literal('cancel'),expectedVersion:version,reason}).strict(),
 ]);
 const dependencyBase=z.object({requestId:uuid,milestoneId:uuid,expectedMilestoneVersion:version,previousLinkId:uuid.nullable(),reason}).strict();
@@ -83,6 +86,18 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
       const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,reason});
       return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/recover',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=path.safeParse(r.params),c=recovery.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {expectedVersion,expectedMilestoneVersion,reason,...data}=c.data;
+      const result=await scheduleCrew(scope(r,p.data.projectId),data,{id:p.data.id,expectedVersion,expectedMilestoneVersion,reason});
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof DispatchError)return failure(reply,e);
+      return reply.code(500).send({code:'PERMIT_CREW_RECOVERY_UNAVAILABLE',error:'The field recovery could not be confirmed.'});
+    }
   });
   app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=path.safeParse(r.params),c=stage.safeParse(r.body);

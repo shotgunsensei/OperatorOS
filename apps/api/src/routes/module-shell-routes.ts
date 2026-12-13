@@ -18,6 +18,7 @@ import { mountPropertyMaintenanceHandoffIfEnabled } from '../lib/industry/proper
 import { mountPropertyArcConditionIfEnabled } from '../lib/industry/property-arc-condition-integration.js';
 import { registerPropertyBoardFollowthroughRoutes } from './property-board-followthrough-routes.js';
 import { mountPropertyBoardCloseBundleIfEnabled } from './property-board-close-bundle-routes.js';
+import { mountPropertyPeriodEvidenceIfEnabled } from './property-period-evidence-routes.js';
 import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js';
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
 import { registerPropertyVendorCloseoutRoutes } from './property-vendor-closeout-routes.js';
@@ -678,6 +679,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   await mountPropertyAdvisoryPollIfEnabled(app,environment);
   await mountPropertyBudgetPlanIfEnabled(app,environment);
   await mountPropertyHistoricalVendorRefIfEnabled(app,environment);
+  await mountPropertyPeriodEvidenceIfEnabled(app,environment);
   await mountPropertyArcConditionIfEnabled(app,environment);
   await mountPropertyMaintenanceHandoffIfEnabled(app,environment);
   await mountPropertyVendorOffersIfEnabled(app,environment);

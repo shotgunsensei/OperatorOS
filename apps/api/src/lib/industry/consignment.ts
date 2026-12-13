@@ -1,6 +1,7 @@
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan, parseConsignmentMarkdownWithdrawal } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
+import {parseConsignmentIntakeFloorResolution} from './consignment-intake-resolution.js';
 import {parseConsignmentIntakeReview} from './consignment-intake-review.js';
 import {parseConsignmentSplitException} from './consignment-split-exception.js';
 import {parseReturnMediumReview} from './consignment-return-medium-review.js';
@@ -414,6 +415,7 @@ export const consignmentContract = {
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
   },
   intake_split_exception:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentSplitException,parent:{kind:'consignor',field:'consignorId'}},
+  intake_floor_resolution:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentIntakeFloorResolution},
   intake_review:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentIntakeReview},
   batch_intake:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBatchIntake,parent:{kind:'consignor',field:'consignorId'}},
   pos_unknown_resolution:{initial:'resolved',managerOnly:true,transitions:{resolved:[]},parse:parseConsignmentPosUnknownResolution},

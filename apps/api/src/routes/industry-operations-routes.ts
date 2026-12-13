@@ -1,3 +1,4 @@
+import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
@@ -65,6 +66,7 @@ import { recordReturnMediumReview } from '../lib/industry/consignment-return-med
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentSplitException } from '../lib/industry/consignment-split-exception.js';
+import {assertConsignmentIntakeCanMoveToFloor,recordConsignmentIntakeFloorResolution} from '../lib/industry/consignment-intake-resolution.js';
 import { recordConsignmentIntakeReview } from '../lib/industry/consignment-intake-review.js';
 import { recordConsignmentPosUnknownResolution } from '../lib/industry/consignment-pos-unknown-resolution.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
@@ -294,6 +296,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         catch{request.log.error('Pet worker coverage review unavailable');
           return reply.code(503).send({error:'Worker coverage could not be verified.'});}
       });
+      registerPetEligibilityRenewal(app,path+'/eligibility-renewal',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetClassStaffing(app,path+'/class-staffing',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
@@ -462,6 +466,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='intake_split_exception')return recordConsignmentSplitException(tx,{tenantId,actorId:userId},data,badState);
+          if(slug==='consignment'&&input.kind==='intake_floor_resolution')return recordConsignmentIntakeFloorResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='intake_review')return recordConsignmentIntakeReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
           if(slug==='consignment'&&input.kind==='pos_unknown_resolution')return recordConsignmentPosUnknownResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -617,6 +622,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='intake_split_exception')throw badState('This reviewed split exception is immutable.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&Object.hasOwn(input.data,'intakeSplitExceptionId'))
             throw invalid('This stock link is frozen by reviewed exception intake.');
+          if(slug==='consignment'&&kind==='intake_floor_resolution')throw badState('An intake floor resolution is immutable.');
           if(slug==='consignment'&&kind==='intake_review')throw badState('Intake handoff review is immutable.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
@@ -646,6 +652,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             &&!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record or complete a stock withdrawal.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['binCode','binTransferId'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Record a reviewed bin movement to update a stock location.');
+          if(slug==='consignment'&&kind==='stock_item'&&current.status==='received'&&status==='on_floor')
+            await assertConsignmentIntakeCanMoveToFloor(tx,tenantId,current,badState);
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='stock_item'&&data.sku!==current.data.sku){
             if(current.data.batchIntakeId)throw badState('A reviewed batch stock SKU cannot be rewritten.');

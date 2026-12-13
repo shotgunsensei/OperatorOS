@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
+import { exactStopRefundCategories } from './food-stop-refund-evidence.js';
 
-type Scope={tenant:string;stop:string;actor:string};
+type Scope={tenant:string;stop:string;actor:string;includeRefundCategories?:boolean};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const reason=z.string().trim().min(1).max(240).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127));
 export const stopDrawerInput=z.object({action:z.enum(['link','unlink']),revision:z.number().int().min(0).max(2147483646),reason}).strict();
@@ -172,26 +173,34 @@ async function buildReport(tx:Tx,s:Scope){
   const gross=safeNumber(totals.gross),refund=safeNumber(totals.refund),taxable=safeNumber(totals.taxable);
   const auditOk=gross!==null&&refund!==null&&gross>=refund&&taxable!==null&&totals.malformed===0&&
     totals.receipts>0&&BigInt(totals.gross)===BigInt(totals.receiptTotal)&&totals.inconsistentDrawers===0;
-  const canSplit=auditOk&&refund===0;
+  const tax=safeNumber(totals.tax),tip=safeNumber(totals.tip);
+  const proof=s.includeRefundCategories&&auditOk&&refund!==null&&refund>0?await exactStopRefundCategories(tx,s.tenant,ids,refund):null;
+  const refundEvidence=proof&&taxable!==null&&tax!==null&&tip!==null&&proof.itemsCents<=taxable&&proof.taxCents<=tax&&proof.tipCents<=tip?proof:null;
+  const canSplit=auditOk&&(refund===0||refundEvidence!==null);
+  const netItems=canSplit&&taxable!==null?taxable-(refundEvidence?.itemsCents??0):null;
   let state:'no_drawers'|'no_sales'|'refund_allocation_unknown'|'cash_unreconciled'|'drawer_variance'|
     'direct_costs_missing'|'needs_review'='needs_review';
   if(!links.length)state='no_drawers';
-  else if(refund!==null&&refund>0)state='refund_allocation_unknown';
+  else if(refund!==null&&refund>0&&!refundEvidence)state='refund_allocation_unknown';
   else if(!totals.receipts&&gross===0)state='no_sales';
   else if(!auditOk)state='cash_unreconciled';
   else if(totals.varianceDrawers>0)state='drawer_variance';
   else if(costs.foodCents===null||costs.laborCents===null||costs.feesCents===null)state='direct_costs_missing';
 
   const cash={grossCents:gross,refundCents:refund,netAfterRefundsCents:gross!==null&&refund!==null&&gross>=refund?gross-refund:null,
-    beforeTaxAndTipsCents:canSplit?taxable:null,taxCents:canSplit?safeNumber(totals.tax):null,tipCents:canSplit?safeNumber(totals.tip):null,
+    beforeTaxAndTipsCents:netItems,taxCents:canSplit&&tax!==null?tax-(refundEvidence?.taxCents??0):null,
+    tipCents:canSplit&&tip!==null?tip-(refundEvidence?.tipCents??0):null,
     receipts:totals.receipts,recipeCoveredReceipts:totals.recipeCovered,varianceDrawers:totals.varianceDrawers};
-  const candidateCents=state==='needs_review'?safeNumber((taxable??0)-(costs.foodCents??0)-(costs.laborCents??0)-(costs.feesCents??0)):null;
+  const candidateCents=state==='needs_review'?safeNumber((netItems??0)-(costs.foodCents??0)-(costs.laborCents??0)-(costs.feesCents??0)):null;
   if(state==='needs_review'&&candidateCents===null)state='cash_unreconciled';
   const basisDigest=createHash('sha256').update(JSON.stringify([
     'food-stop-ledger-v1',s.tenant,s.stop,links.map(link=>[link.id,link.operationId,link.revision]),
-    recorded?.id??null,recorded?.version??null,cash,costs,state,
+    recorded?.id??null,recorded?.version??null,cash,costs,state,...(refundEvidence?[refundEvidence.digest]:[]),
   ])).digest('hex');
-  return {links:links.map(({operationId:_,...row})=>drawerValue(row)),cash,costs,state,candidateCents,basisDigest};
+  const split=refundEvidence?{itemsCents:refundEvidence.itemsCents,taxCents:refundEvidence.taxCents,
+    tipCents:refundEvidence.tipCents,refundCount:refundEvidence.refundCount}:null;
+  return {links:links.map(({operationId:_,...row})=>drawerValue(row)),cash,costs,state,candidateCents,basisDigest,
+    ...(split?{refundCategories:split}:{})};
 }
 
 export type FoodStopTraceScope=Scope;

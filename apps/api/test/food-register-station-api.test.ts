@@ -1924,7 +1924,20 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID(),manager,
       {action:'unlink',revision:1,reason:'Remove allocation for fixture correction'}),201);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'no_drawers');
-    check(await call('PUT',refundLedger+'/drawers/'+d+'/'+randomUUID(),manager,link),201);
+    const balancedRefundDrawer=randomUUID(), balancedRefundOrder=randomUUID(), returnId=randomUUID();
+    check(await call('PUT',cleanStation+'/drawers/'+balancedRefundDrawer,cashier,{floatCents:10000}),201);
+    const refundSale='/drawers/'+balancedRefundDrawer+'/orders/'+balancedRefundOrder;
+    check(await call('PUT',refundSale,cashier,{...orderInput,expectedMenuId:cleanMenu,tipCents:100,
+      lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
+    const refundPaid=check(await call('POST',refundSale+'/cash',cashier,
+      {operationId:'balanced-classification-sale',expectedVersion:1,receivedCents:2500}),200);
+    const returned='/drawers/'+balancedRefundDrawer+'/receipts/'+refundPaid.receiptId+'/cash-refunds/'+returnId;
+    const returnEvidence=check(await call('PUT',returned,manager,{amountCents:250,reason:'Synthetic documented return'}),201);
+    assert.equal(check(await call('PUT','/drawers/'+balancedRefundDrawer+'/close',cashier,{countedCents:12010}),201).varianceCents,0);
+    check(await call('PUT',refundLedger+'/drawers/'+balancedRefundDrawer+'/'+randomUUID(),manager,link),201);
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES(${randomUUID()},${t},${manager.id},'food-truck-ops','industry_v1:event_actuals','Refund example verified costs','recorded',
+        ${JSON.stringify({...expenses,eventId:refundStopId,foodCents:200,laborCents:100,feesCents:50})}::jsonb)`);
     const unallocated=check(await call('GET',refundLedger,manager),200);
     assert.equal(unallocated.state,'refund_allocation_unknown');
     assert.ok(unallocated.cash.refundCents>0);
@@ -1935,6 +1948,34 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.ok(refundItemTrace.rows.length>0);
     assert.equal(refundItemTrace.state,'refunds_unallocated');
     assert.ok(refundItemTrace.rows.every((row:{contributionCents:unknown})=>row.contributionCents===null));
+    const splitAt=cleanStation+returned+'/split-evidence/'+randomUUID();
+    const splitInput={expectedRefundCents:250,itemsCents:200,taxCents:40,tipCents:10,
+      sourceDate:returnEvidence.recordedAt.slice(0,10),sourceRef:'SYN-STOP-RETURN',evidenceConfirmed:true};
+    check(await call('PUT',splitAt,manager,splitInput),201);
+    const classified=check(await call('GET',refundLedger,manager),200);
+    assert.equal(classified.state,'needs_review');
+    assert.notEqual(classified.basisDigest,unallocated.basisDigest);
+    assert.deepEqual(classified.refundCategories,{refundCount:1,itemsCents:200,taxCents:40,tipCents:10});
+    assert.deepEqual([classified.cash.beforeTaxAndTipsCents,classified.cash.taxCents,classified.cash.tipCents],[1800,120,90]);
+    assert.equal(classified.cash.netAfterRefundsCents,2010);assert.equal(classified.contributionCents,null);
+    check(await call('PUT',refundLedger+'/reviews/'+randomUUID(),manager,{...confirm,basisDigest:unallocated.basisDigest}),409);
+    const refundReview=check(await call('PUT',refundLedger+'/reviews/'+randomUUID(),manager,
+      {...confirm,basisDigest:classified.basisDigest}),201);
+    assert.equal(refundReview.contributionCents,1450);
+    assert.equal(check(await call('GET',refundLedger,manager),200).contributionCents,1450);
+    const stillUnknownItems=check(await call('GET',refundLedger+'/item-trace',manager),200);
+    assert.equal(stillUnknownItems.state,'refunds_unallocated');
+    assert.ok(stillUnknownItems.rows.every((row:{contributionCents:unknown})=>row.contributionCents===null));
+    try{
+      await db.execute(sql`UPDATE food_cash_refund_splits SET items_cents=0,tax_cents=250,tip_cents=0
+        WHERE tenant_id=${t} AND drawer_id=${balancedRefundDrawer} AND refund_id=${returnId}::uuid`);
+      const bad=check(await call('GET',refundLedger,manager),200);
+      assert.equal(bad.state,'refund_allocation_unknown');assert.equal(bad.contributionCents,null);
+      assert.equal('refundCategories' in bad,false);
+    }finally{
+      await db.execute(sql`UPDATE food_cash_refund_splits SET items_cents=200,tax_cents=40,tip_cents=10
+        WHERE tenant_id=${t} AND drawer_id=${balancedRefundDrawer} AND refund_id=${returnId}::uuid`);
+    }
 
     const offerDrawer=randomUUID(), offerOrder=randomUUID();
     const offerDesk='/drawers/'+offerDrawer, offerPath=offerDesk+'/orders/'+offerOrder;
