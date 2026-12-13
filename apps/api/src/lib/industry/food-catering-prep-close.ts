@@ -41,16 +41,45 @@ export async function ensureFoodCateringPrepClose(pool:Pick<Pool,'query'>=databa
   )`);
 }
 export async function verifyFoodCateringPrepClose(pool:Pick<Pool,'query'>=databasePool){
-  const result=await pool.query<{ok:boolean}>(`SELECT (SELECT count(*)=6 FROM pg_constraint c
-    WHERE c.conrelid=to_regclass('food_catering_prep_closes') AND c.convalidated
-      AND (c.conname,c.contype::text) IN (
-        ('food_catering_prep_close_pk','p'),('food_catering_prep_close_id','u'),
-        ('food_catering_prep_close_inquiry_fk','f'),('food_catering_prep_close_quote_fk','f'),
-        ('food_catering_prep_closes_actor_id_fkey','f'),('food_catering_prep_close_values','c'))
-      AND (c.contype<>'f' OR c.confdeltype=CASE WHEN c.conname='food_catering_prep_closes_actor_id_fkey' THEN 'n'::"char" ELSE 'c'::"char" END))
-    AND EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('food_catering_prep_closes')
-      AND c.conname='food_catering_prep_close_quote_fk' AND c.confrelid=to_regclass('food_catering_quotes'))
-    AS ok`);
+  // A named constraint alone is not evidence that the register can arm
+  // safely: an older or hand-created table can reuse names with different
+  // keys, delete behavior or nullable inputs.
+  const result=await pool.query<{ok:boolean}>(`WITH rel AS (
+    SELECT to_regclass('food_catering_prep_closes') AS oid
+  ), columns(name,kind,required) AS (VALUES
+    ('tenant_id','character varying(36)',true),('inquiry_id','uuid',true),('quote_id','uuid',true),
+    ('command_id','uuid',true),('actor_id','character varying(36)',false),
+    ('supervisor','character varying(100)',true),('basis_digest','character(64)',true),
+    ('reference','character varying(40)',true),('shortage_acknowledged','boolean',true),
+    ('snapshot','jsonb',true),('recorded_at','timestamp with time zone',true)
+  ), keys(name,kind,key_columns,parent,parent_columns,delete_action) AS (VALUES
+    ('food_catering_prep_close_pk','p',ARRAY['tenant_id','inquiry_id'],NULL::regclass,ARRAY[]::text[],' '),
+    ('food_catering_prep_close_id','u',ARRAY['tenant_id','command_id'],NULL::regclass,ARRAY[]::text[],' '),
+    ('food_catering_prep_close_inquiry_fk','f',ARRAY['tenant_id','inquiry_id'],to_regclass('food_catering_quotes'),ARRAY['tenant_id','inquiry_id'],'c'),
+    ('food_catering_prep_close_quote_fk','f',ARRAY['tenant_id','quote_id'],to_regclass('food_catering_quotes'),ARRAY['tenant_id','command_id'],'c'),
+    ('food_catering_prep_closes_actor_id_fkey','f',ARRAY['actor_id'],to_regclass('users'),ARRAY['id'],'n')
+  )
+  SELECT rel.oid IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM columns e WHERE NOT EXISTS (
+        SELECT 1 FROM pg_attribute a WHERE a.attrelid=rel.oid AND a.attname=e.name
+          AND a.attnum>0 AND NOT a.attisdropped AND format_type(a.atttypid,a.atttypmod)=e.kind AND a.attnotnull=e.required
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM keys e WHERE NOT EXISTS (
+        SELECT 1 FROM pg_constraint c WHERE c.conrelid=rel.oid AND c.conname=e.name AND c.contype::text=e.kind
+          AND c.convalidated AND NOT c.condeferrable
+          AND ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,n)
+            JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.attnum ORDER BY k.n)=e.key_columns
+          AND (e.kind<>'f' OR (c.confrelid=e.parent AND c.confdeltype::text=e.delete_action
+            AND ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(attnum,n)
+              JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum ORDER BY k.n)=e.parent_columns))
+      )
+    )
+    AND EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conrelid=rel.oid
+      AND c.conname='food_catering_prep_close_values' AND c.contype='c' AND c.convalidated
+    ) AS ok FROM rel`);
   if(!result.rows[0]?.ok)throw new Error('Catering prep close schema incomplete');
 }
 type Source={lineNo:number;revision:number;state:'ready'|'shortage'|'needs_review';expectedShortfall:number|null;reviewer:string|null;

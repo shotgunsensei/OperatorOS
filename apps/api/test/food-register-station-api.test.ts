@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import test from 'node:test';
 import { eq, sql } from 'drizzle-orm';
-import { db } from '../src/db.js';
+import { databasePool, db } from '../src/db.js';
 import { tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { ensureFoodRegisterVoids } from '../src/lib/industry/food-register-void-db-init.js';
 import { ensureFoodRegisterTables } from '../src/lib/industry/food-register-db-init.js';
@@ -85,6 +85,21 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCateringPrepHandoff();await ensureFoodCateringPrepHandoff();await verifyFoodCateringPrepHandoff();
   const {ensureFoodCateringPrepClose,verifyFoodCateringPrepClose}=await import('../src/lib/industry/food-catering-prep-close.js');
   await ensureFoodCateringPrepClose();await ensureFoodCateringPrepClose();await verifyFoodCateringPrepClose();
+  // ensureSchemaReady has already verified this pool is a disposable DB.
+  const drift=await databasePool.connect();
+  try {
+    await drift.query('BEGIN');
+    await drift.query('SAVEPOINT prep_close_shape');
+    await drift.query('ALTER TABLE food_catering_prep_closes ALTER COLUMN supervisor DROP NOT NULL');
+    await assert.rejects(()=>verifyFoodCateringPrepClose(drift),/Catering prep close schema incomplete/);
+    await drift.query('ROLLBACK TO SAVEPOINT prep_close_shape');
+    await drift.query('ALTER TABLE food_catering_prep_closes DROP CONSTRAINT food_catering_prep_close_id');
+    await drift.query('ALTER TABLE food_catering_prep_closes ADD CONSTRAINT food_catering_prep_close_id UNIQUE(tenant_id,quote_id)');
+    await assert.rejects(()=>verifyFoodCateringPrepClose(drift),/Catering prep close schema incomplete/);
+  } finally {
+    try {await drift.query('ROLLBACK');} finally {drift.release();}
+  }
+  await verifyFoodCateringPrepClose();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
