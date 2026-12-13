@@ -147,10 +147,48 @@ function PetWorkerRoster({tenantId, store, ready, canWrite}: {
   </details>;
 }
 
+function PetRoomSetup({ store, ready, canWrite }: {
+  store: ReturnType<typeof useIndustryRecords>; ready: boolean; canWrite: boolean;
+}) {
+  const [adding,setAdding]=useState(false);
+  if(!store.canManage)return null;
+  const rooms=store.records.filter(row=>row.kind==='pet_room');
+  async function save(event: FormEvent<HTMLFormElement>) {
+    const f=fields(event), roomLabel=get(f,'roomLabel');
+    try {
+      await store.create({kind:'pet_room',title:roomLabel,status:'available',data:{
+        roomLabel,capacity:Number(get(f,'capacity')),turnaroundMinutes:Number(get(f,'turnaroundMinutes')),
+      }});
+      setAdding(false);
+    } catch { /* Keep the draft. */ }
+  }
+  return <details style={css.panel}>
+    <summary>Room capacity &amp; turnaround</summary>
+    <p style={css.quiet}>Choose a room on the booking form to reserve space. The turnaround applies after each visit. External locations don’t reserve a room.</p>
+    {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding} onClick={()=>setAdding(!adding)}>Add room</button></div>}
+    {canWrite&&adding&&<form aria-label="Set up a room" onSubmit={event=>void save(event)} style={css.day}>
+      <div style={css.fields}>
+        <Field label="Room name"><input name="roomLabel" minLength={2} maxLength={100} required style={css.input}/></Field>
+        <Field label="Simultaneous visits"><input type="number" min={1} max={20} step={1} defaultValue={1} name="capacity" required style={css.input}/></Field>
+        <Field label="Turnaround minutes"><input type="number" min={0} max={60} step={1} defaultValue={10} name="turnaroundMinutes" required style={css.input}/></Field>
+      </div>
+      <div><button style={buttonStyles.primary} disabled={!ready}>Save room</button></div>
+    </form>}
+    {!rooms.length&&<p style={css.quiet}>No rooms configured.</p>}
+    {rooms.map(room=><article key={room.id} style={css.appointment}>
+      <strong>{s(room,'roomLabel')} · {room.status==='available'?'Available':'Retired'}</strong>
+      <span>{s(room,'capacity')} simultaneous visit(s) · {s(room,'turnaroundMinutes')} minute turnaround</span>
+      {canWrite&&room.status==='available'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
+        onClick={()=>{if(window.confirm('Retire this room for future bookings?'))void store.update(room,{status:'retired'}).catch(()=>{});}}>Retire room</button></div>}
+    </article>)}
+  </details>;
+}
+
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
   const [bookingWorker,setBookingWorker]=useState('');
+  const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
@@ -166,6 +204,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const household = households.find(row => row.id === householdId) ?? households[0];
   const householdPets = profiles.filter(row => row.data.householdId === household?.id);
   const pet = householdPets.find(row => row.id === petId) ?? householdPets[0];
+  const roomChoices=store.records.filter(row=>row.kind==='pet_room'&&row.status==='available');
+  const selectedRoom=roomChoices.find(row=>row.id===bookingRoom);
   const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
   const selectedWorker=workerChoices.find(row=>row.id===bookingWorker);
   const bookings = store.records.filter(row => row.kind === 'service_booking');
@@ -222,9 +262,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     try {
       await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
         petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
-        staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
+        staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setAdding(null);
+      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -238,7 +278,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const f = fields(event);
     try {
       const replacement=workerChoices.find(worker=>worker.id===get(f,'workerReplacement'));
-      await store.update(row, { data: { ...row.data, ...(replacement?{staff:replacement.title,workerQualificationId:replacement.id}:{}), date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
+      const room=roomChoices.find(room=>room.id===get(f,'roomReplacement'));
+      await store.update(row, { data: { ...row.data, ...(replacement?{staff:replacement.title,workerQualificationId:replacement.id}:{}), ...(room?{location:s(room,'roomLabel'),roomId:room.id}:{}), date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
       setDay(get(f, 'date')); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -251,6 +292,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
+    <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
     <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     <div style={css.row}>
       {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??''); setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
@@ -274,7 +316,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {workerChoices.map(worker=><option key={worker.id} value={worker.id}>{worker.title} · through {s(worker,'validThrough')}</option>)}
         </select></Field>}
         {!selectedWorker&&<Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>}
-        <Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>
+        {roomChoices.length>0&&<Field label="Reserve room"><select value={bookingRoom} style={css.input} onChange={event=>setBookingRoom(event.target.value)}>
+          <option value="">Use an external location</option>
+          {roomChoices.map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
+        </select></Field>}
+        {!selectedRoom&&<Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>}
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
       <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
@@ -320,6 +366,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>
+                {roomChoices.length>0&&<Field label="Move visit to room"><select name="roomReplacement" style={css.input}>
+                  <option value="">Keep current location</option>
+                  {roomChoices.filter(room=>room.id!==row.data.roomId).map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
+                </select></Field>}
                 {store.canManage&&workerChoices.length>0&&<Field label="Replace with qualified worker"><select name="workerReplacement" style={css.input}>
                   <option value="">Keep current assignment</option>
                   {workerChoices.filter(worker=>worker.id!==row.data.workerQualificationId).map(worker=><option value={worker.id} key={worker.id}>{worker.title}</option>)}

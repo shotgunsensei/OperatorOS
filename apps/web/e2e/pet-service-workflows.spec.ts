@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      return r.fulfill({status:201,json:saved});
    }
@@ -133,4 +133,32 @@ test('pet manager qualifies a workspace account and uses it on a visit',async({p
   await expect(page.getByText('Morgan · Blue studio',{exact:true})).toBeVisible();
   const saved=records.find(r=>r.kind==='service_booking');
   expect(saved?.data).toMatchObject({staff:'Morgan',workerQualificationId:records.find(r=>r.kind==='worker_qualification')?.id});
+});
+
+
+test('pet manager opens a room and the front desk reserves its capacity by room ID',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''})];
+  await openFixture(page,'pet',records);
+  await page.getByText('Room capacity & turnaround',{exact:true}).click();
+  await page.getByRole('button',{name:'Add room'}).click();
+  const setup=page.getByRole('form',{name:'Set up a room'});
+  await setup.getByLabel('Room name').fill('Quiet Room');
+  await setup.getByLabel('Simultaneous visits').fill('2');
+  await setup.getByRole('button',{name:'Save room'}).click();
+  await expect(page.getByText('Quiet Room · Available',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Book service'}).click();
+  const f=page.getByRole('form',{name:'Book service'});
+  await f.getByLabel('Service',{exact:true}).fill('Leash practice');
+  await f.getByLabel('Visit date').fill('2027-07-08');
+  await f.getByLabel('Local start time').fill('14:00');
+  await f.getByLabel('Assigned staff member').fill('Morgan');
+  await f.getByLabel('Reserve room').selectOption({label:'Quiet Room'});
+  await f.getByRole('button',{name:'Save appointment'}).click();
+  await expect(page.getByText('Morgan · Quiet Room',{exact:true})).toBeVisible();
+  expect(records.find(r=>r.kind==='service_booking')?.data).toMatchObject({
+    roomId:records.find(r=>r.kind==='pet_room')?.id,location:'Quiet Room',
+  });
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

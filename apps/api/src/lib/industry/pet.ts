@@ -60,6 +60,22 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  pet_room: {
+    managerWriteOnly: true, initial: 'available', transitions: { available: ['retired'], retired: [] },
+    parse(raw: unknown): Data {
+      const r=exact(raw,['roomLabel','capacity','turnaroundMinutes']);
+      if(typeof r.capacity!=='number'||!Number.isInteger(r.capacity)||r.capacity<1||r.capacity>20)
+        throw new Error('PET_ROOM_CAPACITY_INVALID');
+      if(typeof r.turnaroundMinutes!=='number'||!Number.isInteger(r.turnaroundMinutes)||r.turnaroundMinutes<0||r.turnaroundMinutes>60)
+        throw new Error('PET_ROOM_TURNAROUND_INVALID');
+      return {roomLabel:string(r.roomLabel,100),capacity:r.capacity,turnaroundMinutes:r.turnaroundMinutes};
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='available'||next.status!=='retired'||
+        ['roomLabel','capacity','turnaroundMinutes'].some(field=>current.data[field]!==next.data[field])))
+        throw new Error('Room settings cannot be changed. Retire the room when it has no open visits.');
+    },
+  },
   worker_qualification: {
     managerOnly: true, initial: 'qualified', transitions: { qualified: ['revoked'], revoked: [] },
     parse(raw: unknown): Data {
@@ -101,20 +117,21 @@ export const petContract = {
       if (next.status !== 'completed' && (next.data.followUp || next.data.ownerHomework || next.data.careOutcome || next.data.ownerSummary)) throw new Error('Follow-up belongs to the completed visit.');
       if (current && (current.data.packageId ?? null) !== (next.data.packageId ?? null)) throw new Error('A saved visit cannot switch packages.');
       if (current && (current.status === 'arrived' || next.status === 'arrived')) {
-        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location'] as const;
+        const scheduleFields = ['date', 'startTime', 'duration', 'staff', 'location', 'roomId'] as const;
         if (scheduleFields.some(field => current.data[field] !== next.data[field])) {
           throw new Error('A visit can no longer be rescheduled during or after check-in. Save schedule changes before checking in.');
         }
       }
     },
     parse(raw: unknown): Data {
+      const hasRoom = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roomId');
       const hasWorker = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'workerQualificationId');
       const hasPackage = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'packageId');
       const hasHomework = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'ownerHomework');
       const hasReport = raw !== null && typeof raw === 'object' && (Object.hasOwn(raw, 'careOutcome') || Object.hasOwn(raw, 'ownerSummary'));
-      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : [])]);
+      const r = exact(raw, ['petId', 'date', 'startTime', 'duration', 'staff', 'location', 'instruction', 'followUp', ...(hasPackage ? ['packageId'] : []), ...(hasHomework ? ['ownerHomework'] : []), ...(hasReport ? ['careOutcome','ownerSummary'] : []), ...(hasWorker ? ['workerQualificationId'] : []), ...(hasRoom ? ['roomId'] : [])]);
       if (hasReport && r.careOutcome !== 'as_planned' && r.careOutcome !== 'adapted' && r.careOutcome !== 'ended_early') throw new Error('PET_CARE_OUTCOME_INVALID');
-      return { ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
+      return { ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
   },
 } as const;

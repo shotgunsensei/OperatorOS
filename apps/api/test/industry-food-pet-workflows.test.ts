@@ -211,6 +211,44 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,linked('2027-06-04','12:30',replacement.id)),409);
     const reassigned=check(await patch(pet,awaiting,{data:{workerQualificationId:replacement.id}},owner),200);
     check(await patch(pet,reassigned,{status:'arrived'},staff),200);
+
+    const roomData={roomLabel:'Quiet Room',capacity:2,turnaroundMinutes:10};
+    const roomInput={kind:'pet_room',title:roomData.roomLabel,data:roomData};
+    check(await post(pet,roomInput,staff),403);
+    const room=check(await post(pet,roomInput),201);
+    check(await post(pet,{...roomInput,data:{...roomData,roomLabel:'quiet room'}}),409);
+    const extra=async(title:string)=>check(await post(pet,{kind:'pet_profile',title,data:{
+      householdId:house.id,species:'Dog',handling:'',
+    }}),201);
+    const [roomPet1,roomPet2,roomPet3]=await Promise.all([extra('Birch'),extra('Pine'),extra('Ash')]);
+    const inRoom=(petId:string,staffName:string,startTime:string,roomId:string|null=room.id)=>({...visit,data:{...visit.data,
+      petId,staff:staffName,startTime,location:roomData.roomLabel,roomId,date:'2027-07-08',duration:30}});
+    check(await post(pet,inRoom(roomPet1.id,'Room staff one','10:00',null),staff),409);
+    check(await post(pet,inRoom(roomPet1.id,'Room staff one','23:30'),staff),409);
+    const raceRoom=await Promise.all([post(pet,inRoom(roomPet1.id,'Room staff one','10:00'),staff),
+      post(pet,inRoom(roomPet2.id,'Room staff two','10:00'),staff),
+      post(pet,inRoom(roomPet3.id,'Room staff three','10:00'),staff)]);
+    assert.deepEqual(raceRoom.map(r=>r.statusCode).sort(),[201,201,409]);
+    const slots=raceRoom.filter(r=>r.statusCode===201).map(r=>r.json());
+    const packet=[[roomPet1,'Room staff one'],[roomPet2,'Room staff two'],[roomPet3,'Room staff three']] as const;
+    const [blockedPet,unassigned]=packet[raceRoom.findIndex(r=>r.statusCode===409)];
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'10:30'),staff),409);
+    const atBoundary=check(await post(pet,inRoom(blockedPet.id,unassigned,'10:40'),staff),201);
+    check(await patch(pet,atBoundary,{data:{startTime:'10:39'}},staff),409);
+    check(await patch(pet,room,{status:'retired'}),409);
+    check(await patch(pet,slots[0],{status:'cancelled'},staff),200);
+    const movedEarlier=check(await patch(pet,atBoundary,{data:{startTime:'10:30'}},staff),200);
+    assert.equal(movedEarlier.data.startTime,'10:30');
+    const outsiderHouse=check(await post(pet,{kind:'household',title:'Other household',data:{handoff:''}},other),201);
+    const outsiderPet=check(await post(pet,{kind:'pet_profile',title:'Other pet',data:{
+      householdId:outsiderHouse.id,species:'Dog',handling:'',
+    }},other),201);
+    check(await post(pet,inRoom(outsiderPet.id,'Outside staff','14:00'),other),404);
+    assert.equal(check(await list(pet,other),200).records.some((r:{id:string})=>r.id===room.id),false);
+    check(await patch(pet,slots[1],{status:'cancelled'},staff),200);
+    check(await patch(pet,movedEarlier,{status:'cancelled'},staff),200);
+    check(await patch(pet,room,{status:'retired'}),200);
+    check(await post(pet,inRoom(blockedPet.id,unassigned,'14:00'),staff),409);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
