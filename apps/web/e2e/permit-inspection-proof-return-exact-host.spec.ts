@@ -94,6 +94,28 @@ test('signed Permit worker replaces returned exact inspection proof while author
   const sessions=new Map<string,StorageState>();
   let active:BrowserContext|undefined,activeActor:string|undefined;
   let page:Page;
+  const observations:string[]=[];
+  const safe=(v:string)=>v
+    .replace(/https?:\/\/[^\s)'"]+/g,value=>{try{const url=new URL(value);return url.origin+url.pathname;}catch{return '[url]';}})
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,'[email]')
+    .replace(/([?&])(?:code|token|secret|state|session)=[^\s&)'"]+/gi,'$1[redacted]')
+    .slice(0,900);
+  function note(value:string){if(observations.length<40)observations.push(safe(value));}
+  function instrument(actorPage:Page,actorTag:string){
+    const relevant=(url:string,resource:string)=>{
+      try{const parsed=new URL(url);return [rootUrl,app,auth].includes(parsed.origin)&&
+        (resource==='script'||resource==='document'||parsed.pathname.startsWith('/_next/static/'));}
+      catch{return false;}
+    };
+    actorPage.on('pageerror',e=>note(actorTag+' pageerror '+(e.stack?.split('\n').slice(0,6).join('\n')??e.message)));
+    actorPage.on('crash',()=>note(actorTag+' page crashed'));
+    actorPage.on('requestfailed',r=>{
+      if(relevant(r.url(),r.resourceType()))note(actorTag+' failed '+r.resourceType()+' '+r.url()+' '+(r.failure()?.errorText??'unknown'));
+    });
+    actorPage.on('response',r=>{
+      if(r.status()>=400&&relevant(r.url(),r.request().resourceType()))note(actorTag+' HTTP '+r.status()+' '+r.request().resourceType()+' '+r.url());
+    });
+  }
   async function openActor(actor:Actor,ip:string,onFirstSignIn?:(p:Page)=>Promise<unknown>){
     if(active&&activeActor===actor.id)return page;
     if(active){
@@ -107,6 +129,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     activeActor=actor.id;
     await constrain(active,rootUrl,ip);
     page=await active.newPage();
+    instrument(page,onFirstSignIn?'technician':'manager');
     if(saved){
       await page.goto(app+workspace);
       await expect(page).toHaveURL(app+workspace);
@@ -159,6 +182,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const readiness='/api/modules/'+slug+'/projects/'+job.id+'/inspections/'+inspection.id+'/internal-readiness';
     const board=async (actorPage:Page)=>{
       if(actorPage.url()!==app+workspace)await actorPage.goto(app+workspace);
+      note('Loading workspace at '+actorPage.url());
       await expect(actorPage.getByRole('heading',{name:'Project Control Desk'})).toBeVisible();
       await actorPage.getByRole('combobox',{name:/^Current project/}).selectOption(job.id);
       return actorPage.getByRole('region',{name:'Assigned inspection corrections'});
@@ -260,6 +284,11 @@ test('signed Permit worker replaces returned exact inspection proof while author
       status:'submitted',data:{evidenceId:replaced.evidence.id,submittedBy:technician.id,due:day(3)},
     });
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+  }catch(e){
+    const details=observations.length?observations.join('\n'):'No browser error or asset failure was captured.';
+    await testInfo.attach('Permit exact browser failure details',{body:details,contentType:'text/plain'}).catch(()=>{});
+    console.error('Permit exact browser failure details:\n'+details);
+    throw e;
   }finally{
     try{if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[promoted]);}
     finally{try{await active?.close();}finally{await pg.end();}}
