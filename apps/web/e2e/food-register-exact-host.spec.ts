@@ -34,7 +34,7 @@ test.use({ actionTimeout: 12_000 });
 
 test('Food Truck exact-host register: Workspace to persisted close and receipt', async ({ page, request, context, browser, foodRegisterCatalog }) => {
   void foodRegisterCatalog;
-  test.setTimeout(130_000);
+  test.setTimeout(185_000);
   const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const pilotTenant=process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
   if(pilotTenant){
@@ -432,12 +432,36 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   const refundForm=managerDesk.getByRole('form',{name:'Record cash refund'});
   await refundForm.getByLabel('Cash returned').fill('0.50');
   await refundForm.getByLabel('Refund reason').fill('Synthetic customer accommodation');
+  let refundWrites=0;
+  const countRefundWrites=(request:import('@playwright/test').Request)=>{
+    if(request.method()==='PUT'&&new URL(request.url()).pathname.includes('/cash-refunds/'))refundWrites++;
+  };
+  page.on('request',countRefundWrites);
+  // A recorded refund and an unavailable subsequent read are distinct outcomes.
+  await page.evaluate((id)=>{
+    const realFetch=window.fetch;
+    window.fetch=async (input,init)=>{
+      const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,window.location.href);
+      const method=init?.method??(input instanceof Request?input.method:'GET');
+      if(method==='GET'&&url.origin===window.location.origin&&url.pathname.endsWith('/receipt-lookup')&&url.searchParams.get('receiptId')===id){
+        window.fetch=realFetch;
+        return new Response(JSON.stringify({error:'Synthetic snapshot refresh unavailable'}),{status:503,headers:{'content-type':'application/json'}});
+      }
+      return realFetch(input,init);
+    };
+  },receiptId);
   await refundForm.getByRole('button',{name:'Record cash refund'}).click();
   await expect(managerDesk.getByText('Cash refund recorded: $0.50. This did not send money.')).toBeVisible();
+  const freshStatus=managerDesk.getByRole('status',{name:'Cash refund status at lookup'});
+  await expect(freshStatus.getByText('Refund status could not be refreshed. The original receipt and any recorded refund are unchanged.')).toBeVisible();
+  await expect(freshStatus.getByText('No cash refund recorded at lookup.')).toHaveCount(0);
+  await freshStatus.getByRole('button',{name:'Retry refund status',exact:true}).click();
+  await expect(freshStatus.getByText('Partial cash refund recorded: $0.50',{exact:true})).toBeVisible();
+  expect(refundWrites).toBe(1);
+  page.off('request',countRefundWrites);
   await managerDesk.getByRole('button',{name:'View cash refunds'}).click();
   await expect(managerDesk.getByText('Synthetic customer accommodation',{exact:false})).toBeVisible();
   await expect(managerDesk.getByText('Original total $2.00',{exact:true})).toBeVisible();
-  await managerDesk.getByRole('button',{name:'Find original receipt'}).click();
   const cashSnapshot=managerDesk.getByRole('status',{name:'Cash refund status at lookup'});
   await expect(cashSnapshot.getByText('Partial cash refund recorded: $0.50',{exact:true})).toBeVisible();
   await expect(cashSnapshot.getByText('Recorded cash after refunds: $1.50',{exact:true})).toBeVisible();

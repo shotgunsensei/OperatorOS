@@ -101,10 +101,30 @@ test('signed private closeout routes isolate tenants, replay one version and pre
     expectStatus(await call(other,'GET',path+'/'+first.id),404);
     expectStatus(await call(owner,'GET','/projects/'+neighborJob.id+'/closeout-packets/'+first.id),404);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+first.id,{title:'Change immutable packet',expectedVersion:1}),404);
+    expectStatus(await call(staff,'GET',path+'/applicability'),404);
+    expectStatus(await call(other,'GET',path+'/applicability'),404);
+    const same=expectStatus(await call(owner,'GET',path+'/applicability'),200);
+    assert.equal(same.state,'matches');
+    assert.equal(same.latest.digest,first.digest);
+    expectStatus(await call(owner,'POST',path,{requestId:randomUUID(),expectedVersion:1,expectedPreviousSha256:first.digest,
+      expectedSourceSha256:refreshed.sourceSha256}),409);
+    const delta=expectStatus(await add('closeout','New turnover acceptance',{projectId:project.id,due:'2026-12-20',signedBy:'',note:'SECOND-EVIDENCE'}),201);
+    const blocked=expectStatus(await call(owner,'GET',path+'/applicability'),200);
+    assert.equal(blocked.state,'blocked');
+    assert.equal(blocked.latest.digest,first.digest);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+delta.id,{status:'signed',expectedVersion:delta.version,data:{signedBy:'Second internal delegate'}}),200);
     const next=expectStatus(await call(owner,'GET',path+'/review'),200);
     assert.equal(next.expectedVersion,1);
-    const second=expectStatus(await call(owner,'POST',path,{requestId:randomUUID(),expectedVersion:1,
-      expectedSourceSha256:next.sourceSha256}),201).packet;
+    assert.equal(next.expectedPreviousSha256,first.digest);
+    assert.equal(next.reconciliation.state,'changed');
+    assert.ok(next.reconciliation.changes.some((x:{kind:string;id:string})=>x.kind==='added'&&x.id===delta.id));
+    const replacement={requestId:randomUUID(),expectedVersion:1,expectedPreviousSha256:first.digest,
+      expectedSourceSha256:next.sourceSha256};
+    expectStatus(await call(owner,'POST',path,{...replacement,expectedPreviousSha256:'0'.repeat(64)}),409);
+    const {expectedPreviousSha256:_,...withoutPredecessor}=replacement;
+    expectStatus(await call(owner,'POST',path,withoutPredecessor),409);
+    const second=expectStatus(await call(owner,'POST',path,replacement),201).packet;
+    assert.equal(expectStatus(await call(owner,'GET',path+'/applicability'),200).state,'matches');
     assert.equal(second.serial,2);
     assert.equal(second.previousDigest,first.digest);
     assert.notEqual(second.digest,first.digest);
@@ -175,9 +195,10 @@ test('signed private closeout routes isolate tenants, replay one version and pre
       }}).returning();
     const legacyPath='/projects/'+neighborJob.id+'/closeout-packets';
     assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+legacy.id),200).packet.manifest,legacyBytes);
+    assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/applicability'),200).state,'legacy_unverified');
     const newer=expectStatus(await call(owner,'GET',legacyPath+'/review'),200);
     const migrated=expectStatus(await call(owner,'POST',legacyPath,{requestId:randomUUID(),expectedVersion:1,
-      expectedSourceSha256:newer.sourceSha256}),201).packet;
+      expectedSourceSha256:newer.sourceSha256,expectedPreviousSha256:legacyDigest}),201).packet;
     assert.equal(migrated.previousDigest,legacyDigest);
     assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+migrated.id),200).packet.format,'operatoros-permit-closeout-v2');
     assert.equal(expectStatus(await call(owner,'GET',legacyPath+'/'+legacy.id),200).packet.manifest,legacyBytes);

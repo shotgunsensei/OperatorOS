@@ -31,8 +31,8 @@ function loadPending(key:string):Pending|null {
   return data;
 }
 
-export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager}:{
-  tenant:string;drawer:string;receipt:string;manager:boolean;
+export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager,onRecorded}:{
+  tenant:string;drawer:string;receipt:string;manager:boolean;onRecorded?:(receiptId:string)=>void;
 }) {
   const draftKey='food-register-refund-v1:'+tenant+':'+drawer+':'+receipt;
   const [page,setPage]=useState<FoodRegisterRefundPage|null>(null);
@@ -85,6 +85,8 @@ export default function FoodTruckCashRefunds({tenant,drawer,receipt,manager}:{
       setStatus('Cash refund recorded: '+usd(refund.amountCents)+'. This did not send money.');
       try{sessionStorage.removeItem(draftKey);setPending(null);}
       catch{setStorageOk(false);setProblem('Refund recorded but this tab could not clear its retry reference. Check the refund history.');}
+      // Readback is separate from the confirmed write: never request another refund because a refresh failed.
+      try{onRecorded?.(receipt);}catch{/* The recorded entry and retry state are already settled. */}
     }catch(error){
       if(!wasPending&&known.has(errorCode(error))&&errorCode(error)!=='REGISTER_REFUND_CONFLICT'){
         setProblem(details(error,'No new cash refund was recorded.'));

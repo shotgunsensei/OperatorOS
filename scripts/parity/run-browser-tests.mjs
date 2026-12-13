@@ -194,7 +194,14 @@ try {
     if (exitCode === 0) exitCode = visualResult.status;
   }
 } finally {
-  await stopChild(proxy);
-  await stopChild(runtime);
+  // Try both owned children even if one cannot be reaped. Treat cleanup
+  // failure separately from the browser result so a passing suite cannot
+  // look green while the disposable proxy/runtime remains occupied.
+  const cleanup = await Promise.allSettled([stopChild(proxy), stopChild(runtime)]);
+  const failed = cleanup.filter(result => result.status === 'rejected');
+  if (failed.length > 0) {
+    for (const result of failed) console.error(result.reason instanceof Error ? result.reason.message : String(result.reason));
+    if (exitCode === 0) exitCode = 1;
+  }
 }
 process.exitCode = exitCode;

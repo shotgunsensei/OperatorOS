@@ -128,6 +128,8 @@ const movementLabel:Record<FoodRegisterMovementAudit['kind'],string> = {
 function RegisterHistory({tenant,station,canManage}:{tenant:string;station:string;canManage:boolean}) {
   const [history,setHistory]=useState<{shifts:FoodRegisterShift[];nextCursor:string|null}|null>(null);
   const [found,setFound]=useState<FoodStationReceiptLookup|null>(null);
+  const lookupEpoch=useRef(0);
+  const [refundRead,setRefundRead]=useState<'current'|'refreshing'|'unavailable'>('current');
   const original=found?.receipt;
   const refund=found?.cashRefund;
   const [audit,setAudit]=useState<{drawer:string;movements:FoodRegisterMovementAudit[];nextCursor:string|null}|null>(null);
@@ -159,13 +161,30 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     setAudit(prior=>({drawer,nextCursor:page.nextCursor,
       movements:after&&prior?.drawer===drawer?[...prior.movements,...page.movements]:page.movements}));
   });
+  const refreshRefundStatus=(receiptId:string)=>{
+    const selected=found?.receipt;
+    if(!selected||selected.id!==receiptId)return;
+    const epoch=++lookupEpoch.current;
+    setRefundRead('refreshing');
+    void api.stationReceipt(tenant,station,'receiptId',receiptId).then(result=>{
+      if(lookupEpoch.current!==epoch)return;
+      if(result.receipt.id!==receiptId||result.receipt.drawerId!==selected.drawerId)throw new Error('Receipt changed');
+      setFound(previous=>previous?.receipt.id===receiptId?{...previous,cashRefund:result.cashRefund}:previous);
+      setRefundRead('current');
+    }).catch(()=>{
+      if(lookupEpoch.current===epoch)setRefundRead('unavailable');
+    });
+  };
   const find=(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
+    if(historyRequest.current)return;
+    const epoch=++lookupEpoch.current;
     const form=new FormData(event.currentTarget);
     setFound(null);
+    setRefundRead('current');
     const ref=text(form,'reference').trim();
     const kind=text(form,'kind')==='orderId'?'orderId':'receiptId';
-    void run(async()=>{setFound(await api.stationReceipt(tenant,station,kind,ref));});
+    void run(async()=>{const result=await api.stationReceipt(tenant,station,kind,ref);if(lookupEpoch.current===epoch)setFound(result);});
   };
   return <details>
     <summary>Shift history and receipt lookup</summary>
@@ -179,16 +198,21 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       {original&&<article style={{overflowWrap:'anywhere'}}>
         <p>Original receipt {original.id}</p><p>Original total {usd(original.totalCents)}</p>
         <div aria-label="Cash refund status at lookup" role="status">
-          <p>{!refund?'Cash refund status could not be verified.':refund.status==='none'?'No cash refund recorded at lookup.':
-            (refund.status==='full'?'Full cash refund recorded: ':'Partial cash refund recorded: ')+usd(refund.refundedCents)}</p>
-          {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
+          {refundRead==='refreshing'?<p>Checking current cash refund status…</p>:refundRead==='unavailable'?<>
+            <p>Refund status could not be refreshed. The original receipt and any recorded refund are unchanged.</p>
+            <button type="button" style={button} onClick={()=>refreshRefundStatus(original.id)}>Retry refund status</button>
+          </>:<>
+            <p>{!refund?'Cash refund status could not be verified.':refund.status==='none'?'No cash refund recorded at lookup.':
+              (refund.status==='full'?'Full cash refund recorded: ':'Partial cash refund recorded: ')+usd(refund.refundedCents)}</p>
+            {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
+          </>}
         </div>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
         <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
-        <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage}/>
+        <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage} onRecorded={refreshRefundStatus}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
       {history?.shifts.length===0&&<p>No closed shifts found.</p>}
