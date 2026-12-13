@@ -104,8 +104,19 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
       const getSession=async()=> (await context.cookies(appOrigin)).find(c=>c.name==='operatoros_session');
       await expect.poll(async()=>Boolean(await getSession())).toBe(true);
       expect(await getSession()).toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax',path:'/'});
+      await expect(page).toHaveURL(appOrigin+'/');
       await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-      await page.goto(appOrigin+workspacePath);
+      // Cookie issuance can precede the SSO callback's final navigation.
+      // Use the signed-in shell's ordinary launcher only after the callback settles.
+      const nav=page.getByTestId('nav-my-apps');
+      if(!(await nav.isVisible()))await page.getByTestId('button-open-sidebar').click();
+      await nav.click();
+      const workspace=page.getByTestId('page-my-apps');
+      await expect(workspace).toBeVisible();
+      const launch=workspace.locator('a[href="'+workspacePath+'"]').first();
+      await expect(launch).toBeVisible();
+      await launch.click();
+      await expect(page).toHaveURL(appOrigin+workspacePath);
       await expect(page.getByRole('button',{name:'Inventory',exact:true})).toBeVisible();
       return page;
     }
@@ -217,6 +228,7 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     expect(await native(checkoutId)).toEqual(original);
     expect(await native(keptId)).toEqual(retained);
 
+    await ownerPage.context().close();
     const witnessPage=await signIn(witnessEmail,2);
     await requireCapability(witnessPage,tenant,true);
     const witnessReceipt=await openReceipt(witnessPage);
@@ -248,12 +260,14 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await expect(reopened.getByText(/Physical handoff to original consignor recorded/)).toContainText(custodyReference);
     expect(await witnessPage.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
+    await witnessPage.context().close();
     await cashierPage.reload({waitUntil:'domcontentloaded'});
     const cashierHistory=await openReceipt(cashierPage);
     await expect(cashierHistory.getByText(skuA+' · Dish · $11.01',{exact:true})).toBeVisible();
     await expect(cashierHistory.getByText(skuB+' · Vase · $20.01',{exact:true})).toBeVisible();
     await expect(cashierHistory.getByRole('region',{name:'Original checkout line returns'})).toHaveCount(0);
     expect((await api(cashierPage,'GET',quarantinePath,tenant)).status).toBe(403);
+    await cashierPage.context().close();
     const foreignPage=await signIn(foreignEmail,3);
     await requireCapability(foreignPage,foreign.tenant_id,true);
     const foreignReceipt=await openCheckout(foreignPage);
@@ -261,7 +275,7 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await expect(foreignReceipt.getByText('No recorded receipt matches that reference.')).toBeVisible();
     expect((await api(foreignPage,'GET',quarantinePath,foreign.tenant_id)).status).toBe(404);
   } finally {
-    await Promise.all(contexts.map(context=>context.close()));
+    await Promise.allSettled(contexts.map(context=>context.close()));
     try {
       if(promotedId)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND slug='consignment' AND status='beta'",[promotedId]);
     } finally {await pg.end();}
