@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
 import {registerConstructionDeadlineCollisions} from './construction-deadline-collision-routes.js';
@@ -23,7 +23,7 @@ import {registerConstructionCorrectionRoutes} from './construction-correction-ro
 const base='/v1/modules/permit-warranty/projects/:projectId/closeout-packets';
 const projectPath=z.object({projectId:z.string().uuid()}).strict();
 const packetPath=projectPath.extend({packetId:z.string().uuid()});
-const attestation=z.object({expectedVersion:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),expectedSourceSha256:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid()}).strict();
+const attestation=z.object({expectedVersion:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),expectedSourceSha256:z.string().regex(/^[a-f0-9]{64}$/),expectedPreviousSha256:z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),requestId:z.string().uuid()}).strict();
 const listQuery=z.object({before:z.string().regex(/^[1-9][0-9]{0,14}$/).transform(Number).optional()}).strict();
 const noQuery=z.object({}).strict();
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CLOSEOUT_REQUEST_INVALID',error:'Check the closeout request.'});
@@ -63,7 +63,8 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
     if(!path.success||!payload.success||!noQuery.safeParse(request.query).success)return invalid(reply);
     try{
       const result=await attestConstructionCloseout(scope(request,path.data.projectId),{
-        expectedVersion:payload.data.expectedVersion,expectedSourceSha256:payload.data.expectedSourceSha256,requestId:payload.data.requestId.toLowerCase(),
+        expectedVersion:payload.data.expectedVersion,expectedSourceSha256:payload.data.expectedSourceSha256,
+        expectedPreviousSha256:payload.data.expectedPreviousSha256,requestId:payload.data.requestId.toLowerCase(),
       });
       return reply.code(result.replayed?200:201).send(result);
     }catch(error){return failure(reply,error);}
@@ -73,6 +74,13 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
     const path=projectPath.safeParse(request.params),query=listQuery.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
     try{return reply.send(await listConstructionCloseout(scope(request,path.data.projectId),query.data.before));}
+    catch(error){return failure(reply,error);}
+  });
+  app.get(base+'/applicability',{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=projectPath.safeParse(request.params);
+    if(!path.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{return reply.send(await assessConstructionCloseout(scope(request,path.data.projectId)));}
     catch(error){return failure(reply,error);}
   });
   app.get(base+'/review',{onRequest:noStore,preHandler:read},async(request,reply)=>{

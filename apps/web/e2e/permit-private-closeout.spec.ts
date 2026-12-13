@@ -42,15 +42,21 @@ test('permit manager re-reviews changed evidence and downloads the unchanged ear
     if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div>'});
     if (!url.pathname.startsWith(api)) return route.abort();
     expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if (url.pathname === api + '/applicability') {
+      return route.fulfill({json:{state:saved?'matches':'changed',projectChanged:false,changes:[],latest:saved?latest:previous}});
+    }
     if (url.pathname === api + '/review') {
       reviewed++;
       return route.fulfill({json:{expectedVersion:1,sourceSha256:(conflict?'a':'b').repeat(64),
-        projectTitle:'Fictional permit closeout',entries:[{id:'ref-one',kind:'closeout',title:conflict?'Original handoff':'Revised handoff',rowVersion:reviewed}]}});
+        expectedPreviousSha256:previous.digest,reconciliation:{state:'changed',projectChanged:false,changes:[
+          {id:'ref-one',title:'Updated evidence',entryKind:'closeout',kind:'changed',beforeSha256:'a'.repeat(64),afterSha256:'b'.repeat(64)},
+        ]},projectTitle:'Fictional permit closeout',entries:[{id:'ref-one',kind:'closeout',title:conflict?'Original handoff':'Revised handoff',rowVersion:reviewed}]}});
     }
     if (url.pathname === api && req.method() === 'POST') {
       const command = req.postDataJSON();
-      expect(Object.keys(command).sort()).toEqual(['expectedSourceSha256','expectedVersion','requestId']);
+      expect(Object.keys(command).sort()).toEqual(['expectedPreviousSha256','expectedSourceSha256','expectedVersion','requestId']);
       expect(command.expectedVersion).toBe(1);
+      expect(command.expectedPreviousSha256).toBe(previous.digest);
       expect(command.expectedSourceSha256).toBe((conflict?'a':'b').repeat(64));
       confirmed++;
       if (conflict) { conflict=false; return route.fulfill({status:409,json:{error:'Source changed. Review the current evidence again.'}}); }
@@ -69,6 +75,7 @@ test('permit manager re-reviews changed evidence and downloads the unchanged ear
   await expect(page.getByRole('heading',{name:'Private closeout packets'})).toBeVisible();
   await page.getByRole('button',{name:'Review current evidence'}).click();
   await expect(page.getByText('Original handoff',{exact:false})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Changes from prior attestation'})).toContainText('Changed: Updated evidence');
   await expect(page.getByRole('button',{name:'Attest reviewed version'})).toBeDisabled();
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Attest reviewed version'}).click();
@@ -81,6 +88,7 @@ test('permit manager re-reviews changed evidence and downloads the unchanged ear
   await expect(page.getByRole('status')).toContainText('Attested version 2 is stored');
   expect(confirmed).toBe(2);
   await expect(page.getByRole('button',{name:'Download attested manifest v2'})).toBeVisible();
+  await expect(page.getByText('Most recent stored packet matches the current internal records')).toBeVisible();
   const [download] = await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download attested manifest v1'}).click()]);
   expect(download.suggestedFilename()).toBe('attested-closeout-v1.json');
   expect(await readFile((await download.path())!,'utf8')).toBe(previousManifest);
