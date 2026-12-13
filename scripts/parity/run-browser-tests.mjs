@@ -16,7 +16,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || suite !== 'polish')) {
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -100,6 +100,26 @@ try {
   await waitForPort(proxyPort, '127.0.0.1', 30_000, proxy);
   if (suite === 'polish') {
     const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', 'e2e/module-clarity-polish.spec.ts', 'e2e/help-center.spec.ts', 'e2e/sso-v1.spec.ts', ...(grep ? ['--grep', grep] : [])], { cwd: webRoot, env: runtimeEnv });
+    exitCode = result.status;
+  }
+  if (suite === 'industry-proofs') {
+    // Run the capture-heavy signed workflows against their own fresh disposable
+    // database. Do not weaken production authentication limits or send.
+    const cases = [
+      'e2e/permit-unit-price-exact-host.spec.ts',
+      'e2e/pet-renewal-exact-host.spec.ts',
+      'e2e/pet-migration-preview-exact-host.spec.ts',
+    ];
+    if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
+      cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
+    }
+    if (runtimeEnv.OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED === '1') {
+      cases.push('e2e/hoa-governance-budget-exact-host.spec.ts');
+    }
+    const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', ...cases], {
+      cwd: webRoot,
+      env: runtimeEnv,
+    });
     exitCode = result.status;
   }
   if (suite === 'e2e' || suite === 'all') {
