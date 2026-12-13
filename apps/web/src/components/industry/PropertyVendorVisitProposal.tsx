@@ -3,7 +3,8 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={offerHash:string;holdHash:string;zoneHash:string;zone:string};
 type Receipt={id:string;zone:string;revision:number;localStart:string;localEnd:string;proposalHash:string};
-type Desk={source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
+type Ack={proposalHash:string;receiptHash:string;recordedAt:string};
+type Desk={acknowledgment?:Ack|null;acknowledgmentHistory?:Ack[];source:Source|null;history:Receipt[];current:Receipt|null;priorHash:string|null};
 type Props={tenantId:string;jobId:string};
 export default function PropertyVendorVisitProposal(props:Props){
  return <DeskBody key={props.tenantId+'/'+props.jobId} {...props}/>;
@@ -76,8 +77,9 @@ function DeskBody({tenantId,jobId}:Props){
    <div><button type="submit" disabled={busy}>Record proposed window</button></div>
   </form>}
   {desk?.current&&<p>Current internal proposal: {desk.current.localStart} to {desk.current.localEnd} ({desk.current.zone}).</p>}
+  {desk?.current&&desk.acknowledgment&&<p role="status">Assigned vendor acknowledged this exact window. No visit was booked.</p>}
   {desk&&desk.history.length>0&&<details><summary>Proposal history</summary><ul>
-   {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone})</li>)}
+   {desk.history.map(item=><li key={item.id}>Version {item.revision}: {item.localStart} to {item.localEnd} ({item.zone}){desk.acknowledgmentHistory?.some(receipt=>receipt.proposalHash===item.proposalHash)&&' · Vendor acknowledgment retained'}</li>)}
   </ul></details>}
  </section>;
 }
