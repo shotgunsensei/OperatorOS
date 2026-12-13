@@ -1390,6 +1390,49 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       contribution:withItem.rows[0].contributionCents},{menuId:cleanMenu,itemId:'plain',variantId:'regular',quantity:1,
       sales:'2000',cost:'150',contribution:'1850'});
     assert.ok(!JSON.stringify(withItem).includes('SYN-STOP-COST'));
+    const comparisonStop=randomUUID(),comparisonActuals=randomUUID(),comparisonDrawer=randomUUID(),comparisonOrder=randomUUID();
+    const comparisonDate='2026-12-13', comparisonStation=cleanStation.split('/').at(-1)!;
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES (${comparisonStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Second reviewed stop','closed',
+        jsonb_set(${closedData}::jsonb,'{date}',to_jsonb(${comparisonDate}::text))),
+      (${comparisonActuals},${t},${manager.id},'food-truck-ops','industry_v1:event_actuals','Second actuals','recorded',
+        ${JSON.stringify({eventId:comparisonStop,salesCents:777777,foodCents:100,laborCents:100,feesCents:10})}::jsonb)`);
+    const compareDesk='/drawers/'+comparisonDrawer, compareOrderPath=compareDesk+'/orders/'+comparisonOrder;
+    const compareOpening=check(await call('PUT',cleanStation+'/drawers/'+comparisonDrawer,cashier,{floatCents:5000}),201);
+    check(await call('PUT',compareOrderPath,cashier,{...orderInput,expectedMenuId:cleanMenu,tipCents:200,
+      lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
+    check(await call('POST',compareOrderPath+'/cash',cashier,{operationId:'second-reviewed-stop',expectedVersion:1,receivedCents:2500}),200);
+    assert.equal(check(await call('PUT',compareDesk+'/close',cashier,{countedCents:7360}),201).varianceCents,0);
+    const secondLedger='/stop-ledgers/'+comparisonStop;
+    check(await call('PUT',secondLedger+'/drawers/'+comparisonDrawer+'/'+randomUUID(),manager,link),201);
+    const filter='/stop-comparison?stationId='+comparisonStation+'&from=2026-12-12&through=2026-12-13';
+    const comparePath=filter+'&stops='+stopId+','+comparisonStop;
+    const discoveredStops=check(await call('GET',filter,manager),200);
+    assert.equal(discoveredStops.state,'choose_stops');
+    assert.deepEqual(discoveredStops.candidates.map((row:{id:string})=>row.id),[comparisonStop,stopId]);
+    check(await call('GET',comparePath,cashier),403);
+    check(await call('GET',comparePath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',filter+'&stops='+stopId+','+stopId,manager),400);
+    check(await call('GET',comparePath.replace('2026-12-12','2026-12-13'),manager),404);
+    const compareUnreviewed=check(await call('GET',comparePath,manager),200);
+    assert.equal(compareUnreviewed.state,'withheld');
+    assert.equal(compareUnreviewed.totals,null);
+    const compareBasis=check(await call('GET',secondLedger,manager),200).basisDigest;
+    check(await call('PUT',secondLedger+'/reviews/'+randomUUID(),manager,{...confirm,basisDigest:compareBasis}),201);
+    const compared=check(await call('GET',comparePath,manager),200);
+    assert.equal(compared.state,'reviewed');
+    assert.deepEqual(compared.window,{from:'2026-12-12',through:'2026-12-13'});
+    assert.deepEqual(compared.totals,{grossCents:'4620',refundCents:'0',netAfterRefundsCents:'4620',
+      beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'300',reviewedContributionCents:'3440'});
+    await db.execute(sql`UPDATE food_register_drawers SET opened_at=(SELECT opened_at FROM food_register_drawers
+      WHERE tenant_id=${t} AND id=${cleanDrawer}) WHERE tenant_id=${t} AND id=${comparisonDrawer}`);
+    const overlapResult=check(await call('GET',comparePath,manager),200);
+    assert.equal(overlapResult.state,'withheld');
+    assert.equal(overlapResult.totals,null);
+    assert.ok(overlapResult.rows.every((row:{status:string;cash:unknown})=>row.status==='overlap'&&row.cash===null));
+    await db.execute(sql`UPDATE food_register_drawers SET opened_at=${compareOpening.openedAt}::timestamptz
+      WHERE tenant_id=${t} AND id=${comparisonDrawer}`);
+    assert.equal(check(await call('GET',comparePath,manager),200).state,'reviewed');
     await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');

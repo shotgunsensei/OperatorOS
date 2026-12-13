@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import { compareFoodStops } from '../lib/industry/food-stop-comparison.js';
+import { stopComparisonInput } from '../lib/industry/food-stop-comparison-shape.js';
 import { readStopItemTrace } from '../lib/industry/food-stop-item-trace.js';
 import { listStopDrawerCandidates,readStopLedger,recordStopDrawer,reviewStopLedger,
   stopDrawerInput,stopReviewInput,RegisterStopLedgerError } from '../lib/industry/food-register-stop-ledger.js';
@@ -31,17 +33,29 @@ function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
   return reply.code(503).send({code:'REGISTER_STOP_LEDGER_RETRY',error:'Could not confirm the stop report. Retry with the same reference.'});
 }
 type Scoped=FastifyRequest & {tenantContext:TenantContext;tenantModuleAccessLevel:string;user:{id:string}};
-function scope(request:FastifyRequest,stopId:string){
+function managerScope(request:FastifyRequest){
   const {tenantContext,user,tenantModuleAccessLevel}=request as Scoped;
   if(tenantContext.viaPlatformRole||!(tenantModuleAccessLevel==='manager'||(tenantModuleAccessLevel==='user'&&
     ['owner','admin'].includes(tenantContext.membershipRole??''))))return null;
-  return {tenant:tenantContext.tenantId,actor:user.id,stop:stopId};
+  return {tenant:tenantContext.tenantId,actor:user.id};
+}
+function scope(request:FastifyRequest,stopId:string){
+  const manager=managerScope(request);
+  return manager?{...manager,stop:stopId}:null;
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for this stop report.'});
 export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
   const guards={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],
     bodyLimit:2048};
+  app.get('/v1/modules/'+slug+'/register/stop-comparison',guards,async(request,reply)=>{
+    const s=managerScope(request);if(!s)return forbidden(reply);
+    const input=stopComparisonInput.safeParse(request.query);
+    if(!input.success)return reply.code(400).send({code:'REGISTER_STOP_COMPARISON_FILTER',
+      error:'Use one station, a maximum 31-date period, and two to eight distinct closed stops.'});
+    try{return await compareFoodStops(s,input.data);}
+    catch(error){return fail(request,reply,error);}
+  });
   app.get(root,guards,async(request,reply)=>{
     const path=stop.safeParse(request.params);
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);

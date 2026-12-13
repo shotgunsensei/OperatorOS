@@ -120,6 +120,19 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='checkout_line_return'){
+      expect(d.data).toMatchObject({checkoutId:'untaxed-phone-receipt',stockId:'phone-refund-item-a',expectedVersion:1,
+        originalReference:'UNTAXED-PHONE-01',refundReference:'PHONE-OUTSIDE-REFUND-01',
+        refundedItemCents:2001,disposition:'quarantine',reviewed:true});
+      const stock=rows.find(record=>record.id===d.data.stockId)!;
+      rows[rows.indexOf(stock)]={...stock,status:'sale_returned',version:stock.version+1,data:{
+        ...stock.data,returnReceiptId:'phone-recorded-return',refundedItemCents:2001,returnConsignorCents:1201,
+      }};
+      const saved=row('phone-recorded-return','checkout_line_return','Recorded original checkout line return','recorded',{
+        ...d.data,sku:'RETURN-A',basketSize:2,consignorShareReversalCents:1201,shopShareReversalCents:800,
+      });
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='batch_intake'){
       expect(d.data).toMatchObject({consignorId:'batch-owner',reference:'BATCH-PHONE-007',consignorShareBps:6025,verified:true});
       const requested=JSON.parse(d.data.rowsA);
@@ -361,6 +374,47 @@ test('manager schedules a future markdown then independently applies a previousl
  await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
  await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
+
+test('manager records one untaxed original receipt line and preserves its sibling on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const items=[
+  {id:'phone-refund-item-a',sku:'RETURN-A',title:'Returned lamp',proceedsCents:2001},
+  {id:'phone-refund-item-b',sku:'RETURN-B',title:'Untouched vase',proceedsCents:2900},
+ ];
+ const receipt=row('untaxed-phone-receipt','recorded_cart','Original basket','recorded',{
+  tenderReference:'UNTAXED-PHONE-01',recordedOn:today,tenderMethod:'external_card',
+  itemCount:2,externalTaxCents:0,proceedsCents:4901,recordedTenderCents:4901,receiptLines:JSON.stringify(items),
+ });
+ const rows=[receipt,...items.map(line=>row(line.id,'stock_item',line.title,'sold',{
+  sku:line.sku,saleCents:line.proceedsCents,saleDate:today,askingPriceCents:line.proceedsCents,consignorShareBps:6000,
+  checkoutReceiptId:receipt.id,checkoutTenderRef:'UNTAXED-PHONE-01',
+ }))];
+ const other=rows[2];
+ await start(page,'partial-receipt-return',rows);
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
+ await receipts.getByText(/UNTAXED-PHONE-01.*\$49\.01/).click();
+ const returns=receipts.getByRole('region',{name:'Original checkout line returns'});
+ await returns.getByText('Record one original receipt item return',{exact:true}).click();
+ const form=returns.getByRole('form',{name:'Record one original receipt item return'});
+ await form.getByLabel('Original receipt item').selectOption({label:'RETURN-A · Returned lamp · $20.01'});
+ await form.getByLabel('Completed external refund reference').fill('PHONE-OUTSIDE-REFUND-01');
+ await form.getByLabel('Actual external refund date (UTC)').fill(today);
+ await form.getByLabel('Observed stock disposition').selectOption('quarantine');
+ await form.getByLabel('Refund evidence note').fill('Checked external refund and held item for inspection.');
+ await form.getByRole('checkbox',{name:/verified this line/}).check();
+ await form.getByRole('button',{name:'Record original item return'}).click();
+ await expect(returns.getByText('RETURN-A · $20.01 outside refund · PHONE-OUTSIDE-REFUND-01',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await receipts.getByText(/UNTAXED-PHONE-01.*\$49\.01/).click();
+ await returns.getByText('RETURN-A · $20.01 outside refund · PHONE-OUTSIDE-REFUND-01',{exact:true}).click();
+ await expect(returns.getByText('Consignor payable reversed: $12.01',{exact:true})).toBeVisible();
+ await expect(receipts.locator('span').filter({hasText:'RETURN-B · Untouched vase · $29.00'})).toBeVisible();
+ expect(rows.find(record=>record.id===receipt.id)).toEqual(receipt);
+ expect(rows.find(record=>record.id===other.id)).toEqual(other);
 });
 
 test('manager receives a distinct batch, rejects duplicate input, and opens one immutable intake receipt on a phone',async({page})=>{

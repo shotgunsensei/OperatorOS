@@ -7,6 +7,7 @@ import FoodTruckRegister from './FoodTruckRegister';
 import FoodTruckKitchen from './FoodTruckKitchen';
 import FoodTruckCatering from './FoodTruckCatering';
 import FoodTruckPickupCapacity from './FoodTruckPickupCapacity';
+import FoodTruckStopComparison from './FoodTruckStopComparison';
 import FoodTruckStopRegisterLedger from './FoodTruckStopRegisterLedger';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -180,6 +181,7 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
       <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage}/> : <>
     {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}
+    {canWrite&&store.canManage&&<FoodTruckStopComparison key={tenantId+':close-comparison'} tenant={tenantId}/>}
 
     {canWrite && newStop && <form aria-label="Plan a stop" onSubmit={addEvent} style={css.panel}>
       <h2 style={{ margin: 0 }}>New service stop</h2>

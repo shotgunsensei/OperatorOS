@@ -877,6 +877,66 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
     }});
     assert.equal(reportedBack.statusCode,409,reportedBack.body);
+    const partialCartA=await stage(inventory,await prepareCustody('Return basket first item'),'held');
+    const partialCartB=await stage(inventory,await prepareCustody('Return basket untouched item'),'held');
+    const untaxedReturnBasket=await checked('POST',inventory,{...cart,data:{
+      ...cart.data,tenderReference:'PARTIAL-ORIGINAL-BASKET',externalTaxCents:0,recordedTenderCents:19000,
+      itemRefs:JSON.stringify([partialCartA,partialCartB].map(item=>({id:item.id,version:item.version,askingCents:9500}))),
+    }});
+    const untaxedStockBefore=(await checked('GET',inventory)).records as IndustryRow[];
+    const originalLineA=untaxedStockBefore.find(row=>row.id===partialCartA.id)!;
+    const originalLineB=untaxedStockBefore.find(row=>row.id===partialCartB.id)!;
+    const externalLineReturn={kind:'checkout_line_return',title:'Exact basket line return fixture',data:{
+      checkoutId:untaxedReturnBasket.id,stockId:originalLineA.id,expectedVersion:originalLineA.version,
+      originalReference:'PARTIAL-ORIGINAL-BASKET',refundReference:'PARTIAL-REFUND-LINE-01',
+      returnDate:today,refundedItemCents:9500,disposition:'quarantine',reason:'Verified original receipt and actual external refund.',reviewed:true,
+    }};
+    assert.equal((await call('POST',inventory,externalLineReturn,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,externalLineReturn,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,externalLineReturn,outsider)).statusCode,404);
+    const taxedReturn=await call('POST',inventory,{...externalLineReturn,data:{...externalLineReturn.data,
+      checkoutId:checkout.id,stockId:cartA.id,expectedVersion:cartA.version+1,originalReference:checkout.data.tenderReference,
+    }});
+    assert.equal(taxedReturn.statusCode,409,taxedReturn.body);
+    assert.match(taxedReturn.body,/taxed basket/);
+    for(const patch of [{originalReference:'WRONG-BASKET'},{refundedItemCents:9499},{expectedVersion:originalLineA.version-1},
+      {returnDate:relative(-2,1)},{stockId:cartB.id},{refundReference:'EXTERNAL-REFUND-X'}]){
+      const rejectedLine=await call('POST',inventory,{...externalLineReturn,data:{...externalLineReturn.data,...patch}});
+      assert.equal(rejectedLine.statusCode,409,rejectedLine.body);
+    }
+    const legacyBypass=await call('PATCH',inventory+'/'+originalLineA.id,{expectedVersion:originalLineA.version,status:'sale_returned',data:{
+      returnDate:today,saleReceiptReference:'PARTIAL-ORIGINAL-BASKET',refundReceiptReference:'OTHER-NATIVE-BYPASS',
+      refundedItemCents:9500,returnDisposition:'quarantine',
+    }});
+    assert.equal(legacyBypass.statusCode,409,legacyBypass.body);
+    const lineReturnRace=await Promise.all([call('POST',inventory,externalLineReturn),call('POST',inventory,externalLineReturn)]);
+    assert.deepEqual(lineReturnRace.map(r=>r.statusCode).sort(),[200,201],lineReturnRace.map(r=>r.body).join(' '));
+    const savedLineReturn=lineReturnRace[0].json();
+    assert.equal(lineReturnRace[1].json().id,savedLineReturn.id);
+    assert.equal(savedLineReturn.data.basketSize,2);
+    assert.equal(savedLineReturn.data.consignorShareReversalCents,5700);
+    assert.equal(savedLineReturn.data.shopShareReversalCents,3800);
+    assert.equal((await call('POST',inventory,{...externalLineReturn,data:{...externalLineReturn.data,
+      stockId:originalLineB.id,expectedVersion:originalLineB.version,
+    }})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...externalLineReturn,data:{...externalLineReturn.data,
+      refundReference:'PARTIAL-SECOND-REFUND',
+    }})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+savedLineReturn.id,{expectedVersion:savedLineReturn.version,title:'Rewrite receipt line return'})).statusCode,409);
+    const afterLineReturn=(await checked('GET',inventory)).records as IndustryRow[];
+    const changedNativeLine=afterLineReturn.find(row=>row.id===originalLineA.id)!;
+    assert.equal(changedNativeLine.status,'sale_returned');
+    assert.equal(changedNativeLine.data.returnReceiptId,savedLineReturn.id);
+    assert.equal(changedNativeLine.data.saleCents,originalLineA.data.saleCents);
+    assert.equal(changedNativeLine.data.returnConsignorCents,5700);
+    assert.deepEqual(afterLineReturn.find(row=>row.id===originalLineB.id),originalLineB);
+    assert.deepEqual(afterLineReturn.find(row=>row.id===untaxedReturnBasket.id),untaxedReturnBasket);
+    assert.deepEqual(afterLineReturn.find(row=>row.id===statement.id),statement);
+    const returnLineAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,savedLineReturn.id),eq(activityFeed.action,'consignment_checkout_line_return_recorded')));
+    assert.equal(returnLineAudit.length,1);
+    assert.equal(returnLineAudit[0].userId,staff.id);
+
     const drawerPath=inventory+'/cash-shift';
     const drawerId='d3200000-0000-4000-8000-000000000001';
     const cashierRequest=(method:'GET'|'POST'|'PATCH',url:string,payload?:Payload)=>call(method,url,payload,coworker,staff.currentTenantId);

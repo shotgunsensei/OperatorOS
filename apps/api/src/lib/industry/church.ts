@@ -53,10 +53,14 @@ const service=(input:unknown)=>{
   return data;
 };
 const volunteer = record({ team: required(90), roleNotes: text(300) });
-const coverageFields = record({ serviceId: id, assignment: text(160), handoff: text(400), volunteerId: { max: 36, check: value => !value || id.check!(value) } });
-const coverage = (input: unknown) => {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INDUSTRY_FIELDS_INVALID');
-  return coverageFields({ volunteerId: '', ...input });
+const qualificationCode:Field={max:32,check:value=>!value||/^[A-Z][A-Z0-9_-]{1,31}$/.test(value)};
+const coverageFields = record({ serviceId:id,assignment:text(160),handoff:text(400),
+  volunteerId:{max:36,check:value=>!value||id.check!(value)},qualificationCode });
+const coverage=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=coverageFields({volunteerId:'',qualificationCode:'',...input});
+  if(!data.qualificationCode)delete data.qualificationCode;
+  return data;
 };
 
 const templateFields=record({
@@ -137,6 +141,20 @@ const churchReservation=(input:unknown)=>{
 };
 
 export const churchContract = {
+  volunteer_qualification: {
+    parse:record({volunteerId:id,code:{...qualificationCode,required:true},from:day,through:day,
+      proofRef:{max:28,required:true,check:value=>/^QF-[A-Z0-9]{6,25}$/.test(value)},
+      adultAttestation:{max:8,required:true,check:value=>value==='verified'}}),
+    initial:'verified',managerOnly:true,parent:{kind:'volunteer',field:'volunteerId'},
+    transitions:{verified:['revoked'],revoked:[]},
+    validateState(next,current) {
+      const interval=Date.parse(String(next.data.through)+'T00:00:00Z')-Date.parse(String(next.data.from)+'T00:00:00Z');
+      if(interval<0||interval>=366*86_400_000)throw new Error('Record a qualification for one through 366 inclusive dates.');
+      if(current&&(current.status!=='verified'||next.status!=='revoked'||
+        Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('Qualification proof is locked. Revoke the recorded proof or add a distinct reviewed proof for renewal.');
+    },
+  },
   church_campus: {
     parse:record({code:campusCode,timeZone}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
     validateState(next,current) {
@@ -346,6 +364,8 @@ export const churchContract = {
     parse: coverage, initial: 'open', parent: { kind: 'service', field: 'serviceId' },
     transitions: { open: ['assigned'], assigned: ['confirmed', 'open'], confirmed: ['open', 'assigned'] },
     validateState({ status, data }, current) {
+      if(current&&current.status!=='open'&&(current.data.qualificationCode||'')!==(data.qualificationCode||''))
+        throw new Error('Open the role before changing its qualification requirement.');
       if ((status === 'open') !== !data.assignment) throw new Error('Open roles cannot have an assignee. Assign a volunteer before confirming coverage.');
       const changed = current && (data.assignment !== current.data.assignment || (data.volunteerId || '') !== (current.data.volunteerId || ''));
       if (status === 'open' && data.volunteerId) throw new Error('An open role cannot retain a roster assignment.');

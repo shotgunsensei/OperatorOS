@@ -39,6 +39,7 @@ function parseStock(raw:unknown):Data {
   const hasAgreement=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'agreementId');
   const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
+  const linkedReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnReceiptId');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
   const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
   const hasBatch=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'batchIntakeId');
@@ -50,7 +51,7 @@ function parseStock(raw:unknown):Data {
   const hasAuthorization=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'donationAuthorization');
   const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[]),
     ...(hasReturn?['returnDate','saleReceiptReference','refundReceiptReference','returnDisposition','refundedItemCents']:[]),
-    ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
+    ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),...(linkedReturn?['returnReceiptId']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
     ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[]),...(hasTerms?['custodyTermsId','custodyTermsSnapshot']:[]),...(hasBatch?['batchIntakeId','batchCondition','batchCategory']:[])]);
@@ -76,6 +77,7 @@ function parseStock(raw:unknown):Data {
     ...(hasReturn?{returnDate:date(row.returnDate),saleReceiptReference:textField(row.saleReceiptReference,90),
       refundReceiptReference:textField(row.refundReceiptReference,90),returnDisposition:row.returnDisposition,
       refundedItemCents:integer(row.refundedItemCents,1,dollarsLimit)}:{}),
+    ...(linkedReturn?{returnReceiptId:textField(row.returnReceiptId,36)}:{}),
     ...(hasReturnTotals?{returnConsignorCents:integer(row.returnConsignorCents,0,dollarsLimit),
       returnShopCents:integer(row.returnShopCents,0,dollarsLimit)}:{}),
     ...(hasCustody?{custodyCause:row.custodyCause,noticeSentOn:date(row.noticeSentOn),
@@ -186,6 +188,7 @@ function validateStock(next: Stage, current?:Stage) {
   if((next.status==='held')!==Boolean(data.holdBy&&data.holdUntil))
     throw new Error('A hold requires a register and an expiration time.');
   const reversed=next.status==='sale_returned';
+  if(data.returnReceiptId&&(!reversed||!data.checkoutReceiptId))throw new Error('A native return receipt must link the original reversed checkout line.');
   if(current?.status==='sale_returned')throw new Error('Recorded sale returns cannot be rewritten.');
   if(reversed) {
     if(typeof data.returnDate!=='string'||typeof data.refundedItemCents!=='number'||
@@ -352,6 +355,21 @@ export const consignmentContract = {
         throw new Error('CONSIGNMENT_FIELDS_INVALID');
       return {worksheetId:textField(r.worksheetId,36),externalPayoutRef:textField(r.externalPayoutRef,90),
         externalPaidOn:date(r.externalPaidOn),recordedPayoutCents:integer(r.recordedPayoutCents,1,24*dollarsLimit),externalMethod:r.externalMethod};
+    },
+  },
+  checkout_line_return:{
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},
+    parse(raw:unknown):Data{
+      const r=strict(raw,['checkoutId','stockId','expectedVersion','originalReference','refundReference','returnDate',
+        'refundedItemCents','disposition','reason','reviewed']);
+      for(const key of ['checkoutId','stockId'])if(typeof r[key]!=='string'||!receiptItemId.test(String(r[key])))
+        throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      if(r.reviewed!==true||!['quarantine','returned_to_consignor'].includes(String(r.disposition)))throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      const reason=textField(r.reason,180);
+      if(reason.length<8)throw new Error('CONSIGNMENT_FIELDS_INVALID');
+      return {checkoutId:r.checkoutId,stockId:r.stockId,expectedVersion:integer(r.expectedVersion,1,2147483647),
+        originalReference:textField(r.originalReference,90),refundReference:textField(r.refundReference,90),returnDate:date(r.returnDate),
+        refundedItemCents:integer(r.refundedItemCents,1,dollarsLimit),disposition:r.disposition,reason};
     },
   },
   recorded_cart:{

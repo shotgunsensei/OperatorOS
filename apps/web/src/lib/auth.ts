@@ -3385,6 +3385,13 @@ export type FoodStopItemTrace={state:'receipt_limit'|'uncertain'|'refunds_unallo
   rows:{stationId:string;stationLabel:string;menuId:string;itemId:string;variantId:string;name:string;variantName:string;
     quantity:number;receipts:number;missingPrice:number;missingCost:number;beforeTaxTipsCents:string|null;ingredientCents:string|null;
     contributionCents:string|null}[]};
+export type FoodStopComparisonFilter={stationId:string;from:string;through:string};
+export type FoodStopCompareCandidate={id:string;title:string;localDate:string};
+type FoodStopCompareCash<T>={grossCents:T;refundCents:T;netAfterRefundsCents:T;beforeTaxAndTipsCents:T;taxCents:T;tipCents:T};
+export type FoodStopComparison={state:'choose_stops'|'reviewed'|'withheld';station:{id:string;label:string};window:{from:string;through:string};
+  candidates:FoodStopCompareCandidate[];truncated:boolean;totals:(FoodStopCompareCash<string>&{reviewedContributionCents:string})|null;
+  rows:(FoodStopCompareCandidate & {status:'reviewed'|'other_station'|'refunds_unallocated'|'needs_review'|'overlap';
+    cash:FoodStopCompareCash<number|null>|null;drawerCount:number;separatelyRecordedRefundCents:number|null;reviewedContributionCents:number|null})[]};
 export type FoodStopLedgerReport={
   links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
   cash:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null;beforeTaxAndTipsCents:number|null;
@@ -3498,6 +3505,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
   stopItemTrace:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopItemTrace>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace'),
+  compareFoodStops:(tenant:string,filter:FoodStopComparisonFilter,stops?:string[])=>
+    foodRegisterFetch<FoodStopComparison>(tenant,'/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
   stopLedger:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopLedgerReport>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)),
   stopLedgerCandidates:(tenant:string,stop:string,after?:string)=>

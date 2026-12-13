@@ -18,7 +18,7 @@ export class RegisterStopLedgerError extends Error {
 const unavailable=()=>new RegisterStopLedgerError('REGISTER_STOP_LEDGER_NOT_FOUND');
 const drawerLimit=32;
 
-async function authorize(tx:Tx,s:Scope,write:boolean){
+export async function authorizeFoodStopManager(tx:Tx,s:Omit<Scope,'stop'>,write:boolean){
   // Existing Food service event and actuals writes use this same tenant
   // advisory lock. This report never allocates cash based on wall-clock time.
   await tx.execute(sql`SELECT ${write?sql`pg_advisory_xact_lock`:sql`pg_advisory_xact_lock_shared`}(
@@ -35,6 +35,9 @@ async function authorize(tx:Tx,s:Scope,write:boolean){
       FOR SHARE OF a`);
     if(!grant.rows.length)throw unavailable();
   }
+}
+async function authorize(tx:Tx,s:Scope,write:boolean){
+  await authorizeFoodStopManager(tx,s,write);
   const event=await tx.execute(sql`SELECT 1 FROM module_workflow_items
     WHERE id=${s.stop} AND tenant_id=${s.tenant} AND module_slug='food-truck-ops'
       AND item_type='industry_v1:service_event' AND status='closed' AND deleted_at IS NULL FOR SHARE`);

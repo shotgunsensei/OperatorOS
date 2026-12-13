@@ -10,6 +10,7 @@ import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
+import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -395,6 +396,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {receiptLines(r.data.receiptLines).map(line=><span key={line.id}>{line.sku} · {line.title} · {money(line.proceedsCents)}</span>)}
             <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
             <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
+            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate}
+              onReturned={()=>{setSavedReceipt(r.id);ops.reload();}}/>}
           </div>
         </details>)}
       </section>
@@ -543,7 +546,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <label style={field}>External receipt or batch reference<input name="reference" maxLength={90} required/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Record settlement</button>
           </form></details>}
-          {ops.canManage&&canWrite&&<details><summary>Record a full sale return</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'sale_returned',data:{
+          {ops.canManage&&record.data.checkoutReceiptId&&<button type="button" style={buttonStyles.secondary}
+            onClick={()=>{setSavedReceipt(String(record.data.checkoutReceiptId));setReceiptLookup(String(record.data.checkoutTenderRef));setTab('Checkout');}}>
+            Open original checkout receipt for return
+          </button>}
+          {ops.canManage&&canWrite&&!record.data.checkoutReceiptId&&<details><summary>Record a full sale return</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'sale_returned',data:{
             returnDate:text(form,'returnDate'),saleReceiptReference:text(form,'saleReceipt'),refundReceiptReference:text(form,'refundReceipt'),
             refundedItemCents:amount(text(form,'refundedItem'),99_999_999,1),returnDisposition:text(form,'disposition'),
           }}))}>

@@ -11,6 +11,8 @@ import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import { ChurchProducerCoordinator } from './ChurchProducer';
+import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
+import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
@@ -73,14 +75,19 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const blackouts=records.filter(row=>row.kind==='volunteer_blackout'&&row.status==='blocked');
   const scheduleConflicts=selected ? churchScheduleConflicts(selected,records) : new Map<string,ChurchScheduleConflict>();
   const conflictFor=(id:unknown)=>typeof id==='string'?scheduleConflicts.get(id):undefined;
-  const chosenVolunteer=(id:string)=>activeVolunteers.find(person=>person.id===id&&!conflictFor(id));
-  const renderVolunteer=(person:IndustryRecord)=>{
-    const conflict=conflictFor(person.id);
-    return <option key={person.id} value={person.id} disabled={!!conflict}>
-      {person.title} · {String(person.data.team)}{conflict?' · '+conflictLabel[conflict]:''}
+  const campusZone=selected?.data.recurringCampusId?records.find(row=>row.kind==='church_campus'&&row.id===selected.data.recurringCampusId)?.data.timeZone:undefined;
+  const staffWindow=selected&&(!selected.data.recurringCampusId||typeof campusZone==='string')?churchVolunteerWindow(selected.data,typeof campusZone==='string'?campusZone:undefined):null;
+  const needsProof=(id:string,code:unknown)=>canManage&&typeof code==='string'&&!!code&&!!staffWindow&&!records.some(row=>
+    row.kind==='volunteer_qualification'&&row.status==='verified'&&row.data.volunteerId===id&&row.data.code===code&&
+    String(row.data.from)<=staffWindow.from&&String(row.data.through)>=staffWindow.through);
+  const chosenVolunteer=(id:string,code:unknown)=>activeVolunteers.find(person=>person.id===id&&!conflictFor(id)&&!needsProof(id,code));
+  const renderVolunteer=(person:IndustryRecord,code:unknown)=>{
+    const conflict=conflictFor(person.id),unqualified=needsProof(person.id,code);
+    return <option key={person.id} value={person.id} disabled={!!conflict||unqualified}>
+      {person.title} · {String(person.data.team)}{conflict?' · '+conflictLabel[conflict]:''}{unqualified?' · Missing verified role qualification':''}
     </option>;
   };
-  const conflictedSlots=slots.filter(slot=>slot.status!=='open'&&conflictFor(slot.data.volunteerId));
+  const conflictedSlots=slots.filter(slot=>slot.status!=='open'&&(conflictFor(slot.data.volunteerId)||needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)));
   const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
   const cues = activeRun?.cues ?? [];
   const currentCue = activeRun?.current;
@@ -143,6 +150,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
@@ -357,24 +365,37 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             return <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
             <h4>{slot.title}</h4>
             <p>{slot.status === 'confirmed' ? 'Confirmed' : slot.status === 'assigned' ? 'Awaiting confirmation' : 'Unfilled'}{slot.data.assignment ? ' · ' + String(slot.data.assignment) : ''}</p>
+            {slot.data.qualificationCode&&<p>Requires {String(slot.data.qualificationCode)} through the entire service window.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&<details>
+              <summary>Change qualification while this role is open</summary>
+              <form onSubmit={event=>{
+                event.preventDefault();const fields=new FormData(event.currentTarget);
+                void handle(()=>update(slot,{data:{qualificationCode:String(fields.get('requiredCode')??'').trim().toUpperCase()}}),reload);
+              }}>
+                <label>Qualification code, or blank to clear <input name="requiredCode" defaultValue={String(slot.data.qualificationCode??'')} maxLength={32}/></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Save open role requirement</button>
+              </form>
+            </details>}
+            {selected.status==='planned'&&slot.data.volunteerId&&needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)&&
+              <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
             {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
             {canWrite && selected.status === 'planned' && <div style={line}>
               {slot.status === 'open' ? <>
                 <label>Assign {slot.title} <select value={assignments[slot.id] ?? ''} onChange={e => setAssignments(previous => ({ ...previous, [slot.id]: e.target.value }))}>
                   <option value="">Choose active volunteer</option>
-                  {activeVolunteers.map(renderVolunteer)}
+                  {activeVolunteers.map(person=>renderVolunteer(person,slot.data.qualificationCode))}
                 </select></label>
-                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error || !chosenVolunteer(assignments[slot.id])} onClick={() => {
-                  const person = chosenVolunteer(assignments[slot.id]);
+                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error || !chosenVolunteer(assignments[slot.id],slot.data.qualificationCode)} onClick={() => {
+                  const person = chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
                   if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
               </> : <>
-                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
+                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
                 <form style={form} onSubmit={e => {
                   e.preventDefault();
                   const id = String(new FormData(e.currentTarget).get('replacement') || '');
-                  const person = chosenVolunteer(id);
+                  const person = chosenVolunteer(id,slot.data.qualificationCode);
                   if (!person || (slot.data.volunteerId ? slot.data.volunteerId===person.id : slot.data.assignment===person.title)) return;
                   const submitter=(e.nativeEvent as SubmitEvent).submitter;
                   if (submitter instanceof HTMLButtonElement && submitter.value==='direct') {
@@ -386,7 +407,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                   }
                 }}>
                   <label>Substitute for {String(slot.data.assignment)} <select name="replacement" required defaultValue="">
-                    <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(renderVolunteer)}
+                    <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(person=>renderVolunteer(person,slot.data.qualificationCode))}
                   </select></label>
                   <button type="submit" style={buttonStyles.primary} disabled={disabled || !!error}>Request manager review</button>
                   <button type="submit" name="substitution-mode" value="direct" style={buttonStyles.secondary} disabled={disabled || !!error}>Save substitute for confirmation</button>
@@ -421,10 +442,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </details>
           </article>;})}
           {canWrite && selected.status === 'planned' && <>
-            <form style={form} onSubmit={e => submit(e, 'coverage', 'open', f => ({ serviceId: selected.id, assignment: '', handoff: String(f.get('handoff')) }))}>
+            <form style={form} onSubmit={e => submit(e, 'coverage', 'open', f => ({ serviceId: selected.id, assignment: '', handoff: String(f.get('handoff')), ...(f.get('qualificationCode')?{qualificationCode:String(f.get('qualificationCode')).trim().toUpperCase()}:{}) }))}>
               <h4>Add a coverage slot</h4>
               <label>Role <input name="title" required minLength={2} maxLength={160} placeholder="Greeter, sound tech…" /></label>
               <label>Role handoff <input name="handoff" maxLength={400} /></label>
+              {canManage&&<label>Required adult qualification code (optional) <input name="qualificationCode" maxLength={32} placeholder="AUDIO-DESK"/></label>}
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add role slot</button>
             </form>
             <div style={{ ...line, marginTop: space.md }}>

@@ -2,6 +2,7 @@ import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-sched
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
 import { registerChurchProducerRoutes } from './church-producer-routes.js';
+import { enforceChurchQualificationWrite } from '../lib/industry/church-volunteer-qualification.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -36,6 +37,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
@@ -110,6 +112,7 @@ const notFound = () => new IndustryError(404, 'INDUSTRY_RECORD_NOT_FOUND', 'Reco
 const badState = (error: string) => new IndustryError(409, 'INDUSTRY_STATE_CONFLICT', error);
 const managerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can review a substitution.');
 const resourceManagerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can decide a resource reservation.');
+const qualificationManagerRequired = () => new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','A Church Ops manager must set a role qualification requirement.');
 const readinessManagerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can sign a readiness exception.');
 
 function respond(reply: FastifyReply, error: unknown) {
@@ -282,6 +285,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if(slug==='consignment'&&input.kind==='stock_item'&&
           ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
+        if(slug==='consignment'&&input.kind==='stock_item'&&Object.hasOwn(input.data,'returnReceiptId'))
+          throw invalid('Record a native return from its original checkout receipt.');
         if(slug==='consignment'&&input.kind==='stock_item'&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Reviewed batch intake evidence can only be recorded by the batch command.');
         if(slug==='consignment'&&input.kind==='stock_item'&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data,key)))
@@ -304,12 +309,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchProducerCueFence({tx,tenantId,slug,kind:input.kind,serviceId:data.serviceId,badState});
+          await enforceChurchQualificationWrite({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},canManage:hasManagerAccess(request),badState,notFound,managerRequired:qualificationManagerRequired});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
+          if(slug==='consignment'&&input.kind==='checkout_line_return')return recordConsignmentCheckoutLineReturn(tx,{tenantId,actorId:userId},data,
+            async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
           if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -457,6 +465,9 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Frozen custody terms cannot be changed on an existing intake.');
+          if(slug==='consignment'&&kind==='checkout_line_return')throw badState('A recorded checkout line return cannot be rewritten.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&Object.hasOwn(input.data,'returnReceiptId'))
+            throw invalid('A native return receipt cannot be set directly on a stock line.');
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
@@ -496,6 +507,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(status==='sale_returned'&&input.title&&input.title!==current.title)
               throw badState('Keep the original sold item title with its return.');
             if(status==='sale_returned'&&current.status==='sold'){
+              if(current.data.checkoutReceiptId)throw badState('Open the immutable original checkout receipt to review a native item return.');
               try {applyConsignmentSaleReturn({status,data},current,new Date().toISOString().slice(0,10));}
               catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
               const [alreadyRecorded]=await tx.select({id:items.id}).from(items).where(and(
@@ -517,6 +529,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
           await enforceChurchProducerCueFence({tx,tenantId,slug,kind,serviceId:data.serviceId,badState});
+          await enforceChurchQualificationWrite({tx,tenantId,slug,kind,next:{status,data},current,canManage:hasManagerAccess(request),badState,notFound,managerRequired:qualificationManagerRequired});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

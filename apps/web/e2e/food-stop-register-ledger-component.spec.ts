@@ -23,7 +23,9 @@ test.beforeAll(async()=>{
       import React from 'react';
       import {createRoot} from 'react-dom/client';
       import StopLedger from './src/components/industry/FoodTruckStopRegisterLedger';
-      createRoot(document.getElementById('fixture')).render(<StopLedger tenant=${JSON.stringify(tenant)} stop=${JSON.stringify(stop)} />);
+      import StopComparison from './src/components/industry/FoodTruckStopComparison';
+      createRoot(document.getElementById('fixture')).render(<><StopLedger tenant=${JSON.stringify(tenant)} stop=${JSON.stringify(stop)} />
+        <StopComparison tenant=${JSON.stringify(tenant)} /></>);
     `},
     write:false,bundle:true,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},
     alias:{'@':resolve(root,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
@@ -42,6 +44,8 @@ test.beforeAll(async()=>{
           return result;
         }
         export const foodRegisterApi={
+          stations:(tenant)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stations'),
+          compareFoodStops:(tenant,filter,stops)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
           stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
           stopItemTrace:(tenant,stop)=>fetchFixture(tenant,root(stop)+'/item-trace'),
           stopLedgerCandidates:(tenant,stop,after)=>fetchFixture(tenant,root(stop)+'/candidates'+(after?'?after='+encodeURIComponent(after):'')),
@@ -167,5 +171,56 @@ test('390px closed drawer allocation withholds contribution until manager review
   }});
   expect(boundary.blocked).toEqual([]);
   expect(boundary.reads).toEqual(['report','candidates','report','item-trace','report','item-trace']);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px station/date comparison withholds overlapping closeouts and shows only exact reviewed totals',async({page})=>{
+  const station={id:drawer,label:'Festival register'}, second='2cd59c1b-a314-414b-a373-bdc1425f5802';
+  const rows=[{id:stop,title:'Friday plaza',localDate:'2026-12-12'},{id:second,title:'Saturday market',localDate:'2026-12-13'}];
+  const window={from:'2026-12-12',through:'2026-12-13'};
+  let shouldWithhold=true,compares=0;
+  await page.context().route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin||request.method()!=='GET')return route.abort('blockedbyclient');
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><div id="fixture"></div></html>'});
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname==='/api/modules/food-truck-ops/register/stations')return route.fulfill({json:{stations:[station],nextCursor:null}});
+    if(url.pathname!=='/api/modules/food-truck-ops/register/stop-comparison')return route.abort('blockedbyclient');
+    expect(url.searchParams.get('stationId')).toBe(station.id);
+    expect(url.searchParams.get('from')).toBe(window.from);
+    expect(url.searchParams.get('through')).toBe(window.through);
+    const selected=url.searchParams.get('stops');
+    if(!selected)return route.fulfill({json:{state:'choose_stops',station,window,candidates:rows,truncated:false,rows:[],totals:null}});
+    expect(selected.split(',').sort()).toEqual([stop,second].sort());compares++;
+    const cash={grossCents:2260,refundCents:0,netAfterRefundsCents:2260,beforeTaxAndTipsCents:2000,taxCents:160,tipCents:100};
+    return route.fulfill({json:{state:shouldWithhold?'withheld':'reviewed',station,window,candidates:[],truncated:false,
+      rows:rows.map(row=>({...row,status:shouldWithhold?'overlap':'reviewed',drawerCount:1,separatelyRecordedRefundCents:0,
+        cash:shouldWithhold?null:cash,reviewedContributionCents:shouldWithhold?null:1650})),
+      totals:shouldWithhold?null:{grossCents:'4520',refundCents:'0',netAfterRefundsCents:'4520',
+        beforeTaxAndTipsCents:'4000',taxCents:'320',tipCents:'200',reviewedContributionCents:'3300'}}});
+  });
+  await page.goto(origin);await page.addScriptTag({content:bundle});
+  await page.getByText('Compare closed stops',{exact:true}).first().click();
+  const desk=page.getByRole('region',{name:'Compare closed stops',exact:true});
+  await desk.getByRole('button',{name:'Load comparison stations'}).click();
+  await desk.getByLabel('Comparison station').selectOption(station.id);
+  await desk.getByLabel('From local date').fill(window.from);
+  await desk.getByLabel('Through local date').fill(window.through);
+  await desk.getByRole('button',{name:'Find closed stops'}).click();
+  await desk.getByLabel(/Friday plaza/).check();
+  await expect(desk.getByRole('button',{name:'Compare selected stops'})).toBeDisabled();
+  await desk.getByLabel(/Saturday market/).check();
+  await desk.getByRole('button',{name:'Compare selected stops'}).click();
+  await expect(desk.getByText('Combined totals withheld. Review the flagged stops below.',{exact:true})).toBeVisible();
+  await expect(desk.getByText('Withheld: drawer windows overlap, repeat, or are invalid.',{exact:true})).toHaveCount(2);
+  await expect(desk.getByText('$33.00',{exact:true})).toHaveCount(0);
+  shouldWithhold=false;
+  await desk.getByRole('button',{name:'Compare selected stops'}).click();
+  const sum=desk.getByRole('region',{name:'Reviewed comparison totals'});
+  await expect(sum.getByText('$33.00',{exact:true})).toBeVisible();
+  await expect(sum.getByText('$3.20',{exact:true})).toBeVisible();
+  await expect(sum.getByText('$2.00',{exact:true})).toBeVisible();
+  expect(compares).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
