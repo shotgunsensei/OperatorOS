@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import { churchVolunteerCalendarAttachment } from '../lib/industry/church-volunteer-calendar.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/volunteer-self';
@@ -115,6 +117,50 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         }).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.time).localeCompare(String(b.time)))};
       });
     } catch(error) {return failure(reply,error);}
+  });
+
+  app.get(base+'/calendar/:coverageId',home,async(request,reply)=>{
+    try {
+      const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params);
+      if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+      const file=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const volunteer=await linkedRoster(tx,actor);
+        if(!volunteer)throw notFound();
+        const [coverage]=await tx.select().from(items).where(and(...scope(actor.tenantId,'coverage'),eq(items.id,coverageId),
+          eq(json('volunteerId'),volunteer),eq(items.status,'confirmed'))).limit(1);
+        if(!coverage)throw notFound();
+        const [service]=await tx.select().from(items).where(and(...scope(actor.tenantId,'service'),
+          eq(items.id,String(coverage.data.serviceId)),eq(items.status,'planned'))).limit(1);
+        if(!service)throw notFound();
+        const [accepted]=await tx.select({at:items.createdAt}).from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),
+          eq(items.createdByUserId,actor.userId),eq(items.status,'recorded'),
+          sql`(${items.data} ->> 'coverageId') = ${coverage.id}`,
+          sql`(${items.data} ->> 'volunteerId') = ${volunteer}`,
+          sql`(${items.data} ->> 'response') = 'accept'`,
+          sql`(${items.data} ->> 'coverageVersion') = ${String(coverage.version-1)}`,
+          sql`(${items.data} ->> 'serviceVersion') = ${String(service.version)}`,
+        )).limit(1);
+        if(!accepted)throw badState('Only your own acceptance of the current exact service is downloadable. Ask the coordinator to refresh the assignment if it changed.');
+        const campusId=service.data.recurringCampusId;
+        if(typeof campusId!=='string'||typeof service.data.durationMinutes!=='string')
+          throw badState('This service does not have a verified campus time zone and staffing duration for a calendar file.');
+        const [campus]=await tx.select({data:items.data}).from(items).where(and(...scope(actor.tenantId,'church_campus'),
+          eq(items.id,campusId))).limit(1);
+        if(typeof campus?.data.timeZone!=='string')
+          throw badState('This service does not have a verified campus time zone and staffing duration for a calendar file.');
+        // Verify current availability/qualification exactly as a confirmation, without advancing or writing any record.
+        await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'coverage',current:{...coverage,status:'assigned'},
+          next:{status:'confirmed',data:coverage.data},badState,notFound});
+        try {
+          return churchVolunteerCalendarAttachment({tenantId:actor.tenantId,coverageId:coverage.id,
+            date:String(service.data.date),time:String(service.data.time),durationMinutes:service.data.durationMinutes,
+            timeZone:campus.data.timeZone,serviceVersion:service.version,acceptedAt:accepted.at});
+        }catch{throw badState('The service time is not a single verified campus window. No calendar file was created.');}
+      });
+      return reply.header('Content-Disposition','attachment; filename="church-volunteer-service.ics"')
+        .header('X-Content-Type-Options','nosniff').type('text/calendar; charset=utf-8').send(file);
+    }catch(error){return failure(reply,error);}
   });
 
   app.post(base+'/respond',home,async(request,reply)=>{

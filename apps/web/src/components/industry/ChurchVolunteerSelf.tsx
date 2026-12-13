@@ -81,6 +81,25 @@ export default function ChurchVolunteerSelf() {
     if(!Array.isArray(result.assignments))throw new Error('Could not verify the schedule.');
     setAssignments(result.assignments);
   }
+  async function downloadCalendar(row:Assignment) {
+    if(getActiveTenantId()!==scope)throw new Error('Select the same organization again.');
+    const response=await fetch(base+'/calendar/'+encodeURIComponent(row.coverageId),{
+      credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':scope},
+    });
+    if(!response.ok){
+      const payload=await response.json().catch(()=>null);
+      throw new Error(typeof payload?.error==='string'?payload.error:'Could not verify this calendar file.');
+    }
+    if(!response.headers.get('content-type')?.toLowerCase().startsWith('text/calendar'))
+      throw new Error('The attachment could not be verified as a calendar file.');
+    const blob=await response.blob();
+    if(getActiveTenantId()!==scope)throw new Error('Organization changed. Load assignments again.');
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');link.href=url;link.download='church-volunteer-service.ics';
+    document.body.appendChild(link);link.click();link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+    setResult('Calendar file downloaded. It is a local copy and will not update automatically.');
+  }
   async function send() {
     if(!pending)return;
     try {
@@ -106,6 +125,8 @@ export default function ChurchVolunteerSelf() {
       {row.status==='assigned'&&<button type="button" disabled={working||!!pending} onClick={()=>setPending({
         coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'accept',requestId:crypto.randomUUID(),
       })}>Review acceptance</button>}
+      {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
+        onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
       <button type="button" disabled={working||!!pending} onClick={()=>setPending({
         coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'decline',requestId:crypto.randomUUID(),
       })}>Review decline</button>
