@@ -9,6 +9,7 @@ import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
+import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet, recordConsignmentBatchPayout } from '../lib/industry/consignment-payout.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -217,7 +218,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           throw new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'This record needs manager access.');
         }
         if(slug==='consignment'&&input.kind==='stock_item'&&
-          ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef'].some(key=>Object.hasOwn(input.data,key)))
+          ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data,key)))
           throw invalid('Use the stock hold action to reserve an item.');
         const data = parseRecordData(contract, input.data);
         const { tenantId } = (request as any).tenantContext as { tenantId: string };
@@ -226,6 +227,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId);
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='payout_worksheet')return createConsignmentPayoutWorksheet(tx,{tenantId,actorId:userId},data,badState,notFound);
+          if(slug==='consignment'&&input.kind==='recorded_batch_payout')return recordConsignmentBatchPayout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
             // Uses the same per-tenant/module transaction lock as intake and
             // updates, so agreement activation and intake cannot race.
@@ -356,12 +359,13 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
           if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           if(slug==='consignment'&&kind==='recorded_cart')throw badState('A recorded checkout receipt cannot be rewritten.');
+          if(slug==='consignment'&&(kind==='payout_worksheet'||kind==='recorded_batch_payout'))throw badState('A reviewed payout record cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
           }
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
-            ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef'].some(key=>Object.hasOwn(input.data!,key)))
+            ['holdBy','holdUntil','heldByMe','checkoutReceiptId','checkoutTenderRef','payoutReceiptId'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Use the stock hold action to reserve an item.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
@@ -403,6 +407,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
                 throw badState('That date is in a closed period. Keep the original date and refer the correction to finance.');
             }
           }
+          if(slug==='consignment'&&kind==='stock_item'&&status==='settled'&&current.status!=='settled')
+            await assertConsignmentBatchReferenceUnused(tx,tenantId,data.settlementReference,badState);
           const [updated] = await tx.update(items).set({ title: input.title ?? current.title, status, data,
             version: current.version + 1, updatedAt: new Date(),
           }).where(and(...scope(tenantId, slug), eq(items.id, id), eq(items.itemType, current.itemType),

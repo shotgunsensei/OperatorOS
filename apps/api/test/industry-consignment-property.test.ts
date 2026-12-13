@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates, validateRecordedConsignmentTender } from '../src/lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, prepareConsignmentPayoutLines, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates, validateConsignmentPayoutRecorded, validateRecordedConsignmentTender } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -150,6 +150,16 @@ test('external tender cart uses per-line versions, exact totals, and a canonical
   assert.throws(()=>consignmentContract.recorded_cart.parse({...command,itemRefs:JSON.stringify([a,a])}),/FIELDS_INVALID/);
   validateRecordedConsignmentTender(parsed,3101);
   assert.throws(()=>validateRecordedConsignmentTender({...parsed,recordedTenderCents:3349},3101),/tender must equal/);
+});
+
+test('closed-statement worksheet requires exact live itemized shares and actual full payment evidence',()=>{
+  const a={id:'a',status:'sold',data:{...sale,saleCents:1001}},b={id:'b',status:'sold',data:{...sale,saleCents:2000}};
+  assert.deepEqual(prepareConsignmentPayoutLines([b,a],1808),{total:1808,payouts:[{id:'a',consignorCents:603},{id:'b',consignorCents:1205}]});
+  assert.throws(()=>prepareConsignmentPayoutLines([a,b],1809),/exact closed balance/);
+  assert.throws(()=>prepareConsignmentPayoutLines([{...a,status:'settled'},b],1808),/no longer unpaid/);
+  validateConsignmentPayoutRecorded('2026-11-30','2026-12-06','2026-12-07',1808,1808);
+  assert.throws(()=>validateConsignmentPayoutRecorded('2026-11-30','2026-11-30','2026-12-07',1808,1808),/actual external payout date/);
+  assert.throws(()=>validateConsignmentPayoutRecorded('2026-11-30','2026-12-06','2026-12-07',1808,1807),/amount exactly/);
 });
 
 const jobs=propertyContract.maintenance;
