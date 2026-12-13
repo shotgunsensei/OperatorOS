@@ -100,6 +100,33 @@ test('signed mixed deadline desk preserves exact triage, denies staff and demote
     assert.equal(expectStatus(await call(owner,'POST',uri,review),200).review.id,first.id);
     expectStatus(await call(owner,'POST',uri,{...review,requestId:randomUUID()}),409);
     assert.equal(expectStatus(await call(owner,'GET',path+'?asOf='+asOf),200).groups[0].current.id,first.id);
+    const inbox=path+'/follow-through/inbox',handoff=path+'/'+group.due+'/follow-through';
+    const dispatch={requestId:randomUUID(),reviewId:first.id,expectedSha256:group.sha256,correctionId:inspection.c.id,
+      expectedCorrectionVersion:inspection.c.version,instruction:'Confirm the assigned correction coordination.'};
+    expectStatus(await call(staff,'POST',handoff,dispatch),404);
+    expectStatus(await call(owner,'POST',handoff,{...dispatch,expectedCorrectionVersion:inspection.c.version+1}),409);
+    const task=expectStatus(await call(owner,'POST',handoff,dispatch),201).task;
+    assert.equal(expectStatus(await call(owner,'POST',handoff,dispatch),200).task.id,task.id);
+    assert.equal(task.status,'assigned');
+    assert.deepEqual(expectStatus(await call(unassigned,'GET',inbox),200).tasks,[]);
+    assert.deepEqual(expectStatus(await call(other,'GET',inbox),200).tasks,[]);
+    const workerIndex=await call(staff,'GET',inbox);
+    assert.equal(workerIndex.headers['cache-control'],'private, no-store');
+    assert.deepEqual(expectStatus(workerIndex,200).tasks,[task]);
+    assert.doesNotMatch(workerIndex.body,/Callback follow-up|Synthetic job B|REF-COLLISION|Sensitive synthetic/);
+    const resolve=path+'/follow-through/'+task.id,ack={action:'acknowledge',expectedVersion:task.version,note:'Confirmed same-job coordination.'};
+    expectStatus(await call(unassigned,'PATCH',resolve,ack),404);
+    expectStatus(await call(owner,'PATCH',resolve,ack),404);
+    const response=expectStatus(await call(staff,'PATCH',resolve,ack),200).task;
+    assert.equal(response.status,'acknowledged');assert.equal(response.workerNote,ack.note);
+    assert.deepEqual(expectStatus(await call(staff,'PATCH',resolve,ack),200).task,response);
+    const close={action:'resolve',expectedVersion:response.version,note:'Independent manager reviewed the worker response.'};
+    expectStatus(await call(staff,'PATCH',resolve,close),404);
+    expectStatus(await call(owner,'PATCH',resolve,{...close,expectedVersion:task.version}),409);
+    const done=expectStatus(await call(owner,'PATCH',resolve,close),200).task;
+    assert.equal(done.status,'resolved');assert.equal(done.workerNote,ack.note);assert.equal(done.managerNote,close.note);
+    const native=expectStatus(await call(owner,'GET',inspection.baseCorrection),200);
+    assert.match(JSON.stringify(native),new RegExp(inspection.c.id));
     const nextClaim=expectStatus(await patch(owner,claim,'scheduled'),200);
     const stale=expectStatus(await call(owner,'GET',path+'?asOf='+asOf),200).groups[0];
     assert.equal(stale.current,null);
@@ -109,10 +136,16 @@ test('signed mixed deadline desk preserves exact triage, denies staff and demote
     const second=expectStatus(await call(owner,'POST',uri,{...review,requestId:randomUUID(),previousReviewId:first.id,
       decision:'exception_open',expectedSha256:stale.sha256,note:'Newly scheduled callback needs follow-up.'}),201).review;
     assert.equal(second.previousReviewId,first.id);
+    const task2=expectStatus(await call(owner,'POST',handoff,{...dispatch,requestId:randomUUID(),expectedSha256:stale.sha256,reviewId:second.id}),201).task;
+    const returnTask=path+'/follow-through/'+task2.id;
+    const returned=expectStatus(await call(staff,'PATCH',returnTask,{action:'return',expectedVersion:task2.version,note:'Assigned work needs a new manager plan.'}),200).task;
+    assert.equal(returned.status,'returned');
     const resolved=expectStatus(await patch(owner,nextClaim,'resolved',{resolution:'Actual separately recorded resolution'}),200);
     assert.equal(resolved.status,'resolved');
     const closed=expectStatus(await call(owner,'GET',path+'?asOf='+asOf),200);
     assert.deepEqual(closed.groups,[]);
+    expectStatus(await call(owner,'PATCH',returnTask,{...close,expectedVersion:returned.version}),409);
+    assert.equal(expectStatus(await call(staff,'GET',inbox),200).tasks[0].current,false);
     assert.deepEqual(closed.historical[0].reviews.map((r:{id:string})=>r.id),[second.id,first.id]);
   }finally{
     await app.close();

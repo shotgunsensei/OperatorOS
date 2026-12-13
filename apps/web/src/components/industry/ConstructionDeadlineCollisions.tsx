@@ -6,7 +6,9 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Deadline={id:string;kind:'inspection_correction'|'warranty';projectId:string;jobTitle:string;title:string;status:string;version:number;sourceReference:string|null};
 type Review={id:string;decision:'triage_plan_recorded'|'exception_open';note:string;reviewedAt:string;deadlines:Deadline[]};
-type Group={due:string;sha256:string;jobCount:number;deadlines:Deadline[];current:Review|null;history:Review[]};
+type Task={id:string;version:number;due:string;projectId:string;correctionId:string;correctionVersion:number;instruction:string;
+  workerNote:string|null;managerNote:string|null;status:'assigned'|'acknowledged'|'returned'|'resolved';current:boolean};
+type Group={due:string;sha256:string;jobCount:number;deadlines:Deadline[];current:Review|null;history:Review[];followThrough?:Task[]};
 type Desk={asOf:string;through:string;groups:Group[];historical:{due:string;reviews:Review[]}[]};
 const status={triage_plan_recorded:'Internal triage plan recorded',exception_open:'Needs further follow-up'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -54,6 +56,29 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
     }catch(e){setError(e instanceof Error?e.message:'Reload or retry the same review.');}
     finally{busy.current=false;setWorking(false);}
   }
+  async function handoff(e:FormEvent<HTMLFormElement>,g:Group){
+    e.preventDefault();if(!g.current||!canWrite||busy.current)return;
+    const f=new FormData(e.currentTarget),id=String(f.get('correction')??'');
+    const d=g.deadlines.find(x=>x.id===id&&x.kind==='inspection_correction');if(!d)return;
+    const input={reviewId:g.current.id,expectedSha256:g.sha256,correctionId:id,expectedCorrectionVersion:d.version,instruction:String(f.get('instruction')??'').trim()};
+    const key=JSON.stringify(input);if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
+    busy.current=true;setWorking(true);setError('');setNotice('');
+    try{
+      await api('/'+g.due+'/follow-through',{method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
+      pending.current=undefined;setNotice('Internal follow-through assigned to the current correction worker. No notification was sent.');setSeq(n=>n+1);
+    }catch(e){setError(e instanceof Error?e.message:'The exact handoff could not be recorded.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  async function resolve(e:FormEvent<HTMLFormElement>,task:Task){
+    e.preventDefault();if(!canWrite||busy.current)return;
+    const note=String(new FormData(e.currentTarget).get('resolution')??'').trim();
+    busy.current=true;setWorking(true);setError('');setNotice('');
+    try{
+      await api('/follow-through/'+task.id,{method:'PATCH',body:JSON.stringify({action:'resolve',expectedVersion:task.version,note})});
+      setNotice('Coordination follow-through resolved. No deadline or inspection result changed.');setSeq(n=>n+1);
+    }catch(e){setError(e instanceof Error?e.message:'The exact response could not be resolved.');}
+    finally{busy.current=false;setWorking(false);}
+  }
   return <details style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setVisible(e.currentTarget.open)}>
     <summary>Inspection and warranty deadlines on the same date</summary>
     <p>Compare exact dates already recorded for open inspection corrections and warranty follow-up. A shared date does not prove a scheduling conflict, change a deadline, or indicate an authority result.</p>
@@ -80,11 +105,76 @@ export function ConstructionDeadlineCollisions({tenantId,canWrite,open}:{tenantI
           <button style={buttonStyles.primary} disabled={working}>Save exact internal review</button>
           <button type="button" style={buttonStyles.secondary} onClick={()=>setSelection('')}>Cancel review</button>
         </form>}
+        {canWrite&&g.current&&g.deadlines.some(d=>d.kind==='inspection_correction'&&!g.followThrough?.some(t=>t.current&&t.correctionId===d.id))&&
+          <details><summary>Assign correction follow-through</summary><form style={formStyle} onSubmit={e=>void handoff(e,g)}>
+            <p>Uses the worker already assigned to that exact correction. Do not include details about other jobs.</p>
+            <label>Exact correction <select name="correction" required defaultValue=""><option value="">Choose a correction</option>
+              {g.deadlines.filter(d=>d.kind==='inspection_correction'&&!g.followThrough?.some(t=>t.current&&t.correctionId===d.id))
+                .map(d=><option value={d.id} key={d.id}>{d.title} · v{d.version}</option>)}</select></label>
+            <label>Follow-through instruction <textarea name="instruction" required minLength={6} maxLength={300}/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Assign internal follow-through</button>
+          </form></details>}
+        {!!g.followThrough?.length&&<ul>{g.followThrough.map(task=><li key={task.id}>
+          <p><strong>{task.current?'Current':'Historical'} follow-through · {task.status}</strong> · {task.instruction}</p>
+          {task.workerNote&&<p>Worker response: {task.workerNote}</p>}
+          {task.managerNote&&<p>Manager disposition: {task.managerNote}</p>}
+          {canWrite&&task.current&&['acknowledged','returned'].includes(task.status)&&<form style={formStyle} onSubmit={e=>void resolve(e,task)}>
+            <label>Manager disposition <textarea name="resolution" required minLength={6} maxLength={300}/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Resolve reviewed coordination</button>
+          </form>}
+        </li>)}</ul>}
         {!!g.history.length&&<details><summary>Mixed deadline review history</summary><History reviews={g.history} currentId={g.current?.id}/></details>}
       </article>)}
       {!!desk.historical.length&&<details><summary>Dates that no longer have a mixed group</summary>
         {desk.historical.map(item=><section key={item.due}><h4>{item.due}</h4><History reviews={item.reviews}/></section>)}
       </details>}
     </>}
+  </details>;
+}
+
+export function ConstructionDeadlineFollowThroughInbox({tenantId,canWrite}:{tenantId:string;canWrite:boolean}){
+  const [opened,setOpened]=useState(false),[items,setItems]=useState<Task[]>(),[error,setError]=useState(''),[statusText,setStatusText]=useState('');
+  const [epoch,bump]=useState(0),[working,setWorking]=useState(false);
+  const pending=useRef(false),aborter=useRef<AbortController>();
+  const base='/api/modules/permit-warranty/deadline-collisions/follow-through/';
+  async function api<T>(suffix:string,opts:RequestInit={}){
+    const check=()=>{if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the inbox.');};
+    check();const r=await fetch(base+suffix,{...opts,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const body=await r.json();check();
+    if(!r.ok)throw new Error(typeof body.error==='string'?body.error:'The exact response could not be confirmed.');
+    return body as T;
+  }
+  useEffect(()=>{
+    if(!opened)return;
+    const c=new AbortController();aborter.current=c;setItems(undefined);setError('');pending.current=false;setWorking(false);
+    void api<{tasks:Task[]}>('inbox',{signal:c.signal}).then(v=>{if(!c.signal.aborted)setItems(v.tasks);})
+      .catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:'Could not load assigned follow-through.');});
+    return ()=>c.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[opened,tenantId,epoch]);
+  async function answer(e:FormEvent<HTMLFormElement>,task:Task){
+    e.preventDefault();if(!canWrite||pending.current||!aborter.current)return;
+    const f=new FormData(e.currentTarget),{signal}=aborter.current;pending.current=true;setWorking(true);setError('');
+    try{
+      await api(task.id,{method:'PATCH',signal,body:JSON.stringify({expectedVersion:task.version,action:f.get('action'),note:f.get('note')})});
+      if(!signal.aborted){setStatusText('Response recorded. No deadline changed and nobody was notified.');bump(n=>n+1);}
+    }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Response not confirmed.');}
+    finally{if(!signal.aborted){pending.current=false;setWorking(false);}}
+  }
+  return <details style={{...cardStyle,padding:space.md,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
+    <summary>My assigned deadline follow-through</summary>
+    <p>Respond to an internal coordination request on your assigned correction. This does not change an official deadline or record an inspection result.</p>
+    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>bump(n=>n+1)}>Reload my assignments</button>
+    {error&&<p role="alert">{error}</p>}{statusText&&<p role="status">{statusText}</p>}
+    {items?.length===0&&<p>No deadline follow-through assigned to you.</p>}
+    {items?.map(t=><article key={t.id}><h4>{t.due} · {t.current?t.status:'Historical'}</h4><p>{t.instruction}</p>
+      {t.workerNote&&<p>Your response: {t.workerNote}</p>}{t.managerNote&&<p>Manager disposition: {t.managerNote}</p>}
+      {canWrite&&t.current&&t.status==='assigned'&&<form style={formStyle} onSubmit={e=>void answer(e,t)}>
+        <label>Your action <select name="action" required defaultValue=""><option value="">Choose response</option>
+          <option value="acknowledge">Acknowledge assigned coordination</option><option value="return">Return to manager</option></select></label>
+        <label>Response note <textarea name="note" required minLength={6} maxLength={300}/></label>
+        <button type="submit" style={buttonStyles.secondary} disabled={working}>Record my follow-through response</button>
+      </form>}
+    </article>)}
   </details>;
 }
