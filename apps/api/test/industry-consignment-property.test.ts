@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../src/lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates, validateRecordedConsignmentTender } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -137,6 +137,19 @@ test('persisted POS evidence validates canonical mapping and server-recomputed a
   assert.throws(()=>contract.parse({...proof,evidenceA:proof.evidenceA.replace('U+000000','U+000001')}),/EVIDENCE_INVALID/);
   assert.throws(()=>contract.parse({...proof,rawFile:'reference,person'}),/FIELDS_INVALID/);
   assert.throws(()=>contract.validateState({status:'recorded',data:proof},{status:'recorded',data:proof}),/cannot be rewritten/);
+});
+
+test('external tender cart uses per-line versions, exact totals, and a canonical one-of-one basket',()=>{
+  const a={id:'11111111-1111-4111-8111-111111111111',version:3,askingCents:1100};
+  const b={id:'22222222-2222-4222-8222-222222222222',version:7,askingCents:2001};
+  const command={tenderReference:' SYNTH-CASH-11 ',tenderMethod:'cash',recordedOn:'2026-12-05',itemRefs:JSON.stringify([b,a]),
+    externalTaxCents:249,recordedTenderCents:3350};
+  const parsed=consignmentContract.recorded_cart.parse(command);
+  assert.equal(parsed.tenderReference,'SYNTH-CASH-11');
+  assert.deepEqual(JSON.parse(String(parsed.itemRefs)),[a,b]);
+  assert.throws(()=>consignmentContract.recorded_cart.parse({...command,itemRefs:JSON.stringify([a,a])}),/FIELDS_INVALID/);
+  validateRecordedConsignmentTender(parsed,3101);
+  assert.throws(()=>validateRecordedConsignmentTender({...parsed,recordedTenderCents:3349},3101),/tender must equal/);
 });
 
 const jobs=propertyContract.maintenance;

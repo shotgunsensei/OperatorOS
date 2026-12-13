@@ -17,6 +17,15 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(r.request().method()==='PATCH'&&/\/industry-operations\/stock-cart-[ab]$/.test(u.pathname)){
+    const id=u.pathname.split('/').at(-1), current=rows.find(row=>row.id===id)!;
+    const d=r.request().postDataJSON();
+    expect(d.expectedVersion).toBe(current.version);
+    expect(d.status).toBe('held');
+    const saved={...current,status:'held',version:current.version+1,data:{...current.data,heldByMe:true,holdUntil:new Date(Date.now()+900_000).toISOString()}};
+    rows[rows.indexOf(current)]=saved;
+    return r.fulfill({json:saved});
+  }
   if(r.request().method()==='PATCH'&&u.pathname.endsWith('/industry-operations/stock-hold')){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     const current=rows.find(record=>record.id==='stock-hold')!;
@@ -46,6 +55,24 @@ async function start(page:Page,path:string,rows:Row[]){
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
+    if(d.kind==='recorded_cart'){
+      expect(d.data.tenderReference).toBe('OUTSIDE-070');
+      expect(d.data.externalTaxCents).toBe(125);
+      expect(d.data.recordedTenderCents).toBe(3226);
+      const requested=JSON.parse(d.data.itemRefs) as Array<{id:string;version:number;askingCents:number}>;
+      expect(requested.length).toBe(2);
+      const lines=requested.map(line=>{
+        const item=rows.find(record=>record.id===line.id)!;
+        expect(item.status).toBe('held');
+        expect(item.version).toBe(line.version);
+        const saved={...item,status:'sold',version:item.version+1,data:{...item.data,saleCents:line.askingCents}};
+        rows[rows.indexOf(item)]=saved;
+        return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents:line.askingCents};
+      });
+      const receipt=row('checkout-receipt','recorded_cart','Recorded checkout','recorded',{...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines)});
+      rows.push(receipt);
+      return r.fulfill({status:201,json:receipt});
+    }
     const closed=d.kind==='period_statement';
     const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
       periodStart:d.data.month+'-01',periodThrough:d.data.month+'-28',openingCents:600,salePayableCents:3000,
@@ -64,6 +91,39 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
+  row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
+ ];
+ await start(page,'pos',rows);
+ const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await scan.fill('DISH-1');await scan.press('Enter');
+ await page.getByRole('button',{name:'Hold and add to checkout'}).click();
+ await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ await scan.fill('VASE-2');await scan.press('Enter');
+ await page.getByRole('button',{name:'Hold and add to checkout'}).click();
+ await expect(page.getByRole('button',{name:'In checkout',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ const checkout=page.getByRole('region',{name:'Recorded tender checkout'});
+ await expect(checkout.getByText('Listed item proceeds:',{exact:false})).toContainText('$31.01');
+ await checkout.getByRole('combobox',{name:'Already accepted tender'}).selectOption('cash');
+ await checkout.getByRole('textbox',{name:'External receipt or unique cash drawer reference'}).fill('OUTSIDE-070');
+ await checkout.getByRole('textbox',{name:'Tax charged externally (USD)'}).fill('1.25');
+ await checkout.getByRole('textbox',{name:'Full tender already accepted (USD)'}).fill('32.26');
+ await checkout.getByRole('checkbox',{name:/verified every held item/}).check();
+ await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
+ const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
+ await expect(receipts.getByText(/OUTSIDE-070.*\$32\.26/)).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Checkout',exact:true}).click();
+ await receipts.getByRole('textbox',{name:'Find exact external reference'}).fill('outside-070');
+ await receipts.getByText(/OUTSIDE-070.*\$32\.26/).click();
+ await expect(receipts.getByText('VASE-2 · Vase · $20.01',{exact:true})).toBeVisible();
+ expect(rows.filter(record=>record.kind==='recorded_cart')).toHaveLength(1);
+});
 
 test('manager records signed correction without changing its original closed statement',async({page})=>{
  await page.setViewportSize({width:390,height:844});

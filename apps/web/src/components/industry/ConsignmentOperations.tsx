@@ -13,7 +13,7 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Consignors','Settlements','POS review'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
@@ -23,6 +23,23 @@ function amount(value: string, maximum: number, minimum: number) {
   return cents;
 }
 function text(form: FormData, key: string) { return String(form.get(key) ?? '').trim(); }
+function checkoutMoney(value:string,maximum:number,minimum:number) {
+  if(!/^\d{1,8}(?:\.\d{1,2})?$/.test(value))throw new Error('Enter an amount in USD with at most two decimal places.');
+  const [whole,decimal='']=value.split('.');
+  const cents=Number(whole)*100+Number(decimal.padEnd(2,'0'));
+  if(cents<minimum||cents>maximum)throw new Error('The amount is outside the supported range.');
+  return cents;
+}
+function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number}>{
+  if(typeof value!=='string'||value.length>5000)return [];
+  try{
+    const rows=JSON.parse(value);
+    if(!Array.isArray(rows)||rows.length>8)return [];
+    if(rows.some(row=>!row||typeof row.id!=='string'||typeof row.title!=='string'||typeof row.sku!=='string'||
+      !Number.isSafeInteger(row.proceedsCents)||row.proceedsCents<=0))return [];
+    return rows;
+  }catch{return [];}
+}
 
 export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
@@ -41,6 +58,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
   const [intakeConsignor,setIntakeConsignor]=useState('');
+  const [basketIds,setBasketIds]=useState<string[]>([]);
+  const [savedReceipt,setSavedReceipt]=useState('');
+  const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   const [formError,setFormError]=useState('');
   const consignors=ops.records.filter(r=>r.kind==='consignor');
@@ -79,6 +99,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     return {sale,seller,store:sale-seller};
   };
   const selectedItem=stock.find(r=>r.id===selected);
+  const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
   function downloadStockTag(record:typeof stock[number]) {
     if(!canWrite||ops.refreshRequired||record.tenantId!==tenantId||!['received','on_floor'].includes(record.status))return;
@@ -137,6 +158,26 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
   const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
   const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const basket=stock.filter(r=>basketIds.includes(r.id));
+  const basketReady=basket.length>0&&basket.length===basketIds.length&&basket.every(r=>r.status==='held'&&r.data.heldByMe===true&&!holdExpired(r));
+  const listedProceeds=basket.reduce((sum,r)=>sum+Number(r.data.askingPriceCents),0);
+  async function addToCheckout(record:typeof stock[number]){
+    if(!canEdit||basketIds.includes(record.id)||basketIds.length>=8)return;
+    setFormError('');
+    try{
+      if(record.status==='on_floor')await ops.update(record,{status:'held'});
+      else if(record.status!=='held'||record.data.heldByMe!==true||holdExpired(record))throw new Error('Only available or active held items can be added.');
+      setBasketIds(ids=>ids.includes(record.id)?ids:[...ids,record.id]);
+    }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');}
+  }
+  async function releaseFromCheckout(record:typeof stock[number]){
+    if(!canEdit)return;
+    setFormError('');
+    try {
+      if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'});
+      setBasketIds(ids=>ids.filter(id=>id!==record.id));
+    }catch(e){setFormError(e instanceof Error?e.message:'Could not release this item. Refresh before continuing.');}
+  }
   const run=async (event: FormEvent<HTMLFormElement>,action:(input:FormData)=>Promise<unknown>, options:{reset?:boolean;close?:boolean}={})=>{
     event.preventDefault();
     if (!canEdit) return;
@@ -187,9 +228,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
             {canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
+              {(record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record)))&&<button type="button"
+                style={buttonStyles.secondary} disabled={!canEdit||basketIds.length>=8||basketIds.includes(record.id)}
+                onClick={()=>void addToCheckout(record)}>{basketIds.includes(record.id)?'In checkout':record.status==='held'?'Add held item to checkout':'Hold and add to checkout'}</button>}
               {record.status==='on_floor'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'held')}>Hold item for 15 minutes</button>}
               {record.status==='held'&&(record.data.heldByMe===true||holdExpired(record))&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>{holdExpired(record)?'Release expired hold':'Release hold'}</button>}
-              {canLogSale(record) && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
+              {canLogSale(record) && !basketIds.includes(record.id)&&<button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
               {['received','on_floor'].includes(record.status)&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>downloadStockTag(record)}>Download printable tag</button>}
             </div>}
@@ -199,7 +243,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
         {canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
-          {canLogSale(selectedItem) && <form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
+          {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
             <h3>Record a sale already completed</h3>
             <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
             <small>Enter item proceeds after discounts, excluding sales tax. The saved consignor split is applied to that amount.</small>
@@ -262,6 +306,54 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Receive stock</button>
         </form>}
       </div>
+    </div>}
+    {!ops.loading&&!ops.error&&tab==='Checkout'&&<div style={grid}>
+      <section style={panel} aria-label="Recorded tender checkout">
+        <h2 style={{margin:0}}>Scan and stage a basket</h2>
+        <p>Scan an exact SKU in Inventory, then hold and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
+        <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Inventory')}>Open inventory scanner</button>
+        {!basket.length&&<p>No items in this basket. Existing holds can be re-added from Inventory.</p>}
+        <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
+          {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
+            <span>{String(r.data.sku)} · {money(Number(r.data.askingPriceCents))} · {r.status==='held'&&!holdExpired(r)?'held':'not held'}</span>
+            <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
+          </li>)}
+        </ul>
+        {basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
+        {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
+        {canWrite&&basketReady&&<form style={field} onSubmit={e=>void run(e,async form=>{
+          const record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:{
+            tenderReference:text(form,'tenderRef'),tenderMethod:text(form,'tenderMethod'),recordedOn:shopDate,
+            externalTaxCents:checkoutMoney(text(form,'tax'),99_999_999,0),
+            recordedTenderCents:checkoutMoney(text(form,'tender'),899_999_991,1),
+            itemRefs:JSON.stringify(basket.map(r=>({id:r.id,version:r.version,askingCents:Number(r.data.askingPriceCents)}))),
+          }});
+          setSavedReceipt(record.id);setReceiptLookup(String(record.data.tenderReference));setBasketIds([]);ops.reload();
+        })}>
+          <label style={field}>Already accepted tender<select required name="tenderMethod"><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
+          <label style={field}>External receipt or unique cash drawer reference<input name="tenderRef" required maxLength={90}/></label>
+          <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" defaultValue="0.00"/></label>
+          <label style={field}>Full tender already accepted (USD)<input name="tender" required inputMode="decimal"/></label>
+          <label><input type="checkbox" required/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
+          <button disabled={!canEdit} style={buttonStyles.primary}>Record checkout and create receipt</button>
+        </form>}
+        <small>If a response is lost, refresh and look up the original tender reference in receipts before trying again. Never collect a second tender to resolve an uncertain checkout.</small>
+      </section>
+      <section style={panel} aria-label="Recorded checkout receipts">
+        <h2 style={{margin:0}}>Checkout receipts</h2>
+        <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
+        {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
+        {receipts.map(r=><details key={r.id} open={savedReceipt===r.id?true:undefined}>
+          <summary>{String(r.data.tenderReference)} · {String(r.data.recordedOn)} · {money(Number(r.data.recordedTenderCents))}</summary>
+          <div style={panel}>
+            <span>Receipt {r.id} · {String(r.data.itemCount)} item(s)</span>
+            {receiptLines(r.data.receiptLines).map(line=><span key={line.id}>{line.sku} · {line.title} · {money(line.proceedsCents)}</span>)}
+            <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
+            <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
+          </div>
+        </details>)}
+      </section>
     </div>}
     {!ops.loading && !ops.error && tab==='Consignors' && <div style={grid}>
       <section style={panel} aria-label="Consignor directory">
