@@ -60,6 +60,26 @@ const serviceTemplate=(input:unknown) => {
 const reservationTime:Field={max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)};
 
 export const churchContract = {
+  service_blocker: {
+    parse:record({serviceId:id,owner:required(90),due:day,detail:required(450),decision:text(450)}),
+    initial:'open',parent:{kind:'service',field:'serviceId'},
+    transitions:{open:['resolved','exception'],resolved:[],exception:[]},
+    validateState(next,current) {
+      const {serviceId,owner,due,detail,decision}=next.data;
+      if(current&&current.status!=='open')throw new Error('This readiness decision is locked.');
+      if(current&&serviceId!==current.data.serviceId)throw new Error('A blocker cannot move to a different service.');
+      if(next.status==='open'?!!decision:!decision)throw new Error('Record a decision note only when resolving or signing an exception.');
+      if(current&&next.status!=='open'&&(owner!==current.data.owner||due!==current.data.due||detail!==current.data.detail))
+        throw new Error('Review the latest blocker before recording its decision.');
+    },
+  },
+  service_after_action: {
+    parse:record({serviceId:id,summary:required(800),followUp:text(450)}),
+    initial:'recorded',managerWriteOnly:true,parent:{kind:'service',field:'serviceId'},transitions:{recorded:[]},
+    validateState(_next,current) {
+      if(current)throw new Error('A saved after-action record is locked. Add a separate follow-up record.');
+    },
+  },
   church_resource: {
     parse:record({code:{max:32,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(value)},
       category:{max:9,required:true,check:value=>value==='room'||value==='equipment'},location:required(120)}),
