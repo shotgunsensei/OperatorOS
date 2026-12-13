@@ -216,6 +216,71 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(markdownAudit.length,1);
     assert.equal(markdownAudit[0].userId,staff.id);
 
+    const binOwner=await checked('POST',inventory,{kind:'consignor',title:'Bin fixture consignee',data:{reference:'BIN-SCOPE'}});
+    const binFixtureData={...stockData,consignorId:binOwner.id,sku:'BIN-STOCK'};
+    const binStock=await checked('POST',inventory,{kind:'stock_item',title:'Storage fixture',data:binFixtureData});
+    const binBody=(item:IndustryRow,from:string|null,destination:string,reference:string)=>({
+      kind:'bin_transfer',title:'Fixture move',data:{
+        stockId:item.id,expectedVersion:item.version,expectedFrom:from,destination,sku:String(item.data.sku),
+        reference,reason:'Moved to the verified shelf.',reviewed:true,
+      },
+    });
+    const listBin=async(id:string)=>{
+      const {records}=await checked('GET',inventory);
+      return records.find((r:IndustryRow)=>r.id===id) as IndustryRow;
+    };
+    const binPlacement=binBody(binStock,null,'Shop/Intake/B1','BIN-PLACE-001');
+    assert.equal((await call('POST',inventory,binPlacement,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,binPlacement,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{kind:'stock_item',title:'Raw bin stock',data:{
+      ...binFixtureData,sku:'RAW-BIN',binCode:'SHOP/INTAKE/B1',
+    }})).statusCode,400);
+    assert.equal((await call('PATCH',inventory+'/'+binStock.id,{expectedVersion:binStock.version,data:{binCode:'SHOP/INTAKE/C1'}})).statusCode,400);
+    const firstBin=await checked('POST',inventory,binPlacement);
+    assert.equal(firstBin.data.expectedFrom,null);
+    assert.equal(firstBin.data.destination,'SHOP/INTAKE/B1');
+    const placedBinStock=await listBin(binStock.id);
+    assert.equal(placedBinStock.version,binStock.version+1);
+    assert.equal(placedBinStock.status,'received');
+    assert.deepEqual(placedBinStock.data,{...binStock.data,binCode:'SHOP/INTAKE/B1',binTransferId:firstBin.id});
+    const binOnFloor=await stage(inventory,placedBinStock,'on_floor');
+    assert.equal(binOnFloor.data.binTransferId,firstBin.id);
+    const binMove=binBody(binOnFloor,'SHOP/INTAKE/B1','SHOP/FLOOR/A2','BIN-TRANSFER-001');
+    const wrongBinSource={...binMove,data:{...binMove.data,expectedFrom:'SHOP/INTAKE/Z1'}};
+    assert.equal((await call('POST',inventory,wrongBinSource)).statusCode,409);
+    const binRace=await Promise.all([
+      call('POST',inventory,binMove),
+      call('POST',inventory,{...binMove,data:{...binMove.data,reference:'bin-transfer-001',sku:'bin-stock'}}),
+    ]);
+    assert.deepEqual(binRace.map(r=>r.statusCode).sort(),[200,201],binRace.map(r=>r.body).join(' '));
+    const movedBinEvent=binRace[0].json();
+    assert.equal(binRace[1].json().id,movedBinEvent.id);
+    assert.equal(movedBinEvent.data.sku,'BIN-STOCK');
+    assert.equal(movedBinEvent.data.stageAtMove,'on_floor');
+    assert.equal((await call('POST',inventory,{...binMove,data:{...binMove.data,destination:'SHOP/FLOOR/B3'}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...binMove,data:{...binMove.data,reference:'BIN-STALE-001'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+movedBinEvent.id,{
+      expectedVersion:movedBinEvent.version,title:'Rewrite move',
+    })).statusCode,409);
+    const keptBinStock=await listBin(binStock.id);
+    assert.deepEqual(keptBinStock.data,{...binOnFloor.data,binCode:'SHOP/FLOOR/A2',binTransferId:movedBinEvent.id});
+    assert.equal(keptBinStock.version,binOnFloor.version+1);
+    await checked('POST',inventory,{kind:'stock_item',title:'Duplicate bin marker',data:{...binFixtureData,sku:'bin-stock'}});
+    assert.equal((await call('POST',inventory,binBody(keptBinStock,'SHOP/FLOOR/A2','SHOP/FLOOR/A3','BIN-AMBIGUOUS'))).statusCode,409);
+    const binHeld=await stage(inventory,keptBinStock,'held');
+    assert.equal(binHeld.data.binTransferId,movedBinEvent.id);
+    const deniedHeldMove=await call('POST',inventory,binBody(binHeld,'SHOP/FLOOR/A2','SHOP/FLOOR/A3','BIN-HELD-001'));
+    assert.equal(deniedHeldMove.statusCode,409,deniedHeldMove.body);
+    const binSold=await stage(inventory,binHeld,'sold',{saleDate:today,saleCents:8100});
+    assert.equal(binSold.data.binCode,'SHOP/FLOOR/A2');
+    assert.equal(binSold.data.binTransferId,movedBinEvent.id);
+    assert.equal(binSold.data.saleCents,8100);
+    assert.equal((await call('POST',inventory,binBody(binSold,'SHOP/FLOOR/A2','SHOP/ARCHIVE/A3','BIN-SOLD-001'))).statusCode,409);
+    const binAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,movedBinEvent.id),eq(activityFeed.action,'consignment_bin_transferred')));
+    assert.equal(binAudit.length,1);
+    assert.equal(binAudit[0].userId,staff.id);
+
     const revision={kind:'consignor_agreement',title:'Shop agreement',data:{
       consignorId:consignor.id,effectiveOn:today,consignorShareBps:6_500,
     }};

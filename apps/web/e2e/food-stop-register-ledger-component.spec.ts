@@ -1,0 +1,153 @@
+import { expect,test,type Page } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname,resolve } from 'node:path';
+import { build } from 'esbuild';
+
+const origin='http://127.0.0.1:55788';
+const tenant='bbeb5ced-55f2-4059-b8b1-5ac38a422045';
+const stop='79a3b879-fab5-47ce-a511-db07d844ddf4';
+const drawer='e4d1ca0d-eec2-4ce1-9ffe-9500fb0d4123';
+const basis='37a9'.repeat(16);
+const path='/api/modules/food-truck-ops/register/stop-ledgers/'+stop;
+const candidate={id:drawer,stationLabel:'Festival side window',closedAt:'2026-12-13T03:25:00Z',revision:0};
+let bundle:string;
+
+test.beforeAll(async()=>{
+  const root=resolve(import.meta.dirname,'..');
+  const require=createRequire(resolve(root,'package.json'));
+  const palette=readFileSync(resolve(root,'src/components/SaasLayout.tsx'),'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
+  if(!palette)throw new Error('Could not locate the real OperatorOS palette');
+  const built=await build({
+    stdin:{resolveDir:root,loader:'tsx',contents:`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import StopLedger from './src/components/industry/FoodTruckStopRegisterLedger';
+      createRoot(document.getElementById('fixture')).render(<StopLedger tenant=${JSON.stringify(tenant)} stop=${JSON.stringify(stop)} />);
+    `},
+    write:false,bundle:true,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},
+    alias:{'@':resolve(root,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
+    plugins:[{name:'closed-stop-loopback-boundary',setup(plugin){
+      plugin.onResolve({filter:/components[\\/]SaasLayout(?:\.tsx)?$/},()=>({path:'palette',namespace:'ledger-palette'}));
+      plugin.onLoad({filter:/.*/,namespace:'ledger-palette'},()=>({loader:'js',contents:'export '+palette}));
+      plugin.onResolve({filter:/^@\/lib\/auth$/},()=>({path:'stop-ledger-api',namespace:'ledger-api'}));
+      plugin.onLoad({filter:/.*/,namespace:'ledger-api'},()=>({loader:'js',contents:`
+        const root=stop=>'/api/modules/food-truck-ops/register/stop-ledgers/'+encodeURIComponent(stop);
+        async function fetchFixture(tenant,path,method='GET',data){
+          const response=await fetch(path,{method,cache:'no-store',headers:{
+            'content-type':'application/json','x-tenant-id':tenant,
+          },body:data===undefined?undefined:JSON.stringify(data)});
+          const result=await response.json();
+          if(!response.ok)throw result;
+          return result;
+        }
+        export const foodRegisterApi={
+          stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
+          stopLedgerCandidates:(tenant,stop,after)=>fetchFixture(tenant,root(stop)+'/candidates'+(after?'?after='+encodeURIComponent(after):'')),
+          allocateStopDrawer:(tenant,stop,drawer,id,body)=>fetchFixture(tenant,root(stop)+'/drawers/'+encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',body),
+          confirmStopLedger:(tenant,stop,id,body)=>fetchFixture(tenant,root(stop)+'/reviews/'+encodeURIComponent(id),'PUT',body),
+        };
+      `}));
+    }}],
+  });
+  bundle=built.outputFiles[0].text;
+});
+
+type Link={action:string;revision:number;reason:string};
+type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
+
+async function mount(page:Page){
+  let linked=false,reviewed=false;
+  const reads:string[]=[];
+  const blocked:string[]=[];
+  const writeRequests:{id:string;body:Link|Review}[]=[];
+  const fixture=()=>({
+    links:linked?[{...candidate,revision:1}]:[],state:reviewed?'reviewed':linked?'needs_review':'no_drawers',
+    basisDigest:basis,contributionCents:reviewed?1650:null,
+    cash:{grossCents:linked?2260:0,refundCents:0,netAfterRefundsCents:linked?2260:0,
+      beforeTaxAndTipsCents:linked?2000:null,taxCents:linked?160:null,tipCents:linked?100:null,
+      receipts:linked?1:0,recipeCoveredReceipts:linked?1:0,varianceDrawers:0},
+    costs:{foodCents:200,laborCents:100,feesCents:50},
+    review:reviewed?{id:'reviewed-fixture',reviewedAt:'2026-12-13T03:29:00Z'}:null,
+  });
+  await page.context().route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin){blocked.push(request.url());return route.abort('blockedbyclient');}
+    if(request.method()==='GET'&&url.pathname==='/')return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closed stop fixture</title><link rel="icon" href="data:,"><div id="fixture"></div></html>'});
+    if(request.headers()['x-tenant-id']!==tenant){blocked.push(request.url());return route.abort('blockedbyclient');}
+    if(request.method()==='GET'&&url.pathname===path){
+      reads.push('report');return route.fulfill({json:fixture()});
+    }
+    if(request.method()==='GET'&&url.pathname===path+'/candidates'){
+      reads.push('candidates');return route.fulfill({json:{drawers:linked?[]:[candidate],nextCursor:null}});
+    }
+    if(request.method()==='PUT'&&url.pathname.startsWith(path+'/drawers/'+drawer+'/')){
+      const body=request.postDataJSON() as Link;
+      writeRequests.push({id:url.pathname.split('/').at(-1)!,body});
+      if(linked||body.action!=='link'||body.revision!==0||!body.reason)return route.fulfill({status:409,json:{code:'REGISTER_STOP_DRAWER_CHANGED'}});
+      linked=true;
+      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,revision:1}});
+    }
+    if(request.method()==='PUT'&&url.pathname.startsWith(path+'/reviews/')){
+      const body=request.postDataJSON() as Review;
+      writeRequests.push({id:url.pathname.split('/').at(-1)!,body});
+      if(!linked||reviewed||body.basisDigest!==basis||body.allCashDrawers!==true||!body.reason)
+        return route.fulfill({status:409,json:{code:'REGISTER_STOP_REVIEW_CHANGED'}});
+      reviewed=true;
+      return route.fulfill({status:201,json:{id:writeRequests.at(-1)!.id,contributionCents:1650}});
+    }
+    blocked.push(request.url());return route.abort('blockedbyclient');
+  });
+  await page.goto(origin);await page.addScriptTag({content:bundle});
+  return {reads,blocked,writeRequests};
+}
+
+test('390px closed drawer allocation withholds contribution until manager review, then shows internal $16.50',async({page})=>{
+  const boundary=await mount(page);
+  await page.getByText('Linked register cash contribution',{exact:true}).click();
+  const report=page.getByRole('region',{name:'Linked register cash contribution',exact:true});
+  const dollars=report.getByText('$16.50',{exact:true});
+  await report.getByRole('button',{name:'Load register report'}).click();
+  await expect(report.getByText('No closed cash drawers linked.',{exact:true})).toBeVisible();
+  await expect(dollars).toHaveCount(0);
+  await report.getByRole('button',{name:'Find unallocated closed drawers'}).click();
+  const picker=report.getByRole('form',{name:'Allocate a closed drawer'});
+  const submit=picker.getByRole('button',{name:'Link closed drawer'});
+  await expect(submit).toBeDisabled();
+  await expect(picker.getByRole('option').filter({hasText:'Festival side window'})).toHaveCount(1);
+  await picker.getByRole('combobox',{name:'Closed drawer',exact:true}).selectOption(drawer);
+  await picker.getByLabel('Allocation reason').fill('Matched the one closed drawer to this stop');
+  await submit.click();
+  await expect(report.getByRole('region',{name:'Linked closed drawers'}).getByText(/Festival side window/)).toBeVisible();
+  await expect(report.getByText('$22.60',{exact:true})).toHaveCount(2);
+  await expect(report.getByText('$20.00',{exact:true})).toBeVisible();
+  await expect(report.getByText('1 of 1',{exact:true})).toBeVisible();
+  await expect(report.getByText('Confirm the allocations and recorded direct costs before showing contribution.')).toBeVisible();
+  await expect(dollars).toHaveCount(0);
+  const form=report.getByRole('form',{name:'Confirm register contribution'});
+  const confirm=form.getByRole('button',{name:'Confirm register contribution'});
+  await form.getByLabel('Review note').fill('Checked all cash drawers and the recorded stop costs');
+  // Native required checkbox blocks submit, not just the React handler.
+  await confirm.click();
+  expect(boundary.writeRequests).toHaveLength(1);
+  await form.getByRole('checkbox').check();
+  await confirm.click();
+  await expect(dollars).toBeVisible();
+  await expect(report.getByText('Manager reviewed the linked cash drawers and recorded direct costs.')).toBeVisible();
+  await expect(form).toHaveCount(0);
+  // The comparison is an internal read/review: no publish, share, payment or
+  // provider-outbound action exists, before or after the confirmation.
+  await expect(report.getByRole('button',{name:/publish|send|share|pay now/i})).toHaveCount(0);
+  await expect(report.getByRole('link')).toHaveCount(0);
+  expect(boundary.writeRequests).toHaveLength(2);
+  expect(boundary.writeRequests[0]).toMatchObject({id:expect.stringMatching(/^[a-f0-9-]{36}$/),body:{
+    action:'link',revision:0,reason:'Matched the one closed drawer to this stop',
+  }});
+  expect(boundary.writeRequests[1]).toMatchObject({id:expect.stringMatching(/^[a-f0-9-]{36}$/),body:{
+    basisDigest:basis,allCashDrawers:true,reason:'Checked all cash drawers and the recorded stop costs',
+  }});
+  expect(boundary.blocked).toEqual([]);
+  expect(boundary.reads).toEqual(['report','candidates','report','report']);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

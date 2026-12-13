@@ -55,6 +55,17 @@ async function start(page:Page,path:string,rows:Row[]){
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
+    if(d.kind==='bin_transfer'){
+      expect(d.data).toMatchObject({stockId:'fixture-bin-lamp',sku:'STORE-LAMP-01',reviewed:true});
+      const stock=rows.find(item=>item.id===d.data.stockId)!;
+      expect(d.data.expectedVersion).toBe(stock.version);
+      expect(d.data.expectedFrom).toBe(stock.data.binCode??null);
+      const id='bin-event-'+d.data.reference;
+      const destination=String(d.data.destination).toUpperCase();
+      rows[rows.indexOf(stock)]={...stock,data:{...stock.data,binCode:destination,binTransferId:id},version:stock.version+1};
+      const audited=row(id,'bin_transfer','Stock bin movement','recorded',{...d.data,stockTitle:stock.title,destination});
+      rows.push(audited);return r.fulfill({status:201,json:audited});
+    }
     if(d.kind==='markdown_plan'){
       expect(d.data).toMatchObject({stockId:'fixture-markdown-1',expectedVersion:1,oldCents:9500,newCents:8201,
         reference:'MD-NEW-071',reviewed:true});
@@ -134,6 +145,45 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager scans, assigns and transfers a physical bin; inventory can find the current bin after reload',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('fixture-bin-lamp','stock_item','Brass lamp','on_floor',{sku:'STORE-LAMP-01',askingPriceCents:4400,consignorShareBps:6000}),
+  row('fixture-bin-other','stock_item','Held other','held',{sku:'HELD-BIN-01',askingPriceCents:1200,consignorShareBps:6000}),
+ ];
+ await start(page,'stock-bins',rows);
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ const bins=page.getByRole('region',{name:'Stock bins',exact:true});
+ const scan=bins.getByRole('textbox',{name:'Exact stock tag'});
+ await scan.fill('HELD-BIN-01');await scan.press('Enter');
+ await expect(bins.getByRole('alert')).toContainText('Only received or on-floor items');
+ await scan.fill('store-lamp-01');await scan.press('Enter');
+ const review=bins.getByRole('form',{name:'Review stock bin movement'});
+ const move=async(from:string,to:string,reference:string)=>{
+   await expect(review.getByText('Source bin: '+from,{exact:true})).toBeVisible();
+   await review.getByRole('textbox',{name:'Destination bin'}).fill(to);
+   await review.getByRole('textbox',{name:'Movement reference'}).fill(reference);
+   await review.getByRole('textbox',{name:'Why was it moved?'}).fill('Placed on verified shelf by manager.');
+   await review.getByRole('checkbox',{name:/verified the source/}).check();
+   await review.getByRole('button',{name:'Record reviewed bin move'}).click();
+   await expect(bins.getByText('Bin movement recorded. Price, stock stage and balances were not changed.')).toBeVisible();
+ };
+ await move('Unassigned','Shop/Floor/A2','BIN-BROWSER-1');
+ await scan.fill('STORE-LAMP-01');await scan.press('Enter');
+ await move('SHOP/FLOOR/A2','Shop/Display/Z9','BIN-BROWSER-2');
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Stock bins',exact:true}).click();
+ await bins.getByText('BIN-BROWSER-2 · STORE-LAMP-01 · SHOP/FLOOR/A2 to SHOP/DISPLAY/Z9',{exact:true}).click();
+ await expect(bins.getByText('Movement bin-event-BIN-BROWSER-2',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ const inventory=page.getByRole('region',{name:'Stock queue'});
+ await inventory.getByRole('textbox',{name:'Search inventory'}).fill('shop/display/z9');
+ await expect(inventory.getByText('Brass lamp',{exact:true})).toBeVisible();
+ await expect(inventory.getByText('Bin: SHOP/DISPLAY/Z9',{exact:true})).toBeVisible();
+ await expect(inventory.getByText(/\$44\.00 asking/)).toBeVisible();
+ await expect(inventory.getByText('Held other',{exact:true})).toHaveCount(0);
+});
 
 test('manager schedules a future markdown then independently applies a previously due price',async({page})=>{
  await page.setViewportSize({width:390,height:844});

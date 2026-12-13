@@ -10,6 +10,7 @@ import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
+import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
@@ -128,6 +129,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <section style={pane}>
         <h3>Teams & volunteers</h3>
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle}/>}
         <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>

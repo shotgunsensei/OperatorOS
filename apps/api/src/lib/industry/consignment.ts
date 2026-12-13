@@ -1,4 +1,5 @@
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan } from './consignment-markdowns.js';
+import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
 import { CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
 
@@ -35,6 +36,7 @@ function parseStock(raw:unknown):Data {
   const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
   const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
   const linkedCheckout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'checkoutReceiptId');
+  const hasBin=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'binCode');
   const linkedPayout=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'payoutReceiptId');
   const hasCustody=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'custodyCause');
   const hasHandoff=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'handoffOn');
@@ -44,7 +46,7 @@ function parseStock(raw:unknown):Data {
     ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[]),
     ...(hasCustody?['custodyCause','noticeSentOn','noticeReference','pickupDueOn']:[]),
     ...(hasHandoff?['handoffOn','handoffReference','handoffRecipient']:[]),
-    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[])]);
+    ...(hasAuthorization?['donationAuthorization']:[]),...(linkedCheckout?['checkoutReceiptId','checkoutTenderRef']:[]),...(linkedPayout?['payoutReceiptId']:[]),...(hasBin?['binCode','binTransferId']:[])]);
   if(hasCustody&&!['expiry_reviewed','recall','consignor_request'].includes(String(row.custodyCause)))
     throw new Error('CONSIGNMENT_FIELDS_INVALID');
   if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
@@ -75,6 +77,7 @@ function parseStock(raw:unknown):Data {
     ...(hasAuthorization?{donationAuthorization:textField(row.donationAuthorization,90)}:{}),
     ...(linkedCheckout?{checkoutReceiptId:textField(row.checkoutReceiptId,36),checkoutTenderRef:textField(row.checkoutTenderRef,90)}:{}),
     ...(linkedPayout?{payoutReceiptId:textField(row.payoutReceiptId,36)}:{}),
+    ...(hasBin?{binCode:normalizeConsignmentBin(row.binCode),binTransferId:textField(row.binTransferId,36)}:{}),
   };
 }
 
@@ -307,6 +310,7 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
 export const consignmentContract = {
   markdown_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownPlan},
   markdown_application:{initial:'applied',managerOnly:true,transitions:{applied:[]},parse:parseConsignmentMarkdownApply},
+  bin_transfer:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBinTransfer},
   cycle_count:{
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
     parse:parseConsignmentCycleCount,

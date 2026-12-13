@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
 import FoodTruckRegister from './FoodTruckRegister';
 import FoodTruckKitchen from './FoodTruckKitchen';
+import FoodTruckStopRegisterLedger from './FoodTruckStopRegisterLedger';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -213,6 +214,8 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
         {selected.data.brief && <p style={css.small}>Planning note: {str(selected, 'brief')}</p>}
         <StopCrewDesk stop={selected} store={store} canWrite={canWrite} />
         <StopActuals stop={selected} store={store} canWrite={canWrite} />
+        {selected.status==='closed'&&canWrite&&store.canManage&&
+          <FoodTruckStopRegisterLedger key={tenantId+':'+selected.id} tenant={tenantId} stop={selected.id}/>}
         {canWrite && allowPrep && <div><button type="button" style={buttonStyles.secondary} aria-expanded={editingStop} disabled={!ready} onClick={() => setEditingStop(v => !v)}>{editingStop ? 'Hide stop changes' : 'Edit stop details'}</button></div>}
         {canWrite && allowPrep && editingStop && <form key={selected.version} aria-label="Edit stop details" onSubmit={editStop} style={css.row}>
           <div style={css.fields}>

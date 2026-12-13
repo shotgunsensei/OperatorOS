@@ -41,6 +41,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterSaleUsage();
   await ensureFoodRegisterSaleUsage();
   await verifyFoodRegisterSaleUsage();
+  const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
+  await ensureFoodRegisterStopLedger();
+  await ensureFoodRegisterStopLedger();
+  await verifyFoodRegisterStopLedger();
   const {ensureFoodRegisterPickupDisplay,verifyFoodRegisterPickupDisplay}=
     await import('../src/lib/industry/food-register-pickup-schema.js');
   await ensureFoodRegisterPickupDisplay();
@@ -1003,6 +1007,75 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(check(await call('PUT',nextUrl+'/close',cashier,{countedCents:500}),201).varianceCents,0);
 
     } finally { delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID; }
+
+    const stopId=randomUUID(), refundStopId=randomUUID(), otherStopId=randomUUID(), actualsId=randomUUID();
+    const stopLedger='/stop-ledgers/'+stopId, refundLedger='/stop-ledgers/'+refundStopId;
+    const closedData=JSON.stringify({date:'2026-12-12',startTime:'17:00',location:'Synthetic service stop',
+      lead:'Fixture manager',brief:'',ordersServed:1,closeout:'Reconciled station drawers'});
+    for(const stop of [stopId,refundStopId,otherStopId]){
+      await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES (${stop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Synthetic stop','closed',${closedData}::jsonb)`);
+    }
+    const expenses={eventId:stopId,salesCents:999999,foodCents:200,laborCents:100,feesCents:50};
+    await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES (${actualsId},${t},${manager.id},'food-truck-ops','industry_v1:event_actuals','Confirmed costs','recorded',${JSON.stringify(expenses)}::jsonb)`);
+    const cleanStation='/stations/'+randomUUID(), cleanDrawer=randomUUID(), cleanMenu=randomUUID(), cleanOrder=randomUUID();
+    check(await call('PUT',cleanStation,manager,{...setup,label:'Synthetic stop window'}),201);
+    check(await call('PUT',cleanStation+'/menus/'+cleanMenu,manager,{...definition,taxBasisPoints:800,
+      items:[{...salsa,id:'plain',variants:[{id:'regular',name:'Regular',priceCents:2000}]}],favoriteItemIds:['plain']}),201);
+    const ingredientForReview=randomUUID();
+    check(await call('PUT',cleanStation+'/stock/ingredients/'+ingredientForReview,manager,{name:'Stop stock',unit:'g',lowStockAt:null}),201);
+    check(await call('PUT',cleanStation+'/stock/ingredients/'+ingredientForReview+'/movements/'+randomUUID(),manager,
+      {kind:'count',quantity:250,revision:0,reason:'Opening count'}),201);
+    check(await call('PUT',cleanStation+'/stock/menus/'+cleanMenu+'/recipes/'+randomUUID(),manager,
+      {baseRecipeId:null,itemId:'plain',variantId:'regular',ingredients:[{ingredientId:ingredientForReview,quantity:50}]}),201);
+    check(await call('PUT',cleanStation+'/drawers/'+cleanDrawer,cashier,{floatCents:10000}),201);
+    const cleanPath='/drawers/'+cleanDrawer+'/orders/'+cleanOrder;
+    check(await call('PUT',cleanPath,cashier,{...orderInput,expectedMenuId:cleanMenu,tipCents:100,
+      lines:[{itemId:'plain',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
+    check(await call('POST',cleanPath+'/cash',cashier,{operationId:'stop-ledger-synthetic-sale',expectedVersion:1,receivedCents:2500}),200);
+    const link={action:'link',revision:0,reason:'All cash for this stop'};
+    const linkPath=stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID();
+    check(await call('GET',stopLedger,cashier),403);
+    check(await call('GET',stopLedger,outsider,undefined,outsider.currentTenantId),404);
+    assert.equal(check(await call('GET',stopLedger,manager),200).state,'no_drawers');
+    check(await call('PUT',linkPath,manager,link),409);
+    assert.equal(check(await call('PUT','/drawers/'+cleanDrawer+'/close',cashier,{countedCents:12260}),201).varianceCents,0);
+    const candidate=check(await call('GET',stopLedger+'/candidates',manager),200).drawers.find((entry:{id:string})=>entry.id===cleanDrawer);
+    assert.ok(candidate);
+    const links=await Promise.all([call('PUT',linkPath,manager,link),call('PUT',linkPath,manager,link)]);
+    assert.deepEqual(links.map(reply=>reply.statusCode).sort(),[200,201]);
+    assert.deepEqual(links[0].json(),links[1].json());
+    assert.equal(check(await call('PUT','/stop-ledgers/'+otherStopId+'/drawers/'+cleanDrawer+'/'+randomUUID(),manager,link),409).code,
+      'REGISTER_STOP_DRAWER_ALREADY_LINKED');
+    const report=check(await call('GET',stopLedger,manager),200);
+    assert.equal(report.state,'needs_review');
+    assert.equal(report.cash.grossCents,2260);
+    assert.equal(report.cash.netAfterRefundsCents,2260);
+    assert.equal(report.cash.beforeTaxAndTipsCents,2000);
+    assert.equal(report.cash.taxCents,160);
+    assert.equal(report.cash.tipCents,100);
+    assert.equal(report.cash.recipeCoveredReceipts,1);
+    assert.equal(report.contributionCents,null);
+    const confirm={basisDigest:report.basisDigest,allCashDrawers:true,reason:'Manager checked each till and direct cost entry'};
+    const review=stopLedger+'/reviews/'+randomUUID();
+    check(await call('PUT',review,manager,{...confirm,allCashDrawers:false}),400);
+    assert.equal(check(await call('PUT',review,manager,confirm),201).contributionCents,1650);
+    assert.equal(check(await call('PUT',review,manager,confirm),200).contributionCents,1650);
+    assert.equal(check(await call('GET',stopLedger,manager),200).contributionCents,1650);
+    await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
+      WHERE tenant_id=${t} AND id=${actualsId}`);
+    assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');
+    check(await call('PUT',stopLedger+'/reviews/'+randomUUID(),manager,confirm),409);
+    check(await call('PUT',stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID(),manager,
+      {action:'unlink',revision:1,reason:'Remove allocation for fixture correction'}),201);
+    assert.equal(check(await call('GET',stopLedger,manager),200).state,'no_drawers');
+    check(await call('PUT',refundLedger+'/drawers/'+d+'/'+randomUUID(),manager,link),201);
+    const unallocated=check(await call('GET',refundLedger,manager),200);
+    assert.equal(unallocated.state,'refund_allocation_unknown');
+    assert.ok(unallocated.cash.refundCents>0);
+    assert.equal(unallocated.cash.beforeTaxAndTipsCents,null);
+    assert.equal(unallocated.contributionCents,null);
 
 
   } finally {

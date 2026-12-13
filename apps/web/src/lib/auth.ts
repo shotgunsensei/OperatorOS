@@ -3362,6 +3362,16 @@ export type FoodStockMovement=Omit<FoodStockMovementInput,'kind'> & {
 export type FoodSaleUsageStatus='deducted'|'missing_recipe'|'unsupported_modifiers'|'quantity_limit'|'offline_untracked'|
   'no_accepted_snapshot'|'uncounted_stock'|'insufficient_stock'|'ingredient_changed';
 export type FoodSaleUsageEntry={receiptId:string;status:FoodSaleUsageStatus;recordedAt:string};
+export type FoodStopLedgerDrawer={id:string;stationLabel:string;closedAt:string;revision:number};
+export type FoodStopLedgerState='no_drawers'|'no_sales'|'refund_allocation_unknown'|'cash_unreconciled'|
+  'drawer_variance'|'direct_costs_missing'|'needs_review'|'reviewed';
+export type FoodStopLedgerReport={
+  links:FoodStopLedgerDrawer[];state:FoodStopLedgerState;basisDigest:string;contributionCents:number|null;
+  cash:{grossCents:number|null;refundCents:number|null;netAfterRefundsCents:number|null;beforeTaxAndTipsCents:number|null;
+    taxCents:number|null;tipCents:number|null;receipts:number;recipeCoveredReceipts:number;varianceDrawers:number};
+  costs:{foodCents:number|null;laborCents:number|null;feesCents:number|null};
+  review:{id:string;reviewedAt:string}|null;
+};
 export type FoodRecipeLine={ingredientId:string;quantity:number};
 export type FoodRecipeInput={baseRecipeId:string|null;itemId:string;variantId:string;ingredients:FoodRecipeLine[]};
 export type FoodRecipe=Omit<FoodRecipeInput,'ingredients'> & {id:string;menuId:string;revision:number;publishedBy:string|null;publishedAt:string;
@@ -3410,6 +3420,17 @@ export const foodRegisterApi = {
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
+  stopLedger:(tenant:string,stop:string)=>
+    foodRegisterFetch<FoodStopLedgerReport>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)),
+  stopLedgerCandidates:(tenant:string,stop:string,after?:string)=>
+    foodRegisterFetch<{drawers:FoodStopLedgerDrawer[];nextCursor:string|null}>(tenant,
+      '/stop-ledgers/'+encodeURIComponent(stop)+'/candidates'+registerParams(after)),
+  allocateStopDrawer:(tenant:string,stop:string,drawer:string,id:string,command:{action:'link'|'unlink';revision:number;reason:string})=>
+    foodRegisterFetch<{id:string;revision:number}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/drawers/'+
+      encodeURIComponent(drawer)+'/'+encodeURIComponent(id),'PUT',command),
+  confirmStopLedger:(tenant:string,stop:string,id:string,command:{basisDigest:string;allCashDrawers:true;reason:string})=>
+    foodRegisterFetch<{id:string;contributionCents:number}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/reviews/'+
+      encodeURIComponent(id),'PUT',command),
   stockSaleUsage:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{entries:FoodSaleUsageEntry[];nextCursor:string|null}>(tenant,stockPath(station)+'/sale-usage'+registerParams(after)),
   stockMovements:(tenant:string,station:string,ingredient:string,after?:string)=>

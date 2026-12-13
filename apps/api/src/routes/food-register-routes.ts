@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledger-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
 import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
@@ -125,6 +126,7 @@ function offlineFailure(request:FastifyRequest,reply:FastifyReply,error:unknown)
 }
 
 export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<void> {
+  await registerFoodRegisterStopLedgerRoutes(app);
   const read = { onRequest: noStore, preHandler: [requireTenantMember, requireTenantModuleAccess(slug)] };
   const write = { ...read, preHandler: [...read.preHandler, requireTenantModuleWriteAccess] };
   // Only an explicitly bound disposable loopback database can mount these.

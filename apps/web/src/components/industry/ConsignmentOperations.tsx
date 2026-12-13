@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
 import ConsignmentMarkdowns from './ConsignmentMarkdowns';
+import ConsignmentStockBins from './ConsignmentStockBins';
 import { useIndustryRecords } from './useIndustryRecords';
 import { consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
@@ -15,7 +16,7 @@ const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexW
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
 const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
-const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns'] as const;
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
@@ -57,6 +58,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
   const [tab,setTab]=useState<Tab>('Inventory');
   const [markdownNotice,setMarkdownNotice]=useState('');
+  const [binNotice,setBinNotice]=useState('');
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
   const [scan,setScan]=useState('');
@@ -106,7 +108,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const latestClosedMonth=lastMonth.toISOString().slice(0,7);
   const exactScan=matchConsignmentTag(stock,scannedSku);
   const visibleStock=scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
-    [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
+    [r.title,r.data.sku,r.data.binCode,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
     const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
     const share=typeof r.data.consignorShareBps==='number' ? r.data.consignorShareBps : 0;
@@ -214,7 +216,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <p style={{margin:0,color:semantic.textMuted}}>Track stock, record completed sales, and see what's owed. This workspace does not take payments or move money.</p>
       {!ops.loading && !ops.error && <div style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
     </header>
-    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
@@ -231,13 +234,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           {scannedSku&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setScan('');setScannedSku('');}}>Clear tag lookup</button>}
         </form>
         {scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. Verify the item before recording a change.'}</p>}
-        <label style={field}>Search inventory<input disabled={Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, or consignor"/></label>
+        <label style={field}>Search inventory<input disabled={Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
         <label style={field}>Show stage<select disabled={Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
         {!scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
         <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
+            {Boolean(record.data.binCode)&&<small>{['received','on_floor','held'].includes(record.status)?'Bin: ':'Last stock bin: '}{String(record.data.binCode)}</small>}
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
             <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>
             {['withdrawn','picked_up','donated'].includes(record.status)&&<small>{String(record.data.custodyCause).replaceAll('_',' ')} · {record.status==='withdrawn'?(String(record.data.pickupDueOn)<shopDate?'Pickup overdue: ':'Pickup due: ')+String(record.data.pickupDueOn):'Handoff recorded '+String(record.data.handoffOn)}.</small>}
