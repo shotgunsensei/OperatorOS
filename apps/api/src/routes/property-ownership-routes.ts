@@ -1,5 +1,6 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import {isPropertyOwnershipEvidenceDeltaMounted} from '../lib/industry/property-ownership-evidence-delta-capability.js';
 import {databasePool} from '../db.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
@@ -51,7 +52,8 @@ export function registerPropertyOwnershipRoutes(app:FastifyInstance,service=prop
   app.get(base+'/:unitId',read,async(request,reply)=>{
     try{
       const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);
-      return await service.timeline(actor(request),unitId,asOf);
+      const result=await service.timeline(actor(request),unitId,asOf);
+      return isPropertyOwnershipEvidenceDeltaMounted(app)?{...result,ownershipEvidenceDeltaAvailable:true as const}:result;
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:unitId/transfers/:transferId',write,async(request,reply)=>{

@@ -136,6 +136,40 @@ export function propertyOwnershipService(pool:Pick<Pool,'connect'>){
         return {units:units.rows,principals:principals.rows};
       });
     },
+    evidenceDelta(actor:PropertyActor,unitId:string,from:string,through:string){
+      return managed(actor,async db=>{
+        const dayMs=86400000;
+        const duration=Date.parse(through+'T00:00:00Z')-Date.parse(from+'T00:00:00Z');
+        if(!Number.isFinite(duration)||duration<=0||duration>366*dayMs)throw conflict();
+        const unitLock=await db.query(`
+          SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='hoa-property-management'
+            AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL FOR SHARE
+        `,[actor.tenantId,unitId]);
+        if(unitLock.rowCount!==1)throw missing();
+        const clock=(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0];
+        if(!clock||through>clock.today)throw conflict();
+        type Redacted={id:string;priorId:string|null;effectiveOn:string;untilOnExclusive:string|null};
+        const baseline=await db.query<Redacted>(`
+          SELECT e.transfer_id AS id,e.prior_transfer_id AS "priorId",e.effective_on::text AS "effectiveOn",
+            (SELECT min(next.effective_on)::text FROM hoa_unit_ownership_events next
+             WHERE next.tenant_id=e.tenant_id AND next.unit_key=e.unit_key AND next.effective_on>e.effective_on) AS "untilOnExclusive"
+          FROM hoa_unit_ownership_events e WHERE e.tenant_id=$1 AND e.unit_key=$2 AND e.effective_on<=$3::date
+          ORDER BY e.effective_on DESC LIMIT 1
+        `,[actor.tenantId,unitId,from]);
+        const changed=await db.query<Redacted>(`
+          SELECT e.transfer_id AS id,e.prior_transfer_id AS "priorId",e.effective_on::text AS "effectiveOn",
+            (SELECT min(next.effective_on)::text FROM hoa_unit_ownership_events next
+             WHERE next.tenant_id=e.tenant_id AND next.unit_key=e.unit_key AND next.effective_on>e.effective_on) AS "untilOnExclusive"
+          FROM hoa_unit_ownership_events e WHERE e.tenant_id=$1 AND e.unit_key=$2 AND e.effective_on>$3::date AND e.effective_on<=$4::date
+          ORDER BY e.effective_on LIMIT 101
+        `,[actor.tenantId,unitId,from,through]);
+        if(changed.rows.length>100)throw conflict();
+        const before=baseline.rows[0]??null, after=changed.rows.at(-1)??before;
+        return {from,through,designation:{before,after,changes:changed.rows,status:changed.rows.length?
+          (before?'designation-changed':'first-designation-in-window'):before?'same-designation':'no-dated-designation'},
+          occupancy:{status:'unresolved-no-trusted-dated-source' as const},internalDesignationNotLegalTitle:true as const};
+      });
+    },
     timeline(actor:PropertyActor,unitId:string,asOf:string){
       return managed(actor,async db=>{
         await unit(db,actor.tenantId,unitId);
