@@ -16,7 +16,7 @@ const uuid=z.string().uuid(),version=z.number().int().positive().max(2_147_483_6
 const selection=z.object({coverageId:uuid,coverageVersion:version,serviceVersion:version,candidateId:uuid,candidateVersion:version,
   verifiedAdult:z.literal(true)}).strict();
 const exact=z.object({offerId:uuid,offerVersion:version}).strict();
-const respond=exact.extend({decision:z.enum(['available','decline'])}).strict();
+const respond=exact.extend({decision:z.enum(['available','decline','withdraw-availability'])}).strict();
 const review=exact.extend({action:z.enum(['assign','withdraw'])}).strict();
 const active=['offered','available'];
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];type Row=typeof items.$inferSelect;
@@ -37,7 +37,7 @@ async function tenantMember(tx:Tx,who:Actor,userId:string) {
   if(rows.length!==1)throw missing();
   return rows[0].id;
 }
-async function current(tx:Tx,who:Actor,input:Row['data']) {
+async function current(tx:Tx,who:Actor,input:Row['data'],requireEligibility=true) {
   const slot=await byId(tx,who,'coverage',String(input.coverageId));
   if(!slot)throw missing();
   const service=await byId(tx,who,'service',String(slot.data.serviceId));
@@ -60,7 +60,7 @@ async function current(tx:Tx,who:Actor,input:Row['data']) {
   if(input.linkId!==undefined&&(input.linkId!==link.id||input.candidateUser!==candidateUser||input.membershipId!==membershipId))throw stale();
   const next={status:'assigned',data:churchContract.coverage.parse({...slot.data,volunteerId:candidate.id,assignment:candidate.title})};
   churchContract.coverage.validateState(next,slot);
-  await enforceChurchScheduling({tx,tenantId:who.tenantId,slug,kind:'coverage',next,current:slot,badState:blocked,notFound:blocked});
+  if(requireEligibility)await enforceChurchScheduling({tx,tenantId:who.tenantId,slug,kind:'coverage',next,current:slot,badState:blocked,notFound:blocked});
   return {slot,service,campus,zone,candidate,candidateUser,link,membershipId,next,instant:window.instant};
 }
 const minimal=(offer:Row)=>({id:offer.id,version:offer.version,status:offer.status,coverageId:offer.data.coverageId});
@@ -100,7 +100,8 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
         const offers=[];
         for(const offer of rows){
           try{
-            const o=await current(tx,who,offer.data);
+            // Let the exact named volunteer retract an existing response even after a new scheduling conflict.
+            const o=await current(tx,who,offer.data,offer.status!=='available');
             offers.push({id:offer.id,version:offer.version,status:offer.status,role:o.slot.title,service:o.service.title,
               date:o.service.data.date,time:o.service.data.time,zone:o.zone});
           }catch(e){if(!(e instanceof Refused))throw e;}
@@ -155,10 +156,13 @@ export async function registerChurchVolunteerSubstitutionOfferRoutes(app:Fastify
         await lock(tx,who.tenantId);
         const offer=await byId(tx,who,kind,input.offerId);
         if(!offer||offer.data.candidateUser!==who.userId||offer.data.membershipId!==await tenantMember(tx,who,who.userId))throw missing();
-        await current(tx,who,offer.data);
-        if(offer.status===input.decision&&offer.version===input.offerVersion+1)return {offer:minimal(offer)};
-        if(offer.version!==input.offerVersion||offer.status!=='offered')throw stale();
-        return {offer:minimal(await record(tx,who,offer,input.decision))};
+        const retract=input.decision==='withdraw-availability';
+        const status=retract?'availability-withdrawn':input.decision;
+        // This transition removes permission to ratify; it never alters the current duty.
+        await current(tx,who,offer.data,!retract);
+        if(offer.status===status&&offer.version===input.offerVersion+1)return {offer:minimal(offer)};
+        if(offer.version!==input.offerVersion||offer.status!==(retract?'available':'offered'))throw stale();
+        return {offer:minimal(await record(tx,who,offer,status))};
       });
     }catch(e){return fail(reply,e);}
   });

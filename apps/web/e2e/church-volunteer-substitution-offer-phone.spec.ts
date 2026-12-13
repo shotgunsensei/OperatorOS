@@ -82,9 +82,12 @@ test('Phone manager retains the original through private responses and assigns o
           return route.fulfill({json:{offer}});
         }
         if(url.pathname===api+'/respond'&&actor==='candidate'&&offer){
-          expect(body).toEqual({offerId:offer.id,offerVersion:offer.version,decision:created===1?'decline':'available'});
+          const decision=created===1?'decline':offer.status==='available'?'withdraw-availability':'available';
+          expect(body).toEqual({offerId:offer.id,offerVersion:offer.version,decision});
           expect(coverage.status).toBe('confirmed');expect(coverage.data.volunteerId).toBe('original');
-          if(body.decision==='decline'){offer=null;return route.fulfill({json:{offer:{status:'decline'}}});}
+          if(decision==='decline'||decision==='withdraw-availability'){
+            offer=null;return route.fulfill({json:{offer:{status:decision==='decline'?'decline':'availability-withdrawn'}}});
+          }
           offer={...offer,status:'available',version:2};
           return route.fulfill({json:{offer}});
         }
@@ -153,6 +156,17 @@ test('Phone manager retains the original through private responses and assigns o
     expect(applied).toBe(0);
     await refresh.click();
     await expect(approve).toBeEnabled();
+    await candidate.getByRole('button',{name:'Withdraw my substitution availability',exact:true}).click();
+    await expect(candidate.getByText('Availability withdrawn. The existing assignment did not change.',{exact:true})).toBeVisible();
+    await refresh.click();
+    await expect(approve).toHaveCount(0);
+    await expect(oldDuty).toBeVisible();
+    await postOffer();
+    await ownLoad.click();
+    await candidate.getByRole('button',{name:'I am available for this substitution',exact:true}).click();
+    await expect(candidate.getByText('Availability recorded. No assignment changed.',{exact:true})).toBeVisible();
+    await refresh.click();
+    await expect(approve).toBeEnabled();
     blocked=true;
     await approve.click();
     await expect(article.getByRole('alert').filter({hasText:'not eligible for this exact future service'})).toBeVisible();
@@ -167,6 +181,7 @@ test('Phone manager retains the original through private responses and assigns o
     await expect(candidate.getByRole('button',{name:'Review acceptance',exact:true})).toBeVisible();
     expect(writes.map(event=>event.actor+' '+event.url)).toEqual([
       'manager '+api+'/offer','candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
+      'candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
       'manager '+api+'/manage','manager '+api+'/manage',
     ]);
     expect(unexpected).toEqual([]);

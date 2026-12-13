@@ -7,7 +7,7 @@ import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSch
 
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations';
-test('A replacement can privately respond before a manager releases the exact original duty',async()=>{
+test('A named replacement may retract conditional availability and only one exact withdrawal or assignment can win',async()=>{
   await ensureSchemaReady();
   process.env.SESSION_SECRET ||= 'church-role-qualification-disposable-only';
   const {signToken}=await import('../src/lib/auth.js');
@@ -94,9 +94,35 @@ test('A replacement can privately respond before a manager releases the exact or
     const hold=check(await post('volunteer_blackout','New overnight conflict',{volunteerId:replacement.id,from:after(1),through:after(1)}),201);
     check(await call(owner,'/manage',finish),409);
     assert.equal((await row()).data.volunteerId,source.id);
+    const withdraw={offerId:available.id,offerVersion:available.version,decision:'withdraw-availability'};
+    check(await call(outsider,'/respond',withdraw),404);
+    assert.equal(check(await call(staff,''),200).offers[0].id,available.id); // still allows retract during a new blackout
+    const withdrawn=check(await call(staff,'/respond',withdraw),200).offer;
+    assert.equal(withdrawn.status,'availability-withdrawn');
+    assert.deepEqual(check(await call(staff,'/respond',withdraw),200).offer,withdrawn);
+    check(await call(owner,'/manage',finish),409);
+    assert.equal((await row()).data.volunteerId,source.id);
+    assert.equal(check(await call(owner,'/manage/'+slot.id),200).offer,null);
+    assert.deepEqual(check(await call(staff,''),200).offers,[]);
     check(await patch(hold,'withdrawn'),200);
-    const pair=await Promise.all([call(owner,'/manage',finish),call(owner,'/manage',finish)]);
-    assert.deepEqual(check(pair[0],200),check(pair[1],200));
+    async function freshAvailable(){
+      const offered=check(await call(owner,'/offer',open),200).offer;
+      return check(await call(staff,'/respond',{offerId:offered.id,offerVersion:offered.version,decision:'available'}),200).offer;
+    }
+    const raced=await freshAvailable(),racedPin={offerId:raced.id,offerVersion:raced.version};
+    const [tryRetract,tryAssign]=await Promise.all([
+      call(staff,'/respond',{...racedPin,decision:'withdraw-availability'}),
+      call(owner,'/manage',{...racedPin,action:'assign'}),
+    ]);
+    assert.deepEqual([tryRetract.statusCode,tryAssign.statusCode].sort(),[200,409]);
+    if(tryRetract.statusCode===200) {
+      assert.equal((await row()).data.volunteerId,source.id);
+      const final=await freshAvailable(),command={offerId:final.id,offerVersion:final.version,action:'assign'};
+      const pair=await Promise.all([call(owner,'/manage',command),call(owner,'/manage',command)]);
+      assert.deepEqual(check(pair[0],200),check(pair[1],200));
+    }else{
+      check(await call(staff,'/respond',{...racedPin,decision:'withdraw-availability'}),409);
+    }
     assert.equal((await row()).data.volunteerId,replacement.id);
     assert.equal((await row()).status,'assigned');
     const entries=check(await list(),200).records as Array<{id:string;kind:string;data:Record<string,unknown>}>;

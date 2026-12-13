@@ -91,6 +91,11 @@ export function MySubstitutionOffers({disabled}:{disabled:boolean}){
     const {offers:rows}=await api<{offers:OwnOffer[]}>(tenant,'');
     setScope(tenant);setOffers(rows);setLoaded(true);
   }
+  const respond=(offer:OwnOffer,decision:'available'|'decline'|'withdraw-availability')=>void run(async()=>{
+    await api(scope,'/respond',{offerId:offer.id,offerVersion:offer.version,decision});await load(scope);
+    setStatus(decision==='available'?'Availability recorded. No assignment changed.':decision==='decline'?'Private offer declined.':
+      'Availability withdrawn. The existing assignment did not change.');
+  });
   return <details><summary>My private substitution offers</summary>
     <p>A private response tells the manager whether you are available. It does not replace anyone or confirm a duty.</p>
     <button type="button" disabled={working||disabled} onClick={()=>void run(async()=>{
@@ -99,11 +104,11 @@ export function MySubstitutionOffers({disabled}:{disabled:boolean}){
     {loaded&&offers.length===0&&<p>No current substitution offers.</p>}
     {offers.map(offer=><article key={offer.id}>
       <h2>{offer.service}: {offer.role}</h2><p>{offer.date} · {offer.time} · {offer.zone}</p>
-      {offer.status==='available'?<p>Availability recorded. Await the manager’s decision.</p>:(['available','decline'] as const).map(decision=><button type="button"
-        key={decision} disabled={working||disabled} onClick={()=>void run(async()=>{
-          await api(scope,'/respond',{offerId:offer.id,offerVersion:offer.version,decision});await load(scope);
-          setStatus(decision==='available'?'Availability recorded. No assignment changed.':'Private offer declined.');
-        })}>{decision==='available'?'I am available for this substitution':'Decline substitution offer'}</button>)}
+      {offer.status==='available'?<>
+        <p>Availability recorded. You can withdraw it until a manager assigns the duty.</p>
+        <button type="button" disabled={working||disabled} onClick={()=>respond(offer,'withdraw-availability')}>Withdraw my substitution availability</button>
+      </>:(['available','decline'] as const).map(decision=><button type="button"
+        key={decision} disabled={working||disabled} onClick={()=>respond(offer,decision)}>{decision==='available'?'I am available for this substitution':'Decline substitution offer'}</button>)}
     </article>)}
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
   </details>;
