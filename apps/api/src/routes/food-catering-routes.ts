@@ -1,0 +1,62 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {cateringApproval,cateringId,cateringInquiry} from '../lib/industry/food-catering-shape.js';
+
+const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
+const inquiry=z.object({id:cateringId}).strict();
+const empty=z.object({}).strict();
+const page=empty.extend({after:cateringId.optional()});
+const failures={
+  CATERING_UNAVAILABLE:[404,'This private catering inquiry is not available.'],
+  CATERING_CONFLICT:[409,'This reference is already in use or the quote is already approved. Approved quotes cannot be changed.'],
+  CATERING_TIMING:[409,'Use a future service time and a future prep deadline strictly before service.'],
+  CATERING_TOTAL:[400,'The quote subtotal must be from 1 cent through $1,000,000.00.'],
+} as const satisfies Record<FoodCateringError['code'],readonly [number,string]>;
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CATERING_INVALID',error:'Check the inquiry reference, UTC times, quantities and integer-cent prices.'});
+function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof FoodCateringError){
+    const [status,message]=failures[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
+  request.log.error('Private catering operation could not be confirmed');
+  return reply.code(503).send({code:'CATERING_RETRY',error:'Could not confirm this operation. Retry with the same reference.'});
+}
+function scope(request:FastifyRequest){
+  const {tenantContext,user,tenantModuleAccessLevel}=request as FastifyRequest & {
+    tenantContext:TenantContext;tenantModuleAccessLevel:string;user:{id:string};
+  };
+  if(tenantContext.viaPlatformRole||!(tenantModuleAccessLevel==='manager'||(tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(tenantContext.membershipRole??''))))return null;
+  return {tenant:tenantContext.tenantId,actor:user.id};
+}
+const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'CATERING_MANAGER_REQUIRED',error:'Manager access is required for private catering.'});
+export async function registerFoodCateringRoutes(app:FastifyInstance){
+  const guard={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:16384};
+  app.get(root,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const q=page.safeParse(request.query);if(!q.success)return invalid(reply);
+    try{return await listFoodCatering(s,q.data.after);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(root+'/:id',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=inquiry.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readFoodCatering(s,path.data.id);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/:id',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=inquiry.safeParse(request.params),body=cateringInquiry.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const out=await recordFoodCateringInquiry(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
+    catch(e){return fail(request,reply,e);}
+  });
+  app.put(root+'/:id/approval',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=inquiry.safeParse(request.params),body=cateringApproval.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const out=await approveFoodCatering(s,path.data.id,body.data);return reply.code(out.created?201:200).send(out.value);}
+    catch(e){return fail(request,reply,e);}
+  });
+}

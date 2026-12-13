@@ -45,6 +45,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterCostEvidence();
   await ensureFoodRegisterCostEvidence();
   await verifyFoodRegisterCostEvidence();
+  const {ensureFoodCatering,verifyFoodCatering}=await import('../src/lib/industry/food-catering-schema.js');
+  await ensureFoodCatering();
+  await ensureFoodCatering();
+  await verifyFoodCatering();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
@@ -151,6 +155,37 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT','/stations/'+randomUUID(),manager,{label:'Read only',cashierId:coworker.id}),404);
     await db.update(tenantUserModuleAccess).set({accessLevel:'user'})
       .where(eq(tenantUserModuleAccess.userId,coworker.id));
+    const catering='/catering',catId=randomUUID(),catPath=catering+'/'+catId;
+    const inq={reference:'SYN-SERVICE-1',serviceAt:'2090-01-02T14:00:00.000Z',headcount:48};
+    check(await call('PUT',catPath,cashier,inq),403);
+    check(await call('PUT',catPath,manager,{...inq,contactEmail:'invalid-synthetic@example.invalid'}),400);
+    const inqSaved=check(await call('PUT',catPath,manager,inq),201);
+    assert.deepEqual(check(await call('PUT',catPath,manager,inq),200),inqSaved);
+    check(await call('PUT',catPath,manager,{...inq,headcount:50}),409);
+    check(await call('PUT',catering+'/'+randomUUID(),manager,inq),409);
+    assert.equal(check(await call('GET',catPath,manager),200).prepBrief,null);
+    assert.deepEqual(check(await call('GET',catering,outsider,undefined,outsider.currentTenantId),200).entries,[]);
+    check(await call('GET',catPath,outsider,undefined,outsider.currentTenantId),404);
+    const approval={requestId:randomUUID(),managerApproved:true,prepDueAt:'2090-01-02T10:00:00.000Z',
+      lines:[{item:'Bean trays',lane:'hot',quantity:3,unitCents:1234},{item:'Iced tea carafes',lane:'cold',quantity:2,unitCents:417}]};
+    check(await call('PUT',catPath+'/approval',manager,{...approval,managerApproved:false}),400);
+    check(await call('PUT',catPath+'/approval',manager,{...approval,prepDueAt:inq.serviceAt}),409);
+    check(await call('PUT',catPath+'/approval',cashier,approval),403);
+    const quoteRace=await Promise.all([call('PUT',catPath+'/approval',manager,approval),call('PUT',catPath+'/approval',manager,approval)]);
+    assert.deepEqual(quoteRace.map(response=>response.statusCode).sort(),[200,201]);
+    assert.deepEqual(quoteRace[0].json(),quoteRace[1].json());
+    check(await call('PUT',catPath+'/approval',manager,{...approval,requestId:randomUUID()}),409);
+    check(await call('PUT',catPath+'/approval',manager,{...approval,lines:[{...approval.lines[0],quantity:4}]}),409);
+    const cateringRead=check(await call('GET',catPath,manager),200);
+    assert.equal(cateringRead.quote.subtotalCents,4536);
+    assert.deepEqual(cateringRead.prepBrief,{reference:inq.reference,headcount:48,serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,
+      lines:[{item:'Bean trays',lane:'hot',quantity:3},{item:'Iced tea carafes',lane:'cold',quantity:2}]});
+    const cateringPage=check(await call('GET',catering,manager),200);
+    assert.deepEqual(cateringPage.entries.map(({id,approved}:{id:string;approved:boolean})=>[id,approved]),[[catId,true]]);
+    assert.deepEqual(check(await call('GET',catering+'?after='+catId,manager),200).entries,[]);
+    check(await call('GET',catering+'?after='+randomUUID(),manager),404);
+    check(await call('GET',catPath,cashier),403);
+
     const s = randomUUID(), spot = '/stations/' + s;
     const setup = { label: 'Truck 12 · Side window', cashierId: cashier.id };
     check(await call('PUT', spot, coworker, setup), 403);

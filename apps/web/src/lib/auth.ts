@@ -3408,6 +3408,13 @@ function foodRegisterFetch<T>(tenant: string, path: string, method = 'GET', body
     return value as T;
   });
 }
+export type FoodCateringInquiryInput={reference:string;serviceAt:string;headcount:number};
+export type FoodCateringInquiry=FoodCateringInquiryInput & {id:string;createdAt:string};
+export type FoodCateringLine={item:string;lane:'hot'|'cold'|'pack';quantity:number;unitCents:number};
+export type FoodCateringApproval={requestId:string;prepDueAt:string;managerApproved:true;lines:FoodCateringLine[]};
+export type FoodCateringCase={inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+  prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
+const cateringPath=(id:string)=>'/catering/'+encodeURIComponent(id);
 const stockPath=(station:string)=>'/stations/'+encodeURIComponent(station)+'/stock';
 const stockCost=(station:string,drawer:string,receipt:string)=>stockPath(station)+'/drawers/'+encodeURIComponent(drawer)+
   '/receipts/'+encodeURIComponent(receipt)+'/cost-evidence';
@@ -3436,6 +3443,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodPurchaseCostEstimate>(tenant,stockCost(station,drawer,receipt)),
   recordReceiptCost:(tenant:string,station:string,drawer:string,receipt:string,id:string,evidence:FoodPurchaseCostEvidence)=>
     foodRegisterFetch<FoodPurchaseCostEvidence>(tenant,stockCost(station,drawer,receipt)+'/'+encodeURIComponent(id),'PUT',evidence),
+  cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
+  cateringInquiry:(tenant:string,id:string)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id)),
+  createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),
+  approveCateringQuote:(tenant:string,id:string,input:FoodCateringApproval)=>foodRegisterFetch<NonNullable<FoodCateringCase['quote']>>(tenant,cateringPath(id)+'/approval','PUT',input),
   stockIngredients:(tenant:string,station:string,after?:string)=>
     foodRegisterFetch<{ingredients:FoodStockIngredient[];nextCursor:string|null}>(tenant,stockIngredients(station)+registerParams(after)),
   saveStockIngredient:(tenant:string,station:string,id:string,command:FoodStockIngredientInput)=>

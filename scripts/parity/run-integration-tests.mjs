@@ -68,6 +68,7 @@ if (code === 0) {
     // operations on the disposable database, not only route rendering.
     'test/food-register-discount-quote.test.ts',
     'test/food-register-cost-estimate.test.ts',
+    'test/food-catering-shape.test.ts',
     'test/food-register-station-api.test.ts',
     'test/industry-consignment-property-integration.test.ts',
     'test/church-adult-attendance-integration.test.ts',

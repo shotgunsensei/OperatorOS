@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { StopCrewDesk, StopActuals, actualsComplete, briefsFor } from './StopCrewDesk';
 import FoodTruckRegister from './FoodTruckRegister';
 import FoodTruckKitchen from './FoodTruckKitchen';
+import FoodTruckCatering from './FoodTruckCatering';
 import FoodTruckStopRegisterLedger from './FoodTruckStopRegisterLedger';
 import { useIndustryRecords } from './useIndustryRecords';
 
@@ -38,7 +39,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
   const { records, loading, error, working, reload } = store;
-  const [desk,setDesk]=useState<'schedule'|'register'|'kitchen'>('schedule');
+  const [desk,setDesk]=useState<'schedule'|'register'|'kitchen'|'catering'>('schedule');
   const registerOpen=desk==='register',kitchenOpen=desk==='kitchen';
   const [eventId, setEventId] = useState('');
   const [newStop, setNewStop] = useState(false);
@@ -167,12 +168,14 @@ export default function FoodTruckOperations({ tenantId, canWrite }: { tenantId: 
           onClick={()=>setDesk(registerOpen?'schedule':'register')}>{registerOpen?'Back to stop schedule':'Open register'}</button>
         {canWrite && <button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={kitchenOpen}
           onClick={()=>setDesk(kitchenOpen?'schedule':'kitchen')}>{kitchenOpen?'Close kitchen':'Open kitchen'}</button>}
+        {canWrite&&store.canManage&&<button type="button" style={{...buttonStyles.secondary,minHeight:46}} aria-expanded={desk==='catering'}
+          onClick={()=>setDesk(desk==='catering'?'schedule':'catering')}>{desk==='catering'?'Close catering':'Open private catering'}</button>}
         {desk==='schedule' && canWrite && <button type="button" style={buttonStyles.primary} disabled={!ready} aria-expanded={newStop} onClick={() => setNewStop(value => !value)}>{newStop ? 'Hide new stop' : 'Plan a stop'}</button>}
         <button type="button" style={buttonStyles.secondary} disabled={loading||working} onClick={reload}>Refresh</button>
       </div>
     </header>
 
-    {registerOpen ? <FoodTruckRegister key={tenantId} tenantId={tenantId} canWrite={canWrite} canManage={store.canManage}/> : kitchenOpen&&canWrite ?
+    {desk==='catering'&&canWrite&&store.canManage ? <FoodTruckCatering key={tenantId} tenant={tenantId}/> : registerOpen ? <FoodTruckRegister key={tenantId} tenantId={tenantId} canWrite={canWrite} canManage={store.canManage}/> : kitchenOpen&&canWrite ?
       <FoodTruckKitchen key={tenantId} tenant={tenantId} canManage={store.canManage}/> : <>
     {(error || store.mutationError) && <p role="alert">{error || store.mutationError}</p>}
     {loading && <p role="status">Loading the run sheet…</p>}

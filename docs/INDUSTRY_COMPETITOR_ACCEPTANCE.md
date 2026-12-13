@@ -1,6 +1,6 @@
 # OperatorOS industry launch acceptance ledger
 
-This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v102 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
+This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v103 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
 
 - **Verified draft:** the stated operating function has concrete isolated evidence; no claim that the whole app or every integration is ready.
 - **Partial:** meaningful behavior or an authored candidate exists, but an approved workflow or acceptance step remains open.
@@ -9,7 +9,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 
 | App | Verified draft | Partial | Not evidenced | Provider/pilot | Total |
 |---|---:|---:|---:|---:|---:|
-| Food Truck Ops | 2 | 12 | 2 | 1 | 17 |
+| Food Truck Ops | 2 | 13 | 1 | 1 | 17 |
 | Consignment | 2 | 12 | 3 | 1 | 18 |
 | Church Ops | 0 | 12 | 3 | 3 | 18 |
 | Permit & Warranty | 1 | 14 | 2 | 1 | 18 |
@@ -36,7 +36,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | FT-14 | Pickup status. Order number/status by screen or opted-in notification; failures stay visible. | **Partial**. Authorized staff popup shows only anonymous ready codes on a controlled display; default-off selected-tenant pilot with recall/expiry/refund suppression. No public portal, texts or customer account. |
 | FT-15 | Recipe inventory and waste. Ingredient yields, counts, low-stock and cost per portion tied to actual tickets and waste events. | **Partial**. Manual counts, deliveries and waste plus final online cash deduction for the exact frozen supported recipe. Unsupported or insufficient stock produces a separate recorded exception without deducting any ingredient. Manager can additionally review actual station-level waste from the last 168 hours, separately by unit, with counted low-stock context; no auto adjustment, forecasting or unit conversion. A separate paid-receipt estimate uses only explicitly approved exact purchase evidence for every consumed ingredient; incomplete evidence withholds the amount. This is not accounting or stock valuation. |
 | FT-16 | Stop and item contribution. Revenue, taxes, tips, fees, refunds and cost estimates separated; unknown inputs stay unknown. Compare stops and trucks with drill-through. | **Partial**. A manager explicitly reconciles closed drawers to a service stop; exact known cash revenue and direct cost basis produce an internal reviewed contribution. Ambiguous refunds, missing costs and cash discrepancies withhold the margin. No recipe-quantity-derived money or multi-truck report. |
-| FT-17 | Catering workflow. Inquiry → quote → approved deposit → prep → invoice/balance; a deposit reduces amount due only once. | **Not evidenced**. No proven catering deposit-to-prep and invoice loop. |
+| FT-17 | Catering workflow. Inquiry → quote → approved deposit → prep → invoice/balance; a deposit reduces amount due only once. | **Partial**. Manager-only private inquiry moves to one immutable internal exact-cent approved quote and a deadlined quantity/lane prep brief, with no contacts or kitchen dispatch. There is no customer acceptance, invoice, deposit, payment or balance due in this slice. |
 
 ## Consignment Shop Management
 
