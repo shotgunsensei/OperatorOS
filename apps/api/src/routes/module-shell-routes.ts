@@ -4,6 +4,7 @@ import { registerPropertyCaseRoutes } from './property-case-routes.js';
 import { registerPropertyVendorWorkRoutes } from './property-vendor-work-routes.js';
 import { registerPropertyPreventiveRoutes } from './property-preventive-routes.js';
 import { registerPropertyOwnershipRoutes } from './property-ownership-routes.js';
+import { registerPropertyAssessmentReviewRoutes } from './property-assessment-review-routes.js';
 import { registerIndustryOperationsRoutes } from '../routes/industry-operations-routes.js';
 import { createRevenueReadRepository } from '../lib/tradeflowkit-revenue-reads.js';
 import { registerTradeFlowKitRevenueReadRoutes } from './tradeflowkit-revenue-read-routes.js';
@@ -642,6 +643,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
   registerPropertyVendorWorkRoutes(app);
   registerPropertyPreventiveRoutes(app);
   registerPropertyOwnershipRoutes(app);
+  registerPropertyAssessmentReviewRoutes(app);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);

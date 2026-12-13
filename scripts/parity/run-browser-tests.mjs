@@ -126,6 +126,7 @@ try {
       'e2e/auth-tenant-lifetimes.spec.ts',
       'e2e/food-register-exact-host.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
+      'e2e/church-volunteer-exact-host.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',
       'e2e/food-offline-journal.spec.ts',

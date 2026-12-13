@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
@@ -9,6 +10,7 @@ const privateRoute='/api/modules/'+slug+'/private-cases';
 const vendorRoute='/api/modules/'+slug+'/vendor-work';
 const preventiveRoute='/api/modules/'+slug+'/preventive-maintenance';
 const ownershipRoute='/api/modules/'+slug+'/primary-owner-ledger';
+const assessmentRoute='/api/modules/'+slug+'/assessment-reviews';
 const operational='/api/modules/'+slug+'/industry-operations';
 
 async function login(page:Page,root:string,email:string,password:string) {
@@ -114,6 +116,24 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(ownerDesk.getByRole('heading',{name:'Transfer recorded',exact:true})).toBeVisible();
     await expect(ownerDesk.getByRole('region',{name:'Ownership on selected date'}).getByText(/Synthetic Manager/)).toBeVisible();
 
+    // Explicitly review a synthetic amount; neither this operation nor export bills anyone.
+    await page.getByRole('button',{name:'Assessment review',exact:true}).click();
+    const assessment=page.getByRole('region',{name:'Internal HOA assessment reviews'});
+    await assessment.getByRole('textbox',{name:'Review title',exact:true}).fill('Synthetic internal assessment review');
+    await assessment.locator('input[name="effective"]').fill(today);
+    await assessment.getByRole('textbox',{name:'Amount per selected unit (USD)',exact:true}).fill('12.35');
+    await assessment.getByRole('checkbox',{name:/Synthetic Pines/}).check();
+    await assessment.getByRole('button',{name:'Create sealed preview',exact:true}).click();
+    await expect(assessment.getByText('Preview sealed. Review the inputs before approving.',{exact:true})).toBeVisible();
+    await assessment.getByRole('checkbox',{name:/I verified these selected units/}).check();
+    await assessment.getByRole('button',{name:'Approve internal review',exact:true}).click();
+    await expect(assessment.getByText('Internal review approved. No charges or balances were created.',{exact:true})).toBeVisible();
+    const [receiptDownload]=await Promise.all([page.waitForEvent('download'),
+      assessment.getByRole('button',{name:/Download approved receipt/}).click()]);
+    const exported=JSON.parse(await readFile((await receiptDownload.path())!,'utf8'));
+    expect(exported).toMatchObject({kind:'HOA_INTERNAL_ASSESSMENT_REVIEW_RECEIPT',centsPerUnit:1235,totalCents:1235});
+    expect(JSON.stringify(exported)).not.toContain(manager.id);
+
     const grant=await requestJson(page,tenant,privateRoute+'/portal-only/'+vendor.id,'PUT',{});
     expect(grant.status,JSON.stringify(grant.body)).toBe(200);
     await pg.query("INSERT INTO tenant_user_module_access(tenant_id,user_id,module_id,access_level) VALUES ($1,$2,$3,'user')",[tenant,vendor.id,moduleId]);
@@ -157,6 +177,9 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(genericRequests).toEqual([]);
     await expect(vendorPage.getByRole('button',{name:'Preventive maintenance',exact:true})).toHaveCount(0);
     await expect(vendorPage.getByRole('button',{name:'Primary ownership',exact:true})).toHaveCount(0);
+    await expect(vendorPage.getByRole('button',{name:'Assessment review',exact:true})).toHaveCount(0);
+    const deniedAssessment=await requestJson(vendorPage,tenant,assessmentRoute+'/routing-options');
+    expect(deniedAssessment).toMatchObject({status:403});
     const deniedOwnership=await requestJson(vendorPage,tenant,ownershipRoute+'/routing-options');
     expect(deniedOwnership).toMatchObject({status:403});
     const deniedMaintenance=await requestJson(vendorPage,tenant,preventiveRoute);

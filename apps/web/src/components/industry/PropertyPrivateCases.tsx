@@ -7,6 +7,7 @@ import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
 import PropertyOwnershipDesk from './PropertyOwnershipDesk';
+import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
@@ -387,7 +388,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
-  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'>('operations');
+  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'>('operations');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -418,6 +419,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
+      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='assessment'} onClick={()=>setView('assessment')}>Assessment review</button>}
       {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
@@ -430,6 +432,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     </>}
     {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId}/>}
     {view==='ownership'&&access.canRoute&&canWrite&&<PropertyOwnershipDesk tenantId={tenantId}/>}
+    {view==='assessment'&&access.canRoute&&canWrite&&<PropertyAssessmentReviewDesk tenantId={tenantId}/>}
     {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
