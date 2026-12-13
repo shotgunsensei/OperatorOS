@@ -407,6 +407,8 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const [closePending,setClosePending]=useState<number|null>(null);
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
+  const resumeRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{resumeRequest.current?.abort();resumeRequest.current=null;},[tenant,stationId,drawer.id]);
   useEffect(()=>{
     const controller=new AbortController();
     async function load() {
@@ -460,6 +462,40 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     setOrders(current=>current.map(update));
     setTicket(current=>current?update(current):current);
     setCashValue('');
+  }
+  function resumeHeldOrder(selection:FoodRegisterOrder){
+    if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable)return;
+    setTicket(null);setCashValue('');setChange(null);setReceipt(null);setNotice('');
+    const controller=new AbortController();
+    resumeRequest.current?.abort();
+    resumeRequest.current=controller;
+    const currentRequest=()=>!controller.signal.aborted&&resumeRequest.current===controller;
+    void run(async()=>{
+      let current:FoodRegisterOrder;
+      try{current=await api.order(tenant,drawer.id,selection.id,controller.signal);}
+      catch(error){
+        if(!currentRequest())return;
+        if(code(error)==='REGISTER_ORDER_NOT_FOUND'){
+          setOrders(value=>value.filter(item=>item.id!==selection.id));
+          setNotice('This ticket is no longer available on this drawer.');
+          return;
+        }
+        throw error;
+      }
+      if(!currentRequest())return;
+      if(current.id!==selection.id||!Number.isSafeInteger(current.version)||current.version<selection.version||
+        !Number.isSafeInteger(current.remainingCents)||current.remainingCents<0)
+        throw new Error('Could not verify this exact held ticket. Refresh before taking cash.');
+      if(current.voidedAt||current.remainingCents===0){
+        setOrders(value=>value.filter(item=>item.id!==selection.id));
+        setNotice('This ticket is no longer payable. No cash was recorded.');
+        return;
+      }
+      setOrders(value=>value.map(item=>item.id===selection.id?current:item));
+      setTicket(current);
+      if(current.version!==selection.version||current.remainingCents!==selection.remainingCents)
+        setNotice('This ticket changed. Check the current balance before taking cash.');
+    });
   }
   async function refreshHeldOrder(orderId:string) {
     const updated=await api.order(tenant,drawer.id,orderId);
@@ -650,7 +686,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
       <h3 style={{margin:0}}>Held tickets</h3>
       {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
       {orders.map(order=><button key={order.id} style={button} disabled={busy||!!recovery.command||recovery.unreadable}
-        onClick={()=>{setTicket(order);setCashValue('');setChange(null);setReceipt(null);}}>
+        onClick={()=>resumeHeldOrder(order)}>
         Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}
       </button>)}
     </section>}
