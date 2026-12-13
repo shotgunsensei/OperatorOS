@@ -6,6 +6,7 @@ import {assertPetEligibleOnDate} from './pet-eligibility.js';
 import {enforcePetWorker} from './pet-workers.js';
 import {enforcePetRoomCapacity} from './pet-room-capacity.js';
 import {enforcePetPackage} from './pet-package.js';
+import {readPetPackageReconciliation} from './pet-package-reconciliation.js';
 import {petContract} from './pet.js';
 import {enforcePetGroupClass} from './pet-group-class.js';
 
@@ -20,8 +21,40 @@ const minute=(time:string)=>Number(time.slice(0,2))*60+Number(time.slice(3,5));
 const windows:Record<string,[number,number]>={morning:[0,720],afternoon:[720,1020],evening:[1020,1440],any:[0,1440]};
 type Bucket='schedule_conflict'|'eligibility_blocked'|'worker_blocked'|'room_blocked'|'package_blocked'|'class_conflict';
 type Unknown='named_worker_only'|'unmanaged_location'|'missing_record';
-type Result={time:string;verdict:'recorded_checks_passed'|'blocked'|'unknown';blocked:Bucket[];unknown:Unknown[]};
+type Coverage={
+  state:'unverified'|'before_validity'|'after_expiry'|'category_mismatch'|'frozen'|'existing_reservation';
+  validThrough:string|null;
+  unreservedCredits:number|null;
+};
+type Result={packageCoverage?:Coverage;time:string;verdict:'recorded_checks_passed'|'blocked'|'unknown';blocked:Bucket[];unknown:Unknown[]};
 class KnownCheck extends Error{constructor(readonly notLocated=false){super('Known scheduling check');}}
+
+// Compare dated coverage once for all choices on the same requested date.
+async function packageCoverage(tx:Tx,tenantId:string,booking:Item,date:string):Promise<Coverage|undefined>{
+  if(!booking.data.packageId)return undefined;
+  const unknown:Coverage={state:'unverified',validThrough:null,unreservedCredits:null};
+  if(typeof booking.data.packageId!=='string')return unknown;
+  const [pack]=await tx.select().from(items).where(and(scope(tenantId,'visit_package'),
+    eq(items.id,booking.data.packageId))).limit(1);
+  if(!pack||pack.status!=='issued'||pack.data.petId!==booking.data.petId)return unknown;
+  let terms:Data;
+  try{terms=petContract.visit_package.parse(pack.data);}catch{return unknown;}
+  if(typeof terms.validFrom!=='string'||typeof terms.validThrough!=='string')return unknown;
+  const today=new Date().toISOString().slice(0,10);
+  const ledger=await readPetPackageReconciliation(tx,tenantId,pack.id,pack.version,today,today);
+  const credits=ledger.state==='checked'&&ledger.complete?ledger.currentUnallocated:null;
+  const details={validThrough:terms.validThrough,unreservedCredits:credits};
+  if(terms.serviceType!==booking.data.serviceType)return {state:'category_mismatch',...details};
+  if(date<terms.validFrom)return {state:'before_validity',...details};
+  if(date>terms.validThrough)return {state:'after_expiry',...details};
+  const [freeze]=await tx.select({id:items.id}).from(items).where(and(scope(tenantId,'package_freeze'),
+    eq(items.status,'active'),sql`${items.data}->>'packageId'=${pack.id} and
+      ${items.data}->>'from'<=${date} and ${items.data}->>'through'>=${date}`)).limit(1);
+  if(freeze)return {state:'frozen',...details};
+  if(credits===null)return {state:'unverified',...details};
+  // Exact existing booked visit was counted above. No fresh credit is needed.
+  return {state:'existing_reservation',...details};
+}
 
 export async function enforcePetRequestSlotReview({tx,tenantId,next,current,actorId,badState,notFound}:{
   tx:Tx;tenantId:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
@@ -50,6 +83,8 @@ export async function enforcePetRequestSlotReview({tx,tenantId,next,current,acto
   const times=[String(data.firstTime),...(typeof data.secondTime==='string'?[data.secondTime]:[])];
   if(times.some(time=>minute(time)<range[0]||minute(time)>=range[1]||(date===booking.data.date&&time===booking.data.startTime)))
     throw badState('Choose alternatives inside the requested time window, different from the original slot.');
+  const coverage=await packageCoverage(tx,tenantId,booking,date);
+  const packageEvidence=coverage?{packageCoverage:coverage}:{};
   const results:Result[]=[];
   for(const time of times){
     const shape={status:'booked',data:{...booking.data,date,startTime:time}};
@@ -81,7 +116,7 @@ export async function enforcePetRequestSlotReview({tx,tenantId,next,current,acto
     await check('package_blocked',()=>enforcePetPackage(common));
     await check('class_conflict',()=>enforcePetGroupClass(common));
     await check('room_blocked',()=>enforcePetRoomCapacity(common));
-    results.push({time,verdict:blocked.length?'blocked':unknown.length?'unknown':'recorded_checks_passed',blocked,unknown});
+    results.push({time,verdict:blocked.length?'blocked':unknown.length?'unknown':'recorded_checks_passed',blocked,unknown,...packageEvidence});
   }
   Object.assign(data,{visitId:booking.id,visitVersion:booking.version,checkedDate:date,
     checkedAt:new Date().toISOString(),checkedBy:actorId,results:JSON.stringify(results)});

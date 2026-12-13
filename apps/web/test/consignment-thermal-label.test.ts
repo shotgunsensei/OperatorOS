@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {consignmentLabelDocument,canPrintThermalStockTag,stockTagBarcode} from '../src/components/industry/consignment-label.ts';
+import {consignmentLabelBatchDocument,consignmentLabelDocument,canPrintThermalStockTag,stockTagBarcode} from '../src/components/industry/consignment-label.ts';
 
 test('thermal format keeps full Code 39 geometry and sizes the actual print sheet',()=>{
   const raw='LOCAL-ABC-001';
@@ -28,4 +28,17 @@ test('thermal labels escape untrusted text and contain no staff or account recor
   assert.match(doc,/&lt;iframe&gt;/);
   assert.match(doc,/default-src 'none'/);
   assert.doesNotMatch(doc,/<script|<iframe/i);
+});
+
+test('two reviewed 4×2 labels render as one ordered offline document and a bad tag voids the entire batch',()=>{
+  const first={title:'First <Lamp>',sku:'LAMP-01',price:'$19.03'};
+  const second={title:'Second stool',sku:'STOOL-02',price:'$23.01'};
+  const doc=consignmentLabelBatchDocument([second,first])!;
+  assert.equal((doc.match(/aria-label="Code 39 barcode"/g)||[]).length,2);
+  assert.match(doc,/article:not\(:last-child\)\{break-after:page\}/);
+  assert.ok(doc.indexOf('SKU STOOL-02')<doc.indexOf('SKU LAMP-01'));
+  assert.match(doc,/First &lt;Lamp&gt;/);
+  assert.doesNotMatch(doc,/<script|<iframe|<img|<form/i);
+  assert.equal(consignmentLabelBatchDocument([first,{...second,sku:'A'.repeat(21)}]),null);
+  assert.equal(consignmentLabelBatchDocument([first,{...second,sku:'lamp-01'}]),null);
 });

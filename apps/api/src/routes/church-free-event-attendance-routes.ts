@@ -6,7 +6,7 @@ import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/free-event-attendance';
-const receiptKind='church_free_event_attendance';
+const receiptKind='church_free_event_attendance',repairKind='church_free_event_attendance_correction',decisionKind='church_free_event_attendance_correction_decision';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Actor={tenantId:string;userId:string};
 type Row=typeof items.$inferSelect;
@@ -14,13 +14,17 @@ const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_647
 const params=z.object({eventId:id});
 const command=z.object({registrationId:id,registrationVersion:version,eventVersion:version,rosterId:id,outcome:z.enum(['attended','no-show']),
   adultVerified:z.literal(true),observedVerified:z.literal(true),requestId:id}).strict();
+const outcomes=z.enum(['attended','no-show']);
+const proposalInput=z.object({originalId:id,eventVersion:version,expectedEffectiveId:id,proposedOutcome:outcomes,
+  reason:z.enum(['entry-error','verified-observation-update']),observedVerified:z.literal(true)}).strict();
+const reviewInput=z.object({expectedVersion:version,eventVersion:version,decision:z.enum(['approve','decline']),reviewed:z.literal(true)}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
 };
 const scope=(actor:Actor,kind:string)=>[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),
   eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt)];
-const field=(key:'eventId'|'registrationId'|'userId'|'volunteerId'|'requestId')=>sql<string>`${items.data} ->> ${key}`;
+const field=(key:'eventId'|'registrationId'|'userId'|'volunteerId'|'requestId'|'originalId'|'proposalId')=>sql<string>`${items.data} ->> ${key}`;
 const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+id+':'+slug}, 0))`);
 class Refusal extends Error{constructor(readonly status:number,message:string){super(message);}}
 const missing=()=>new Refusal(404,'No matching manager event or eligible registration was found.');
@@ -58,10 +62,61 @@ function project(row:Row) {
   return {id:row.id,registrationId:row.data.registrationId,registrationVersion:row.data.registrationVersion,
     eventVersion:row.data.eventVersion,date:row.data.eventDate,rosterId:row.data.rosterId,outcome:row.data.outcome,recordedAt:row.createdAt};
 }
+async function corrections(tx:Tx,actor:Actor,eventId:string){
+  const records=await tx.select().from(items).where(and(eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),
+    isNull(items.deletedAt),inArray(items.itemType,['industry_v1:'+repairKind,'industry_v1:'+decisionKind]),
+    eq(field('eventId'),eventId))).orderBy(asc(items.createdAt),asc(items.id)).limit(401);
+  if(records.length>400)throw conflict('Attendance correction history exceeds the reviewed event limit.');
+  return {
+    proposals:records.filter(row=>row.itemType==='industry_v1:'+repairKind),
+    decisions:records.filter(row=>row.itemType==='industry_v1:'+decisionKind),
+  };
+}
+type History=Awaited<ReturnType<typeof corrections>>;
+function effective(original:Row,history:History){
+  const applied=history.decisions.filter(row=>row.status==='approved'&&row.data.originalId===original.id).sort(
+    (a,b)=>Number(a.data.revision)-Number(b.data.revision));
+  let id=original.id,outcome=original.data.outcome,revision=0;
+  for(const d of applied){
+    if(d.data.expectedEffectiveId!==id||d.data.revision!==revision+1||
+      (d.data.outcome!=='attended'&&d.data.outcome!=='no-show'))throw conflict('The retained correction chain requires review.');
+    id=d.id;outcome=d.data.outcome;revision++;
+  }
+  return {id,outcome,revision};
+}
+function correctionView(original:Row,history:History,actor:Actor){
+  const current=effective(original,history);
+  return {effective:current,corrections:history.proposals.filter(row=>row.data.originalId===original.id).map(row=>{
+    const decision=history.decisions.find(d=>d.data.proposalId===row.id);
+    return {id:row.id,version:row.version,proposedOutcome:row.data.proposedOutcome,reason:row.data.reason,
+      status:decision?.status??(row.data.expectedEffectiveId===current.id?'proposed':'stale'),
+      ownProposal:row.createdByUserId===actor.userId,decisionReceiptId:decision?.id??null};
+  })};
+}
+async function originalObservation(tx:Tx,actor:Actor,eventId:string,originalId:string,eventVersion:number){
+  const selected=await event(tx,actor,eventId);
+  if(selected.status!=='closed'||selected.version!==eventVersion||String(selected.data.date)>new Date().toISOString().slice(0,10))
+    throw conflict('Select the exact closed, already occurred event.');
+  const [original]=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(items.id,originalId),eq(field('eventId'),eventId),
+    eq(items.status,'recorded'))).limit(1);
+  if(!original)throw missing();
+  if(original.data.eventVersion!==eventVersion||original.data.eventDate!==selected.data.date)
+    throw conflict('The original observation belongs to a different event version.');
+  const [seat]=await tx.select().from(items).where(and(...scope(actor,'church_free_registration'),
+    eq(items.id,String(original.data.registrationId)),eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(1);
+  if(!seat?.createdByUserId||seat.version!==original.data.registrationVersion||
+    (await rosterMap(tx,actor,[seat.createdByUserId])).get(seat.createdByUserId)?.id!==original.data.rosterId)
+    throw conflict('The exact confirmed adult roster link or registration changed.');
+  return original;
+}
+
 export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
-  function manager(request:unknown) {if(!hasManagerAccess(request))throw missing();}
+  function manager(request:unknown) {
+    const {tenantContext}=request as {tenantContext:{viaPlatformRole?:boolean;membershipRole?:string|null}};
+    if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();
+  }
 
   app.get(base+'/:eventId',opts,async(request,reply)=>{
     try {
@@ -76,13 +131,15 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
         const previous=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(field('eventId'),eventId)))
           .orderBy(asc(items.createdAt),asc(items.id)).limit(401);
         if(previous.length>400)throw conflict('Too many previous receipts to display safely.');
+        const history=await corrections(tx,actor,eventId);
         const receipts=previous.map(project);
+        const correctionLedger=previous.map(row=>({originalId:row.id,...correctionView(row,history,actor)}));
         return {event:{id:existing.id,title:existing.title,date:existing.data.date,status:existing.status,version:existing.version},
           candidates:registrations.flatMap(row=>{
             const person=row.createdByUserId?approved.get(row.createdByUserId):undefined;
             return person?[{registrationId:row.id,registrationVersion:row.version,rosterId:person.id,name:person.title,
               alreadyRecorded:receipts.some(entry=>entry.registrationId===row.id)}]:[];
-          }),confirmedCount:registrations.length,receipts};
+          }),confirmedCount:registrations.length,receipts,correctionLedger};
       });
     }catch(e){return fail(reply,e);}
   });
@@ -121,6 +178,53 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
           data:{...input,eventId,eventDate:date}}).returning();
         // No seat, waitlist, event or shared activity write. The outcome is attendance evidence only.
         return reply.code(201).send({receipt:project(saved)});
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:eventId/corrections',opts,async(request,reply)=>{
+    try{
+      manager(request);
+      const actor=auth(request),{eventId}=params.parse(request.params),input=proposalInput.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const original=await originalObservation(tx,actor,eventId,input.originalId,input.eventVersion);
+        const history=await corrections(tx,actor,eventId),current=effective(original,history);
+        if(history.proposals.length+history.decisions.length>=398)throw conflict('The event reached the correction history limit.');
+        if(current.id!==input.expectedEffectiveId||current.outcome===input.proposedOutcome)
+          throw conflict('The effective attendance changed. Review the original and current receipt again.');
+        const same=history.proposals.find(row=>row.createdByUserId===actor.userId&&row.data.originalId===original.id&&
+          row.data.expectedEffectiveId===current.id&&row.data.proposedOutcome===input.proposedOutcome&&row.data.reason===input.reason&&
+          !history.decisions.some(d=>d.data.proposalId===row.id));
+        if(same)return {proposalId:same.id,status:'proposed'};
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+repairKind,title:'Adult attendance correction proposal',status:'proposed',
+          data:{...input,eventId,previousOutcome:current.outcome,previousRevision:current.revision}}).returning({id:items.id});
+        return reply.code(201).send({proposalId:saved.id,status:'proposed'});
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:eventId/corrections/:proposalId/review',opts,async(request,reply)=>{
+    try{
+      manager(request);
+      const actor=auth(request),{eventId,proposalId}=params.extend({proposalId:id}).parse(request.params),input=reviewInput.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const history=await corrections(tx,actor,eventId),proposal=history.proposals.find(row=>row.id===proposalId);
+        if(!proposal)throw missing();
+        if(proposal.createdByUserId===actor.userId)throw conflict('A different authorized manager must review this correction.');
+        if(proposal.version!==input.expectedVersion||proposal.data.eventVersion!==input.eventVersion||
+          history.decisions.some(row=>row.data.proposalId===proposal.id))throw conflict('That exact correction was already reviewed or changed.');
+        if(history.proposals.length+history.decisions.length>=400)throw conflict('The event reached the correction history limit.');
+        const original=await originalObservation(tx,actor,eventId,String(proposal.data.originalId),input.eventVersion);
+        const current=effective(original,history);
+        if(current.id!==proposal.data.expectedEffectiveId||current.revision!==proposal.data.previousRevision||
+          current.outcome!==proposal.data.previousOutcome)throw conflict('A newer attendance correction took effect. Review the current outcome first.');
+        const status=input.decision==='approve'?'approved':'declined';
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+decisionKind,title:'Adult attendance correction decision',status,
+          data:{eventId,eventVersion:input.eventVersion,originalId:original.id,proposalId:proposal.id,proposalVersion:proposal.version,
+            expectedEffectiveId:current.id,revision:current.revision+1,outcome:proposal.data.proposedOutcome,reason:proposal.data.reason}}).returning({id:items.id});
+        return {decisionReceiptId:saved.id,status};
       });
     }catch(e){return fail(reply,e);}
   });

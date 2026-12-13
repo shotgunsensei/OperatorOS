@@ -152,6 +152,21 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(prepBrief.getByText('$45.36')).toHaveCount(0);
   await expect(cater.getByText(/Quote subtotal \$45\.36 before tax or fees/)).toBeVisible();
   await expect(cater.getByRole('form',{name:'Approve catering quote'})).toHaveCount(0);
+  if(process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED==='1'){
+    await cater.getByText('Internal deposit target',{exact:true}).click();
+    const deposit=cater.getByRole('region',{name:'Internal deposit target'});
+    await deposit.getByRole('button',{name:'Load deposit plan'}).click();
+    const plan=deposit.getByRole('form',{name:'Review internal deposit target'});
+    await plan.getByLabel('Deposit target (dollars)').fill('15.01');
+    await plan.getByLabel('Target date/time (UTC, not local)').fill('2090-01-10T18:00');
+    await plan.getByLabel('Internal review reference').fill('SYN-PHONE-DEPOSIT');
+    await plan.getByRole('checkbox').check();
+    await plan.getByRole('button',{name:'Save reviewed deposit target'}).click();
+    await expect(deposit.getByText('Subtotal after planned target $30.35 (not an outstanding balance)')).toBeVisible();
+    await expect(deposit.getByText(/Nothing is sent or collected/)).toBeVisible();
+    await expect(prepBrief.getByText('SYN-PHONE-DEPOSIT')).toHaveCount(0);
+    await cater.getByText('Internal deposit target',{exact:true}).click();
+  }else await expect(cater.getByText('Internal deposit target',{exact:true})).toHaveCount(0);
   if(process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED==='1'){
     await cater.getByText('Internal catering cost worksheet',{exact:true}).click();
     const cost=cater.getByRole('region',{name:'Internal catering cost worksheet'});

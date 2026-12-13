@@ -50,6 +50,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentPickupWorklist } from '../lib/industry/consignment-pickup-window.js';
 import { registerConsignmentDrawerReview } from '../lib/industry/consignment-drawer-review.js';
+import { registerConsignmentTagPrintBatch } from '../lib/industry/consignment-tag-print-batch.js';
 import { registerConsignmentTagReprint } from '../lib/industry/consignment-tag-reprint.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
@@ -249,6 +250,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchAdultServiceDoorRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
   registerConsignmentTagReprint(app);
+  registerConsignmentTagPrintBatch(app,hasManagerAccess);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));

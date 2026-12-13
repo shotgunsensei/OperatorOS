@@ -14,8 +14,8 @@ const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 const form={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
 
-export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evidence}:{
-  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;evidence:Evidence[];
+export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evidence,focusId}:{
+  tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;evidence:Evidence[];focusId?:string;
 }){
   const [records,setRecords]=useState<Punch[]>();
   const [team,setTeam]=useState<Team[]>([]);
@@ -55,6 +55,8 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     void initial();
     return()=>ctrl.abort();
   },[base,tenantId,canManage,canWrite]);
+
+  useEffect(()=>{if(focusId&&records?.some(r=>r.id===focusId))document.getElementById('construction-record-'+focusId)?.focus();},[focusId,records]);
 
   async function save(e:FormEvent<HTMLFormElement>,path:string,data:(f:FormData)=>Record<string,string|number>,ok:string){
     e.preventDefault();
@@ -117,7 +119,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
       const m=team.find(person=>person.id===row.data.assigneeId);
       const after=sources.filter(src=>src.id!==row.data.beforeEvidenceId&&src.id!==row.data.lastReturnedEvidenceId&&String(src.data.observed)>=String(row.data.beforeObserved));
       return <article key={row.id} style={{...form,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
-        <h4>{row.title} · {stages[row.status]}</h4>
+        <h4 id={'construction-record-'+row.id} tabIndex={-1}>{row.title} · {stages[row.status]}</h4>
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+m.name:''}</p>
         <p>{String(row.data.instructions)}</p>
         <small>Before-work reference: {String(row.data.beforeReference)} · {String(row.data.beforeObserved)}</small>

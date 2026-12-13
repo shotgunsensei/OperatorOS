@@ -121,6 +121,29 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     };
     const observed=await createCycleItem('Count observed fixture','COUNT-FOUND');
     const missing=await createCycleItem('Count missing fixture','COUNT-ABSENT');
+    const floorLabelPath=inventory+'/tag-print-batch';
+    const labelRef=(r:IndustryRow)=>({id:r.id,version:r.version,sku:r.data.sku});
+    const selectedLabels={selection:[labelRef(missing),labelRef(observed)],reviewed:true};
+    assert.equal((await call('POST',floorLabelPath,selectedLabels,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',floorLabelPath,selectedLabels,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',floorLabelPath,selectedLabels,outsider)).statusCode,409);
+    assert.equal((await call('POST',floorLabelPath,{...selectedLabels,reviewed:false})).statusCode,400);
+    assert.equal((await call('POST',floorLabelPath,{...selectedLabels,selection:[labelRef(missing),labelRef(missing)]})).statusCode,400);
+    for(const wrong of [{id:saved.id},{version:observed.version+1},{sku:'COUNT-FOUND-CHANGED'}]){
+      const result=await call('POST',floorLabelPath,{...selectedLabels,selection:[labelRef(missing),{...labelRef(observed),...wrong}]});
+      assert.equal(result.statusCode,409,result.body);
+      assert.equal(result.json().lines,undefined);
+    }
+    const preparedLabels=await call('POST',floorLabelPath,selectedLabels);
+    assert.equal(preparedLabels.statusCode,200,preparedLabels.body);
+    assert.equal(preparedLabels.headers['cache-control'],'no-store');
+    assert.deepEqual(preparedLabels.json().lines,[missing,observed].map((item,index)=>({
+      id:item.id,version:item.version,sku:item.data.sku,title:['Count missing fixture','Count observed fixture'][index],
+      askingCents:item.data.askingPriceCents,
+    })));
+    const afterPrint=(await checked('GET',inventory)).records as IndustryRow[];
+    for(const item of [observed,missing])assert.deepEqual(afterPrint.find(r=>r.id===item.id),item);
+
     const observedLine=[observed.id,observed.version,'seen'],missingLine=[missing.id,missing.version,'missing'];
     const cycleBody=(reference:string,lines:unknown[],discrepancy='')=>({
       kind:'cycle_count',title:'Count review fixture',
@@ -140,6 +163,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     await createCycleItem('Count duplicate label fixture A','COUNT-DUPE');
     const reprintTwin=(await checked('GET',inventory)).records.find((item:IndustryRow)=>item.data.sku==='COUNT-DUPE');
     const ambiguous=await createCycleItem('Count duplicate label fixture B','count-dupe');
+    assert.equal((await call('POST',floorLabelPath,{selection:[labelRef(observed),labelRef(ambiguous)],reviewed:true})).statusCode,409);
+
     assert.equal((await call('POST',reprintPath,{id:reprintTwin.id,version:reprintTwin.version,sku:'COUNT-DUPE'})).statusCode,409);
     assert.equal((await call('POST',inventory,cycleBody('COUNT-AMBIGUOUS',[
       [ambiguous.id,ambiguous.version,'seen'],

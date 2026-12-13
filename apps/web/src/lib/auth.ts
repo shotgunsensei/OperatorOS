@@ -3452,7 +3452,12 @@ export type FoodCateringInquiryInput={reference:string;serviceAt:string;headcoun
 export type FoodCateringInquiry=FoodCateringInquiryInput & {id:string;createdAt:string};
 export type FoodCateringLine={item:string;lane:'hot'|'cold'|'pack';quantity:number;unitCents:number};
 export type FoodCateringApproval={requestId:string;prepDueAt:string;managerApproved:true;lines:FoodCateringLine[]};
-export type FoodCateringCase={costPlanAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
+export type FoodCateringDepositInput={expectedRevision:number;expectedSubtotalCents:number;depositTargetCents:number;dueAt:string;reference:string;reviewOnly:true};
+export type FoodCateringDepositRevision={quoteId:string;quoteSubtotalCents:number;depositTargetCents:number;postTargetSubtotalCents:number;dueAt:string;reference:string;revision:number;recordedAt:string};
+export type FoodCateringDepositPlan={quoteId:string;quoteSubtotalCents:number;serviceAt:string;asOf:string;
+  status:'not_reviewed'|'target_passed'|'planning_only';plan:FoodCateringDepositRevision|null;priorRevisions:FoodCateringDepositRevision[];
+  recordedReceivedCents:null;actualOutstandingCents:null};
+export type FoodCateringCase={costPlanAvailable?:true;depositPlanAvailable?:true;inquiry:FoodCateringInquiry;quote:(FoodCateringApproval & {approvedAt:string;subtotalCents:number})|null;
   prepBrief:{reference:string;headcount:number;serviceAt:string;dueAt:string;lines:Omit<FoodCateringLine,'unitCents'>[]}|null};
 export type FoodCateringPrepState='ready'|'needs_review'|'shortage';
 export type FoodCateringHandoffInput={stationId:string;reviewRevision:number;readyUnits:number;shortfall:number;reference:string;internalOnly:true};
@@ -3533,6 +3538,10 @@ export const foodRegisterApi = {
   cateringReadiness:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringReadiness>(tenant,cateringReadinessPath(id,quote)),
   recordCateringReadiness:(tenant:string,id:string,quote:string,line:number,command:string,input:FoodCateringPrepAction)=>
     foodRegisterFetch<FoodCateringPrepReview>(tenant,cateringReadinessPath(id,quote)+'/'+line+'/'+encodeURIComponent(command),'PUT',input),
+  cateringDepositPlan:(tenant:string,id:string,quote:string)=>foodRegisterFetch<FoodCateringDepositPlan>(tenant,
+    cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')),
+  reviewCateringDepositPlan:(tenant:string,id:string,quote:string,command:string,input:FoodCateringDepositInput)=>
+    foodRegisterFetch<FoodCateringDepositRevision>(tenant,cateringReadinessPath(id,quote).replace(/prep-readiness$/,'deposit-plan')+'/'+encodeURIComponent(command),'PUT',input),
   cateringInquiries:(tenant:string,after?:string)=>foodRegisterFetch<{entries:(FoodCateringInquiry&{approved:boolean})[];nextCursor:string|null}>(tenant,'/catering'+registerParams(after)),
   cateringInquiry:(tenant:string,id:string)=>foodRegisterFetch<FoodCateringCase>(tenant,cateringPath(id)),
   createCateringInquiry:(tenant:string,id:string,input:FoodCateringInquiryInput)=>foodRegisterFetch<FoodCateringInquiry>(tenant,cateringPath(id),'PUT',input),

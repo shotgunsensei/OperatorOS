@@ -17,6 +17,7 @@ import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTe
 import ConsignmentCashShift from './ConsignmentCashShift';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords } from './useIndustryRecords';
+import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
 import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
@@ -273,6 +274,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
         {tagPrintError&&<p role="alert">{tagPrintError}</p>}
+        {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
         <form style={row} onSubmit={event=>{event.preventDefault();setSelected(null);setScannedSku(scan.trim());}}>
           <label style={field}>Scan or enter a tag<input value={scan} onChange={event=>setScan(event.target.value)} required maxLength={48}/></label>
           <button type="submit" style={buttonStyles.secondary}>Find exact tag</button>

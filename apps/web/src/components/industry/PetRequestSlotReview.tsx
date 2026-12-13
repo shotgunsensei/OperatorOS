@@ -11,7 +11,27 @@ const paths={
   named_worker_only:'No verified assigned worker account',unmanaged_location:'No managed room to verify',
   missing_record:'Required saved evidence could not be verified',
 };
-type Result={time:string;verdict:'recorded_checks_passed'|'blocked'|'unknown';blocked:string[];unknown:string[]};
+const coverageLabels={
+  unverified:'The dated package reservation could not be verified.',
+  before_validity:'The requested date is before this package becomes valid.',
+  after_expiry:'The requested date is after this package expires.',
+  category_mismatch:'The package does not cover this service category.',
+  frozen:'The package is frozen on the requested date.',
+  existing_reservation:'This move would reuse the existing reserved credit, not take a new one.',
+};
+function PackageCoverage({value}:{value:unknown}){
+  if(!value||typeof value!=='object')return null;
+  const row=value as Record<string,unknown>;
+  if(typeof row.state!=='string'||!Object.hasOwn(coverageLabels,row.state))return null;
+  const through=typeof row.validThrough==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(row.validThrough)?row.validThrough:null;
+  const count=typeof row.unreservedCredits==='number'&&Number.isSafeInteger(row.unreservedCredits)&&row.unreservedCredits>=0?row.unreservedCredits:null;
+  return <div aria-label="Recorded package coverage">
+    <p style={css.quiet}>{coverageLabels[row.state as keyof typeof coverageLabels]}</p>
+    {through&&<p style={css.quiet}>Package valid through {through}.</p>}
+    <p style={css.quiet}>{count===null?'Unreserved credits at review: unknown.':`Unreserved credits at review: ${count}.`}</p>
+  </div>;
+}
+type Result={time:string;verdict:'recorded_checks_passed'|'blocked'|'unknown';blocked:string[];unknown:string[];packageCoverage?:unknown};
 function results(value:unknown):Result[]{
   if(typeof value!=='string')return [];
   try{
@@ -99,6 +119,7 @@ export function PetRequestSlotReview({request,store,current,canWrite}:{request:I
       {results(row.data.results).map(item=><article key={item.time} style={css.panel} aria-label={item.time+' candidate'}>
         <strong>{item.time} · {item.verdict==='blocked'?'Blocked':item.verdict==='unknown'?'Unknown':'Recorded checks passed'}</strong>
         {[...item.blocked,...item.unknown].map(code=><p style={css.quiet} key={code}>{label(code)}</p>)}
+        <PackageCoverage value={item.packageCoverage}/>
         {canApply(row)&&item.verdict==='recorded_checks_passed'&&<>
           {selected?.reviewId!==row.id||selected.time!==item.time?<div><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected({reviewId:row.id,time:item.time})}
             disabled={store.loading||store.working||store.refreshRequired}>Select this timing option</button></div>:

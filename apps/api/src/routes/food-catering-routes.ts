@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {approveFoodCatering,FoodCateringError,listFoodCatering,readFoodCatering,recordFoodCateringInquiry} from '../lib/industry/food-catering.js';
+import {CateringDepositPlanError,cateringDepositPlanInput,readCateringDepositPlan,recordCateringDepositPlan,verifyFoodCateringDepositPlan} from '../lib/industry/food-catering-deposit-plan.js';
 import {CateringCostError,cateringCostInput,readCateringCostPlan,recordCateringCostPlan,verifyFoodCateringCostPlan} from '../lib/industry/food-catering-cost-plan.js';
 import {cateringReadiness} from '../lib/industry/food-catering-readiness-shape.js';
 import {CateringReadinessError,readCateringReadiness,recordCateringReadiness} from '../lib/industry/food-catering-readiness.js';
@@ -12,6 +13,8 @@ const slug='food-truck-ops',root='/v1/modules/'+slug+'/register/catering';
 const inquiry=z.object({id:cateringId}).strict();
 const readiness=inquiry.extend({quoteId:cateringId});
 const readinessAction=readiness.extend({lineNo:z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).transform(Number),commandId:cateringId});
+const depositPath=root+'/:id/quotes/:quoteId/deposit-plan';
+const depositAction=readiness.extend({commandId:cateringId});
 const costPath=root+'/:id/quotes/:quoteId/estimated-costs';
 const prepPath=root+'/:id/quotes/:quoteId/prep-readiness';
 const handoffPath=root+'/:id/quotes/:quoteId/prep-handoffs';
@@ -31,6 +34,11 @@ const prepFailures={
   CATERING_PREP_QUANTITY:[409,'The shortage cannot exceed the frozen approved quantity.'],
 } as const satisfies Record<CateringReadinessError['code'],readonly [number,string]>;
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
+  if(error instanceof CateringDepositPlanError){
+    const map={DEPOSIT_PLAN_NOT_FOUND:[404,'The exact approved quote is unavailable.'],DEPOSIT_PLAN_CHANGED:[409,'The quote or plan revision changed. Reload before reviewing.'],
+      DEPOSIT_PLAN_CONFLICT:[409,'This reference already belongs to different evidence.'],DEPOSIT_PLAN_DUE:[409,'The UTC target must be in the future and before service.']} as const;
+    const [status,message]=map[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
   if(error instanceof CateringHandoffError){
     const info={HANDOFF_NOT_FOUND:[404,'The approved line or receiving station is unavailable.'],HANDOFF_CHANGED:[409,'The line quantities or readiness changed.'],
       HANDOFF_INDEPENDENT:[403,'A different manager must record this internal handoff.'],HANDOFF_CONFLICT:[409,'An immutable handoff already exists.']} as const;
@@ -60,6 +68,11 @@ function scope(request:FastifyRequest){
 }
 const forbidden=(reply:FastifyReply)=>reply.code(403).send({code:'CATERING_MANAGER_REQUIRED',error:'Manager access is required for private catering.'});
 export async function registerFoodCateringRoutes(app:FastifyInstance){
+  let depositPlanEnabled=false;
+  if(process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED==='1'){
+    try{await verifyFoodCateringDepositPlan();depositPlanEnabled=true;}
+    catch{app.log.warn('Private catering deposit planning remains unavailable until schema verification');}
+  }
   let costPlanEnabled=false;
   if(process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED==='1'){
     try{await verifyFoodCateringCostPlan();costPlanEnabled=true;}
@@ -83,7 +96,8 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     try{
       const record=await readFoodCatering(s,path.data.id);
-      return costPlanEnabled&&record.quote?{...record,costPlanAvailable:true}:record;
+      return {...record,...(costPlanEnabled&&record.quote?{costPlanAvailable:true}:{}),
+        ...(depositPlanEnabled&&record.quote?{depositPlanAvailable:true}:{})};
     }catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id',guard,async(request,reply)=>{
@@ -140,6 +154,19 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
     try{const v=await recordCateringCostPlan({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.lineNo,p.data.commandId,b.data);
       return reply.code(v.created?201:200).send(v.value);
     }catch(e){return fail(request,reply,e);}
+  });
+  if(depositPlanEnabled)app.get(depositPath,guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=readiness.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readCateringDepositPlan({...s,inquiry:p.data.id,quote:p.data.quoteId});}catch(e){return fail(request,reply,e);}
+  });
+  if(depositPlanEnabled)app.put(depositPath+'/:commandId',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const p=depositAction.safeParse(request.params),b=cateringDepositPlanInput.safeParse(request.body);
+    if(!p.success||!b.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{const v=await recordCateringDepositPlan({...s,inquiry:p.data.id,quote:p.data.quoteId},p.data.commandId,b.data);
+      return reply.code(v.created?201:200).send(v.value);}catch(e){return fail(request,reply,e);}
   });
   app.put(root+'/:id/approval',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);

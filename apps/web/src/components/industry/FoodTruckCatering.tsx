@@ -2,6 +2,7 @@
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {foodRegisterApi as api,type FoodCateringCase,type FoodCateringApproval,type FoodCateringLine} from '@/lib/auth';
+import FoodTruckCateringDepositPlan from './FoodTruckCateringDepositPlan';
 import FoodTruckCateringCostPlan from './FoodTruckCateringCostPlan';
 import FoodTruckCateringReadiness from './FoodTruckCateringReadiness';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
@@ -119,6 +120,8 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
       {selected.quote&&<section aria-label="Approved catering quote">
         <h4>Approved catering quote</h4>
         {selected.costPlanAvailable&&<FoodTruckCateringCostPlan key={'cost-'+selected.quote.requestId} tenant={tenant} inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
+        {selected.depositPlanAvailable&&<FoodTruckCateringDepositPlan key={'deposit-'+selected.quote.requestId} tenant={tenant}
+          inquiry={selected.inquiry.id} quote={selected.quote.requestId} subtotal={selected.quote.subtotalCents}/>}
         <p>Approved {time(selected.quote.approvedAt)} · Quote subtotal {money(selected.quote.subtotalCents)} before tax or fees</p>
         <ul>{selected.quote.lines.map((line,i)=><li key={i}>{line.quantity} × {line.item} · {money(line.unitCents)} each</li>)}</ul>
       </section>}

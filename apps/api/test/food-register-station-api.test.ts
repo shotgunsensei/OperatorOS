@@ -73,6 +73,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCateringReadiness();
   await ensureFoodCateringReadiness();
   await verifyFoodCateringReadiness();
+  const {ensureFoodCateringDepositPlan,verifyFoodCateringDepositPlan}=await import('../src/lib/industry/food-catering-deposit-plan.js');
+  await ensureFoodCateringDepositPlan();await ensureFoodCateringDepositPlan();await verifyFoodCateringDepositPlan();
   const {ensureFoodCateringCostPlan,verifyFoodCateringCostPlan}=await import('../src/lib/industry/food-catering-cost-plan.js');
   await ensureFoodCateringCostPlan();await ensureFoodCateringCostPlan();await verifyFoodCateringCostPlan();
   const {ensureFoodCateringPrepHandoff,verifyFoodCateringPrepHandoff}=await import('../src/lib/industry/food-catering-prep-handoff.js');
@@ -167,12 +169,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
     process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED='1';
+    process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED='1';
     try { await registerModuleShellRoutes(app); }
     finally {
       delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
       delete process.env.OPERATOROS_FOOD_CATERING_COST_PLAN_ENABLED;
+      delete process.env.OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED;
     }
     assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
@@ -222,6 +226,34 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',catPath+'/approval',manager,{...approval,lines:[{...approval.lines[0],quantity:4}]}),409);
     const cateringRead=check(await call('GET',catPath,manager),200);
     assert.equal(cateringRead.quote.subtotalCents,4536);
+    await(async()=>{
+      assert.equal(cateringRead.depositPlanAvailable,true);
+      const path=catPath+'/quotes/'+approval.requestId+'/deposit-plan',key=path+'/'+randomUUID();
+      const draft={expectedRevision:0,expectedSubtotalCents:4536,depositTargetCents:1501,dueAt:'2090-01-01T18:00:00.000Z',
+        reference:'SYN-DEPOSIT-1',reviewOnly:true};
+      const initial=check(await call('GET',path,manager),200);
+      assert.equal(initial.status,'not_reviewed');assert.equal(initial.plan,null);
+      check(await call('GET',path,cashier),403);
+      check(await call('PUT',key,outsider,draft,outsider.currentTenantId),404);
+      check(await call('PUT',catPath+'/quotes/'+randomUUID()+'/deposit-plan/'+randomUUID(),manager,draft),404);
+      check(await call('PUT',key,manager,{...draft,depositTargetCents:4537}),409);
+      check(await call('PUT',key,manager,{...draft,dueAt:inq.serviceAt}),409);
+      check(await call('PUT',key,manager,{...draft,actualReceivedCents:1501}),400);
+      const race=await Promise.all([call('PUT',key,manager,draft),call('PUT',key,manager,draft)]);
+      assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);
+      const first=race[0].json();
+      assert.deepEqual(race[1].json(),first);
+      assert.equal(first.postTargetSubtotalCents,3035);
+      const revised={...draft,expectedRevision:1,depositTargetCents:2036,reference:'SYN-DEPOSIT-2'};
+      const second=check(await call('PUT',path+'/'+randomUUID(),manager,revised),201);
+      assert.equal(second.postTargetSubtotalCents,2500);
+      check(await call('PUT',path+'/'+randomUUID(),manager,draft),409);
+      assert.deepEqual(check(await call('PUT',key,manager,draft),200),first);
+      const got=check(await call('GET',path,manager),200);
+      assert.deepEqual(got.plan,second);assert.deepEqual(got.priorRevisions,[first]);
+      assert.equal(got.recordedReceivedCents,null);assert.equal(got.actualOutstandingCents,null);
+      assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+    })();
     assert.equal(cateringRead.costPlanAvailable,true);
     await(async()=>{
       const path=catPath+'/quotes/'+approval.requestId+'/estimated-costs', first=path+'/1/'+randomUUID();

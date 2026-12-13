@@ -71,6 +71,26 @@ test('signed staff slot review applies existing Pet checks without reserving or 
     assert.equal(originalAfter.status,'booked');
     assert.equal(originalAfter.version,original.version);
     assert.deepEqual(originalAfter.data,original.data);
+    const issued=await post('visit_package','Dated synthetic package',{
+      petId:primary.id,credits:1,noShowPolicy:'release',serviceType:'training',validFrom:'2027-06-01',validThrough:'2027-06-12'});
+    const packaged=await post('service_booking','Existing held credit',{petId:primary.id,packageId:issued.id,date:'2027-06-11',
+      startTime:'09:00',duration:30,staff:manager.name,location:'Managed room',roomId:room.id,workerQualificationId:qualification.id,
+      serviceType:'training',instruction:'',followUp:''});
+    const held=await staffRequest(packaged);
+    const reviewPackage=(row:any)=>run({requestId:row.id,requestVersion:row.version,reviewIntentId:randomUUID(),firstTime:'16:30',secondTime:null});
+    const firstPackage=check(await reviewPackage(held),201);
+    assert.deepEqual(JSON.parse(firstPackage.data.results)[0],{time:'16:30',verdict:'recorded_checks_passed',blocked:[],unknown:[],
+      packageCoverage:{state:'existing_reservation',validThrough:'2027-06-12',unreservedCredits:0}});
+    await patch(held,{status:'declined',data:{reviewReason:'not_proceeding'}});
+    const outside=await post('staff_request_intake','Later request',{householdId:household.id,petId:primary.id,
+      visitId:packaged.id,visitVersion:packaged.version,requestType:'alternate_time',source:'in_person_verified',staffVerified:true,
+      preferredDate:'2027-06-13',preferredWindow:'afternoon'});
+    const expiry=check(await reviewPackage(outside),201);
+    assert.deepEqual(JSON.parse(expiry.data.results)[0],{time:'16:30',verdict:'blocked',blocked:['package_blocked'],unknown:[],
+      packageCoverage:{state:'after_expiry',validThrough:'2027-06-12',unreservedCredits:0}});
+    const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,packaged.id));
+    assert.equal(unchanged.version,packaged.version);
+    assert.deepEqual(unchanged.data,packaged.data);
     await post('eligibility_review','New eligibility hold',{petId:primary.id,effectiveFrom:'2027-06-12',decision:'hold',
       validThrough:null,reviewNote:'PRIVATE eligibility reason'});
     const blocked=check(await run({...data,reviewIntentId:randomUUID(),firstTime:'14:00',secondTime:null}),201);

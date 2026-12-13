@@ -19,6 +19,17 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(u.pathname.endsWith('/industry-operations/tag-print-batch')){
+    expect(r.request().method()).toBe('POST');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const body=r.request().postDataJSON();
+    expect(body.reviewed).toBe(true);
+    expect(body.selection.map((line:{sku:string})=>line.sku)).toEqual(['STOOL-02','LAMP-01']);
+    const candidate=body.selection.map((line:{id:string;version:number;sku:string})=>rows.find(r=>
+      r.id===line.id&&r.version===line.version&&r.data.sku===line.sku&&r.status==='on_floor'));
+    if(candidate.some((line:Row|undefined)=>!line))return r.fulfill({status:409,json:{error:'Nothing was printed. Refresh the floor tags.'}});
+    return r.fulfill({json:{lines:candidate.map((line:Row)=>({id:line.id,version:line.version,sku:line.data.sku,title:line.title,askingCents:line.data.askingPriceCents}))}});
+  }
   if(u.pathname.endsWith('/industry-operations/tag-reprint')){
     expect(r.request().method()).toBe('POST');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -1201,6 +1212,31 @@ test('manager records a dated agreement and receiving form uses its frozen split
  expect(rows[2].data.agreementId).toBeUndefined();
 });
 
+test('manager scans two current floor tags and downloads one 4×2 batch on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('print-lamp','stock_item','First <Lamp>','on_floor',{sku:'LAMP-01',askingPriceCents:1903}),
+  row('print-stool','stock_item','Second stool','on_floor',{sku:'STOOL-02',askingPriceCents:2301})];
+ await start(page,'floor-label-batch',rows);
+ await page.getByText('Print a reviewed floor tag batch',{exact:true}).click();
+ const scanner=page.getByRole('textbox',{name:'Scan next original floor tag'});
+ for(const sku of ['stool-02','lamp-01']){await scanner.fill(sku);await scanner.press('Enter');}
+ await expect(page.getByRole('list',{name:'Floor tag print order'}).locator('li')).toHaveCount(2);
+ await page.getByRole('checkbox',{name:/original floor tags and their print order/}).check();
+ const result=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Verify and download 4 × 2-inch batch',exact:true}).click();
+ const html=await result;
+ expect(html.suggestedFilename()).toBe('consignment-floor-tags-4x2.html');
+ const chunks:Buffer[]=[];for await(const chunk of await html.createReadStream())chunks.push(Buffer.from(chunk));
+ const content=Buffer.concat(chunks).toString('utf-8');
+ expect(content.indexOf('SKU STOOL-02')).toBeLessThan(content.indexOf('SKU LAMP-01'));
+ expect(content).toContain('First &lt;Lamp&gt;');
+ expect(content).toContain('$23.01');
+ rows[1]={...rows[1],version:2}; // another register changes a selected item
+ let staleDownload=false;const track=()=>{staleDownload=true;};page.on('download',track);
+ await page.getByRole('button',{name:'Verify and download 4 × 2-inch batch',exact:true}).click();
+ await expect(page.getByRole('alert')).toHaveText('Nothing was printed. Refresh the floor tags.');
+ page.off('download',track);expect(staleDownload).toBe(false);
+});
 test('stock tag identifies the exact SKU, exports a printable label, and flags ambiguity',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[row('tag-a','stock_item','Jade <Vase>','on_floor',{sku:'VASE-01',askingPriceCents:1999}),
