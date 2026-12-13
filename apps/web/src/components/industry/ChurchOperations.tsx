@@ -5,6 +5,7 @@ import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
 import { churchTemplateDates } from './church-template-dates';
+import ChurchCampusSchedule from './ChurchCampusSchedule';
 import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
@@ -190,6 +191,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           {showTemplates ? 'Hide saved templates' : 'Saved templates'}
         </button>
       </div>
+      {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+        create={create} update={update} run={handle} onCreated={id=>{setServiceId(id);setMode('all');reload();}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>

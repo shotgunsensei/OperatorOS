@@ -6,6 +6,7 @@ import { registerPropertyPreventiveRoutes } from './property-preventive-routes.j
 import { registerPropertyOwnershipRoutes } from './property-ownership-routes.js';
 import { registerPropertyBoardMinutesRoutes } from './property-board-minutes-routes.js';
 import { registerPropertyPolicyRecordsRoutes } from './property-policy-records-routes.js';
+import { mountPropertyAdvisoryPollIfEnabled } from '../lib/industry/property-advisory-poll-integration.js';
 import { registerPropertyBoardFollowthroughRoutes } from './property-board-followthrough-routes.js';
 import { registerPropertyIssueCureRoutes } from './property-issue-cure-routes.js';
 import { registerPropertyArcRoutes } from './property-arc-routes.js';
@@ -642,7 +643,7 @@ async function createLinkedTradeFlowKitCustomer(
   return { kind: 'created' as const, customer: created };
 }
 
-export async function registerModuleShellRoutes(app: FastifyInstance) {
+export async function registerModuleShellRoutes(app: FastifyInstance, environment:NodeJS.ProcessEnv=process.env) {
   await registerIndustryOperationsRoutes(app);
   await registerFoodRegisterRoutes(app);
   registerPropertyCaseRoutes(app,undefined,{followups:true,vendorWork:true});
@@ -656,6 +657,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance) {
   registerPropertyIssueCureRoutes(app);
   registerPropertyBoardFollowthroughRoutes(app);
   registerPropertyPolicyRecordsRoutes(app);
+  await mountPropertyAdvisoryPollIfEnabled(app,environment);
   await registerFoodRegisterStationRoutes(app);
   await registerCallCommandRoutes(app);
   await registerCallCommandPhase35Routes(app);

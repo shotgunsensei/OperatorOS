@@ -1,6 +1,6 @@
 # OperatorOS industry launch acceptance ledger
 
-This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v107 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
+This is the 108-item competitor slate approved December 10. It is a release gate, not launch copy. Nothing on this page establishes production deployment. The audit uses the tested December 13 industry drafts and integrated v108 candidate, distinguishing isolated component, compiled application, and production evidence. Evidence at the candidate stage must still be repeated in the exact released build and in a representative phone/desktop business workflow. Some approved optional provider functions need separate controlled sandbox or pilot authorization; do not enable or market them as complete.
 
 - **Verified draft:** the stated operating function has concrete isolated evidence; no claim that the whole app or every integration is ready.
 - **Partial:** meaningful behavior or an authored candidate exists, but an approved workflow or acceptance step remains open.
@@ -13,7 +13,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | Consignment | 2 | 13 | 2 | 1 | 18 |
 | Church Ops | 0 | 13 | 2 | 3 | 18 |
 | Permit & Warranty | 1 | 14 | 2 | 1 | 18 |
-| HOA & Small Property | 0 | 11 | 6 | 2 | 19 |
+| HOA & Small Property | 0 | 12 | 5 | 2 | 19 |
 | Pet Service Business Manager | 1 | 12 | 1 | 4 | 18 |
 
 ## Food Truck Ops
@@ -67,7 +67,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 |---|---|---|
 | CH-01 | Enforce coordinator, ministry lead, volunteer, kiosk, care and finance scopes on reads, writes, direct links and exports. | **Partial**. Church manager/member protected; specialized lead/kiosk/care/finance roles not evidenced. |
 | CH-02 | People/households, adult volunteer self-enrollment, consent-aware CSV import and audited duplicate merges. | **Partial**. Manager CSV preview and atomic reviewed name/team-only import proven; household, consent-specific registration and merges not complete. |
-| CH-03 | Recurring templates, multi-service/campus scheduling, timezone-safe edits and one-date exceptions. | **Partial**. Manager four-date explicit templates with civil time verified; full campuses/rolling exceptions not done. |
+| CH-03 | Recurring templates, multi-service/campus scheduling, timezone-safe edits and one-date exceptions. | **Partial**. Named campuses use their own IANA clocks, effective-dated immutable schedules, and reviewed one-date skip/override before materialization. Existing services and volunteer receipts are unchanged; no automated cross-campus staffing or room reconciliation. |
 | CH-04 | Volunteer availability/qualifications, candidate suggestions, conflict checks and cleared-status-only safeguarding rules. | **Partial**. Blackout and same-start checks under lock; not duration-wide, not qualification/safeguarding proof. |
 | CH-05 | Volunteer self-service with accept/decline, role-scoped materials, and calendar subscription; declines reopen a staffing gap. | **Partial**. Explicit linked real volunteer sees only their own role and can accept or decline with a retained receipt without workspace permission. Calendar subscriptions, broader materials and notice delivery are not proven. |
 | CH-06 | Requested → accepted → coordinator-approved substitutions with concurrency protection and original assignment history. | **Partial**. Manager-reviewed exact-version substitution has one winner and separate final confirmation; no authenticated volunteer acceptance scope proven. |
@@ -127,7 +127,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | HOA-14 | Violations, private proof, approved notice, hearing/cure and reinspection; no automatic fines or liens. | **Partial**. A private internal issue binds the exact unit and current evidence. Verified historical designation is optional; a separate reviewer resolves against the exact cure evidence/version. No notices, legal findings, fines, or broad resident access. |
 | HOA-15 | Board meetings, minutes, motions, accountable actions, explicit supersession, terms and expiring handoff. | **Partial**. Manager minutes and action owners are bound to a frozen revision and signed by an independent reviewer; corrections keep past signed evidence. Signed actions can additionally be assigned to an eligible tracking officer and acknowledged; no silent carry-forward from superseded minutes or claim of completion. No quorum assertion, elections or officer-term controls. |
 | HOA-16 | Private document versions and role-aware signed downloads or approved records request releases. | **Partial**. Private internal policy index retains superseded version evidence. Exact-version request history is scoped to the originating manager and assigned officer. No uploaded documents, signed downloads, outside release or delivery. |
-| HOA-17 | Eligibility-frozen nonbinding polling first; binding elections only with approved bylaws/jurisdiction rules and audit. | **Not evidenced**. No eligibility snapshot polling/election proof. |
+| HOA-17 | Eligibility-frozen nonbinding polling first; binding elections only with approved bylaws/jurisdiction rules and audit. | **Partial**. Flagged-off by default. An eligible staff officer can freeze a nonbinding choice poll; one response per eligible officer and only group-safe aggregates after closing. No binding, anonymous, proxy or weighted election. |
 | HOA-18 | Targeted notices/events with preferences, approvals, delivery logs and acknowledgement distinct from legal service. | **Provider/pilot gate**. No approved sends or delivery acknowledgement proof. |
 | HOA-19 | Verified double-entry HOA ledger with operating/reserve funds and chart, adjusting entries, trial balance, balance sheet and income/expense report. Close and reconcile against bookkeeper-approved policy before promising accounting replacement. | **Not evidenced**. No bookkeeper-verified double entry or statements; no accounting replacement claim. |
 
@@ -136,7 +136,7 @@ This is the 108-item competitor slate approved December 10. It is a release gate
 | ID | Approved workflow | Status and next uncovered step |
 |---|---|---|
 | PET-01 | Enforce owner/admin, scheduler, assigned staff, household and finance permissions, including immediate revocation. | **Partial**. Manager/qualified assigned worker guards tested, immediate reassignment; full household/scheduler/finance authority missing. |
-| PET-02 | Repeat bookings, service buffers, real staff/room availability, time off and single-date changes across DST. | **Partial**. Room capacity/buffer and recurring group dates with safe DST; full appointment recurrence/staff time-off exceptions incomplete. |
+| PET-02 | Repeat bookings, service buffers, real staff/room availability, time off and single-date changes across DST. | **Partial**. Managers can confirm a reviewed weekly private series atomically with staff, room/buffer, eligibility and optional per-date credit checks. A one-date move or cancellation preserves other visits. Staff time-off exceptions and wider self-service remain open. |
 | PET-03 | Prospect-to-client intake with multiple pets and versioned electronic waivers. | **Partial**. Private multi-pet intake and exact-version internally recorded acknowledgements tested; actual household e-sign, communications and self-service not proven. |
 | PET-04 | Service-specific readiness, document expiry review, emergency and pickup contacts, with visible policy holds. | **Partial**. Dated eligibility and service holds block real actions; emergency/pickup/private attachment scope incomplete. |
 | PET-05 | Scoped pet-parent portal and approval queue for booking/change requests; pending is not booked or billed. | **Not evidenced**. Owner-safe exports are not an authenticated owner portal or request approval queue. |

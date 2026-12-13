@@ -13,6 +13,7 @@ import PropertyIssueCureDesk from './PropertyIssueCureDesk';
 import PropertyArchitecturalReview from './PropertyArchitecturalReview';
 import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
+import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
 import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
@@ -435,6 +436,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
+    {access.canRoute&&canWrite&&<PropertyAdvisoryPollEntry key={'advisory:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}

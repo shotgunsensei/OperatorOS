@@ -35,10 +35,20 @@ const record = (schema: Record<string, Field>) => (input: unknown): Record<strin
   return fields;
 };
 const id: Field = { max: 36, required: true, check: value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) };
-const service = record({
+const optionalId:Field={max:36,check:value=>!value||!!id.check?.(value)};
+const serviceFields = record({
+  recurringCampusId:optionalId,recurringSeriesId:optionalId,recurringVersionId:optionalId,recurringDate:{...day,required:false,check:value=>!value||!!day.check?.(value)},
   date: day, time: { max: 5, required: true, check: value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) },
   location: required(120), handoff: text(600),
 });
+const provenance=['recurringCampusId','recurringSeriesId','recurringVersionId','recurringDate'] as const;
+const service=(input:unknown)=>{
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INDUSTRY_FIELDS_INVALID');
+  const data=serviceFields({recurringCampusId:'',recurringSeriesId:'',recurringVersionId:'',recurringDate:'',...input});
+  if(provenance.every(key=>!data[key]))for(const key of provenance)delete data[key];
+  else if(provenance.some(key=>!data[key]))throw new Error('INDUSTRY_FIELDS_INVALID');
+  return data;
+};
 const volunteer = record({ team: required(90), roleNotes: text(300) });
 const coverageFields = record({ serviceId: id, assignment: text(160), handoff: text(400), volunteerId: { max: 36, check: value => !value || id.check!(value) } });
 const coverage = (input: unknown) => {
@@ -89,7 +99,47 @@ const newcomer=(input:unknown)=>{
   if(typeof data.reference!=='string')throw new Error('INDUSTRY_FIELDS_INVALID');
   return newcomerFields({acknowledgedAt:'',completedAt:'',...data,reference:data.reference.trim().toUpperCase()});
 };
+const campusCode:Field={max:20,required:true,check:value=>/^[A-Z0-9][A-Z0-9_-]{1,19}$/.test(value)};
+const timeZone:Field={max:60,required:true,check(value) {
+  if(!/^[A-Za-z_]+(?:\/[A-Za-z0-9_+\-]+)+$/.test(value))return false;
+  try{new Intl.DateTimeFormat('en-US',{timeZone:value}).format();return true;}catch{return false;}
+}};
+const optionalTime:Field={...reservationTime,required:false,check:value=>!value||!!reservationTime.check?.(value)};
 export const churchContract = {
+  church_campus: {
+    parse:record({code:campusCode,timeZone}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    validateState(next,current) {
+      if(current&&(current.status==='retired'||next.status!=='retired'||next.data.code!==current.data.code||next.data.timeZone!==current.data.timeZone))
+        throw new Error('A campus code and time zone are permanent. Retire the campus to stop new planning.');
+    },
+  },
+  church_service_series: {
+    parse:record({campusId:id}),initial:'active',managerOnly:true,transitions:{active:['retired'],retired:[]},
+    parent:{kind:'church_campus',field:'campusId'},
+    validateState(next,current) {
+      if(current&&(current.status==='retired'||next.status!=='retired'||next.data.campusId!==current.data.campusId))
+        throw new Error('A series belongs to its original campus. Retire it to stop new planning.');
+    },
+  },
+  church_series_version: {
+    parse:record({seriesId:id,effectiveFrom:day,weeklyDay:{max:1,required:true,check:value=>/^[0-6]$/.test(value)},
+      time:reservationTime,location:required(120),serviceName:required(160)}),
+    initial:'recorded',managerOnly:true,transitions:{recorded:[]},parent:{kind:'church_service_series',field:'seriesId'},
+    validateState(_next,current) {
+      if(current)throw new Error('A saved series version is locked. Add a future-effective version instead.');
+    },
+  },
+  church_series_exception: {
+    parse:record({seriesId:id,date:day,mode:{max:8,required:true,check:value=>value==='skip'||value==='override'},
+      time:optionalTime,location:text(120)}),
+    initial:'recorded',managerOnly:true,transitions:{recorded:['withdrawn'],withdrawn:[]},parent:{kind:'church_service_series',field:'seriesId'},
+    validateState(next,current) {
+      if(next.data.mode==='skip'?!!next.data.time||!!next.data.location:!next.data.time&&!next.data.location)
+        throw new Error('Skip needs no replacement fields; override needs a new time or location.');
+      if(current&&(current.status==='withdrawn'||next.status!=='withdrawn'||Object.keys(next.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('A one-date exception cannot be edited. Withdraw it and create a replacement.');
+    },
+  },
   church_newcomer_intake: {
     parse:newcomer,initial:'assigned',managerOnly:true,transitions:{assigned:[]},
     validateState(next,current){

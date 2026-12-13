@@ -1,3 +1,5 @@
+import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
+import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -39,6 +41,7 @@ import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import {enforcePetVisitSchedule} from '../lib/industry/pet-visit-schedule.js';
 import { activePetWorker, enforcePetWorker } from '../lib/industry/pet-workers.js';
 import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
 
@@ -174,30 +177,8 @@ async function enforce(
       throw badState('Add prep items and mark every item ready before moving the event forward.');
     }
   }
-  if (slug === 'pet-service-manager' && kind === 'service_booking' && next.status === 'booked') {
-    const sameDay = await tx.select({ id: items.id, data: items.data }).from(items).where(and(
-      ...scope(tenantId, slug), eq(items.itemType, typeName('service_booking')),
-      sql`${items.data} ->> 'date' = ${next.data.date}`,
-      sql`${items.status} in ('booked', 'arrived')`,
-      sql`(${items.data} ->> 'petId' = ${next.data.petId} or lower(${items.data} ->> 'staff') = lower(${next.data.staff}) or exists(select 1 from module_workflow_items mine
-        join module_workflow_items theirs on theirs.tenant_id=mine.tenant_id and theirs.module_slug=mine.module_slug
-          and theirs.item_type=mine.item_type and theirs.data->>'workerId'=mine.data->>'workerId'
-        where mine.tenant_id=${tenantId} and mine.module_slug=${slug} and mine.item_type=${typeName('worker_qualification')}
-          and mine.deleted_at is null and theirs.deleted_at is null
-          and mine.id::text=${next.data.workerQualificationId ?? null} and theirs.id::text=${items.data}->>'workerQualificationId'))`,
-    ));
-    const minutes = (time: Data[string]) => {
-      const [h, m] = String(time).split(':').map(Number);
-      return h * 60 + m;
-    };
-    const start = minutes(next.data.startTime);
-    const end = start + Number(next.data.duration);
-    if (end > 1440) throw badState('Choose a visit that ends on the same day.');
-    if (sameDay.some(row => {
-      const booked = minutes(row.data.startTime);
-      return row.id !== current?.id && start < booked + Number(row.data.duration) && booked < end;
-    })) throw badState('This pet or team member already has an overlapping visit.');
-  }
+  if(slug==='pet-service-manager'&&kind==='service_booking')
+    await enforcePetVisitSchedule({tx,tenantId,next,current,badState});
   if (slug === 'church-ops' && kind === 'coverage') {
     const name = String(next.data.assignment ?? '');
     const volunteerId = next.data.volunteerId || null;
@@ -242,6 +223,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchSmallGroupJoinRoutes(app);
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
+  await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -313,6 +295,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchSmallGroupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchFollowupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -513,6 +496,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchReadiness({tx,tenantId,slug,kind,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired:readinessManagerRequired});
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
+          await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

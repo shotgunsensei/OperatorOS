@@ -7,6 +7,7 @@ import { enforcePetReminderReview } from './pet-reminder-review.js';
 import { enforcePetVisitInvoice } from './pet-visit-invoice.js';
 import { enforcePetTrainingProgress } from './pet-training-progress.js';
 import { enforcePetRoomCapacity } from './pet-room-capacity.js';
+import { enforcePetPrivateSeries } from './pet-private-series.js';
 import { enforcePetPackage } from './pet-package.js';
 import { enforcePetIntake } from './pet-intake.js';
 import { enforcePetEligibility } from './pet-eligibility.js';
@@ -51,6 +52,11 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     }
   }
   if (slug === 'pet-service-manager') {
+    if(kind==='private_visit_series'){
+      await enforcePetPrivateSeries({tx,tenantId,next,current,actorId,badState,notFound,
+        checkVisit:(booked,slotError)=>enforceFoodPetIntegrity({tx,tenantId,slug,kind:'service_booking',next:booked,actorId,badState:slotError,notFound})});
+      return;
+    }
     await enforcePetIntake({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetPackage({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
