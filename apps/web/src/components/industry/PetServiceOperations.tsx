@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk} from './PetEligibilityDesk';
@@ -232,6 +232,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
   const [editingProfile, setEditingProfile] = useState<'household' | 'pet' | null>(null);
+  const [inspecting,setInspecting]=useState<{id:string;version:number;roomId:string;date:string}|null>(null);
   const [editing, setEditing] = useState<{ id: string; kind: 'move' | 'complete' } | null>(null);
   const ready = !store.loading && !store.working;
   const households = store.records.filter(row => row.kind === 'household').sort((a, b) => a.title.localeCompare(b.title));
@@ -260,6 +261,23 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (!selectedStaff || staffKey(row) === selectedStaff) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
+
+  function inspectRoomBooking(id:string,version:number,roomId:string,date:string){
+    const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
+      row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
+    if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
+    setEditing(null);setDay(date);setShowAllDays(false);setShowRecorded(true);setAgendaStaff('');
+    setInspecting({id,version,roomId,date});
+  }
+  useEffect(()=>{
+    if(!inspecting||!store.canManage||store.loading||store.working||store.refreshRequired)return;
+    const row=agenda.find(row=>row.id===inspecting.id&&row.version===inspecting.version&&
+      row.data.date===inspecting.date&&row.data.roomId===inspecting.roomId);
+    if(!row)return;
+    const target=document.getElementById('pet-agenda-booking-'+row.id);
+    target?.focus();
+    setInspecting(null);
+  },[inspecting,day,showRecorded,selectedStaff,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
 
   async function addHousehold(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
@@ -345,7 +363,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
     <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
     <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
-    <PetRoomUsageReport store={store} defaultDay={day}/>
+    <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
     <PetVisitTimeReview store={store} defaultDay={day}/>
     <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
     <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
@@ -405,7 +423,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
             const parent = households.find(h => h.id === profile?.data.householdId);
-            return <article key={row.id} style={css.appointment} aria-label={row.title}>
+            return <article key={row.id} id={'pet-agenda-booking-'+row.id} tabIndex={-1} style={css.appointment} aria-label={row.title}>
               <div style={css.row}><strong>{s(row, 'startTime')} · {row.title}</strong><span style={css.badge}>{visitState[row.status]}</span></div>
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
               <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
