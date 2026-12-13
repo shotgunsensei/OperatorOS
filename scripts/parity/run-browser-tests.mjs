@@ -16,7 +16,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || suite !== 'polish')) {
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -101,6 +101,12 @@ try {
   if (suite === 'polish') {
     const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', 'e2e/module-clarity-polish.spec.ts', 'e2e/help-center.spec.ts', 'e2e/sso-v1.spec.ts', ...(grep ? ['--grep', grep] : [])], { cwd: webRoot, env: runtimeEnv });
     exitCode = result.status;
+  }
+  if (suite === 'industry-launchpad') {
+    const launchCases = ['e2e/six-industry-launchpad-exact-host.spec.ts', 'e2e/church-producer-exact-host.spec.ts'];
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', ...launchCases],
+      { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
   }
   if (suite === 'industry-proofs') {
     // Run the capture-heavy signed workflows against their own fresh disposable
