@@ -1,5 +1,6 @@
 'use client';
 
+import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
@@ -356,6 +357,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <PetHomeworkHandoff store={store} ready={ready} canWrite={canWrite}/>
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
+    {store.canManage&&canWrite&&<PetContactManager key={tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetEligibilityDesk key={tenantId} store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready}/>
     <PetStaffRequestIntake key={tenantId} store={store} canWrite={canWrite}/>
@@ -450,6 +452,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
                 </>}
               </div>}
+              {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
+                <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                  ready={ready&&!store.refreshRequired}/>}
               {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>

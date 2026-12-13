@@ -3406,6 +3406,10 @@ export type FoodStopItemTrace={state:'receipt_limit'|'uncertain'|'refunds_unallo
   rows:{stationId:string;stationLabel:string;menuId:string;itemId:string;variantId:string;name:string;variantName:string;
     quantity:number;receipts:number;missingPrice:number;missingCost:number;beforeTaxTipsCents:string|null;ingredientCents:string|null;
     contributionCents:string|null}[]};
+export type FoodStopItemTraceKey=Pick<FoodStopItemTrace['rows'][number],'stationId'|'menuId'|'itemId'|'variantId'>;
+export type FoodStopItemEvidence={state:FoodStopItemTrace['state'];evidence:null|{
+  key:FoodStopItemTraceKey;receiptCount:number;rows:{receiptId:string;quantity:number;beforeTaxTipsCents:string|null;
+    ingredientCents:string|null;contributionCents:string|null}[]}};
 export type FoodStopComparisonFilter={stationId:string;from:string;through:string};
 export type FoodStopCompareCandidate={id:string;title:string;localDate:string};
 type FoodStopCompareCash<T>={grossCents:T;refundCents:T;netAfterRefundsCents:T;beforeTaxAndTipsCents:T;taxCents:T;tipCents:T};
@@ -3582,6 +3586,9 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodStockIngredient>(tenant,stockIngredient(station,id),'PUT',command),
   stopItemTrace:(tenant:string,stop:string)=>
     foodRegisterFetch<FoodStopItemTrace>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace'),
+  stopItemEvidence:(tenant:string,stop:string,key:FoodStopItemTraceKey)=>
+    foodRegisterFetch<FoodStopItemEvidence>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence?'+
+      new URLSearchParams(key).toString()),
   compareFoodStops:(tenant:string,filter:FoodStopComparisonFilter,stops?:string[])=>
     foodRegisterFetch<FoodStopComparison>(tenant,'/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
   stopLedger:(tenant:string,stop:string)=>

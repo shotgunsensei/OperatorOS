@@ -1884,6 +1884,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(missingItem.missingCost,1);
     assert.equal(missingItem.ingredientCents,null);
     assert.equal(missingItem.contributionCents,null);
+    const missingDetail=check(await call('GET',itemTrace+'/evidence?'+new URLSearchParams({stationId:missingItem.stationId,
+      menuId:cleanMenu,itemId:'plain',variantId:'regular'}),manager),200).evidence;
+    assert.deepEqual(missingDetail.rows,[{receiptId:tracedSale.receiptId,quantity:1,beforeTaxTipsCents:'2000',
+      ingredientCents:null,contributionCents:null}]);
     const documentedCost=cleanStation+'/stock/drawers/'+cleanDrawer+'/receipts/'+tracedSale.receiptId+'/cost-evidence/'+ingredientForReview;
     check(await call('PUT',documentedCost,manager,{commandId:randomUUID(),unit:'g',purchaseDate:'2000-01-01',
       sourceRef:'SYN-STOP-COST',netCents:900,netQuantity:300}),201);
@@ -1895,6 +1899,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       contribution:withItem.rows[0].contributionCents},{menuId:cleanMenu,itemId:'plain',variantId:'regular',quantity:1,
       sales:'2000',cost:'150',contribution:'1850'});
     assert.ok(!JSON.stringify(withItem).includes('SYN-STOP-COST'));
+    const evidencePath=itemTrace+'/evidence?'+new URLSearchParams({stationId:withItem.rows[0].stationId,menuId:cleanMenu,itemId:'plain',variantId:'regular'});
+    check(await call('GET',evidencePath,cashier),403);
+    check(await call('GET',evidencePath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',evidencePath+'&receiptId='+tracedSale.receiptId,manager),400);
+    const detail=check(await call('GET',evidencePath,manager),200);
+    assert.equal(detail.state,'reviewed');
+    assert.deepEqual(detail.evidence.rows,[{receiptId:tracedSale.receiptId,quantity:1,beforeTaxTipsCents:'2000',
+      ingredientCents:'150',contributionCents:'1850'}]);
+    assert.equal(detail.evidence.receiptCount,1);
+    assert.ok(!JSON.stringify(detail).includes('SYN-STOP-COST'));
+    assert.equal(check(await call('GET',evidencePath.replace('itemId=plain','itemId=other'),manager),200).evidence,null);
     const comparisonStop=randomUUID(),comparisonActuals=randomUUID(),comparisonDrawer=randomUUID(),comparisonOrder=randomUUID();
     const comparisonDate='2026-12-13', comparisonStation=cleanStation.split('/').at(-1)!;
     await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
@@ -1942,6 +1957,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');
     assert.equal(check(await call('GET',itemTrace,manager),200).rows[0].contributionCents,null);
+    assert.equal(check(await call('GET',evidencePath,manager),200).evidence.rows[0].contributionCents,null);
     check(await call('PUT',stopLedger+'/reviews/'+randomUUID(),manager,confirm),409);
     check(await call('PUT',stopLedger+'/drawers/'+cleanDrawer+'/'+randomUUID(),manager,
       {action:'unlink',revision:1,reason:'Remove allocation for fixture correction'}),201);

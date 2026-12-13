@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodStopItemTrace} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodStopItemTrace,type FoodStopItemTraceKey,type FoodStopItemEvidence} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -18,6 +18,41 @@ const labels:Record<FoodStopItemTrace['state'],string>={
   reviewed:'Ingredient comparison is available only for items with complete frozen sales and purchase evidence.',
   stop_unreviewed:'Item contribution withheld until the linked stop reconciliation is reviewed.',
 };
+
+const sameKey=(a:FoodStopItemTraceKey,b:FoodStopItemTraceKey)=>a.stationId===b.stationId&&a.menuId===b.menuId&&a.itemId===b.itemId&&a.variantId===b.variantId;
+function ReceiptEvidence({tenant,stop,row}:{tenant:string;stop:string;row:FoodStopItemTrace['rows'][number]}){
+  const [loaded,setLoaded]=useState<FoodStopItemEvidence|null>(null),[fault,setFault]=useState(''),[loading,setLoading]=useState(false);
+  const run=useRef(false);
+  async function open(){
+    if(run.current)return;
+    run.current=true;setLoading(true);setFault('');setLoaded(null);
+    const {stationId,menuId,itemId,variantId}=row,key={stationId,menuId,itemId,variantId};
+    try{
+      const result=await api.stopItemEvidence(tenant,stop,key);
+      if(!result||!Object.hasOwn(labels,result.state)||(result.evidence&&!sameKey(result.evidence.key,key)))throw new Error();
+      setLoaded(result);
+    }catch{setFault('Receipt evidence could not be verified. Reload to try again.');}
+    finally{run.current=false;setLoading(false);}
+  }
+  return <section aria-label="Original receipt evidence" style={{display:'grid',gap:8,minWidth:0}}>
+    <button type="button" style={button} disabled={loading} onClick={()=>void open()}>
+      {loaded?'Refresh original receipt evidence':'Inspect original receipt evidence'}
+    </button>
+    {fault&&<p role="alert">{fault}</p>}
+    {loaded&&<>
+      <p role="status">{labels[loaded.state]}</p>
+      {!loaded.evidence?<p>The exact item or receipt evidence is unavailable.</p>:<>
+        <p>Showing {loaded.evidence.rows.length} of {loaded.evidence.receiptCount} original cash receipts.</p>
+        {loaded.evidence.rows.map(line=><article key={line.receiptId} style={panel}>
+          <h6>Original receipt {line.receiptId}</h6><p>{line.quantity} sold</p>
+          <dl><dt>Original item sales before tax and tips</dt><dd>{money(line.beforeTaxTipsCents)}</dd>
+          <dt>Evidenced ingredient estimate</dt><dd>{money(line.ingredientCents)}</dd>
+          <dt>Ingredient-only contribution estimate</dt><dd>{money(loaded.state==='reviewed'?line.contributionCents:null)}</dd></dl>
+        </article>)}
+      </>}
+    </>}
+  </section>;
+}
 
 export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop:string}){
   const [report,setReport]=useState<FoodStopItemTrace|null>(null);
@@ -57,6 +92,7 @@ export default function FoodTruckStopItemTrace({tenant,stop}:{tenant:string;stop
         </dl>
         {row.missingPrice>0&&<p>Item price cannot be attributed on {row.missingPrice} receipt(s).</p>}
         {row.missingCost>0&&<p>Complete ingredient evidence is missing on {row.missingCost} receipt(s).</p>}
+        <ReceiptEvidence key={tenant+':'+stop+':'+[row.stationId,row.menuId,row.itemId,row.variantId].join(':')} tenant={tenant} stop={stop} row={row}/>
       </article>)}
     </>}
   </section>;

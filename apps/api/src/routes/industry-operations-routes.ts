@@ -1,3 +1,4 @@
+import {registerPetVisitContacts} from './pet-visit-contact-routes.js';
 import {registerPetEligibilityRenewal} from './pet-eligibility-renewal-routes.js';
 import {registerPetClassStaffing} from './pet-class-staffing-routes.js';
 import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
@@ -52,6 +53,7 @@ import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignm
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
 import { registerConsignmentSettlementWitnesses } from '../lib/industry/consignment-settlement-witnesses.js';
 import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
+import { registerConsignmentStoreCredit } from '../lib/industry/consignment-store-credit.js';
 import { registerConsignmentPayoutException } from '../lib/industry/consignment-payout-exception.js';
 import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-payout-subset.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
@@ -269,6 +271,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
   registerConsignmentPayoutException(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
+  registerConsignmentStoreCredit(app,hasManagerAccess);
   registerConsignmentDocumentPreview(app,hasManagerAccess);
   registerConsignmentSettlementWitnesses(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
@@ -287,6 +290,8 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      registerPetVisitContacts(app,path+'/visit-contacts',writeGuards,hasManagerAccess,
+        (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Worker coverage review not found.'});

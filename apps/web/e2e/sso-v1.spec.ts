@@ -2720,15 +2720,24 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.getByTestId('select-ninjamation-language').selectOption('powershell');
     await modulePage.getByTestId('select-ninjamation-risk').selectOption('low');
     await modulePage.getByTestId('textarea-ninjamation-content').fill('Get-Process | Select-Object -First 5');
-    await modulePage.getByTestId('button-ninjamation-save').click();
-    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Manual script draft created.');
-
+    const [created] = await Promise.all([
+      modulePage.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/modules/ninjamation/scripts'),
+      modulePage.getByTestId('button-ninjamation-save').click(),
+    ]);
+    expect(created.status(), 'Save must create the actual Script Ops draft').toBe(201);
+    const creation = await created.json() as { script: { id: string; status: string }; reviewRequired: boolean };
+    expect(creation).toMatchObject({ script: { id: expect.stringMatching(/^[a-f0-9-]{36}$/i), status: 'draft' }, reviewRequired: true });
+    const scriptId = creation.script.id;
+    const deepUrl = `https://scriptops.operatoros.net/scripts/${scriptId}`;
+    await expect(modulePage).toHaveURL(deepUrl);
     const script = await pg.query<{ id: string; status: string }>(
       `select id, status from ninjamation_scripts where tenant_id = $1 and name = $2 and deleted_at is null`,
       [identity.tenantId, scriptName],
     );
-    expect(script.rows).toHaveLength(1);
-    const scriptId = script.rows[0].id;
+    expect(script.rows).toEqual([{ id: scriptId, status: 'draft' }]);
+    await modulePage.reload();
+    await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();
@@ -2745,7 +2754,6 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       return Number(result.rows[0]?.count ?? 0);
     }).toBe(1);
 
-    const deepUrl = `https://scriptops.operatoros.net/scripts/${scriptId}`;
     await modulePage.goto(deepUrl);
     await modulePage.reload();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });

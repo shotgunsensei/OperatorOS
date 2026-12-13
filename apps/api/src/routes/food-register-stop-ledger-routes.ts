@@ -15,6 +15,8 @@ const link=stop.extend({drawerId:id,operationId:id});
 const review=stop.extend({reviewId:id});
 const empty=z.object({}).strict();
 const page=empty.extend({after:id.optional()});
+const itemId=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
+const itemEvidence=z.object({stationId:id,menuId:id,itemId,variantId:itemId}).strict();
 
 const failures={
   REGISTER_STOP_LEDGER_NOT_FOUND:[404,'The closed stop, drawer or review is not available.'],
@@ -74,6 +76,13 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
     const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
     try{return await readStopItemTrace(s);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/item-trace/evidence',guards,async(request,reply)=>{
+    const path=stop.safeParse(request.params),key=itemEvidence.safeParse(request.query);
+    if(!path.success||!key.success)return invalid(reply);
+    const s=scope(request,path.data.stopId);if(!s)return forbidden(reply);
+    try{const result=await readStopItemTrace(s,key.data);return {state:result.state,evidence:result.detail??null};}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/candidates',guards,async(request,reply)=>{

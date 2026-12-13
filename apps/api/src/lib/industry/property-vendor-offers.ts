@@ -69,12 +69,16 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
     `,[tenant,user]);
     return rows.rows[0]?.role??null;
   }
+  async function hasVendorWriteGrant(tenant:string,user:string){
+    const grant=await resolveTenantModuleAccess(user,tenant,propertyModuleSlug,{requireTenantGrants:true});
+    return grant.hasAccess&&(grant.accessLevel==='manager'||grant.accessLevel==='user');
+  }
   async function vendor(db:Query,tenant:string,user:string){
     if(await membership(db,tenant,user)!=='member'||!await isPropertyPortalOnly(db,tenant,user))return false;
     const resident=await db.query(`
       SELECT 1 FROM hoa_case_residents WHERE tenant_id=$1 AND user_id=$2 AND active LIMIT 1 FOR SHARE
     `,[tenant,user]);
-    return !resident.rows.length;
+    return !resident.rows.length&&await hasVendorWriteGrant(tenant,user);
   }
   async function asActor<T>(actor:PropertyActor,lane:'manager'|'vendor',op:(db:PoolClient)=>Promise<T>){
     const db=await pool.connect();
@@ -163,7 +167,15 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
           WHERE p.tenant_id=$1 AND m.role='member' AND NOT EXISTS(SELECT 1 FROM hoa_case_residents r WHERE r.tenant_id=p.tenant_id AND r.user_id=u.id AND r.active)
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId]);
-        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors:officers.rows};
+        // Never offer a portal principal as a replacement based on the fence alone.
+        // Use the canonical tenant grant decision (deny, seat caps, and licensing included).
+        const vendors:typeof officers.rows=[];
+        for(let start=0;start<officers.rows.length;start+=6){
+          const batch=officers.rows.slice(start,start+6);
+          const grants=await Promise.all(batch.map(({id})=>hasVendorWriteGrant(actor.tenantId,id)));
+          vendors.push(...batch.filter((_,index)=>grants[index]));
+        }
+        return {jobs:jobs.rows.map(r=>({id:r.job_id,offerStatus:r.offer_status,state:r.state})),vendors};
       });
     },
     detail(actor:PropertyActor,id:string){
@@ -181,14 +193,17 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
       return asActor(actor,'vendor',async db=>{
         const r=await work(db,actor.tenantId,id,true);
         const inputDigest=hash([input.revision,input.offerDigest,input.decision,input.reason]);
-        const before=await prior(db,actor.tenantId,id,key);
-        if(before){
-          if(before.actor_key!==actor.userId||before.kind!==input.decision||before.input_digest!==inputDigest)throw missing();
-          return {created:false,receipt:receipt(r,before)};
-        }
-        if(r.vendor_id!==actor.userId||r.revoked_at||r.state!=='dispatched')throw missing();
+        if(r.vendor_id!==actor.userId)throw missing();
         await liveUnit(db,actor.tenantId,r.unit_id);
         const current=await last(db,actor.tenantId,id);
+        const before=await prior(db,actor.tenantId,id,key);
+        if(before){
+          const stillCurrent=current?.event_id===before.event_id
+            &&(before.kind==='declined'?wasDeclined(r,before):!r.revoked_at);
+          if(!stillCurrent||before.actor_key!==actor.userId||before.kind!==input.decision||before.input_digest!==inputDigest)throw missing();
+          return {created:false,receipt:receipt(r,before)};
+        }
+        if(r.revoked_at||r.state!=='dispatched')throw missing();
         if((current!==null&&(current.kind!=='reassigned'||current.next_vendor_key!==actor.userId))||
           input.revision!==(current?.revision??0)||input.offerDigest!==offerDigest(r,current)||input.revision>=100)throw conflict();
         const event=await append(db,actor,r,key,input.revision+1,input.decision,null,input.reason,inputDigest);
@@ -214,8 +229,6 @@ export function propertyVendorOfferService(pool:Pick<Pool,'connect'>){
         if(!current||!wasDeclined(r,current)||current.revision!==input.revision||current.receipt_hash!==input.declineHash
           ||input.revision>=100||input.nextVendorId===r.vendor_id||!await vendor(db,actor.tenantId,input.nextVendorId))throw conflict();
         await liveUnit(db,actor.tenantId,r.unit_id);
-        const grant=await resolveTenantModuleAccess(input.nextVendorId,actor.tenantId,propertyModuleSlug,{requireTenantGrants:true});
-        if(!grant.hasAccess||(grant.accessLevel!=='manager'&&grant.accessLevel!=='user'))throw conflict();
         const event=await append(db,actor,r,key,input.revision+1,'reassigned',input.nextVendorId,input.reason,inputDigest);
         await db.query(`
           UPDATE hoa_vendor_work SET vendor_id=$3,revoked_at=NULL,revoked_by=NULL WHERE tenant_id=$1 AND job_id=$2
