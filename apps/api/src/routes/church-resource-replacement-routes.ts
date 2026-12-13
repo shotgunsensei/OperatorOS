@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { registerChurchResourceRescheduleRoutes } from './church-resource-reschedule-routes.js';
 import { createHash } from 'node:crypto';
 import { and,eq,sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -73,6 +74,7 @@ async function exactReview(tx:Tx,actor:Actor,input:Input){
   return {original,nextData,facts,reviewDigest};
 }
 export async function registerChurchResourceReplacementRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
+  await registerChurchResourceRescheduleRoutes(app,hasManagerAccess);
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
   function manager(request:unknown):Actor{
