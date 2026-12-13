@@ -1,0 +1,101 @@
+'use client';
+
+import {useMemo,useState,type CSSProperties} from 'react';
+import {cardStyle,semantic} from '@/lib/design-tokens';
+import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
+
+type Row=IndustryRecord;
+type Store=ReturnType<typeof useIndustryRecords>;
+type Evidence={visit:Row;worker:string;start:number;end:number;issue:string};
+const styles={
+  panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
+  fields:{display:'flex',flexWrap:'wrap',gap:12},
+  label:{display:'grid',gap:4},
+  input:{minHeight:40,boxSizing:'border-box',padding:8,color:semantic.text,background:semantic.bg,
+    border:'1px solid '+semantic.border,borderRadius:7},
+  note:{color:semantic.textMuted,overflowWrap:'anywhere'},
+} satisfies Record<string,CSSProperties>;
+function observedTime(raw:unknown){
+  if(typeof raw!=='string')return NaN;
+  const ms=Date.parse(raw);
+  return Number.isFinite(ms)&&new Date(ms).toISOString()===raw?ms:NaN;
+}
+export function analyzePetVisitTime(records:Row[]):Evidence[]{
+  const workers=new Map(records.filter(row=>row.kind==='worker_qualification').map(row=>[row.id,String(row.data.workerId)]));
+  const candidates=records.filter(row=>row.kind==='service_booking'&&row.data.workerQualificationId&&['arrived','completed'].includes(row.status));
+  const items=candidates.map(visit=>{
+    const {actualArrivedAt,actualCompletedAt,actualArrivalWorkerId,actualCompletionWorkerId,workerQualificationId}=visit.data;
+    const worker=workers.get(String(workerQualificationId))??'',start=observedTime(actualArrivedAt),end=observedTime(actualCompletedAt);
+    let issue='';
+    if(!Number.isFinite(start)||!actualArrivalWorkerId)issue='Missing verified check-in';
+    else if(!Number.isFinite(end)||!actualCompletionWorkerId)issue=visit.status==='arrived'?'Finish not recorded':'Missing verified finish';
+    else if(visit.status!=='completed')issue='Visit is still checked in';
+    else if(!worker||actualArrivalWorkerId!==worker||actualCompletionWorkerId!==worker)issue='Worker evidence does not match the assignment';
+    else if(end<start)issue='Finish precedes check-in';
+    else if(end-start>86400000)issue='Recorded visit exceeds 24 hours';
+    return {visit,worker,start,end,issue};
+  });
+  const byWorker=new Map<string,Evidence[]>();
+  for(const item of items){
+    if(item.issue)continue;
+    const group=byWorker.get(item.worker)??[];
+    group.push(item);
+    byWorker.set(item.worker,group);
+  }
+  for(const group of byWorker.values()){
+    group.sort((a,b)=>a.start-b.start);
+    let cluster:Evidence[]=[];
+    let end=-Infinity;
+    for(const item of group){
+      // Use half-open ranges; exact touches and zero-length spans do not overlap.
+      if(item.start===item.end)continue;
+      if(item.start<end){
+        item.issue='Overlapping observed visits for this worker';
+        for(const prior of cluster)prior.issue=item.issue;
+        cluster.push(item);
+        end=Math.max(end,item.end);
+      }else{
+        cluster=[item];
+        end=item.end;
+      }
+    }
+  }
+  return items;
+}
+function elapsed(ms:number){
+  const whole=Math.floor(ms/1000),seconds=whole%60,minutes=Math.floor(whole/60)%60,hours=Math.floor(whole/3600);
+  return hours+'h '+minutes+'m '+seconds+'s';
+}
+export function PetVisitTimeReview({store,defaultDay}:{store:Store;defaultDay:string}){
+  const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
+  const [worker,setWorker]=useState('');
+  const evidence=useMemo(()=>store.canManage?analyzePetVisitTime(store.records):[],[store.canManage,store.records]);
+  if(!store.canManage)return null;
+  const workers=[...new Map(evidence.filter(item=>item.worker).map(item=>[item.worker,item.visit.data.staff])).entries()];
+  const visible=evidence.filter(item=>String(item.visit.data.date)>=from&&String(item.visit.data.date)<=through&&(!worker||item.worker===worker));
+  const review=visible.filter(item=>Boolean(item.issue));
+  const verified=visible.filter(item=>!item.issue);
+  const total=verified.reduce((sum,item)=>sum+item.end-item.start,0);
+  const detail=(item:Evidence)=><span>{item.visit.data.date} · {item.visit.data.staff} · {item.visit.title}</span>;
+  return <details aria-label="Private assigned visit time" style={styles.panel}>
+    <summary>Assigned visit time review</summary>
+    <p style={styles.note}>Observed visit time only, from recorded check-in and finish. Not payroll or total shift hours. The date filter uses the service date; observed timestamps are UTC. Legacy named visits are not included.</p>
+    <div style={styles.fields}>
+      <label style={styles.label}>Review from<input type="date" value={from} onChange={event=>setFrom(event.target.value)} style={styles.input}/></label>
+      <label style={styles.label}>Review through<input type="date" value={through} onChange={event=>setThrough(event.target.value)} style={styles.input}/></label>
+      <label style={styles.label}>Review worker<select value={worker} onChange={event=>setWorker(event.target.value)} style={styles.input}>
+        <option value="">All assigned workers</option>{workers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+    </div>
+    {from>through&&<p role="alert">Select a review through date on or after the start date.</p>}
+    <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
+    <section aria-label="Visit evidence needing review">
+      <h4>Needs review</h4>
+      {review.length>0?<ul>{review.map(item=><li key={item.visit.id}>{detail(item)}: {item.issue}</li>)}</ul>:<p>No discrepancies in this range.</p>}
+    </section>
+    <section aria-label="Verified visit time">
+      <h4>Verified visit time</h4>
+      {verified.length>0?<ul>{verified.map(item=><li key={item.visit.id}>{detail(item)}: {elapsed(item.end-item.start)}<br/>
+        <small>{item.visit.data.actualArrivedAt} to {item.visit.data.actualCompletedAt}</small></li>)}</ul>:<p>No complete verified time in this range.</p>}
+    </section>
+  </details>;
+}
