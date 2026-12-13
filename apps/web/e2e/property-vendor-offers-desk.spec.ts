@@ -1,0 +1,123 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47981';
+const root='/api/modules/hoa-property-management/vendor-offers';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, mode:'vendor'|'manager',fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyVendorOfferDesk from './PropertyVendorOfferDesk';
+      createRoot(document.getElementById('root')!).render(<PropertyVendorOfferDesk tenantId={${JSON.stringify(tenantId)}} mode={${JSON.stringify(mode)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root+'/mine'||response.url()===origin+root+'/management')access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px scoped vendor declines, manager reassigns and replacement acknowledges without erasing history',async({browser})=>{
+  const jobId=randomUUID(),old={id:randomUUID(),name:'Synthetic Original Vendor'},next={id:randomUUID(),name:'Synthetic Replacement Vendor'};
+  const fakeScope='Synthetic work: inspect the shared latch.';
+  let phase:'offered'|'declined'|'reassigned'|'acknowledged'='offered';
+  const history:Array<Record<string,unknown>>=[];
+  const contexts=await Promise.all([1,2,3].map(()=>browser.newContext({viewport:{width:390,height:844}})));
+  const declineHash='b'.repeat(64),moveHash='c'.repeat(64),ackHash='e'.repeat(64);
+  try{
+    await installBundle(contexts[0],'vendor',({path,method,body})=>{
+      if(path==='/mine')return {status:200,body:{offers:phase==='offered'?[{id:jobId,instructions:fakeScope,canRespond:true,revision:0,digest:'a'.repeat(64)}]:[]}};
+      if(method==='PUT'&&path.includes('/responses/')){
+        expect(body).toEqual({revision:0,offerDigest:'a'.repeat(64),decision:'declined',reason:'Fictional scheduling conflict.'});
+        phase='declined';
+        const event={jobId,eventId:path.split('/').at(-1),revision:1,kind:'declined',receiptHash:declineHash,
+          recordedAt:'2026-12-13T04:00:00Z',vendorId:old.id,nextVendorId:null,reason:'Fictional scheduling conflict.'};
+        history.unshift(event);
+        return {status:201,body:event};
+      }
+      return {status:404};
+    });
+    await installBundle(contexts[1],'manager',({path,method,body})=>{
+      if(path==='/management')return {status:200,body:{jobs:[{id:jobId,offerStatus:phase,state:'dispatched'}],vendors:[old,next]}};
+      if(method==='GET'&&path==='/management/'+jobId)return {status:200,body:{id:jobId,vendorId:phase==='declined'?old.id:next.id,
+        instructions:fakeScope,state:'dispatched',history,canReassign:phase==='declined',revision:phase==='declined'?1:2,declineHash}};
+      if(method==='PUT'&&path.includes('/reassign/')){
+        expect(body).toEqual({revision:1,declineHash,nextVendorId:next.id,reason:'Fictional alternate is available.',internalOnlyConfirmed:true});
+        phase='reassigned';
+        const event={jobId,eventId:path.split('/').at(-1),revision:2,kind:'reassigned',receiptHash:moveHash,recordedAt:'2026-12-13T04:01:00Z',
+          vendorId:old.id,nextVendorId:next.id,reason:'Fictional alternate is available.'};
+        history.unshift(event);
+        return {status:201,body:event};
+      }
+      return {status:404};
+    });
+    await installBundle(contexts[2],'vendor',({path,method,body})=>{
+      if(path==='/mine'){
+        const offer={id:jobId,instructions:fakeScope};
+        return {status:200,body:{offers:phase==='reassigned'?[{...offer,canRespond:true,revision:2,digest:'d'.repeat(64)}]:
+          phase==='acknowledged'?[{...offer,canRespond:false,receipt:history[0]}]:[]}};
+      }
+      if(method==='PUT'&&path.includes('/responses/')){
+        expect(body).toEqual({revision:2,offerDigest:'d'.repeat(64),decision:'acknowledged',reason:null});
+        phase='acknowledged';
+        const event={jobId,eventId:path.split('/').at(-1),revision:3,kind:'acknowledged',receiptHash:ackHash,recordedAt:'2026-12-13T04:02:00Z'};
+        history.unshift(event);
+        return {status:201,body:event};
+      }
+      return {status:404};
+    });
+    const vendor=await contexts[0].newPage();
+    await openFixture(vendor);
+    await vendor.getByLabel('Decline reason',{exact:true}).fill('Fictional scheduling conflict.');
+    await vendor.getByRole('button',{name:'Decline exact assignment',exact:true}).click();
+    await expect(vendor.getByText(fakeScope,{exact:true})).toHaveCount(0);
+    await expect(vendor.getByText('No active offers assigned to you.',{exact:true})).toBeVisible();
+    const manager=await contexts[1].newPage();
+    await openFixture(manager);
+    await manager.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(jobId);
+    await manager.getByRole('combobox',{name:'Replacement vendor',exact:true}).selectOption(next.id);
+    await manager.getByLabel('Reassignment reason',{exact:true}).fill('Fictional alternate is available.');
+    await manager.getByRole('checkbox',{name:/I verified the decline/}).check();
+    await manager.getByRole('button',{name:'Reassign declined work',exact:true}).click();
+    const archive=manager.getByRole('region',{name:'Vendor offer history'});
+    await expect(archive).toContainText('Fictional scheduling conflict.');
+    await expect(archive).toContainText('Fictional alternate is available.');
+    const replacement=await contexts[2].newPage();
+    await openFixture(replacement);
+    await replacement.getByRole('button',{name:'Acknowledge exact assignment',exact:true}).click();
+    await expect(replacement.getByText(new RegExp('Acknowledgment receipt: '+ackHash))).toBeVisible();
+    await expect(replacement.getByRole('combobox',{name:'Open offer routing record',exact:true})).toHaveCount(0);
+    expect(await replacement.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  }finally{for(const context of contexts)await context.close();}
+});
