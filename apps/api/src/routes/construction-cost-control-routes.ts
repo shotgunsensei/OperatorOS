@@ -1,0 +1,50 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {ConstructionCostError,listConstructionCosts,recordConstructionCost} from '../lib/industry/construction-cost-controls.js';
+
+const slug='permit-warranty';
+const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
+const uuid=z.string().uuid().transform(s=>s.toLowerCase());
+const ids=z.object({projectId:uuid,estimateId:uuid}).strict();
+const query=z.object({}).strict();
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const d=new Date(s+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s&&s<=new Date().toISOString().slice(0,10);
+});
+const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const cents=z.number().int().min(1).max(999_999_999);
+const reference=z.string().trim().min(2).max(240);
+const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('approve_change'),requestId:uuid,planId:uuid,expectedPlanVersion:version,approvalReference:reference,
+    approvedBy:z.string().trim().min(2).max(120),occurredOn:date}).strict(),
+  z.object({action:z.literal('commit_cost'),requestId:uuid,trade:z.string().trim().min(1).max(120),description:z.string().trim().min(1).max(750),
+    amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
+  z.object({action:z.literal('record_actual'),requestId:uuid,commitmentId:uuid,amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
+]);
+const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_COST_REQUEST_INVALID',error:'Check the cost ledger request.'});
+const hide=(reply:FastifyReply)=>reply.code(404).send({code:'PERMIT_COST_NOT_FOUND',error:'Project, estimate, or cost record not found.'});
+function failure(reply:FastifyReply,e:unknown){
+  if(!(e instanceof ConstructionCostError))throw e;
+  return reply.code(e.status).send({code:'PERMIT_COST_REJECTED',error:e.message});
+}
+function scope(r:FastifyRequest,p:z.output<typeof ids>){
+  const actor=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+  return {...p,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id};
+}
+export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params);
+    if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listConstructionCosts(scope(r,p.data)));}catch(e){return failure(reply,e);}
+  });
+  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params),c=command.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordConstructionCost(scope(r,p.data),c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+}
