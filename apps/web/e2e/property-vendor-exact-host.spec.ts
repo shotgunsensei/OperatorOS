@@ -37,7 +37,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
   for(const [index,email] of [managerEmail,vendorEmail].entries()){
     const res=await request.post(apiUrl+'/v1/auth/register',{headers:{
       host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
-      'x-forwarded-for':'10.78.26.'+(33+index),
+      'x-forwarded-for':'10.78.27.'+(33+index),
     },data:{email,password,name:index?'Synthetic Vendor':'Synthetic Manager'}});
     expect(res.status(),await res.text()).toBe(202);
   }
@@ -48,8 +48,12 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
   let moduleId:string|undefined;
   const permitted=new Set([rootUrl,app,'https://auth.operatoros.net']);
   try{
-    for(const c of [context,vendorContext])await c.route('**/*',route=>
-      permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    // The guarded loopback TLS proxy represents separate synthetic devices.
+    // Keep normal production login throttles in force for both identities.
+    for(const [index,c] of [context,vendorContext].entries())await c.route('**/*',route=>{
+      if(!permitted.has(new URL(route.request().url()).origin))return route.abort();
+      return route.continue({headers:{...route.request().headers(),'x-forwarded-for':'10.78.27.'+(33+index)}});
+    });
     const {rows}=await pg.query<{id:string;current_tenant_id:string;email:string}>(
       'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,vendorEmail]]);
     const manager=rows.find(row=>row.email===managerEmail)!;
