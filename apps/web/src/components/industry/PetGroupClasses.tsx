@@ -2,6 +2,7 @@
 
 import {useEffect,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {PetClassReadiness} from './PetClassReadiness';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -19,7 +20,7 @@ const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',a
 const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(row.data.offerExpiresAt))>now;
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
-export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean}) {
+export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
   const [now,setNow]=useState(Date.now);
@@ -111,6 +112,9 @@ export function PetGroupClasses({store,pets,canWrite,ready}:{store:Store;pets:Ro
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
+          {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
+            tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}/>}
+
           {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
           {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
             <label style={css.field}>Pet for class<select name="pet" required defaultValue="" style={css.input}>
