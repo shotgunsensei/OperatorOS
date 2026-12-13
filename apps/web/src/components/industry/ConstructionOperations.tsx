@@ -36,6 +36,8 @@ const titleOf = (status: string) => status.replaceAll('_', ' ').replace(/^./, c 
 const formatEstimate = (cents: number) => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const value = (data: FormData, key: string) => String(data.get(key) ?? '');
 type Data = Record<string, string | number | boolean | null>;
+import { ConstructionHomeownerScheduleStage } from './ConstructionHomeownerScheduleStage';
+
 type Tab = 'field' | 'closeout' | 'warranty' | 'estimates' | 'crew';
 
 export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
@@ -442,6 +444,8 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
+        {canManage&&history&&<ConstructionHomeownerScheduleStage key={tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+          projectVersion={selected.version} canWrite={canWrite} milestones={history.milestones}/>}
         {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
           canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
           open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
