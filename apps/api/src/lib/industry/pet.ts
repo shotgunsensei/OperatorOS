@@ -335,6 +335,32 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  visit_time_export_review: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},
+    parse(raw:unknown):Data{
+      const fields=['workerId','from','through','reviewIntentId'];
+      const optional=['snapshotJson','evidenceDigest','reviewedAt','reviewedBy','unplaced','state']
+        .filter(key=>raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,key));
+      const r=exact(raw,[...fields,...optional]);
+      const data:Data={workerId:id(r.workerId),from:date(r.from),through:date(r.through),reviewIntentId:id(r.reviewIntentId)};
+      if(optional.includes('snapshotJson'))data.snapshotJson=string(r.snapshotJson,1250);
+      if(optional.includes('evidenceDigest')){
+        if(typeof r.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(r.evidenceDigest))throw new Error('PET_TIME_EXPORT_EVIDENCE_INVALID');
+        data.evidenceDigest=r.evidenceDigest;
+      }
+      if(optional.includes('reviewedAt'))data.reviewedAt=string(r.reviewedAt,32);
+      if(optional.includes('reviewedBy'))data.reviewedBy=id(r.reviewedBy);
+      if(optional.includes('unplaced')){
+        if(typeof r.unplaced!=='number'||!Number.isSafeInteger(r.unplaced)||r.unplaced<0)throw new Error('PET_TIME_EXPORT_EVIDENCE_INVALID');
+        data.unplaced=r.unplaced;
+      }
+      if(optional.includes('state')){
+        if(!['recorded','unknown','empty','unknown_limit'].includes(String(r.state)))throw new Error('PET_TIME_EXPORT_EVIDENCE_INVALID');
+        data.state=String(r.state);
+      }
+      return data;
+    },
+  },
   worker_time_off: {
     managerOnly:true,initial:'draft',transitions:{draft:['active','withdrawn'],active:['withdrawn'],withdrawn:[]},
     parent:{kind:'worker_qualification',field:'qualificationId'},

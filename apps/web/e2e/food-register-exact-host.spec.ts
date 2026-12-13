@@ -256,10 +256,17 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await scheduleConfirm.getByRole('button',{name:'Confirm scheduled pickup menu',exact:true}).click();
   await expect(scheduledReview.getByText('Reviewed station menu for this pickup plan.',{exact:true})).toBeVisible();
   await expect(scheduledReview.getByText(/2090-10-19 21:15 UTC to 2090-10-19 21:45 UTC/)).toBeVisible();
+  const staffBoard=scheduledReview.getByRole('region',{name:'Current and reviewed service menus'});
+  await staffBoard.getByRole('button',{name:'Show staff menu board'}).click();
+  await expect(staffBoard.getByRole('heading',{name:'Next reviewed service menu'})).toBeVisible();
+  await expect(staffBoard.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
+  await expect(staffBoard.getByText('One published version covers the full reviewed window. Future stock is not inferred.')).toBeVisible();
   await write(station+'/menus/'+randomUUID(),{...scheduledPickupMenu,effectiveAt:'2090-10-19T21:30:00.000Z'});
   await scheduledReview.getByRole('button',{name:'Refresh pickup menu review'}).click();
   await expect(scheduledReview.getByText(/The station menu schedule changed/)).toBeVisible();
   await expect(scheduledReview.getByText('Future pickup lemonade · Standard',{exact:true})).toHaveCount(0);
+  await staffBoard.getByRole('button',{name:'Show staff menu board'}).click();
+  await expect(staffBoard.getByRole('status')).toContainText('The station menu schedule changed.');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Open register',exact:true}).click();
   await write(station + '/menus/' + randomUUID() + '?base=none', {

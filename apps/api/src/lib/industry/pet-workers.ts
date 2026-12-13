@@ -1,3 +1,4 @@
+import {enforcePetObservedTimeExport} from './pet-observed-time-export.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
@@ -25,6 +26,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;manager:boolean;
   badState(message:string):Error;notFound():Error;
 }) {
+  if(kind==='visit_time_export_review'){
+    await enforcePetObservedTimeExport({tx,tenantId,next,current,actorId,badState,notFound});
+    return;
+  }
   if (kind==='worker_time_off'){
     await enforcePetWorkerTimeOff({tx,tenantId,next,current,badState,notFound});
     return;

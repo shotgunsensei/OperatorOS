@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
+import {readPickupMenuBoard} from '../lib/industry/food-pickup-menu-board.js';
 import {confirmPickupMenu,PickupMenuError,pickupMenuReview,readPickupMenu} from '../lib/industry/food-pickup-menu.js';
 import {PickupCapacityError,readPickupCapacity,reviewPickupCapacity} from '../lib/industry/food-pickup-capacity.js';
 import {pickupCapacityId,pickupSlotPlan} from '../lib/industry/food-pickup-capacity-shape.js';
@@ -70,6 +71,13 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
       const out=await recordPickupAllocation(s,p.data.drawerId,p.data.orderId,p.data.commandId,body.data);
       return reply.code(out.created?201:200).send(out.value);
     }catch(e){return fail(request,reply,e);}
+  });
+  app.get(root+'/menu-board',read,async(request,reply)=>{
+    const p=path.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s)return fail(request,reply,new PickupMenuError('PICKUP_MENU_NOT_FOUND'));
+    try{return await readPickupMenuBoard(s);}catch(e){return fail(request,reply,e);}
   });
   app.get(root+'/menu-review',read,async(request,reply)=>{
     const p=path.safeParse(request.params);

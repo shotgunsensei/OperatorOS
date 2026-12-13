@@ -1439,7 +1439,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(capacityStaff.status,'reviewed');
     assert.deepEqual(capacityStaff.plan.slots,capacityInput.slots);
     assert.equal('reviewedBy' in capacityStaff.plan,false);
-    const menuReviewPath=planPath+'/menu-review';
+    const menuReviewPath=planPath+'/menu-review', boardPath=planPath+'/menu-board';
     const capacityFitMenu=randomUUID();
     check(await call('PUT',menus+capacityFitMenu,manager,{...definition,effectiveAt:'2090-10-19T20:00:00.000Z'}),201);
     const menuCandidate=check(await call('GET',menuReviewPath,manager),200);
@@ -1457,12 +1457,37 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const bindRace=await Promise.all([call('PUT',bindRef,manager,bindInput),call('PUT',bindRef,manager,bindInput)]);
     assert.deepEqual(bindRace.map(reply=>reply.statusCode).sort(),[200,201]);
     assert.deepEqual(bindRace[0].json(),bindRace[1].json());
+    await(async()=>{
+      const current=check(await call('GET',menus+'active',cashier),200);
+      const hot=current.availability.find((item:{itemId:string})=>item.itemId==='hot-taco');
+      check(await call('PUT',spot+'/availability/hot-taco',manager,{expectedMenuId:current.id,revision:hot?.revision??0,
+        countedUnits:0,soldOut:hot?.soldOut??false,commandId:randomUUID()}),200);
+      const board=check(await call('GET',boardPath,cashier),200);
+      assert.equal(board.status,'upcoming_reviewed_window');
+      assert.equal(board.now.id,current.id);
+      assert.equal(board.service.id,capacityFitMenu);
+      assert.ok(board.now.items.some((item:{physicalCount?:{units:number}})=>item.physicalCount?.units===0));
+      assert.ok(board.service.items.every((item:Record<string,unknown>)=>Object.keys(item).sort().join(',')==='name,variants'));
+      check(await call('GET',boardPath,coworker),404);
+      check(await call('GET',boardPath,outsider,undefined,outsider.currentTenantId),404);
+      const overlapId=randomUUID();
+      await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES(${overlapId},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Synthetic overlapping plan','planned',
+        ${JSON.stringify({date:capacityDate,startTime:'17:00',location:'Synthetic stop',lead:'Fixture staff',brief:'',ordersServed:null,closeout:''})}::jsonb)`);
+      const overlapping='/stops/'+overlapId+'/stations/'+capacityStation+'/pickup-plan';
+      check(await call('PUT',overlapping+'/'+randomUUID(),manager,capacityInput),201);
+      check(await call('PUT',overlapping+'/menu-review/'+randomUUID(),manager,bindInput),201);
+      assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'overlapping_review',planRevision:1,now:null,service:null});
+      check(await call('PUT',overlapping+'/'+randomUUID(),manager,{...capacityInput,baseRevision:1,paused:true}),201);
+      assert.equal(check(await call('GET',boardPath,cashier),200).status,'upcoming_reviewed_window');
+    })();
     const assignedMenu=check(await call('GET',menuReviewPath,cashier),200);
     assert.equal(assignedMenu.status,'reviewed');
     assert.equal(assignedMenu.menu.id,capacityFitMenu);
     assert.ok(assignedMenu.menu.items.every((item:Record<string,unknown>)=>Object.keys(item).sort().join(',')==='name,variants'));
     check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:'2090-10-19T21:45:00.000Z'}),201);
     assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'schedule_changed',menu:null,planRevision:1});
+    assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'schedule_changed',planRevision:1,now:null,service:null});
     assert.deepEqual(check(await call('PUT',bindRef,manager,bindInput),200),{planRevision:1,menuId:capacityFitMenu});
 
     const dstDay=new Date(Date.UTC(2090,10,1));
@@ -1474,6 +1499,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const dstPlan='/stops/'+dstStop+'/stations/'+capacityStation+'/pickup-plan';
     check(await call('PUT',dstPlan+'/'+randomUUID(),manager,{...capacityInput,date:dstDate,slots:[{start:'01:10',end:'01:30',limit:1}]}),201);
     assert.equal(check(await call('GET',dstPlan+'/menu-review',manager),200).status,'ambiguous_time');
+    assert.equal(check(await call('GET',dstPlan+'/menu-board',manager),200).status,'ambiguous_time');
     check(await call('PUT',dstPlan+'/menu-review/'+randomUUID(),manager,bindInput),409);
 
     const pauseRef=planPath+'/'+randomUUID(),pauseInput={...capacityInput,baseRevision:1,paused:true};
