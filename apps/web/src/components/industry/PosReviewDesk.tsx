@@ -3,13 +3,15 @@ import {useRef,useState, type CSSProperties} from 'react';
 import styles from './desk-handoff.module.css';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {HEADER,MAX_BYTES,previewPos,estimatePosAllocation,evidenceReceiptData,type Review} from './pos-reconciliation';
+import PosSaleAssociation from './PosSaleAssociation';
 import {decodeConsignmentPosEvidence} from '@operatoros/sdk/consignment-pos-evidence';
 import type {useIndustryRecords} from './useIndustryRecords';
 const box:CSSProperties={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
 const grid:CSSProperties={display:'grid',gap:space.md,gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,17rem),1fr))'};
 const usd=(c:number)=>(c/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
 type Ops=ReturnType<typeof useIndustryRecords>;
-function SavedPosEvidence({data}:{data:Ops['records'][number]['data']}){
+function SavedPosEvidence({source,ops,canEdit}:{source:Ops['records'][number];ops:Ops;canEdit:boolean}){
+  const data=source.data;
   const [filter,setFilter]=useState('exceptions'),[page,setPage]=useState(0);
   let parsed:ReturnType<typeof decodeConsignmentPosEvidence>;
   try {parsed=decodeConsignmentPosEvidence(data);}catch{return <p role="alert">Saved row evidence cannot be read. Keep the original export for review.</p>;}
@@ -23,6 +25,7 @@ function SavedPosEvidence({data}:{data:Ops['records'][number]['data']}){
       {rows.slice(page*20,page*20+20).map(line=><li key={line.line} style={box}>
         <strong>Row {line.line} · {line.flag}</strong><span>{line.detail}</span>
         {line.flag==='reviewed'&&<small>Reviewed basis {usd(line.basis)}</small>}
+        {line.reason==='matched'&&line.basis>0&&<PosSaleAssociation ops={ops} source={source} row={line.line} basis={line.basis} canEdit={canEdit}/>}
       </li>)}
     </ol>
     {!rows.length&&<p>No saved rows match this filter.</p>}
@@ -80,6 +83,6 @@ export default function PosReviewDesk({ops,canEdit}:{ops:Ops;canEdit:boolean}){
       {!rows.length&&<p>No rows in this view.</p>}{rows.length>20&&<div><button type="button" disabled={!page} onClick={()=>setPage(x=>x-1)}>Previous</button> Page {page+1} of {Math.ceil(rows.length/20)} <button type="button" disabled={(page+1)*20>=rows.length} onClick={()=>setPage(x=>x+1)}>Next</button></div>}
       <button type="button" style={buttonStyles.primary} disabled={!canEdit||!!exists} onClick={()=>void save()}>{exists?'Receipt already saved for this file':'Save manager review receipt'}</button>
     </section>}
-    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence data={r.data}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
+    <section style={box}><h3>Saved review receipts</h3>{!receipts.length&&<p>No receipts saved yet.</p>}{receipts.map(r=><details key={r.id}><summary>{r.title} · {String(r.updatedAt).slice(0,10)} · {r.data.reviewed}/{r.data.totalRows} matched</summary><p>Reviewed sales {usd(Number(r.data.saleBasisCents))}; reviewed refunds {usd(-Number(r.data.refundBasisCents))}. Duplicate {r.data.duplicates}; conflicting {r.data.conflicts}; invalid {r.data.invalid}; unresolved {r.data.unresolved}.</p><code style={{overflowWrap:'anywhere'}}>SHA-256: {String(r.data.sourceSha256)}</code>{r.kind==='pos_evidence_review'?<SavedPosEvidence source={r} ops={ops} canEdit={canEdit}/>:<p>Legacy summary only. Reopen the original export to save normalized row evidence.</p>}<p>Manager-supplied review evidence. Not a ledger entry or a payment.</p></details>)}</section>
   </section>;
 }

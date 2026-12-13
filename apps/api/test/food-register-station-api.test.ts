@@ -1378,8 +1378,52 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('POST',partialOffer+'/cash',cashier,{operationId:'before-discount',expectedVersion:1,receivedCents:100}),200);
     assert.equal(check(await call('PUT',partialOffer+'/discount/'+randomUUID(),manager,{...offer,expectedVersion:2}),409).code,
       'REGISTER_DISCOUNT_TENDER_PRESENT');
+    assert.equal(check(await call('PUT',partialOffer+'/discount/'+randomUUID(),manager,{compLineIndex:0,expectedVersion:2,
+      reason:'Comp must not follow a tender'}),409).code,'REGISTER_DISCOUNT_TENDER_PRESENT');
     check(await call('PUT',saleReceiptPath+'/cash-refunds/'+randomUUID(),manager,{amountCents:1,reason:'Independent refund test'}),201);
     assert.deepEqual(check(await call('GET',saleReceiptPath,cashier),200),saleReceipt);
+    const compStation='/stations/'+randomUUID(), compDrawer=randomUUID(), compMenu=randomUUID(), compOrder=randomUUID();
+    const compBase='/drawers/'+compDrawer, compPath=compBase+'/orders/'+compOrder,compRef=compPath+'/discount/'+randomUUID();
+    check(await call('PUT',compStation,manager,{...setup,label:'Synthetic one-line comp'}),201);
+    check(await call('PUT',compStation+'/menus/'+compMenu,manager,{...definition,taxBasisPoints:800,favoriteItemIds:['entree'],
+      items:[{...salsa,id:'entree',name:'Synthetic entree',variants:[{id:'regular',name:'Regular',priceCents:2000}]},
+        {...salsa,id:'drink',name:'Synthetic drink',variants:[{id:'regular',name:'Regular',priceCents:500}]}]}),201);
+    check(await call('PUT',compStation+'/drawers/'+compDrawer,cashier,{floatCents:1000}),201);
+    const compHeld=check(await call('PUT',compPath,cashier,{...orderInput,expectedMenuId:compMenu,tipCents:0,
+      lines:[{itemId:'entree',variantId:'regular',quantity:1,modifierIds:[]},{itemId:'drink',variantId:'regular',quantity:1,modifierIds:[]}]}),201);
+    assert.equal(compHeld.quote.totalCents,2700);
+    const compChoices=check(await call('GET',compBase+'/discount-candidates',manager),200).tickets[0].compLines;
+    const compIndex=compChoices.find((line:{name:string})=>line.name==='Synthetic entree').index;
+    const compInput={compLineIndex:compIndex,expectedVersion:1,reason:'Manager verified wrong initial item'};
+    check(await call('PUT',compRef,cashier,compInput),403);
+    check(await call('PUT',compRef,outsider,compInput,outsider.currentTenantId),404);
+    check(await call('PUT',compRef,manager,{...compInput,amountCents:2000}),400);
+    check(await call('PUT',compRef,manager,{...compInput,compLineIndex:49}),409);
+    const compAttempts=await Promise.all([call('PUT',compRef,manager,compInput),call('PUT',compRef,manager,compInput)]);
+    assert.deepEqual(compAttempts.map(response=>response.statusCode).sort(),[200,201]);
+    assert.deepEqual(compAttempts[0].json(),compAttempts[1].json());
+    const compApproval=compAttempts[0].json();
+    assert.deepEqual(compApproval.originalQuote,compHeld.quote);
+    assert.deepEqual(compApproval.discountedQuote,{...compHeld.quote,compLineIndex:compIndex,discountCents:2000,taxableCents:500,taxCents:40,totalCents:540});
+    check(await call('PUT',compRef,manager,{...offer,amountCents:2000,reason:compInput.reason}),409);
+    const compMoney={operationId:'one-comp-full',expectedVersion:2,receivedCents:600};
+    check(await call('POST',compPath+'/cash',cashier,{...compMoney,receivedCents:100}),409);
+    const compPaid=check(await call('POST',compPath+'/cash',cashier,compMoney),200);
+    assert.equal(compPaid.changeCents,60);
+    assert.deepEqual(check(await call('POST',compPath+'/cash',cashier,compMoney),200),compPaid);
+    const compReceiptUrl=compBase+'/receipts/'+compPaid.receiptId;
+    const compReceipt=check(await call('GET',compReceiptUrl,cashier),200);
+    assert.deepEqual(compReceipt.quote,compApproval.discountedQuote);
+    assert.equal(compReceipt.tenders.length,1);
+    assert.equal(JSON.stringify(compReceipt).includes(compInput.reason),false);
+    check(await call('PUT',compReceiptUrl+'/cash-refunds/'+randomUUID(),manager,{amountCents:40,reason:'Separate unallocated cashier refund'}),201);
+    assert.deepEqual(check(await call('GET',compReceiptUrl,cashier),200),compReceipt);
+    const compClose=check(await call('PUT',compBase+'/close',cashier,{countedCents:1500}),201);
+    assert.equal(compClose.appliedCashCents,540);
+    assert.equal(compClose.refundedCashCents,40);
+    assert.equal(compClose.expectedCents,1500);
+    assert.equal(compClose.varianceCents,0);
+    assert.deepEqual(check(await call('PUT',compRef,manager,compInput),200),compApproval);
     const raceOrder=offerDesk+'/orders/'+randomUUID();
     check(await call('PUT',raceOrder,cashier,frozenOrder),201);
     const [outApproval,outCash]=await Promise.all([

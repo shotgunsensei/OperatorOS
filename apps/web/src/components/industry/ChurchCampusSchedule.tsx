@@ -4,7 +4,7 @@ import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
 type Review={seriesId:string;date:string;time:string;location:string;title:string;campus:string;timeZone:string;
-  versionEffectiveFrom:string;exceptionId:string|null;digest:string};
+  versionEffectiveFrom:string;durationMinutes?:string;exceptionId:string|null;digest:string};
 const base='/api/modules/church-ops/industry-operations/campus-schedule';
 async function api<T>(tenant:string,path:string,body:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
@@ -43,7 +43,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
   }
   return <details>
     <summary>Campus schedules and one-date exceptions</summary>
-    <p>Services follow the campus’s local clock. Review each date before creating it. New versions and exceptions never rewrite a saved service, roster or receipt. Cross-campus staffing and room availability are not checked here.</p>
+    <p>Services follow the campus’s local clock. Review each date before creating it. New versions and exceptions never rewrite a saved service, roster or receipt. Volunteer overlap is checked when staffing the service; room availability is not checked here.</p>
     <form aria-label="Add campus" onSubmit={e=>form(e,'church_campus','active',f=>field(f,'title'),f=>({
       code:field(f,'code').trim().toUpperCase(),timeZone:field(f,'timeZone'),
     }))}>
@@ -66,12 +66,13 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
     </>}
     {seriesId&&series.some(row=>row.id===seriesId)&&<>
       <form aria-label="Add future-effective version" onSubmit={e=>form(e,'church_series_version','recorded',()=> 'Weekly service version',f=>({
-        seriesId,effectiveFrom:field(f,'effective'),weeklyDay:field(f,'weekday'),time:field(f,'time'),location:field(f,'location'),serviceName:field(f,'serviceName'),
+        seriesId,effectiveFrom:field(f,'effective'),weeklyDay:field(f,'weekday'),time:field(f,'time'),location:field(f,'location'),serviceName:field(f,'serviceName'),durationMinutes:field(f,'durationMinutes'),
       }))}>
         <label>Effective from campus date <input name="effective" type="date" required/></label>
         <label>Weekly day <select name="weekday">{weekdays.map((day,index)=><option key={day} value={index}>{day}</option>)}</select></label>
         <label>Service title <input name="serviceName" required maxLength={160}/></label>
         <label>Campus-local start <input name="time" type="time" required/></label>
+        <label>Staffing duration in minutes (optional) <input name="durationMinutes" type="number" min={1} max={720}/></label>
         <label>Room or meeting location <input name="location" required maxLength={120}/></label>
         <button type="submit" disabled={blocked}>Save immutable series version</button>
       </form>
@@ -96,6 +97,7 @@ export default function ChurchCampusSchedule({tenantId,records,disabled,create,u
       </form>
       {review&&<section aria-label="Reviewed campus service">
         <p>{review.title} · {review.campus} · {review.date} at {review.time} ({review.timeZone}) · {review.location}</p>
+        <p>{review.durationMinutes?review.durationMinutes+' minute staffing window':'Start only; no staffing duration recorded.'}</p>
         <p>Template version effective {review.versionEffectiveFrom}. {review.exceptionId?'A one-date override applies.':'No date override.'} Assignments and run sheets are not copied.</p>
         <button type="button" disabled={blocked} onClick={()=>void transact(async()=>{
           const next=await api<{serviceId:string}>(tenantId,'/materialize',{seriesId:review.seriesId,date:review.date,digest:review.digest});

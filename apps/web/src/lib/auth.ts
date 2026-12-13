@@ -3324,7 +3324,7 @@ export interface FoodRegisterOrderInput {
   expectedMenuId: string; channel: 'walk-up' | 'pickup'; note: string; tipCents: number; lines: FoodRegisterSelection[];
 }
 export interface FoodRegisterQuote {
-  totalCents: number; taxCents: number; tipCents: number; discountCents?:number;
+  totalCents: number; taxCents: number; tipCents: number; discountCents?:number; compLineIndex?:number;
   lines: { name: string; quantity: number; lineCents: number; variantName?: string;
     modifiers?: { name: string; cents: number }[] }[];
 }
@@ -3332,9 +3332,11 @@ export interface FoodRegisterOrder {
   id: string; version: number; remainingCents: number; quote: FoodRegisterQuote; channel: FoodRegisterOrderInput['channel']; voidedAt: string | null;
 }
 export interface FoodRegisterCashCommand { operationId: string; expectedVersion: number; receivedCents: number }
-export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number};
-export type FoodRegisterDiscountCommand={amountCents:number;reason:string;expectedVersion:number};
-export type FoodRegisterDiscountAudit=FoodRegisterDiscountCommand & {id:string;orderId:string;actorId:string|null;approvedAt:string;
+export type FoodRegisterDiscountCandidate={orderId:string;version:number;subtotalCents:number;taxCents:number;totalCents:number;limitCents:number;
+  compLines?:{index:number;name:string;variantName:string|null;amountCents:number}[]};
+type FoodRegisterApprovalBase={reason:string;expectedVersion:number};
+export type FoodRegisterDiscountCommand=FoodRegisterApprovalBase & ({amountCents:number}|{compLineIndex:number});
+export type FoodRegisterDiscountAudit=FoodRegisterApprovalBase & {amountCents:number;id:string;orderId:string;actorId:string|null;approvedAt:string;
   version:number;originalQuote:FoodRegisterQuote;discountedQuote:FoodRegisterQuote};
 export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }

@@ -21,6 +21,14 @@
       "production": "./dist/consignment-pos-evidence.js",
       "default": "./src/consignment-pos-evidence.ts"
     },
+    "./church-campus-civil": {
+      "production": "./dist/church-campus-civil.js",
+      "default": "./src/church-campus-civil.ts"
+    },
+    "./church-volunteer-window": {
+      "production": "./dist/church-volunteer-window.js",
+      "default": "./src/church-volunteer-window.ts"
+    },
     "./events": {
       "production": "./dist/events.js",
       "default": "./src/events.ts"

@@ -26,7 +26,7 @@ const line = { display: 'flex', flexWrap: 'wrap' as const, alignItems: 'center',
 const form = { display: 'grid', gap: space.sm };
 const muted = { color: semantic.textMuted };
 type Data = Record<string, string | number | boolean | null>;
-const conflictLabel:Record<ChurchScheduleConflict,string>={unavailable:'Unavailable on this date',same_start:'Assigned to another service at the same start'};
+const conflictLabel:Record<ChurchScheduleConflict,string>={unavailable:'Unavailable on this date',same_start:'Assigned to another service at the same start',overlap:'Assigned to another service during this staffing window'};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
@@ -252,7 +252,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </form>}
         </>}
       </section>}
-      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults ? planningDefaults.id+':'+planningDefaults.date : 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
+      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults ? planningDefaults.id+':'+planningDefaults.date : 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), durationMinutes: String(f.get('durationMinutes')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
         <h3>{planningDefaults?'Plan another service':'Plan a service'}</h3>
         {planningDefaults&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
         <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={planningDefaults?.name??''} /></label>
@@ -260,6 +260,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           <label>Local date <input name="date" type="date" required defaultValue={planningDefaults?.date??''} /></label>
           <label>Local start <input name="time" type="time" required defaultValue={planningDefaults?.time??''} /></label>
         </div>
+        <label>Staffing duration in minutes (optional) <input name="durationMinutes" type="number" min={1} max={720} /></label>
         <label>Location <input name="location" required maxLength={120} defaultValue={planningDefaults?.location??''} /></label>
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
@@ -278,6 +279,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
           <div className={bench.serviceBanner}><span className={bench.eyebrow}>SERVICE RUN SHEET</span><h3>{selected.title}: Coverage & handoff</h3>
             <time dateTime={String(selected.data.date)}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</time>
+            <p>{selected.data.durationMinutes?String(selected.data.durationMinutes)+' minute staffing window':'Start only; no duration recorded'}</p>
             <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
             <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString()))}>Download dated readiness summary</button>
           </div>
@@ -300,13 +302,14 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             {editingService === selected.id && <form style={{ ...form, marginBlock: space.md }} onSubmit={event => {
               event.preventDefault();
               const fields = new FormData(event.currentTarget);
-              void handle(() => update(selected, { title: String(fields.get('title')), data: { date: String(fields.get('date')), time: String(fields.get('time')), location: String(fields.get('location')), handoff: String(fields.get('handoff')) } }), () => setEditingService(''));
+              void handle(() => update(selected, { title: String(fields.get('title')), data: { date: String(fields.get('date')), time: String(fields.get('time')), durationMinutes: String(fields.get('durationMinutes')), location: String(fields.get('location')), handoff: String(fields.get('handoff')) } }), () => setEditingService(''));
             }}>
               <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={selected.title} /></label>
               <div style={line}>
                 <label>Local date <input name="date" type="date" required defaultValue={String(selected.data.date)} /></label>
                 <label>Local start <input name="time" type="time" required defaultValue={String(selected.data.time)} /></label>
               </div>
+              <label>Staffing duration in minutes (optional) <input name="durationMinutes" type="number" min={1} max={720} defaultValue={String(selected.data.durationMinutes??'')} /></label>
               <label>Location <input name="location" required maxLength={120} defaultValue={String(selected.data.location)} /></label>
               <label>Team handoff <textarea name="handoff" maxLength={600} defaultValue={String(selected.data.handoff)} /></label>
               <button type="submit" style={buttonStyles.primary} disabled={disabled}>Update service plan</button>
@@ -342,7 +345,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </form>}
           </details>
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
-          {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and matching service starts. Check other commitments with your team before assigning.</p>}
+          {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
           {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} availability review.</p>}
           {slots.map(slot => {
             const conflict=conflictFor(slot.data.volunteerId);

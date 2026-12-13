@@ -34,6 +34,7 @@ import { registerConsignmentStockReport } from '../lib/industry/consignment-stoc
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
 import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-shift.js';
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
+import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
 import { recordConsignmentCycleCount } from '../lib/industry/consignment-cycle-count.js';
@@ -302,6 +303,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&input.kind==='bin_transfer')return recordConsignmentBinTransfer(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='custody_terms')return recordConsignmentCustodyTerms(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await attachConsignmentCustodyTermsAtIntake(tx,tenantId,data);
+          if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_count')return recordConsignmentCycleCount(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -446,6 +448,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='custody_terms')throw badState('Recorded custody terms cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['custodyTermsId','custodyTermsSnapshot'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Frozen custody terms cannot be changed on an existing intake.');
+          if(slug==='consignment'&&kind==='pos_sale_association')throw badState('A recorded POS sale association cannot be rewritten.');
           if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_count')throw badState('A sealed cycle count cannot be rewritten.');

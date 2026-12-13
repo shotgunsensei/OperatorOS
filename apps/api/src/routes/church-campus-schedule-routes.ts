@@ -47,7 +47,7 @@ async function proposal(tx:CampusTx,actor:Actor,input:Selection) {
   if(instants!==1)throw conflict(instants===0?'That local time does not exist on this campus date. Use a one-date time override.':
     'That local time occurs twice on this campus date. Use a one-date time override.');
   const result={campusId:campus.id,campus:campus.title,timeZone,seriesId:series.id,versionId:version.id,versionEffectiveFrom:version.data.effectiveFrom,
-    exceptionId:exception?.id??null,date:input.date,time,location,title:String(version.data.serviceName)};
+    exceptionId:exception?.id??null,date:input.date,time,location,durationMinutes:String(version.data.durationMinutes??''),title:String(version.data.serviceName)};
   return {...result,digest:createHash('sha256').update(JSON.stringify([result,series.version,campus.version,version.version,exception?.version??null])).digest('hex')};
 }
 export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
@@ -76,7 +76,7 @@ export async function registerChurchCampusScheduleRoutes(app:FastifyInstance,has
         if(resolved.digest!==input.digest)throw conflict('The series or one-date exception changed. Review this date again.');
         const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:service',title:resolved.title,status:'planned',data:{date:resolved.date,time:resolved.time,
-            location:resolved.location,handoff:'',recurringCampusId:resolved.campusId,recurringSeriesId:resolved.seriesId,
+            location:resolved.location,handoff:'',...(resolved.durationMinutes?{durationMinutes:resolved.durationMinutes}:{}),recurringCampusId:resolved.campusId,recurringSeriesId:resolved.seriesId,
             recurringVersionId:resolved.versionId,recurringDate:resolved.date}}).returning();
         await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_campus_service_materialized',
           entityType:saved.itemType,entityId:saved.id,metadata:{moduleSlug:slug,seriesId:resolved.seriesId,versionId:resolved.versionId}});

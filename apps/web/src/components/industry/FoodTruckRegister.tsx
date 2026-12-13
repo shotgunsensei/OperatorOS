@@ -48,7 +48,7 @@ function downloadReceipt(receipt:FoodRegisterReceipt) {
       line.quantity+' × '+line.name+(line.variantName?' · '+line.variantName:'')+'  '+usd(line.lineCents),
       ...(line.modifiers??[]).map(m=>'  '+m.name+' '+usd(m.cents)),
     ]),
-    ...((receipt.quote.discountCents??0)>0?['Discount −'+usd(receipt.quote.discountCents??0)]:[]),
+    ...((receipt.quote.discountCents??0)>0?[(receipt.quote.compLineIndex===undefined?'Discount':'Item comp: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item'))+' −'+usd(receipt.quote.discountCents??0)]:[]),
     'Tax '+usd(receipt.quote.taxCents),'Tip '+usd(receipt.quote.tipCents),'Total '+usd(receipt.totalCents),
     ...receipt.tenders.map(t=>'Cash '+usd(t.receivedCents)+' | Applied '+usd(t.appliedCents)+' | Change '+usd(t.changeCents)),
   ];
@@ -513,7 +513,7 @@ function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
         {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}
       </div>)}
-      {(receipt.quote.discountCents??0)>0&&<p>Approved discount {usd(receipt.quote.discountCents??0)}</p>}
+      {(receipt.quote.discountCents??0)>0&&<p>{receipt.quote.compLineIndex===undefined?'Approved discount':'Comped item: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item')} {usd(receipt.quote.discountCents??0)}</p>}
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
@@ -524,7 +524,7 @@ function Shift({tenant,drawer,menu,refreshMenu,canManage}:{tenant:string;drawer:
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
       <h3 style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
-      {(ticket.quote.discountCents??0)>0&&<p>Manager discount {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
+      {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
       <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>

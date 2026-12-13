@@ -2,25 +2,29 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
-import { discountLimit,frozenRegisterDiscount,MAX_REGISTER_DISCOUNT_CENTS,readDiscountableRegisterQuote } from './food-register-discount-quote.js';
+import { discountLimit,frozenCompIndex,frozenRegisterComp,frozenRegisterCompLines,frozenRegisterDiscount,MAX_REGISTER_DISCOUNT_CENTS,readDiscountableRegisterQuote } from './food-register-discount-quote.js';
 
 type Scope={tenant:string;actor:string;drawer:string};
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
-export const registerDiscountInput=z.object({
-  amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS),
+const evidence=z.object({
   expectedVersion:z.number().int().min(1).max(2147483646),
   reason:z.string().trim().min(1).max(240).refine(s=>![...s].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)),
 }).strict();
+export const registerDiscountInput=z.union([
+  evidence.extend({amountCents:z.number().int().min(1).max(MAX_REGISTER_DISCOUNT_CENTS)}),
+  evidence.extend({compLineIndex:z.number().int().min(0).max(49)}),
+]);
 type Command=z.infer<typeof registerDiscountInput>;
 type ErrorCode='REGISTER_DISCOUNT_NOT_FOUND'|'REGISTER_DISCOUNT_CONFLICT'|'REGISTER_DISCOUNT_TENDER_PRESENT'|
   'REGISTER_DISCOUNT_OFFLINE_PENDING'|'REGISTER_DISCOUNT_DRAWER_CLOSED'|'REGISTER_DISCOUNT_VOIDED'|
-  'REGISTER_DISCOUNT_ALREADY_APPROVED'|'REGISTER_DISCOUNT_PRICE_CHANGED'|'REGISTER_DISCOUNT_LIMIT'|'REGISTER_DISCOUNT_QUOTE_INVALID';
+  'REGISTER_DISCOUNT_ALREADY_APPROVED'|'REGISTER_DISCOUNT_PRICE_CHANGED'|'REGISTER_DISCOUNT_LIMIT'|'REGISTER_DISCOUNT_QUOTE_INVALID'|'REGISTER_COMP_LINE_INVALID';
 export class RegisterDiscountError extends Error {
   constructor(readonly code:ErrorCode){super(code);}
 }
 const unavailable=()=>new RegisterDiscountError('REGISTER_DISCOUNT_NOT_FOUND');
 type Drawer={stationId:string;closed:boolean;role:string};
-type Audit=Command & {id:string;orderId:string;actorId:string|null;approvedAt:Date|string;originalQuote:unknown;discountedQuote:unknown};
+type Audit=z.infer<typeof evidence> & {id:string;orderId:string;actorId:string|null;approvedAt:Date|string;
+  amountCents:number;originalQuote:unknown;discountedQuote:unknown};
 type Held={orderId:string;version:number;quote:unknown;remainingCents:number;totalCents:number;voided:boolean};
 const auditColumns=sql`operation_id AS id,order_id AS "orderId",actor_id AS "actorId",approved_at AS "approvedAt",
   original_version AS "expectedVersion",amount_cents AS "amountCents",reason,
@@ -53,7 +57,10 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
       WHERE ${forDrawer(s)} AND operation_id=${id}::uuid`)).rows[0];
     if(prior){
       if(prior.orderId!==order||prior.actorId!==s.actor||prior.expectedVersion!==input.expectedVersion||
-        prior.amountCents!==input.amountCents||prior.reason!==input.reason)throw new RegisterDiscountError('REGISTER_DISCOUNT_CONFLICT');
+        prior.reason!==input.reason||('compLineIndex' in input
+          ?frozenCompIndex(prior.discountedQuote)!==input.compLineIndex
+          :frozenCompIndex(prior.discountedQuote)!==null||prior.amountCents!==input.amountCents))
+        throw new RegisterDiscountError('REGISTER_DISCOUNT_CONFLICT');
       return {created:false,value:auditValue(prior)};
     }
     const current=(await tx.execute<Held>(sql`SELECT id AS "orderId",version,quote,remaining_cents AS "remainingCents",
@@ -71,13 +78,14 @@ export async function approveRegisterDiscount(s:Scope,order:string,id:string,inp
     if(current.version!==input.expectedVersion)throw new RegisterDiscountError('REGISTER_DISCOUNT_PRICE_CHANGED');
     const initial=readDiscountableRegisterQuote(current.quote);
     if(!initial||initial.totalCents!==current.totalCents)throw new RegisterDiscountError('REGISTER_DISCOUNT_QUOTE_INVALID');
-    const adjusted=frozenRegisterDiscount(initial,input.amountCents);
-    if(!adjusted)throw new RegisterDiscountError('REGISTER_DISCOUNT_LIMIT');
+    const comp='compLineIndex' in input;
+    const adjusted=comp?frozenRegisterComp(initial,input.compLineIndex):frozenRegisterDiscount(initial,input.amountCents);
+    if(!adjusted)throw new RegisterDiscountError(comp?'REGISTER_COMP_LINE_INVALID':'REGISTER_DISCOUNT_LIMIT');
     const immutable=JSON.stringify(current.quote), sale=JSON.stringify(adjusted);
     const recorded=(await tx.execute<Audit>(sql`INSERT INTO food_register_order_discounts
       (tenant_id,drawer_id,station_id,order_id,operation_id,actor_id,original_version,amount_cents,reason,original_quote,discounted_quote)
       VALUES (${s.tenant},${s.drawer},${drawer.stationId},${order},${id}::uuid,${s.actor},${input.expectedVersion},
-        ${input.amountCents},${input.reason},${immutable}::jsonb,${sale}::jsonb) RETURNING ${auditColumns}`)).rows[0];
+        ${adjusted.discountCents},${input.reason},${immutable}::jsonb,${sale}::jsonb) RETURNING ${auditColumns}`)).rows[0];
     if(!recorded)throw new Error('Register discount approval did not commit');
     const changed=await tx.execute(sql`UPDATE food_register_orders SET total_cents=${adjusted.totalCents},
       remaining_cents=${adjusted.totalCents},quote=${sale}::jsonb,version=version+1,updated_at=statement_timestamp()
@@ -114,9 +122,10 @@ export async function listDiscountCandidates(s:Scope,after?:string){
     const selected=rows.slice(0,25);
     const tickets=selected.flatMap(row=>{
       const q=readDiscountableRegisterQuote(row.quote);
-      return q&&q.totalCents===row.totalCents&&discountLimit(q.subtotalCents)>0?
-        [{orderId:row.orderId,version:row.version,subtotalCents:q.subtotalCents,taxCents:q.taxCents,
-          totalCents:q.totalCents,limitCents:discountLimit(q.subtotalCents)}]:[];
+      if(!q||q.totalCents!==row.totalCents||discountLimit(q.subtotalCents)<=0)return [];
+      const compLines=frozenRegisterCompLines(q);
+      return [{orderId:row.orderId,version:row.version,subtotalCents:q.subtotalCents,taxCents:q.taxCents,
+        totalCents:q.totalCents,limitCents:discountLimit(q.subtotalCents),...(compLines.length?{compLines}:{})}];
     });
     return {tickets,nextCursor:rows.length>25?selected.at(-1)?.orderId??null:null};
   });

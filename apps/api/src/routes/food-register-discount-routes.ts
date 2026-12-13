@@ -17,9 +17,10 @@ const failures={
   REGISTER_DISCOUNT_ALREADY_APPROVED:[409,'This ticket already has an approved discount. To correct it before payment, void the ticket and start a new one.'],
   REGISTER_DISCOUNT_PRICE_CHANGED:[409,'The ticket changed. Reload it before approving a discount.'],
   REGISTER_DISCOUNT_LIMIT:[409,'A discount can be at most half of the pre-tax subtotal and no more than $50.'],
+  REGISTER_COMP_LINE_INVALID:[409,'Comp one eligible single item of no more than $50; another item must remain payable.'],
   REGISTER_DISCOUNT_QUOTE_INVALID:[409,'This ticket has no eligible frozen price.'],
 } as const satisfies Record<RegisterDiscountError['code'],readonly [number,string]>;
-const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_DISCOUNT',error:'Check the discount amount, reason and ticket version.'});
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_DISCOUNT',error:'Check the discount amount or comp item, reason and ticket version.'});
 function fail(request:FastifyRequest,reply:FastifyReply,error:unknown){
   if(error instanceof RegisterDiscountError){
     const [status,message]=failures[error.code];return reply.code(status).send({code:error.code,error:message});

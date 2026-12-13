@@ -1,0 +1,160 @@
+'use client';
+
+import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Fields=Record<string,string|number|boolean|null>;
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canSubmit:boolean;canAccept:boolean;canReopen:boolean};
+type Team={id:string;name:string};
+const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
+const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
+const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
+const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',reopened:'Reopened for follow-up'};
+function timestamp(value:string){
+  const d=new Date(value), pad=(x:number)=>String(x).padStart(2,'0');
+  if(!Number.isFinite(d.getTime())||[d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')+'T'+pad(d.getHours())+':'+pad(d.getMinutes())!==value)
+    throw new Error('Choose a valid local date and time.');
+  return d.toISOString();
+}
+
+export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,canManage,canWrite}:{
+  tenantId:string;projectId:string;claimId:string;canManage:boolean;canWrite:boolean;
+}){
+  const [visits,setVisits]=useState<Visit[]>();
+  const [team,setTeam]=useState<Team[]>([]);
+  const [error,setError]=useState('');
+  const [message,setMessage]=useState('');
+  const [working,setWorking]=useState(false);
+  const ctrl=useRef<AbortController>();
+  const saving=useRef(false);
+  const request=useRef<{key:string;id:string}>();
+  const job='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId);
+  const base=job+'/warranty/'+encodeURIComponent(claimId)+'/service-dispatch';
+  function confirmTenant(){
+    if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
+  }
+  async function api<T>(path:string,opts:RequestInit={}){
+    confirmTenant();
+    const response=await fetch(path,{...opts,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
+    const data=await response.json();
+    confirmTenant();
+    if(!response.ok)throw new Error(typeof data.error==='string'?data.error:'The service request could not be confirmed.');
+    return data as T;
+  }
+  useEffect(()=>{
+    const c=new AbortController();ctrl.current=c;request.current=undefined;saving.current=false;
+    setVisits(undefined);setTeam([]);setError('');setMessage('');setWorking(false);
+    async function get<T>(path:string){
+      if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
+      const response=await fetch(path,{signal:c.signal,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId}});
+      const data=await response.json();
+      if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the warranty claim.');
+      if(!response.ok)throw new Error(typeof data.error==='string'?data.error:'Could not load signed warranty service.');
+      return data as T;
+    }
+    void (async()=>{
+      try{
+        const status=await get<{visits:Visit[]}>(base);
+        if(!c.signal.aborted)setVisits(status.visits);
+        if(canManage&&canWrite){
+          const roster=await get<{team:Team[]}>(job+'/inspection-corrections/team');
+          if(!c.signal.aborted)setTeam(roster.team);
+        }
+      }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:'Could not load warranty service.');}
+    })();
+    return()=>c.abort();
+  },[tenantId,base,job,canManage,canWrite]);
+  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number>,success:string,target?:HTMLFormElement){
+    if(saving.current||!ctrl.current)return;
+    const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
+    const refresh=async()=>{
+      const data=await api<{visits:Visit[]}>(base,{signal});
+      if(!signal.aborted)setVisits(data.visits);
+    };
+    try{
+      let data=body();
+      if(method==='POST'){
+        const key=path+JSON.stringify(data);
+        if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
+        data={...data,requestId:request.current.id};
+      }
+      await api(base+path,{method,signal,body:JSON.stringify(data)});
+      if(signal.aborted)return;
+      request.current=undefined;target?.reset();setMessage(success);
+      await refresh();
+    }catch(e){
+      if(!signal.aborted){
+        setError(e instanceof Error?e.message:'The service update could not be confirmed.');
+        try{await refresh();}catch{/* Preserve only last confirmed data. */}
+      }
+    }finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
+  }
+  function schedule(e:FormEvent<HTMLFormElement>,previous?:Visit){
+    e.preventDefault();
+    const target=e.currentTarget,f=new FormData(target);
+    void save(previous?'/'+previous.id+'/reopen':'','POST',()=>({assigneeId:text(f,'technician'),
+      startsAt:timestamp(text(f,'start')),endsAt:timestamp(text(f,'end')),workNote:text(f,'work'),...(previous?
+        {expectedVersion:previous.version,reason:text(f,'reason')}:{}),
+    }),previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target);
+  }
+  function dispatch(previous?:Visit){
+    return <form style={formStyle} onSubmit={e=>schedule(e,previous)}>
+      <label>Assigned service technician <select name="technician" defaultValue={String(previous?.data.assigneeId??'')} required>
+        <option value="" disabled>Choose a technician</option>{team.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+      <label>{previous?'Follow-up local start':'Service local start'} <input name="start" type="datetime-local" required/></label>
+      <label>{previous?'Follow-up local end':'Service local end'} <input name="end" type="datetime-local" required/></label>
+      <label>Service work note <textarea name="work" maxLength={750}/></label>
+      {previous&&<label>Reason for reopening <textarea name="reason" maxLength={750} required/></label>}
+      <button type="submit" style={buttonStyles.secondary} disabled={working}>{previous?'Reopen with a new visit':'Assign service visit'}</button>
+    </form>;
+  }
+  function proof(e:FormEvent<HTMLFormElement>,visit:Visit){
+    e.preventDefault();
+    const target=e.currentTarget,f=new FormData(target);
+    void save('/'+visit.id,'PATCH',()=>({action:'submit_proof',expectedVersion:visit.version,
+      repairSummary:text(f,'repair'),proofReference:text(f,'reference')}),'Repair proof reference submitted for independent review.',target);
+  }
+  function accept(e:FormEvent<HTMLFormElement>,visit:Visit){
+    e.preventDefault();
+    const target=e.currentTarget,f=new FormData(target);
+    void save('/'+visit.id,'PATCH',()=>({action:'accept',expectedVersion:visit.version,ackReference:text(f,'ack'),ackDate:text(f,'ackDate')}),
+      'Service acceptance recorded. No coverage decision was changed.',target);
+  }
+  return <section aria-label="Assigned warranty service" style={card}>
+    <h4>Assigned warranty service</h4>
+    <p>Internal dispatch and externally verified service references only. No messages, uploads, or coverage decisions. Dates and times shown in your device’s time zone.</p>
+    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {visits?.length===0&&<p>{canManage?'No assigned service visits for this claim yet.':'No service visits assigned to you on this claim.'}</p>}
+    {canWrite&&canManage&&team.length>0&&visits?.length===0&&<details><summary>Dispatch a service visit</summary>{dispatch()}</details>}
+    {visits?.map(visit=>{
+      const assignee=team.find(t=>t.id===visit.data.assigneeId);
+      const canReopen=visit.id===visits[0]?.id&&visit.canReopen;
+      return <article key={visit.id} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
+        <h5>{statuses[visit.status]??visit.status}</h5>
+        <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
+        {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
+        {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
+        {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
+        {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
+        {visit.data.reopenReason&&<p>Follow-up reason: {String(visit.data.reopenReason)}</p>}
+        {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
+          onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.')}>Record my arrival now</button>}
+        {canWrite&&visit.canSubmit&&<form style={formStyle} onSubmit={e=>proof(e,visit)}>
+          <label>Repair work completed <textarea name="repair" maxLength={750} required/></label>
+          <label>Repair proof reference <input name="reference" minLength={2} maxLength={240} required/></label>
+          <button type="submit" style={buttonStyles.secondary} disabled={working}>Submit repair proof</button>
+        </form>}
+        {canWrite&&visit.canAccept&&<details><summary>Record service acceptance</summary>
+          <form style={formStyle} onSubmit={e=>accept(e,visit)}>
+            <label>External acknowledgment reference <input name="ack" minLength={2} maxLength={240} required/></label>
+            <label>Acknowledgment date <input name="ackDate" type="date" min={String(visit.data.proofSubmittedAt).slice(0,10)}
+              max={new Date().toISOString().slice(0,10)} required/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Save independent service acceptance</button>
+          </form></details>}
+        {canWrite&&canReopen&&team.length>0&&<details><summary>Reopen this service visit</summary>{dispatch(visit)}</details>}
+      </article>;
+    })}
+  </section>;
+}

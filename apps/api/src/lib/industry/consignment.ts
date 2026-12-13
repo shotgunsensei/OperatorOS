@@ -1,6 +1,7 @@
 import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
+import { parseConsignmentPosAssociation } from './consignment-pos-association.js';
 import { parseConsignmentPickupReview } from './consignment-pickup-queue.js';
 import { parseConsignmentDiscrepancyReview } from './consignment-discrepancy-review.js';
 import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
@@ -378,6 +379,7 @@ export const consignmentContract = {
     },
     validateState(_next:Stage,current?:Stage){if(current)throw new Error('A recorded POS review receipt cannot be rewritten.');},
   },
+  pos_sale_association:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentPosAssociation},
   pos_evidence_review: {
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
     parse(raw:unknown):Data{

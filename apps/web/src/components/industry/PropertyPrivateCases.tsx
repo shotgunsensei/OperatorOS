@@ -14,6 +14,7 @@ import PropertyArchitecturalReview from './PropertyArchitecturalReview';
 import PropertyVendorCloseout from './PropertyVendorCloseout';
 import PropertyBoardMinutes from './PropertyBoardMinutes';
 import PropertyAdvisoryPollEntry from './PropertyAdvisoryPollEntry';
+import PropertyGovernanceBudgetEntry from './PropertyGovernanceBudgetEntry';
 import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
@@ -437,6 +438,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
     {access.canRoute&&canWrite&&<PropertyAdvisoryPollEntry key={'advisory:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
+    {access.canRoute&&canWrite&&<PropertyGovernanceBudgetEntry key={'budget:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}

@@ -120,6 +120,15 @@ async function start(page:Page,path:string,rows:Row[]){
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
+    if(d.kind==='pos_sale_association'){
+      expect(d.data).toMatchObject({sourceId:'saved-pos-fingerprint',sourceSha256:'e'.repeat(64),rowNumber:2,
+        stockId:'pos-already-sold',expectedVersion:1,sourceSku:'POS-TAG-01',sourceSaleOn:'2026-12-10',
+        externalReference:'POS-NATIVE-REF-01',reviewed:true});
+      const association=row('pos-linked-once','pos_sale_association','Manager-attested POS sale association','recorded',{
+        ...d.data,checkoutId:'native-receipt-01',basisCents:2001,managerId:'synthetic-manager-01',
+      });
+      rows.push(association);return r.fulfill({status:201,json:association});
+    }
     if(d.kind==='custody_terms'){
       expect(d.data).toMatchObject({consignorId:'terms-shop-fixture',saleWindowDays:45,minimumNoticeDays:10,donationAllowed:false,
         sourceReference:'TERMS-PHONE-01',reviewed:true});
@@ -335,6 +344,42 @@ test('manager schedules a future markdown then independently applies a previousl
  await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
  await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
+
+test('manager links one reviewed POS line to the original sale and reopens the immutable evidence on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const native=row('pos-already-sold','stock_item','Existing lamp','sold',{
+  sku:'POS-TAG-01',saleDate:'2026-12-10',saleCents:2001,askingPriceCents:2001,consignorShareBps:6000,
+  checkoutReceiptId:'native-receipt-01',checkoutTenderRef:'POS-NATIVE-REF-01',
+ });
+ const rows=[native,row('saved-pos-fingerprint','pos_evidence_review','Saved POS fingerprint','recorded',{
+  sourceSha256:'e'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+'+(2001).toString(36).padStart(6,'0')+'U+000000',
+  evidenceB:'',evidenceC:'',evidenceD:'',totalRows:2,reviewed:1,duplicates:0,conflicts:0,invalid:0,unresolved:1,
+  saleBasisCents:2001,refundBasisCents:0,
+ })];
+ await start(page,'pos-associate',rows);
+ async function showMatched(){
+  await page.getByRole('button',{name:'POS review',exact:true}).click();
+  await page.getByText(/Saved POS fingerprint.*1\/2 matched/).click();
+  await page.getByLabel('Saved row filter').selectOption('reviewed');
+ }
+ await showMatched();
+ await page.getByText('Associate an existing checkout sale',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Associate POS row 2'});
+ await form.getByLabel('Existing checkout item').selectOption({label:'POS-TAG-01 · Existing lamp · 2026-12-10'});
+ await form.getByLabel('Original export SKU').fill('POS-TAG-01');
+ await form.getByLabel('Original export sale date (UTC)').fill('2026-12-10');
+ await form.getByLabel('Original external tender reference').fill('POS-NATIVE-REF-01');
+ await form.getByLabel('Why these records match').fill('Fingerprint and original checkout row match.');
+ await form.getByRole('checkbox',{name:/verified the original file fingerprint/}).check();
+ await form.getByRole('button',{name:'Record reviewed association'}).click();
+ await expect(page.getByText('Recorded sale associated · $20.01',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await showMatched();
+ await page.getByText('Recorded sale associated · $20.01',{exact:true}).click();
+ await expect(page.getByText('Original receipt native-receipt-01 · Association pos-linked-once',{exact:true})).toBeVisible();
+ await expect(page.getByText('Manager-attested source row. No inventory, sale, or balance changed.',{exact:true})).toBeVisible();
+ expect(rows.filter(record=>record.kind==='stock_item')).toEqual([native]);
 });
 
 test('manager records external custody terms on a phone and inspects the frozen terms of prior stock',async({page})=>{

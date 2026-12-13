@@ -1,45 +1,72 @@
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and,eq,inArray,isNull,ne,sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
-import { isChurchCoverageAdmission, isChurchServiceReschedule, type ChurchState } from './church-scheduling-policy.js';
+import { churchVolunteerWindow,churchVolunteerWindowsOverlap } from '@operatoros/sdk/church-volunteer-window';
+import { isChurchCoverageAdmission,isChurchServiceReschedule,type ChurchState } from './church-scheduling-policy.js';
 
 type Transaction=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Input={
-  tx:Transaction; tenantId:string; slug:string; kind:string; next:ChurchState;
+  tx:Transaction;tenantId:string;slug:string;kind:string;next:ChurchState;
   current?:(ChurchState & {id:string});
-  badState:(message:string)=>Error; notFound:()=>Error;
+  badState:(message:string)=>Error;notFound:()=>Error;
 };
-
+const day=86_400_000;
 const group=(tenantId:string,kind:string)=>[
   eq(items.tenantId,tenantId),eq(items.moduleSlug,'church-ops'),
   eq(items.itemType,'industry_v1:'+kind),isNull(items.deletedAt),
 ];
-
-async function checkTime({tx,tenantId,badState}:Input,serviceId:string,date:string,time:string,volunteerIds:string[]) {
+async function timeZones(tx:Transaction,tenantId:string,data:ChurchState['data'][]) {
+  const campusIds=[...new Set(data.flatMap(row=>typeof row.recurringCampusId==='string'?[row.recurringCampusId]:[]))];
+  if(!campusIds.length)return new Map<string,string>();
+  // A retired campus retains its immutable IANA clock for already created services.
+  const rows=await tx.select({id:items.id,zone:sql<string>`${items.data} ->> 'timeZone'`}).from(items).where(and(
+    ...group(tenantId,'church_campus'),inArray(items.id,campusIds),
+  ));
+  return new Map(rows.map(row=>[row.id,row.zone]));
+}
+function windowFor(data:ChurchState['data'],zones:Map<string,string>,badState:Input['badState']) {
+  const campus=data.recurringCampusId;
+  const zone=typeof campus==='string'?zones.get(campus):undefined;
+  if(campus&&!zone)throw badState('A campus service is missing its configured time zone. Review it before changing staffing.');
+  const window=churchVolunteerWindow(data,zone);
+  if(!window)throw badState('Resolve this service’s missing or repeated campus-local time before staffing it.');
+  return window;
+}
+async function checkTime({tx,tenantId,badState}:Input,serviceId:string,data:ChurchState['data'],volunteerIds:string[]) {
+  const date=String(data.date),dayStart=Date.parse(date+'T00:00:00Z');
+  // 26-hour extreme UTC-offset difference + at most 12-hour duration => at most a 2-date civil span.
+  const from=new Date(dayStart-2*day).toISOString().slice(0,10),through=new Date(dayStart+2*day).toISOString().slice(0,10);
+  const assignedServices=tx.select({serviceId:sql<string>`${items.data} ->> 'serviceId'`}).from(items).where(and(
+    ...group(tenantId,'coverage'),inArray(items.status,['assigned','confirmed']),
+    inArray(sql<string>`${items.data} ->> 'volunteerId'`,volunteerIds),
+  ));
+  const comparison=await tx.select({id:items.id,data:items.data}).from(items).where(and(
+    ...group(tenantId,'service'),eq(items.status,'planned'),ne(items.id,serviceId),
+    sql`(${items.data} ->> 'date') >= ${from}`,sql`(${items.data} ->> 'date') <= ${through}`,
+    sql`${items.id} in (${assignedServices})`,
+  )).limit(1001);
+  if(comparison.length>1000)throw badState('Too many staffed services on nearby dates to verify this change safely.');
+  const zones=await timeZones(tx,tenantId,[data,...comparison.map(row=>row.data)]);
+  const window=windowFor(data,zones,badState);
   const unavailable=await tx.select({id:items.id}).from(items).where(and(
     ...group(tenantId,'volunteer_blackout'),eq(items.status,'blocked'),
     inArray(sql<string>`${items.data} ->> 'volunteerId'`,volunteerIds),
-    sql`(${items.data} ->> 'from') <= ${date}`,sql`(${items.data} ->> 'through') >= ${date}`,
+    sql`(${items.data} ->> 'from') <= ${window.through}`,sql`(${items.data} ->> 'through') >= ${window.from}`,
   )).limit(1);
-  if(unavailable.length)throw badState('A selected volunteer has unavailable dates for this service. Review its roster before saving.');
+  if(unavailable.length)throw badState('A selected volunteer has unavailable dates during this service. Review its roster before saving.');
 
-  const concurrentServices=tx.select({id:items.id}).from(items).where(and(
-    ...group(tenantId,'service'),eq(items.status,'planned'),ne(items.id,serviceId),
-    sql`(${items.data} ->> 'date') = ${date}`,sql`(${items.data} ->> 'time') = ${time}`,
-  ));
-  const coincident=await tx.select({id:items.id}).from(items).where(and(
-    ...group(tenantId,'coverage'),inArray(items.status,['assigned','confirmed']),
-    inArray(sql<string>`${items.data} ->> 'volunteerId'`,volunteerIds),
-    inArray(sql<string>`${items.data} ->> 'serviceId'`,concurrentServices),
-  )).limit(1);
-  if(coincident.length)throw badState('A selected volunteer is assigned to another service with the same start. Review its roster before saving.');
+  for(const other of comparison) {
+    const prior=windowFor(other.data,zones,badState);
+    if(!churchVolunteerWindowsOverlap(window,prior))continue;
+    if(!window.duration&&!prior.duration)
+      throw badState('A selected volunteer is assigned to another service with the same start. Review its roster before saving.');
+    throw badState('A selected volunteer is assigned to another service with an overlapping staffing window. Review its roster or duration before saving.');
+  }
 }
 
-/** Call inside the native industry transaction after its tenant/module lock.
- * This guards changes through that route against enrolled dates and exact
- * civil starts. It does not infer durations, time zones, or external calendars.
- * Record a blackout even for an assigned volunteer so real absences can be
- * logged; open/withdraw/cancel to recover without rewriting old receipts.
+/** Same tenant/module advisory lock as coverage, self acceptance, substitution and schedule writes.
+ * An explicit duration is elapsed minutes on known campus zones; an unset duration remains only a start.
+ * Legacy unzoned rows use existing civil-clock comparison and are not guaranteed cross-campus UTC-safe.
  */
 export async function enforceChurchScheduling(input:Input) {
   const {tx,tenantId,slug,kind,next,current,badState,notFound}=input;
@@ -56,7 +83,7 @@ export async function enforceChurchScheduling(input:Input) {
       ...group(tenantId,'service'),eq(items.id,String(next.data.serviceId)),eq(items.status,'planned'),
     )).limit(1);
     if(!service)throw notFound();
-    await checkTime(input,service.id,String(service.data.date),String(service.data.time),[volunteerId]);
+    await checkTime(input,service.id,service.data,[volunteerId]);
   }
   if(kind==='service'&&current&&isChurchServiceReschedule(next,current)) {
     const roster=await tx.select({volunteerId:sql<string>`${items.data} ->> 'volunteerId'`}).from(items).where(and(
@@ -64,6 +91,7 @@ export async function enforceChurchScheduling(input:Input) {
       sql`(${items.data} ->> 'serviceId') = ${current.id}`,
     ));
     const ids=[...new Set(roster.map(row=>row.volunteerId).filter(Boolean))];
-    if(ids.length)await checkTime(input,current.id,String(next.data.date),String(next.data.time),ids);
+    if(ids.length)await checkTime(input,current.id,next.data,ids);
+    else if(next.data.recurringCampusId)windowFor(next.data,await timeZones(tx,tenantId,[next.data]),badState);
   }
 }

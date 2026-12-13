@@ -19,6 +19,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
 }){
   const [page,setPage]=useState<Awaited<ReturnType<typeof api.discountCandidates>>|null>(null);
   const [orderId,setOrderId]=useState('');
+  const [approvalType,setApprovalType]=useState<'discount'|'comp'>('discount');
   const [approved,setApproved]=useState<FoodRegisterDiscountAudit|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -36,7 +37,7 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   const load=(after?:string)=>void run(async()=>{
     const result=await api.discountCandidates(tenant,drawer,after);
     setPage(prior=>({...result,tickets:after?[...(prior?.tickets??[]),...result.tickets]:result.tickets}));
-    if(!after)setOrderId('');
+    if(!after){setOrderId('');setApprovalType('discount');}
   });
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -45,17 +46,19 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
     const amount=/^(\d{1,2})(?:\.(\d{1,2}))?$/.exec(String(form.get('amount')??'').trim());
     const amountCents=amount?Number(amount[1])*100+Number((amount[2]??'').padEnd(2,'0')):0;
     const reason=String(form.get('reason')??'').trim();
-    if(!pending&&(!chosen||amountCents<=0||amountCents>chosen.limitCents||!reason)){
-      setError('Enter a positive discount within the ticket limit and a reason.');return;
+    const compRef=String(form.get('compLine')??'');
+    const compLine=/^\d{1,2}$/.test(compRef)?chosen?.compLines?.find(line=>line.index===Number(compRef)):undefined;
+    if(!pending&&(!chosen||!reason||(approvalType==='comp'?!compLine:amountCents<=0||amountCents>chosen.limitCents))){
+      setError(approvalType==='comp'?'Choose one eligible item and enter a reason.':'Enter a positive discount within the ticket limit and a reason.');return;
     }
     const request=pending??(chosen?{id:crypto.randomUUID(),orderId:chosen.orderId,
-      command:{amountCents,expectedVersion:chosen.version,reason}}:null);
+      command:{...(compLine?{compLineIndex:compLine.index}:{amountCents}),expectedVersion:chosen.version,reason}}:null);
     if(!request)return;
     void run(async()=>{
       setPending(request);setApproved(null);
       try{
         const saved=await api.approveDiscount(tenant,drawer,request.orderId,request.id,request.command);
-        setPending(null);setApproved(saved);setOrderId('');onApplied?.(saved);
+        setPending(null);setApproved(saved);setOrderId('');setApprovalType('discount');onApplied?.(saved);
         setPage(data=>data?{...data,tickets:data.tickets.filter(ticket=>ticket.orderId!==request.orderId)}:data);
       }catch(err){if(known(err)){setPending(null);setPage(null);setOrderId('');}throw err;}
     });
@@ -64,24 +67,33 @@ export default function FoodTruckDiscountDesk({tenant,drawer,onApplied}:{
   return <details>
     <summary>Manager discounts</summary>
     <section aria-label="Manager discounts" style={panel}>
-      <p>One reasoned discount on an unpaid ticket: at most half the pre-tax subtotal and no more than $50. Discounted tickets need a single cash tender.</p>
+      <p>Approve one discount or comp on an unpaid ticket. A normal discount is limited to half the pre-tax total and $50. A manager can instead comp one eligible item up to $50 if another item remains payable. Use one cash tender.</p>
       <button type="button" style={button} disabled={disabled} onClick={()=>load()}>{page?'Refresh unpaid tickets':'Find eligible unpaid tickets'}</button>
       {error&&<p role="alert">{error}</p>}
-      {approved&&<p role="status">Discount approved: {money(approved.amountCents)} · New total {money(approved.discountedQuote.totalCents)}</p>}
+      {approved&&<p role="status">{approved.discountedQuote.compLineIndex===undefined?'Discount':'Comp'} approved: {money(approved.amountCents)} · New total {money(approved.discountedQuote.totalCents)}</p>}
       {page?.tickets.length===0&&<p>No eligible unpaid tickets on this page.</p>}
       {(page&&page.tickets.length>0||pending)&&<form aria-label="Authorize register discount" onSubmit={submit} style={panel}>
         {pending?<p>Retry this original approval without entering another discount.</p>:<>
-          <label>Unpaid ticket<select style={field} value={orderId} required disabled={disabled} onChange={e=>setOrderId(e.currentTarget.value)}>
+          <label>Unpaid ticket<select style={field} value={orderId} required disabled={disabled} onChange={e=>{setOrderId(e.currentTarget.value);setApprovalType('discount');}}>
             <option value="">Choose a ticket</option>
             {page?.tickets.map(t=><option key={t.orderId} value={t.orderId}>Ticket {t.orderId.slice(-6).toUpperCase()} · {money(t.totalCents)}</option>)}
           </select></label>
           {chosen&&<>
             <p>Pre-tax subtotal {money(chosen.subtotalCents)} · Maximum discount {money(chosen.limitCents)}</p>
-            <label>Discount amount<input name="amount" style={field} inputMode="decimal" maxLength={5} required disabled={disabled}/></label>
+            {!!chosen.compLines?.length&&<label>Approval type<select style={field} value={approvalType} disabled={disabled}
+              onChange={e=>setApprovalType(e.currentTarget.value==='comp'?'comp':'discount')}>
+              <option value="discount">Standard discount</option><option value="comp">Comp one item</option>
+            </select></label>}
+            {approvalType==='comp'?<label>Comp item<select name="compLine" style={field} required defaultValue="" disabled={disabled}>
+              <option value="">Choose one item</option>
+              {chosen.compLines?.map(line=><option key={line.index} value={line.index}>
+                Line {line.index+1}: {line.name}{line.variantName?' · '+line.variantName:''} · {money(line.amountCents)}
+              </option>)}
+            </select></label>:<label>Discount amount<input name="amount" style={field} inputMode="decimal" maxLength={5} required disabled={disabled}/></label>}
             <label>Approval reason<input name="reason" style={field} maxLength={240} required disabled={disabled} placeholder="No personal details"/></label>
           </>}
         </>}
-        <button style={button} disabled={busy||(!chosen&&!pending)}>{pending?'Retry original discount approval':'Approve discount'}</button>
+        <button style={button} disabled={busy||(!chosen&&!pending)}>{pending?'Retry original discount approval':approvalType==='comp'?'Approve item comp':'Approve discount'}</button>
       </form>}
       {page?.nextCursor&&<button type="button" style={button} disabled={disabled} onClick={()=>load(page.nextCursor??undefined)}>More unpaid tickets</button>}
     </section>
@@ -104,7 +116,8 @@ export function FoodTruckDiscountAudit({tenant,drawer,order}:{tenant:string;draw
     <button type="button" style={button} disabled={busy} onClick={()=>void load()}>View discount approval</button>
     {error&&<p role="alert">{error}</p>}
     {audit&&<>
-      <p>Approved discount {money(audit.amountCents)} · Original {money(audit.originalQuote.totalCents)} · After discount {money(audit.discountedQuote.totalCents)}</p>
+      <p>{audit.discountedQuote.compLineIndex===undefined?'Approved discount':'Approved item comp'} {money(audit.amountCents)} · Original {money(audit.originalQuote.totalCents)} · {audit.discountedQuote.compLineIndex===undefined?'After discount':'After comp'} {money(audit.discountedQuote.totalCents)}</p>
+      {audit.discountedQuote.compLineIndex!==undefined&&<p>Comped item: {audit.originalQuote.lines[audit.discountedQuote.compLineIndex]?.name}</p>}
       <p>Approval reason: {audit.reason}</p>
       <time dateTime={audit.approvedAt}>{new Date(audit.approvedAt).toLocaleString()}</time>
     </>}

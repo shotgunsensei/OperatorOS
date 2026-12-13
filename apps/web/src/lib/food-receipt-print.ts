@@ -30,6 +30,6 @@ export function foodReceiptPrintDocument(receipt:FoodRegisterReceipt,paper:Recei
     'mm;padding:2.5mm;margin:0 auto}h1{font-size:13pt;margin:0 0 2mm}p{margin:0 0 1.5mm}hr{border:0;border-top:1px dashed;margin:2mm 0}section{break-inside:avoid;margin-bottom:1.5mm}.pair{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:2mm}.pair span:first-child,p{overflow-wrap:anywhere}time{font-size:8pt}@media print{body{margin:0}}</style>'+
     '</head><body><h1>Original paid receipt</h1><p>Receipt '+escape(receipt.id)+'</p>'+
     '<p>Paid <time datetime="'+escape(paidAt)+'">'+escape(paidAt.replace('T',' ').replace('Z',' UTC'))+'</time></p><hr>'+lines+'<hr>'+
-    (discount>0?pair('Discount','−'+format(discount)):'')+pair('Tax',format(quote.taxCents))+pair('Tip',format(quote.tipCents))+
+    (discount>0?pair(quote.compLineIndex===undefined?'Discount':'Item comp: '+(quote.lines[quote.compLineIndex]?.name??'one item'),'−'+format(discount)):'')+pair('Tax',format(quote.taxCents))+pair('Tip',format(quote.tipCents))+
     '<strong>'+pair('Total',format(receipt.totalCents))+'</strong><hr>'+tenders+'</body></html>';
 }

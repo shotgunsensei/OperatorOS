@@ -4,6 +4,7 @@ import {moduleWorkflowItems as items} from '../../schema.js';
 import {assertPetEligibleOnDate,petEligibleOnDate} from './pet-eligibility.js';
 import {closeClassQueue,enforcePetClassWaitlist,forbidDirectReservationWhenQueued} from './pet-class-waitlist.js';
 import {checkPetClassPrerequisite,petHasClassPrerequisite} from './pet-class-prerequisite.js';
+import {enforcePetClassMakeup} from './pet-class-makeup.js';
 import {enforcePetClassSeries} from './pet-class-series.js';
 import {petRoomInterval} from './pet-room-capacity.js';
 
@@ -16,6 +17,11 @@ const occupying=(state:string)=>['reserved','attended','no_show'].includes(state
 export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;notFound():Error;
 }) {
+  if(kind==='class_makeup'){
+    await enforcePetClassMakeup({tx,tenantId,next,current,actorId,badState,notFound,
+      checkAdmission:seat=>enforcePetGroupClass({tx,tenantId,kind:'class_enrollment',next:seat,actorId,badState,notFound})});
+    return;
+  }
   if(kind==='class_series'){
     if(next.status!=='cancelled')await checkPetClassPrerequisite(tx,tenantId,next.data.prerequisiteId,
       String(next.data.startsOn),badState,notFound);

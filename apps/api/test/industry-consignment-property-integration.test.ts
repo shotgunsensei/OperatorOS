@@ -762,6 +762,56 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       assert.equal(savedLine.data.holdUntil,undefined);
     }
     assert.equal(after.records.filter((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference).length,1);
+    const posWire='M+'+(9500).toString(36).padStart(6,'0')+'M+'+(9500).toString(36).padStart(6,'0')+
+      'M-'+(100).toString(36).padStart(6,'0')+'U+000000';
+    const linkableEvidence={kind:'pos_evidence_review',title:'POS matched basis fixture',data:{
+      sourceSha256:'e'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:posWire,evidenceB:'',evidenceC:'',evidenceD:'',
+      totalRows:4,reviewed:3,duplicates:0,conflicts:0,invalid:0,unresolved:1,saleBasisCents:19000,refundBasisCents:100,
+    }};
+    const sourceForLink=await checked('POST',inventory,linkableEvidence);
+    const alternateSourceForLink=await checked('POST',inventory,{
+      ...linkableEvidence,data:{...linkableEvidence.data,sourceSha256:'d'.repeat(64)},
+    });
+    const soldLinkA=after.records.find((r:IndustryRow)=>r.id===cartA.id) as IndustryRow;
+    const soldLinkB=after.records.find((r:IndustryRow)=>r.id===cartB.id) as IndustryRow;
+    const linkPacket={kind:'pos_sale_association',title:'Attested association fixture',data:{
+      sourceId:sourceForLink.id,sourceSha256:sourceForLink.data.sourceSha256,rowNumber:2,
+      stockId:soldLinkA.id,expectedVersion:soldLinkA.version,sourceSku:String(soldLinkA.data.sku),sourceSaleOn:today,
+      externalReference:String(checkout.data.tenderReference),reason:'Verified original POS file fingerprint and receipt.',reviewed:true,
+    }};
+    assert.equal((await call('POST',inventory,linkPacket,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,linkPacket,outsider)).statusCode,404);
+    for(const patch of [{rowNumber:4},{rowNumber:5},{sourceSha256:'a'.repeat(64)},{sourceSaleOn:yesterday},
+      {sourceSku:'UNRELATED-SKU'},{externalReference:'NOT-THE-ORIGINAL'},{expectedVersion:soldLinkA.version-1}]){
+      const wrong=await call('POST',inventory,{...linkPacket,data:{...linkPacket.data,...patch}});
+      assert.equal(wrong.statusCode,409,wrong.body);
+    }
+    const assocRace=await Promise.all([
+      call('POST',inventory,linkPacket),
+      call('POST',inventory,{...linkPacket,data:{...linkPacket.data,sourceSku:String(soldLinkA.data.sku).toLowerCase()}}),
+    ]);
+    assert.deepEqual(assocRace.map(r=>r.statusCode).sort(),[200,201],assocRace.map(r=>r.body).join(' '));
+    const association=assocRace[0].json();
+    assert.equal(association.id,assocRace[1].json().id);
+    assert.equal(association.data.checkoutId,checkout.id);
+    assert.equal(association.data.basisCents,9500);
+    const reuseRow=await call('POST',inventory,{...linkPacket,data:{...linkPacket.data,stockId:soldLinkB.id,
+      expectedVersion:soldLinkB.version,sourceSku:String(soldLinkB.data.sku)}});
+    assert.equal(reuseRow.statusCode,409,reuseRow.body);
+    const reuseSale=await call('POST',inventory,{...linkPacket,data:{...linkPacket.data,sourceId:alternateSourceForLink.id,
+      sourceSha256:alternateSourceForLink.data.sourceSha256,rowNumber:3}});
+    assert.equal(reuseSale.statusCode,409,reuseSale.body);
+    assert.equal((await call('PATCH',inventory+'/'+association.id,{expectedVersion:association.version,title:'Rewrite link'})).statusCode,409);
+    const withAssociation=await checked('GET',inventory);
+    assert.deepEqual(withAssociation.records.find((r:IndustryRow)=>r.id===sourceForLink.id),sourceForLink);
+    assert.deepEqual(withAssociation.records.find((r:IndustryRow)=>r.id===soldLinkA.id),soldLinkA);
+    assert.deepEqual(withAssociation.records.find((r:IndustryRow)=>r.id===soldLinkB.id),soldLinkB);
+    assert.deepEqual(withAssociation.records.find((r:IndustryRow)=>r.id===checkout.id),checkout);
+    const linkAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,association.id),eq(activityFeed.action,'consignment_pos_sale_associated')));
+    assert.equal(linkAudit.length,1);
+    assert.equal(linkAudit[0].userId,staff.id);
+
     const reportedBack=await call('PATCH',inventory+'/'+cartA.id,{expectedVersion:cartA.version+1,status:'sale_returned',data:{
       returnDate:today,saleReceiptReference:'ANOTHER-SALE',refundReceiptReference:'CART-REFUND-1',refundedItemCents:9500,returnDisposition:'quarantine',
     }});

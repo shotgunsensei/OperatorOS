@@ -8,5 +8,6 @@ export function isChurchCoverageAdmission(next:ChurchState,current?:ChurchState)
 
 export function isChurchServiceReschedule(next:ChurchState,current?:ChurchState) {
   return next.status==='planned' && current?.status==='planned' &&
-    (next.data.date!==current.data.date || next.data.time!==current.data.time);
+    (next.data.date!==current.data.date || next.data.time!==current.data.time ||
+      (next.data.durationMinutes||'')!==(current.data.durationMinutes||''));
 }

@@ -1,0 +1,70 @@
+'use client';
+
+import {useState,type CSSProperties,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import type {useIndustryRecords} from './useIndustryRecords';
+
+type Store=ReturnType<typeof useIndustryRecords>;
+const styles={
+  panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
+  fields:{display:'grid',gap:8},
+  label:{display:'grid',gap:4},
+  input:{width:'100%',minHeight:40,boxSizing:'border-box',padding:8,background:semantic.bg,color:semantic.text,
+    border:'1px solid '+semantic.border,borderRadius:7},
+} satisfies Record<string,CSSProperties>;
+const states:Record<string,string>={draft:'Reviewed terms only · no seat held',approved:'Makeup was issued',voided:'Voided review'};
+
+export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
+  const [selected,setSelected]=useState('');
+  const [expanded,setExpanded]=useState(false);
+  if(!store.canManage)return null;
+  const classes=store.records.filter(row=>row.kind==='group_class');
+  const pets=store.records.filter(row=>row.kind==='pet_profile');
+  const reviews=store.records.filter(row=>row.kind==='class_makeup');
+  const missed=store.records.filter(row=>row.kind==='class_enrollment'&&row.status==='no_show'&&
+    classes.some(session=>session.id===row.data.classId&&session.status==='completed')&&
+    !reviews.some(review=>(review.data.sourceEnrollmentId===row.id&&review.status!=='voided')||review.data.enrollmentId===row.id));
+  const seat=missed.find(row=>row.id===selected),source=classes.find(row=>row.id===seat?.data.classId);
+  const targets=source?classes.filter(row=>row.status==='open'&&String(row.data.date)>String(source.data.date)&&
+    ((source.data.seriesId||row.data.seriesId)?Boolean(source.data.seriesId&&source.data.seriesId===row.data.seriesId):
+      String(source.data.classLabel).trim().toLowerCase()===String(row.data.classLabel).trim().toLowerCase())):[];
+  async function plan(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    try{
+      await store.create({kind:'class_makeup',title:'Class makeup review',status:'draft',data:{sourceEnrollmentId:selected,
+        targetClassId:String(form.get('target')??''),reason:String(form.get('reason')??'')}});
+      setSelected('');
+    }catch{}
+  }
+  return <details aria-label="Private class makeup review" style={styles.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
+    <summary>Group class makeups</summary>
+    <p>Review one replacement for a missed, completed class session. A review does not hold a seat. Normal clearance, capacity and standby order still apply. No charge, package use or message is recorded.</p>
+    {missed.length===0&&<p>No unreviewed no-shows from completed classes.</p>}
+    {canWrite&&missed.length>0&&<form aria-label="Review a makeup seat" style={styles.fields} onSubmit={event=>void plan(event)}>
+      <label style={styles.label}>Original missed seat<select value={selected} onChange={event=>setSelected(event.target.value)} required style={styles.input}>
+        <option value="">Choose a no-show</option>{missed.map(item=><option key={item.id} value={item.id}>
+          {pets.find(pet=>pet.id===item.data.petId)?.title??'Pet'} · {classes.find(row=>row.id===item.data.classId)?.data.classLabel} · {
+            classes.find(row=>row.id===item.data.classId)?.data.date}</option>)}</select></label>
+      <label style={styles.label}>Later matching class<select key={selected} name="target" required defaultValue="" style={styles.input}>
+        <option value="">Choose a replacement session</option>{targets.map(item=><option key={item.id} value={item.id}>
+          {item.data.classLabel} · {item.data.date} at {item.data.startTime}</option>)}</select></label>
+      <label style={styles.label}>Reason for makeup<select name="reason" style={styles.input}>
+        <option value="service_recovery">Service recovery</option><option value="manager_exception">Manager exception</option></select></label>
+      <div><button style={buttonStyles.secondary} disabled={!ready||targets.length===0}>Save makeup review</button></div>
+    </form>}
+    {reviews.map(review=><article key={review.id} style={styles.panel} aria-label={String(review.data.classLabel)+' makeup'}>
+      <strong>{pets.find(pet=>pet.id===review.data.petId)?.title??'Pet'} · {review.data.classLabel}</strong>
+      <p>Missed {review.data.sourceDate} · replacement {review.data.targetDate} · {states[review.status]}</p>
+      {review.status==='approved'&&<p>This original missed seat cannot issue another makeup, even if the replacement seat is later cancelled.</p>}
+      {canWrite&&review.status==='draft'&&<div>
+        <button type="button" style={buttonStyles.primary} disabled={!ready} onClick={()=>{
+          if(window.confirm('Issue this makeup seat only if it is still eligible and available? No fees or messages will be issued.'))
+            void store.update(review,{status:'approved'}).then(()=>store.reload()).catch(()=>{});
+        }}>Approve makeup seat</button>{' '}
+        <button type="button" style={buttonStyles.secondary} disabled={!ready}
+          onClick={()=>void store.update(review,{status:'voided'}).catch(()=>{})}>Void makeup review</button>
+      </div>}
+    </article>)}
+  </details>;
+}

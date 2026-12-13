@@ -720,6 +720,46 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       expect(await put(path+'/close',{countedCents:1250})).toMatchObject({status:201,body:{varianceCents:0}});
     }finally{await context.setOffline(false); await launcher.close(); await pg.end();}
   });
+  await test.step('Manager comps one frozen line on the phone register', async()=>{
+    const compStationPath='/api/modules/food-truck-ops/register/stations/'+randomUUID();
+    await write(compStationPath,{label:'Phone comp test window',cashierId:actor.id});
+    await write(compStationPath+'/menus/'+randomUUID(),{
+      label:'Phone comp test menu',taxBasisPoints:800,effectiveAt:null,favoriteItemIds:['comp-entree'],
+      items:[{id:'comp-entree',name:'Comp test entree',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:2000}],modifierGroups:[]},
+        {id:'comp-drink',name:'Comp test drink',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:500}],modifierGroups:[]}]
+    });
+    await page.reload();
+    await page.getByRole('button',{name:'Open register',exact:true}).click();
+    await page.getByLabel('Register station').selectOption({label:'Phone comp test window'});
+    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('button',{name:'Open drawer',exact:true}).click();
+    const compTiles=page.getByRole('group',{name:'Menu tiles'});
+    await compTiles.getByRole('button',{name:/Comp test entree.*20\.00/}).click();
+    await compTiles.getByRole('button',{name:/Comp test drink.*5\.00/}).click();
+    await page.getByRole('button',{name:'Hold ticket',exact:true}).click();
+    await expect(page.getByRole('button',{name:/Resume Comp test entree.*27\.00/})).toBeVisible();
+    await page.getByText('Manager discounts',{exact:true}).click();
+    const compDesk=page.getByRole('region',{name:'Manager discounts'});
+    await compDesk.getByRole('button',{name:'Find eligible unpaid tickets'}).click();
+    const compForm=compDesk.getByRole('form',{name:'Authorize register discount'});
+    await compForm.getByLabel('Unpaid ticket').selectOption({index:1});
+    await compForm.getByLabel('Approval type').selectOption('comp');
+    await compForm.getByLabel('Comp item').selectOption({label:'Line 1: Comp test entree · Standard · $20.00'});
+    await expect(compForm.getByLabel('Discount amount')).toHaveCount(0);
+    await compForm.getByLabel('Approval reason').fill('Synthetic comp reason not on receipt');
+    await compForm.getByRole('button',{name:'Approve item comp'}).click();
+    await expect(compDesk.getByRole('status')).toHaveText('Comp approved: $20.00 · New total $5.40');
+    await page.getByRole('button',{name:/Resume Comp test entree.*5\.40/}).click();
+    await page.getByLabel('Cash received').fill('6.00');
+    await page.getByRole('button',{name:'Record cash',exact:true}).click();
+    const compReceipt=page.getByRole('article',{name:'Receipt',exact:true});
+    await expect(compReceipt.getByText('Comped item: Comp test entree $20.00',{exact:true})).toBeVisible();
+    await expect(compReceipt.getByText('Tax $0.40 · Total $5.40',{exact:true})).toBeVisible();
+    await expect(compReceipt.getByText('Synthetic comp reason not on receipt')).toHaveCount(0);
+    await page.getByLabel('Counted cash').fill('15.40');
+    await page.getByRole('button',{name:'Close drawer',exact:true}).click();
+    await expect(page.getByText('Expected $15.40',{exact:true})).toBeVisible();
+  });
   expect(logins).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
