@@ -48,9 +48,10 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.get(base+'/access',read,async(request,reply)=>{
     try {
       empty.parse(request.query);
-      const access=await service.access(actor(request));
+      const {canFollowupAsResident,...access}=await service.access(actor(request),options.followups===true);
       const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
-      return {...access,canReview:access.canReview&&(level==='user'||level==='manager'),...(options.followups?{followups:true}:{})};
+      const canReview=access.canReview&&(level==='user'||level==='manager');
+      return {...access,canReview,...(options.followups&&(canFollowupAsResident||canReview)?{followups:true}:{})};
     } catch(error){return respond(reply,request,error);}
   });
   if(options.followups) {

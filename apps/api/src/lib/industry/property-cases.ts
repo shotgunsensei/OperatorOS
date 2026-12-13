@@ -109,7 +109,7 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async access(actor:PropertyActor) {
+    async access(actor:PropertyActor,includeFollowupEligibility=false) {
       return transaction(actor,async client=>{
         const portalOnly=await isPropertyPortalOnly(client,actor.tenantId,actor.userId);
         const reviewer=await client.query(`
@@ -120,7 +120,15 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
             LIMIT 1
         `,[actor.tenantId,actor.userId]);
         const role=await member(client,actor.tenantId,actor.userId);
-        return {portalOnly,canRoute:actor.manager&&!portalOnly,canReview:role!=='viewer'&&reviewer.rows.length>0};
+        const reviewEligible=role!=='viewer'&&reviewer.rows.length>0;
+        const residence=includeFollowupEligibility?await client.query(`
+          SELECT 1 FROM hoa_case_residents r JOIN module_workflow_items u ON u.id=r.unit_id AND u.tenant_id=r.tenant_id
+          WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.active AND u.deleted_at IS NULL
+            AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active'
+          LIMIT 1
+        `,[actor.tenantId,actor.userId]):null;
+        return {portalOnly,canRoute:actor.manager&&!portalOnly,canReview:reviewEligible,
+          ...(includeFollowupEligibility?{canFollowupAsResident:Boolean(residence?.rows.length)}:{})};
       });
     },
 

@@ -4,5 +4,5 @@ An admitted resident can add a dated text update to their own open report. The e
 ## Integration
 - The existing private case schema and mounts remain unchanged unless opted in.
 - In the next ordered release above the existing private-case schema, use `applyPropertyCaseFollowupSchema` and the corresponding read-only `verifyPropertyCaseFollowupSchema`. Both are module-owned exports. Verify on disposable PostgreSQL before release. The private route registrar defaults to disabled; only after verified release, call `registerPropertyCaseRoutes(app,undefined,{followups:true})`.
-- The authorized `/access` response carries `followups:true` only when enabled. Both reviewer and resident UI keep the feature hidden otherwise.
+- The authorized `/access` response carries `followups:true` only when enabled and the caller has active unit residency or currently authorized review access. Both reviewer and resident UI keep the feature hidden otherwise.
 - Run existing disposable property case schema and authenticated HTTP tests, then the Chromium private case fixture. Perform an integrated hosted-style test before promoting. An in-memory retry key survives a transient response failure while the panel is open. If the tab was closed or reloaded, reopen the thread and look for the note before typing it again. No sensitive note is cached in browser storage.

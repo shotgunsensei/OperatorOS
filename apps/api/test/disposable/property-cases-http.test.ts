@@ -95,6 +95,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal((await call('PUT','/portal-only/'+vendor.id,manager,{})).statusCode,200);
     assert.equal((await readGeneric(vendor,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await readGeneric(vendor,'work-items')).json().code,'HOA_PORTAL_ONLY');
+    assert.deepEqual((await call('GET','/access',vendor)).json(),{portalOnly:true,canRoute:false,canReview:false});
     const grant=await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:true});
     assert.equal(grant.statusCode,200,grant.body);
     assert.deepEqual((await call('GET','/access',resident)).json(),{portalOnly:true,canRoute:false,canReview:false,followups:true});
@@ -143,6 +144,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.deepEqual((await call('GET','/mine',vendor)).json(),{units:[],reports:[]});
     const assigned=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:1,reviewerId:reviewer.id});
     assert.equal(assigned.statusCode,200,assigned.body);
+    assert.equal((await call('GET','/access',reviewer)).json().followups,true);
     assert.deepEqual((await call('GET','/assigned',reviewer)).json(),{
       assigned:[{id,status:'received',version:2,update:null}],
     });
@@ -181,6 +183,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     ));
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
     assert.equal((await call('GET','/assigned',reviewer)).statusCode,404);
+    assert.equal((await call('GET','/access',reviewer)).json().followups,undefined);
     assert.equal((await call('PATCH','/'+id+'/review',reviewer,{
       expectedVersion:3,status:'closed',residentUpdate:'Not allowed',internalNote:null,
     })).statusCode,403);
@@ -191,6 +194,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);
     assert.equal((await call('GET','/'+id,resident)).statusCode,404);
     assert.equal((await call('GET',path,resident)).statusCode,404);
+    assert.equal((await call('GET','/access',resident)).json().followups,undefined);
     assert.equal((await call('PUT',path+'/'+followupId,resident,{note})).statusCode,404);
     await db.update(accounts).set({platformRole:'super_admin'}).where(eq(accounts.id,outsider.id));
     assert.equal((await call('GET','/access',outsider,undefined,tenant)).statusCode,404);
