@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
@@ -77,6 +77,17 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
     if(!path.success||!query.success)return invalid(reply);
     try{return reply.send(await listConstructionCloseout(scope(request,path.data.projectId),query.data.before));}
     catch(error){return failure(reply,error);}
+  });
+  app.get(base+'/readiness',{onRequest:noStore,preHandler:read},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or checklist not found.'});
+    const path=projectPath.safeParse(request.params);
+    if(!path.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{return reply.send(await closeoutReadinessChecklist(scope(request,path.data.projectId)));}
+    catch(error){
+      if(error instanceof ConstructionCloseoutError)return failure(reply,error);
+      request.log.error('Unexpected error loading protected Permit closeout readiness.');
+      return reply.code(500).send({code:'CLOSEOUT_READINESS_UNAVAILABLE',error:'The exact job evidence could not be checked.'});
+    }
   });
   app.get(base+'/applicability',{onRequest:noStore,preHandler:read},async(request,reply)=>{
     if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});

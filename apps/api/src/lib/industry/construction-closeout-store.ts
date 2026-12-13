@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../../schema.js';
-import { buildConstructionCloseout, verifyConstructionCloseoutV2, type ConstructionPacketRow } from './construction-closeout-manifest.js';
+import { buildConstructionCloseout, inspectConstructionCloseoutReadiness, verifyConstructionCloseoutV2, type ConstructionPacketRow } from './construction-closeout-manifest.js';
 
 const slug='permit-warranty';
 const type='construction_closeout_manifest_v1'; // Not a generic industry kind; no generic write registration.
@@ -109,6 +109,23 @@ function compareCloseout(last:ReturnType<typeof fields>|undefined,next:Proposal)
 async function verifiedLatest(tx:Tx,s:Scope){
   const current=await latestPacket(tx,s);
   return current?readConstructionCloseout(s,current.id,tx):undefined;
+}
+export async function closeoutReadinessChecklist(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);await readOwnedProject(tx,s);
+    const source=await records(tx,s),result=inspectConstructionCloseoutReadiness(s.tenantId,s.projectId,source);
+    const count=result.requirements.filter(row=>row.state==='blocked').length;
+    let packetIssue:string|null=null,sourceSha256:string|null=null;
+    if(!count){
+      try{sourceSha256=preview(s,new Date(),source,await verifiedLatest(tx,s)).sourceSha256;}
+      catch(error){
+        if(!(error instanceof ConstructionCloseoutError)||error.code!=='NOT_READY')throw error;
+        packetIssue=error.message;
+      }
+    }
+    return {...result,counts:{ready:result.requirements.length-count,blocked:count},
+      packetReady:!count&&!packetIssue,packetIssue,sourceSha256,externalAuthorityVerified:false,originalFilesIncluded:0};
+  });
 }
 export async function assessConstructionCloseout(s:Scope){
   return db.transaction(async tx=>{

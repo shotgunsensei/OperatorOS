@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+import { registerConstructionCloseoutRoutes } from '../src/routes/construction-closeout-routes.js';
+
+test('signed closeout readiness shows all exact same-job blockers and matches the sealed packet candidate',async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const actors:Actor[]=[];
+  let membership:{tenantId:string;userId:string}|undefined;
+  let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty';
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(u:Actor,method:'GET'|'POST'|'PATCH',path:string,payload?:Record<string,unknown>)=>
+    app.inject({method,url:base+path,headers:auth(u),payload});
+  const expectStatus=(r:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(r.statusCode,status,r.body);return r.json();
+  };
+  try{
+    const owner=await createTestUser();actors.push(owner);
+    const other=await createTestUser();actors.push(other);
+    const staffAccount=await createTestUser();actors.push(staffAccount);
+    const staff={...staffAccount,currentTenantId:owner.currentTenantId};
+    membership={tenantId:owner.currentTenantId,userId:staff.id};
+    fixtureModule=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values([owner,other].map(u=>({
+      tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUsers).values({...membership,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    // The root registration passes its existing effective manager resolver.
+    if(!app.hasRoute({method:'POST',url:base+'/projects/:projectId/closeout-packets'})){
+      registerConstructionCloseoutRoutes(app,(raw:unknown)=>{
+        const request=raw as {tenantModuleAccessLevel?:string;tenantContext?:{role:string}};
+        return request.tenantModuleAccessLevel==='manager'||(request.tenantModuleAccessLevel==='user'&&
+          ['owner','admin'].includes(request.tenantContext?.role??''));
+      });
+    }
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>)=>call(owner,'POST','/industry-operations',{kind,title,data});
+    const data={site:'Example address',owner:'Example contractor',targetDate:'2026-12-23'};
+    const project=expectStatus(await add('project','Synthetic closeout job',data),201);
+    const neighborJob=expectStatus(await add('project','Different job',data),201);
+    const readiness='/projects/'+project.id+'/closeout-packets/readiness';
+    const initial=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(initial.requirements[0].id,null);
+    assert.equal(initial.requirements[0].code,'signoff_required');
+    expectStatus(await call(staff,'GET',readiness),404);
+    expectStatus(await call(other,'GET',readiness),404);
+    const permit=expectStatus(await add('permit','Open native permit',{projectId:project.id,authority:'Synthetic authority',number:'',nextDate:'2026-12-20',note:'Synthetic hidden facts'}),201);
+    const inspection=expectStatus(await add('inspection','Structural inspection',{permitId:permit.id,date:'2026-12-20',inspector:'',result:''}),201);
+    const signoff=expectStatus(await add('closeout','Turnover requirements',{projectId:project.id,due:'2026-12-20',signedBy:'',note:'Synthetic private notes'}),201);
+    const crew=expectStatus(await add('crew_milestone','Assigned crew work',{projectId:project.id,crew:'Synthetic Crew',workArea:'Hall',
+      start:'2026-12-16',due:'2026-12-20',blocker:'',completed:'',completionNote:'',proofRef:''}),201);
+    const foreign=expectStatus(await add('closeout','Other job turnover',{projectId:neighborJob.id,due:'2026-12-20',signedBy:'',note:''}),201);
+    const blocked=await call(owner,'GET',readiness);
+    assert.equal(blocked.headers['cache-control'],'private, no-store');
+    const overview=expectStatus(blocked,200);
+    assert.deepEqual(overview.counts,{ready:0,blocked:4});
+    assert.deepEqual(overview.requirements.map((r:{id:string})=>r.id).sort(),[permit.id,inspection.id,signoff.id,crew.id].sort());
+    assert.ok(!JSON.stringify(overview).includes(foreign.id));
+    assert.doesNotMatch(blocked.body,/Synthetic private notes|Synthetic hidden facts/);
+    assert.equal(overview.packetReady,false);
+    assert.equal(overview.sourceSha256,null);
+    const update=(id:string,version:number,status:string,data:Record<string,string>={})=>
+      call(owner,'PATCH','/industry-operations/'+id,{expectedVersion:version,status,data});
+    const submitted=expectStatus(await update(permit.id,permit.version,'submitted'),200);
+    expectStatus(await update(permit.id,submitted.version,'issued',{number:'SYN-123'}),200);
+    expectStatus(await update(inspection.id,inspection.version,'passed',{result:'Synthetic recorded passing result'}),200);
+    expectStatus(await update(signoff.id,signoff.version,'signed',{signedBy:'Synthetic internal recorder'}),200);
+    const work=expectStatus(await update(crew.id,crew.version,'in_progress'),200);
+    expectStatus(await update(crew.id,work.version,'complete',{completed:'2026-12-18',completionNote:'Synthetic completion',proofRef:'SYN-CREW-PROOF'}),200);
+    const complete=expectStatus(await call(owner,'GET',readiness),200);
+    assert.deepEqual(complete.counts,{ready:4,blocked:0});
+    assert.equal(complete.packetReady,true);
+    assert.equal(complete.externalAuthorityVerified,false);
+    assert.equal(complete.originalFilesIncluded,0);
+    const review=expectStatus(await call(owner,'GET','/projects/'+project.id+'/closeout-packets/review'),200);
+    assert.equal(complete.sourceSha256,review.sourceSha256);
+  }finally{
+    await app.close();
+    if(membership){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
+    }
+    const ids=actors.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...actors].reverse())await cleanupUser(user.id);
+    if(fixtureModule)await cleanupModule(fixtureModule.id);
+  }
+});

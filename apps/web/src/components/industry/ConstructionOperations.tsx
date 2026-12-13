@@ -20,6 +20,7 @@ import { ConstructionJobIntake } from './ConstructionJobIntake';
 import { ConstructionInspectionSchedule } from './ConstructionInspectionSchedule';
 import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
+import { ConstructionCloseoutReadiness } from './ConstructionCloseoutReadiness';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
 import { projectSource, turnoverPacket, downloadFieldReport, termIncludes, outstandingInspectionCorrections, estimateDollarsToCents, estimateTotalCents } from './field-service-reports';
@@ -367,7 +368,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage}
             attempts={history.attempts} evidence={history.evidence} focusId={jump?.id}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
-            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence}/>}
+            tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id}/>}
           {selectedPermit && <button type="button" style={buttonStyles.secondary} onClick={() => setSelectedPermit('')}>Show inspections for all permits</button>}
           {inspections.filter(item => !selectedPermit || item.data.permitId === selectedPermit).sort((a, b) => String(a.data.date).localeCompare(String(b.data.date))).map(item => <article key={item.id} style={{ marginBottom: space.md }}>
             <h4 id={'construction-record-'+item.id} tabIndex={-1}>{item.title}</h4>
@@ -441,6 +442,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
         </section>
       </div>}
       {tab === 'closeout' && <section style={panel} key={selected.id + '-closeout'}>
+        {canManage&&<ConstructionCloseoutReadiness key={'readiness:'+tenantId+':'+selected.id} tenantId={tenantId} projectId={selected.id}
+          canWrite={canWrite} recordsRevision={records.map(r=>r.id+':'+r.version).join(',')}
+          open={issue=>{setTab(issue.kind==='closeout'?'closeout':issue.kind==='crew_milestone'?'crew':'field');
+            setSelectedPermit('');setPacketPermit('');setJump({id:issue.id??'add-turnover'});}}/>}
         {canManage && <ConstructionPrivateCloseout key={tenantId+':'+selected.id}
           tenantId={tenantId} projectId={selected.id} canAttest={canWrite&&canManage}/>}
         <div className={bench.jobBanner}><span className={bench.eyebrow}>OWNER HANDOFF</span><h3>Turnover checklist</h3>
@@ -459,7 +464,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             </form>}
           </article>)}
           {canWrite && <form style={stack} onSubmit={e => add(e, 'closeout', 'open', f => ({ projectId: selected.id, due: value(f, 'due'), signedBy: '', note: value(f, 'note') }))}>
-            <h4>Add turnover requirement</h4>
+            <h4 id="construction-record-add-turnover" tabIndex={-1}>Add turnover requirement</h4>
             <label>Requirement <input name="title" required minLength={2} maxLength={160} placeholder="Owner acceptance, inspection certificate…" /></label>
             <label>Due date <input name="due" type="date" required /></label>
             <label>Evidence or document reference <input name="note" maxLength={550} /></label>

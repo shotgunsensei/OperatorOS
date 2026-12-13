@@ -44,82 +44,112 @@ function latestCompletedAttempt(rows:ConstructionPacketRow[]) {
     b.updatedAt.localeCompare(a.updatedAt)||b.id.localeCompare(a.id))[0];
 }
 
-/** All rows must be loaded from the same authorized transaction using a trusted tenant. */
-export function buildConstructionCloseout(scope:ConstructionPacketScope,records:readonly ConstructionPacketRow[],prior?:ConstructionPacketPrior) {
-  const {tenantId,projectId,attestedBy,attestedAt}=scope;
-  const validTime=Date.parse(attestedAt);
-  if(!tenantId||!projectId||!attestedBy||!Number.isFinite(validTime)||new Date(validTime).toISOString()!==attestedAt)
-    throw new Error('The closeout attestation is incomplete.');
+type RequirementKind='permit'|'inspection'|'assigned_correction'|'field_punch'|'crew_milestone'|'closeout';
+type Requirement={id:string|null;kind:RequirementKind;title:string;version:number|null;state:'ready'|'blocked';code:string|null;message:string|null};
+const messages={
+  punch_pending:'Accept every listed punch item before attesting closeout.',
+  correction_pending:'Verify assigned inspection corrections before attesting closeout.',
+  signoff_required:'Require at least one turnover item and record every required sign-off first.',
+  permit_pending:'Resolve every listed permit before attesting closeout.',
+  inspection_pending:'Resolve inspections with corrections or no passing result before attesting closeout.',
+  crew_pending:'Finish listed crew work and record its proof first.',
+  punch_lineage:'A punch item is missing its exact same-job before/after evidence or independent acceptance.',
+  punch_receipt:'An accepted punch receipt does not match the verified evidence.',
+  correction_lineage:'A verified correction is missing its exact same-inspection failure, owned repair proof, or passing reinspection.',
+};
+type Code=keyof typeof messages;
+type Proof={links:ConstructionPacketRow[]}|{code:Code};
+function projectEvidence(tenantId:string,projectId:string,records:readonly ConstructionPacketRow[]){
   const rows=records.filter(row=>row.tenantId===tenantId);
-  const [project]=rows.filter(row=>row.kind==='project'&&row.id===projectId);
+  const project=rows.find(row=>row.kind==='project'&&row.id===projectId);
   if(!project)throw new Error('Project not found.');
-  if(prior&&(prior.tenantId!==tenantId||prior.projectId!==projectId||!Number.isSafeInteger(prior.version)||
-    prior.version<1||prior.version>=Number.MAX_SAFE_INTEGER||!digestPattern.test(prior.sha256))) {
-    throw new Error('The previous closeout packet does not belong to this project.');
-  }
-  const linked=(kind:string,link:string,parents:ReadonlySet<string>)=>
-    rows.filter(row=>row.kind===kind&&parents.has(get(row,link))).sort(byId);
+  const linked=(kind:string,link:string,parents:ReadonlySet<string>)=>rows.filter(row=>row.kind===kind&&parents.has(get(row,link))).sort(byId);
   const ids=(r:ConstructionPacketRow[])=>new Set(r.map(row=>row.id));
   const job=new Set([projectId]);
-  const permits=linked('permit','projectId',job);
-  const inspections=linked('inspection','permitId',ids(permits));
-  const attempts=linked('inspection_attempt','inspectionId',ids(inspections));
-  const evidence=linked('inspection_evidence','inspectionId',ids(inspections));
-  const punch=linked('field_punch','projectId',job);
-  if(punch.some(row=>row.status!=='accepted'||!get(row,'beforeReference')||!get(row,'afterReference')||!get(row,'acceptedBy')))
-    throw new Error('Accept every listed punch item before attesting closeout.');
-  const corrections=linked('assigned_correction','projectId',job);
-  if(corrections.some(row=>row.status!=='verified'||!get(row,'verifiedBy')||!get(row,'evidenceId')||!get(row,'reinspectionId')))
-    throw new Error('Verify assigned inspection corrections before attesting closeout.');
-  const signoffs=linked('closeout','projectId',job);
-  const crew=linked('crew_milestone','projectId',job);
-  if(!signoffs.length||signoffs.some(row=>row.status!=='signed'||!get(row,'signedBy'))) {
-    throw new Error('Require at least one turnover item and record every required sign-off first.');
-  }
-  if(permits.some(row=>row.status!=='issued'||!get(row,'number')))throw new Error('Resolve every listed permit before attesting closeout.');
+  const permits=linked('permit','projectId',job),inspections=linked('inspection','permitId',ids(permits));
+  const attempts=linked('inspection_attempt','inspectionId',ids(inspections)),evidence=linked('inspection_evidence','inspectionId',ids(inspections));
+  const punch=linked('field_punch','projectId',job),corrections=linked('assigned_correction','projectId',job);
+  const signoffs=linked('closeout','projectId',job),crew=linked('crew_milestone','projectId',job);
   const lastAttempts=new Map(inspections.map(row=>[row.id,latestCompletedAttempt(attempts.filter(a=>get(a,'inspectionId')===row.id))]));
-  if(inspections.some(row=>{
-    const recorded=lastAttempts.get(row.id);
-    return recorded?get(recorded,'outcome')!=='passed':row.status!=='passed';
-  }))throw new Error('Resolve inspections with corrections or no passing result before attesting closeout.');
-  if(crew.some(row=>row.status!=='complete'||!get(row,'proofRef')))throw new Error('Finish listed crew work and record its proof first.');
-  const inspectionRows=new Map(inspections.map(row=>[row.id,row]));
-  const permitRows=new Map(permits.map(row=>[row.id,row]));
-  const attemptRows=new Map(attempts.map(row=>[row.id,row]));
-  const evidenceRows=new Map(evidence.map(row=>[row.id,row]));
+  const attemptRows=new Map(attempts.map(row=>[row.id,row])),evidenceRows=new Map(evidence.map(row=>[row.id,row]));
   const punchReviews=linked('field_punch_review','projectId',job);
-  const verifiedPunch=punch.flatMap(row=>{
+  const pProof=new Map<string,Proof>(),cProof=new Map<string,Proof>();
+  for(const row of punch){
     const before=evidenceRows.get(get(row,'beforeEvidenceId')),after=evidenceRows.get(get(row,'afterEvidenceId'));
     const worker=get(row,'submittedBy'),manager=get(row,'acceptedBy');
     if(!before||!after||before.id===after.id||!worker||worker===manager||worker!==get(row,'assigneeId')||after.createdBy!==worker||
-      get(before,'reference')!==get(row,'beforeReference')||get(after,'reference')!==get(row,'afterReference')||
-      get(before,'observed')>get(after,'observed')) {
-      throw new Error('A punch item is missing its exact same-job before/after evidence or independent acceptance.');
+      get(before,'reference')!==get(row,'beforeReference')||get(after,'reference')!==get(row,'afterReference')||get(before,'observed')>get(after,'observed')){
+      pProof.set(row.id,{code:'punch_lineage'});continue;
     }
-    const reviews=punchReviews.filter(r=>r.status==='accepted'&&get(r,'punchId')===row.id);
-    const decision=reviews[0];
+    const reviews=punchReviews.filter(r=>r.status==='accepted'&&get(r,'punchId')===row.id),decision=reviews[0];
     if(reviews.length>1||(decision&&(get(decision,'beforeEvidenceId')!==before.id||get(decision,'afterEvidenceId')!==after.id||
       get(decision,'afterReference')!==get(after,'reference')||get(decision,'beforeReference')!==get(before,'reference')||
-      get(decision,'submittedBy')!==worker||get(decision,'reviewedBy')!==manager||decision.createdBy!==manager))) {
-      throw new Error('An accepted punch receipt does not match the verified evidence.');
+      get(decision,'submittedBy')!==worker||get(decision,'reviewedBy')!==manager||decision.createdBy!==manager))){
+      pProof.set(row.id,{code:'punch_receipt'});continue;
     }
-    const proof=decision?[before,after,decision]:[before,after];
-    return [
-      seal(row,{kind:'punch_before_reference',id:row.id+':before',reference:get(row,'beforeReference')},proof,true),
-      seal(row,{kind:'punch_after_reference',id:row.id+':after',reference:get(row,'afterReference')},proof,true),
-    ];
-  });
-  const verifiedCorrections=corrections.map(row=>{
+    pProof.set(row.id,{links:decision?[before,after,decision]:[before,after]});
+  }
+  for(const row of corrections){
     const failed=attemptRows.get(get(row,'failureId')),passed=attemptRows.get(get(row,'reinspectionId')),proof=evidenceRows.get(get(row,'evidenceId'));
     const worker=get(row,'submittedBy'),reviewer=get(row,'verifiedBy');
     if(!failed||!passed||!proof||failed.id===passed.id||get(failed,'outcome')!=='corrections_required'||get(passed,'outcome')!=='passed'||
       get(failed,'inspectionId')!==get(passed,'inspectionId')||get(failed,'inspectionId')!==get(proof,'inspectionId')||
       !worker||worker===reviewer||worker!==get(row,'assigneeId')||proof.createdBy!==worker||
       get(failed,'occurred')>get(proof,'observed')||get(proof,'observed')>get(passed,'occurred')||
-      !get(proof,'reference')||!get(passed,'reference')) {
-      throw new Error('A verified correction is missing its exact same-inspection failure, owned repair proof, or passing reinspection.');
+      !get(proof,'reference')||!get(passed,'reference')){
+      cProof.set(row.id,{code:'correction_lineage'});continue;
     }
-    return seal(row,{kind:'verified_correction',reference:passed.id},[failed,proof,passed]);
+    cProof.set(row.id,{links:[failed,proof,passed]});
+  }
+  const req=(kind:RequirementKind,row:ConstructionPacketRow|null,code?:Code):Requirement=>({
+    id:row?.id??null,kind,title:row?.title??'Add a turnover requirement',version:row?.version??null,state:code?'blocked':'ready',
+    code:code??null,message:code?messages[code]:null});
+  const problem=(proof:Proof|undefined):Code|undefined=>proof&&'code'in proof?proof.code:undefined;
+  const requirements=[
+    ...punch.map(row=>req('field_punch',row,row.status!=='accepted'||!get(row,'beforeReference')||!get(row,'afterReference')||!get(row,'acceptedBy')?
+      'punch_pending':problem(pProof.get(row.id)))),
+    ...corrections.map(row=>req('assigned_correction',row,row.status!=='verified'||!get(row,'verifiedBy')||!get(row,'evidenceId')||!get(row,'reinspectionId')?
+      'correction_pending':problem(cProof.get(row.id)))),
+    ...(signoffs.length?signoffs.map(row=>req('closeout',row,row.status!=='signed'||!get(row,'signedBy')?'signoff_required':undefined)):
+      [req('closeout',null,'signoff_required')]),
+    ...permits.map(row=>req('permit',row,row.status!=='issued'||!get(row,'number')?'permit_pending':undefined)),
+    ...inspections.map(row=>{const last=lastAttempts.get(row.id);return req('inspection',row,(last?get(last,'outcome')!=='passed':row.status!=='passed')?
+      'inspection_pending':undefined);}),
+    ...crew.map(row=>req('crew_milestone',row,row.status!=='complete'||!get(row,'proofRef')?'crew_pending':undefined)),
+  ];
+  return {project,permits,inspections,attempts,evidence,punch,corrections,signoffs,crew,lastAttempts,pProof,cProof,requirements};
+}
+export function inspectConstructionCloseoutReadiness(tenantId:string,projectId:string,records:readonly ConstructionPacketRow[]){
+  const found=projectEvidence(tenantId,projectId,records);
+  return {projectId,projectVersion:found.project.version,requirements:found.requirements};
+}
+
+/** All rows must be loaded from the same authorized transaction using a trusted tenant. */
+export function buildConstructionCloseout(scope:ConstructionPacketScope,records:readonly ConstructionPacketRow[],prior?:ConstructionPacketPrior) {
+  const {tenantId,projectId,attestedBy,attestedAt}=scope;
+  const validTime=Date.parse(attestedAt);
+  if(!tenantId||!projectId||!attestedBy||!Number.isFinite(validTime)||new Date(validTime).toISOString()!==attestedAt)
+    throw new Error('The closeout attestation is incomplete.');
+  if(prior&&(prior.tenantId!==tenantId||prior.projectId!==projectId||!Number.isSafeInteger(prior.version)||
+    prior.version<1||prior.version>=Number.MAX_SAFE_INTEGER||!digestPattern.test(prior.sha256))) {
+    throw new Error('The previous closeout packet does not belong to this project.');
+  }
+  const {project,permits,inspections,attempts,evidence,punch,corrections,signoffs,crew,lastAttempts,pProof,cProof,requirements}=projectEvidence(tenantId,projectId,records);
+  const priority=['punch_pending','correction_pending','signoff_required','permit_pending','inspection_pending','crew_pending',
+    'punch_lineage','punch_receipt','correction_lineage'];
+  const blocker=priority.map(code=>requirements.find(r=>r.code===code)).find(Boolean);
+  if(blocker)throw new Error(blocker.message??'Closeout is not ready.');
+  const inspectionRows=new Map(inspections.map(row=>[row.id,row])),permitRows=new Map(permits.map(row=>[row.id,row]));
+  const verifiedPunch=punch.flatMap(row=>{
+    const proof=pProof.get(row.id);
+    if(!proof||!('links'in proof))throw new Error(messages.punch_lineage);
+    return [seal(row,{kind:'punch_before_reference',id:row.id+':before',reference:get(row,'beforeReference')},proof.links,true),
+      seal(row,{kind:'punch_after_reference',id:row.id+':after',reference:get(row,'afterReference')},proof.links,true)];
+  });
+  const verifiedCorrections=corrections.map(row=>{
+    const proof=cProof.get(row.id);
+    if(!proof||!('links'in proof))throw new Error(messages.correction_lineage);
+    return seal(row,{kind:'verified_correction',reference:proof.links[2].id},proof.links);
   });
   const entries=[
     ...permits.map(row=>seal(row,{kind:'permit',reference:get(row,'number')},[project])),
