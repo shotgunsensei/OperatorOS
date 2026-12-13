@@ -9,6 +9,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
 import FoodTruckAvailability from './FoodTruckAvailability';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
+import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
 const primary = { ...buttonStyles.primary, minHeight:46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -229,8 +230,32 @@ function Station({tenant,station,menuEpoch}:{tenant:string;station:FoodRegisterS
       <div><button style={primary} disabled={opening}>Open drawer</button></div>
       {openError&&<p role="alert">{openError}</p>}
     </form>}
-    {drawer&&<Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} refreshMenu={()=>setMenuRevision(value=>value+1)}/>}
+    {drawer&&<>
+      <OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />
+      <Shift key={drawer.id} tenant={tenant} drawer={drawer} menu={menu} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
+    </>}
   </>;
+}
+
+function OfflinePilotLink({tenant,drawer}:{tenant:string;drawer:string}) {
+  const [offered,setOffered]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    const abort=new AbortController();
+    void readWorkspaceOfflineSetup(tenant,drawer,abort.signal)
+      .then(()=>{if(!abort.signal.aborted)setOffered(true);},()=>{if(!abort.signal.aborted)setOffered(false);});
+    return()=>abort.abort();
+  },[tenant,drawer]);
+  if(!offered)return null;
+  const open=async()=>{
+    if(busy)return;
+    setBusy(true);setFailed(false);
+    try {const {path}=await stageWorkspaceOfflineSetup(tenant,drawer);location.assign(path);}
+    catch {setBusy(false);setFailed(true);}
+  };
+  return <div><button type="button" style={button} disabled={busy} onClick={()=>void open()}>Open offline test drawer</button>
+    {failed&&<p role="alert">Offline test drawer setup changed. Keep taking orders online until setup is confirmed.</p>}</div>;
 }
 
 type PendingCash={orderId:string;command:FoodRegisterCashCommand};

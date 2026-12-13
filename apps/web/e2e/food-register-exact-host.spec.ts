@@ -299,11 +299,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const bundle=await build({stdin:{
       resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'ts',
       contents:`import * as cash from './food-offline-session';
-        import * as launch from './food-offline-workspace';
         if (location.href==='https://app.operatoros.net/food-register-offline/index.html')
           Object.assign(globalThis,{foodPilot:cash});
-        if (location.href==='https://app.operatoros.net/app/apps/food-truck-ops')
-          Object.assign(globalThis,{foodWorkspace:launch});`,
+        `,
     },bundle:true,write:false,format:'iife',platform:'browser'});
     await context.addInitScript({content:bundle.outputFiles[0].text});
     let launcher=await context.newPage();
@@ -311,9 +309,8 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       const menu=(await pg.query<{id:string}>(`SELECT id FROM food_register_menus
         WHERE tenant_id=$1 AND station_id=$2 AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1`,
       [actor.tenant_id,stationId])).rows[0].id;
-      const orderId=randomUUID();
       const scope={tenant:actor.tenant_id,actor:actor.id,drawer};
-      const sale={orderId,expectedTotalCents:250,receivedCents:300,tipCents:0,
+      const sale={orderId:randomUUID(),expectedTotalCents:250,receivedCents:300,tipCents:0,
         lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:[]}]};
       type Pilot=typeof import('../src/components/industry/food-offline-session');
       const path='/api/modules/food-truck-ops/register/drawers/'+drawer;
@@ -323,14 +320,10 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         return {status:res.status,cache:res.headers.get('cache-control'),body:await res.json()};
       },{path,body,tenant:actor.tenant_id});
       await launcher.goto(appOrigin+'/app/apps/food-truck-ops');
-      type Workspace=typeof import('../src/components/industry/food-offline-workspace');
-      const stage=await launcher.evaluate(({scope})=>{
-        const {foodWorkspace}=globalThis as unknown as {foodWorkspace:Workspace};
-        return foodWorkspace.stageWorkspaceOfflineSetup(scope.tenant,scope.drawer);
-      },{scope});
-      expect(stage).toEqual({path:launcherPath});
-      await launcher.goto(appOrigin+stage.path);
-      await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
+      await launcher.getByRole('button',{name:'Open register'}).click();
+      await launcher.getByRole('button',{name:'Open offline test drawer'}).click();
+      await expect(launcher).toHaveURL(appOrigin+launcherPath);
+      await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
       await expect(launcher.evaluate(async ()=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         const original=IDBObjectStore.prototype.put;
@@ -356,11 +349,8 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         expect(response.status()).toBe(200);
         await route.abort('failed');
       },{times:1});
-      const prepare=()=>launcher.evaluate(()=>{
-        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
-        return foodPilot.prepareStagedOfflineRegister();
-      });
-      await expect(prepare()).rejects.toThrow(/fetch/i);
+      await launcher.getByRole('button',{name:'Prepare test drawer',exact:true}).click();
+      await expect(launcher.getByRole('alert')).toContainText('Could not confirm the last action');
       const selected=()=>launcher.evaluate(()=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.inspectOfflineSelection();
@@ -375,14 +365,14 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       await launcher.close();
       launcher=await context.newPage();
       await launcher.goto(appOrigin+launcherPath);
-      await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
+      await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
       expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linking'});
       await launcher.route(enrollPath,route=>{
         enrollmentAttempts.push(route.request().postData()??'');
         return route.continue();
       },{times:1});
-      const enrolled=await prepare();
-      expect(enrolled).toMatchObject({stationId,menuId:menu,soldOutItemIds:[]});
+      await launcher.getByRole('button',{name:'Retry original drawer setup',exact:true}).click();
+      await expect(launcher.getByRole('combobox',{name:'Menu item'})).toBeVisible();
       expect(enrollmentAttempts).toEqual([enrollmentAttempts[0],enrollmentAttempts[0]]);
       expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linked'});
       await expect(launcher.evaluate(({scope,menu,stationId,grantId})=>{
@@ -394,21 +384,28 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
 
       await context.setOffline(true);
       expect(await launcher.evaluate(()=>navigator.onLine)).toBe(false);
-      const captured=await launcher.evaluate(async ({scope,sale})=>{
+      await launcher.getByRole('combobox',{name:'Menu item'}).selectOption('tea');
+      await launcher.getByRole('button',{name:'Quote test sale'}).click();
+      await expect(launcher.getByText('Total $2.50',{exact:true})).toBeVisible();
+      await launcher.getByLabel('Test cash tendered (USD)',{exact:true}).fill('3.00');
+      await launcher.getByRole('button',{name:'Prepare to collect test cash'}).click();
+      await expect(launcher.getByText('Collect test cash $3.00 and give $0.50 change.')).toBeVisible();
+      await launcher.getByRole('button',{name:'Confirm test cash received'}).click();
+      await expect(launcher.getByText('Saved on this device: 1 · Not sent to kitchen.')).toBeVisible();
+      const journal=await launcher.evaluate(({scope})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
-        const handoff=await foodPilot.beginOfflineRegisterHandoff(scope,sale);
-        if(handoff!=='collect')throw new Error('Could not start fixture collection');
-        const record=await foodPilot.recordReceivedOfflineCash(scope,sale);
-        return {handoff,record};
-      },{scope,sale});
-      expect(captured).toEqual({handoff:'collect',record:{sequence:1,replayed:false}});
+        return foodPilot.inspectOfflineRegister(scope);
+      },{scope});
+      expect(journal.orderIds).toHaveLength(1);
+      const orderId=journal.orderIds[0];
+      sale.orderId=orderId;
       const before=await pg.query('SELECT 1 FROM food_register_orders WHERE tenant_id=$1 AND drawer_id=$2 AND id=$3',
         [actor.tenant_id,drawer,orderId]);
       expect(before.rowCount).toBe(0);
       await launcher.close();
       launcher=await context.newPage();
       await launcher.goto(appOrigin+launcherPath);
-      await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
+      await expect(launcher.locator('.status[role="status"]')).toHaveText('Offline screen verified');
       expect(await launcher.evaluate(({scope})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.inspectOfflineRegister(scope);
@@ -436,7 +433,8 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.syncOfflineRegister(scope,[orderId]);
       },{scope,orderId});
-      await expect(sync()).rejects.toThrow(/fetch/i);
+      await launcher.getByRole('button',{name:'Sync test cash now'}).click();
+      await expect(launcher.getByRole('alert')).toContainText('Could not confirm the last action');
       expect(committed?.sales[0]).toMatchObject({changeCents:50,receiptId:expect.any(String)});
       const release=()=>launcher.evaluate(({scope})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
@@ -444,7 +442,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       },{scope});
       await expect(release()).rejects.toThrow('OFFLINE_SETTLEMENT_REQUIRED');
       expect(await sync()).toEqual(committed);
-      await release();
+      await launcher.reload();
+      await expect(launcher.getByText('Test cash synced. Not sent to kitchen while offline.')).toBeVisible();
+      const done=launcher.getByRole('button',{name:'Done with this test drawer'});
+      await done.click();
+      await expect(done).toHaveCount(0);
       expect(await selected()).toBeNull();
       expect(requests).toEqual([requests[0],requests[0]]);
       const proof=await pg.query(`SELECT
