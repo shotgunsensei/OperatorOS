@@ -80,9 +80,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const request=rows.find(row=>row.id===body.data.requestId)!;
        expect(body.data.requestVersion).toBe(request.version);
        expect(body.data.reviewIntentId).toMatch(/^[a-f0-9-]{36}$/);
+       const hasPackage=rows.find(row=>row.id===request.data.visitId)?.data.packageId==='slot-coverage-package';
+       const packageEvidence=hasPackage?{packageCoverage:{state:'existing_reservation',validThrough:'2027-06-12',unreservedCredits:0}}:{};
        Object.assign(saved.data,{visitVersion:request.data.visitVersion,checkedAt:'2027-06-10T12:00:00.000Z',
-         results:JSON.stringify([{time:body.data.firstTime,verdict:'blocked',blocked:['room_blocked'],unknown:[]},
-         {time:body.data.secondTime,verdict:'recorded_checks_passed',blocked:[],unknown:[]}])});
+         results:JSON.stringify([{time:body.data.firstTime,verdict:'blocked',blocked:['room_blocked'],unknown:[],...packageEvidence},
+         {time:body.data.secondTime,verdict:'recorded_checks_passed',blocked:[],unknown:[],...packageEvidence}])});
      }
      if(body.kind==='visit_time_export_review'){
        expect(body.data.reviewIntentId).toMatch(/^[a-f0-9-]{36}$/);
@@ -1463,7 +1465,7 @@ test('Pet manager checks two candidate times against a verified pending request 
   const records=[
     row('house','household','Synthetic Household','active',{handoff:'Private house note'}),
     row('pet','pet_profile','Synthetic Moss','active',{householdId:'house',species:'Dog',handling:'Private handling'}),
-    row('booking','service_booking','Existing appointment','booked',{petId:'pet',date:'2027-06-10',startTime:'09:00',duration:30,
+    row('booking','service_booking','Existing appointment','booked',{petId:'pet',date:'2027-06-10',startTime:'09:00',duration:30,packageId:'slot-coverage-package',
       staff:'Private worker',location:'Private address',instruction:'Private notes',followUp:''}),
     row('intake','staff_request_intake','Staff-recorded request','pending',{
       householdId:'house',petId:'pet',visitId:'booking',visitVersion:1,requestType:'alternate_time',source:'in_person_verified',
@@ -1483,7 +1485,12 @@ test('Pet manager checks two candidate times against a verified pending request 
   await review.getByRole('button',{name:'Record slot check'}).click();
   const first=review.getByRole('article',{name:'13:00 candidate'});
   await expect(first.getByText(/Managed room or turnaround blocks this slot/)).toBeVisible();
-  await expect(review.getByRole('article',{name:'14:00 candidate'}).getByText(/Recorded checks passed/)).toBeVisible();
+  const second=review.getByRole('article',{name:'14:00 candidate'});
+  await expect(second.getByText(/Recorded checks passed/)).toBeVisible();
+  const coverage=second.getByLabel('Recorded package coverage');
+  await expect(coverage.getByText('This move would reuse the existing reserved credit, not take a new one.',{exact:true})).toBeVisible();
+  await expect(coverage.getByText('Package valid through 2027-06-12.',{exact:true})).toBeVisible();
+  await expect(coverage.getByText('Unreserved credits at review: 0.',{exact:true})).toBeVisible();
   await expect(review.getByRole('article',{name:'12:15 candidate'})).toHaveCount(0);
   await expect(review.getByText(/does not reserve or confirm a time/)).toBeVisible();
   expect(records.find(row=>row.id==='booking')).toMatchObject({status:'booked',version:1});
