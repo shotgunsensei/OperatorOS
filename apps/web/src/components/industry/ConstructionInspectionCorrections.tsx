@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
+import {findConfirmedCorrectionSubmission} from './construction-correction-confirmation';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Source={id:string;title:string;data:Fields;version?:number};
@@ -59,21 +60,40 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   },[focusId,corrections]);
 
   async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
-    payload:(f:FormData)=>Record<string,string|number>,message:string){
+    payload:(f:FormData)=>Record<string,string|number>,message:string,expectedAssignee?:Fields[string]){
     event.preventDefault();
     if(inFlight.current||!request.current)return;
     const form=event.currentTarget,fields=new FormData(form),{signal}=request.current;
     inFlight.current=true;setWorking(true);setError('');setNotice('');
+    let command:Record<string,string|number>|undefined;
     try{
-      await api(url,{signal,method,body:JSON.stringify(payload(fields))});
+      command=payload(fields);
+      await api(url,{signal,method,body:JSON.stringify(command)});
       returnTicket.current=undefined;
       const current=await api<{records:Correction[]}>('',{signal});
       if(!signal.aborted){setCorrections(current.records);setNotice(message);form.reset();}
     }catch(e){
       if(!signal.aborted){
-        setError(gray(e));
-        if(e instanceof ReplyError&&(e.status===403||e.status===404)){setCorrections(undefined);setTeam(undefined);}
-        try{const v=await api<{records:Correction[]}>('',{signal});if(!signal.aborted)setCorrections(v.records);}catch{/* Do not guess whether a write completed. */}
+        const denied=e instanceof ReplyError&&(e.status===403||e.status===404);
+        const uncertain=command?.action==='submit'&&(!(e instanceof ReplyError)||e.status>=500);
+        setError(uncertain?'Could not confirm your submission. Checking the current assignment…':gray(e));
+        if(denied){setCorrections(undefined);setTeam(undefined);}
+        try{
+          const v=await api<{records:Correction[]}>('',{signal});
+          if(signal.aborted)return;
+          setCorrections(v.records);
+          const confirmed=uncertain&&command&&findConfirmedCorrectionSubmission(v.records,
+            {id:url.slice(1),version:command.expectedVersion,evidenceId:command.evidenceId,assigneeId:expectedAssignee},projectId);
+          if(confirmed){
+            setError('');setNotice('Proof recorded for manager review. Confirmed from the saved assignment.');
+            form.reset();
+            document.getElementById('construction-record-'+confirmed.id)?.focus();
+          }else if(uncertain){
+            setError('Could not confirm your submission. Review the current assignment before submitting again.');
+          }
+        }catch{
+          if(!signal.aborted&&uncertain)setError('Could not confirm your submission. Reopen this job before submitting again.');
+        }
       }
     }finally{
       if(!signal.aborted){inFlight.current=false;setWorking(false);}
@@ -131,7 +151,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           </form></details>}
         {item.status==='verified'&&<small>Verified {new Date(String(item.data.verifiedAt)).toLocaleDateString()} · {attempts.find(a=>a.id===item.data.reinspectionId)?.title??'Recorded reinspection'}</small>}
         {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
-          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.')}>
+          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item.data.assigneeId)}>
           <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
             {proofChoices.map(e=><option key={e.id} value={e.id}>{e.title} · {String(e.data.reference)}</option>)}</select></label>
           <button type="submit" disabled={working} style={buttonStyles.secondary}>Submit repair proof</button>
