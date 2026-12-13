@@ -7,7 +7,8 @@ import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetClassSeries } from './PetClassSeries';
 import { PetHouseholdIntake } from './PetHouseholdIntake';
-import { PetCareChecklist,careChecklistSubmission,careChecklistText } from './PetCareChecklist';
+import { usePetCareDraft } from './usePetCareDraft';
+import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObservations } from './PetCareChecklist';
 import { PetReminderReview } from './PetReminderReview';
 import { PetVisitTimeReview } from './PetVisitTimeReview';
 import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
@@ -63,7 +64,7 @@ function downloadHomework(petName: string, visitDate: string, instructions: stri
   downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
 }
 
-function VisitReportFields({goals,materials,assigned}:{goals:Row[];materials:Row[];assigned:boolean}) {
+function VisitReportFields({goals,materials,assigned,recovered}:{goals:Row[];materials:Row[];assigned:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
   const [enabled, setEnabled] = useState(false);
   const [goalId,setGoalId]=useState('');
   return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
@@ -76,7 +77,7 @@ function VisitReportFields({goals,materials,assigned}:{goals:Row[];materials:Row
       <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={100} step={1} required style={css.input}/></Field>
     </div>}
     <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
-    {assigned&&<PetCareChecklist canShare={enabled} inputStyle={css.input}/>}
+    {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values}/>}
     {enabled && <>
       <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       {goalId&&<label style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
@@ -210,6 +211,7 @@ function PetRoomSetup({ store, ready, canWrite }: {
 
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
+  const careDraft=usePetCareDraft(tenantId,canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
   const [bookingService,setBookingService]=useState('');
   const [bookingDate,setBookingDate]=useState(localDate);
@@ -317,6 +319,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       await store.update(row, { status: 'completed', data: { ...row.data, ...careChecklistSubmission(f), followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary'), ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}: {}) } : {}), ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),
         observedAttempts:Number(get(f,'observedAttempts')),observedSuccesses:Number(get(f,'observedSuccesses')),
         shareProgress:f.has('includeReport')&&f.has('shareProgress')}: {}) } });
+      careDraft.discard(row);
       setShowRecorded(true); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
@@ -421,7 +424,22 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
+                <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
+                {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
+                  <p style={css.quiet}>You can keep only the three checklist choices in this open tab if interrupted. It won’t survive a reload, sign-out, or workspace change. Notes and sharing choices are not kept.</p>
+                  <div style={css.row}>
+                    <button type="button" style={buttonStyles.secondary} onClick={event=>{
+                      const form=event.currentTarget.form;
+                      if(form)careDraft.save(row,new FormData(form));
+                    }}>Keep checklist in this tab</button>
+                    {careDraft.matching(row)&&<>
+                      <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                        onClick={()=>void careDraft.restore(row)}>Recover checklist</button>
+                      <button type="button" style={buttonStyles.secondary} onClick={()=>careDraft.discard(row)}>Discard kept choices</button>
+                    </>}
+                  </div>
+                  {careDraft.message&&<p role="status">{careDraft.message}</p>}
+                </section>}
                 <p style={css.quiet}>The practice handout is separate. The owner report includes the pet name, date, outcome, shared summary, and any selected goal measurement. Nothing is sent automatically.</p>
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}

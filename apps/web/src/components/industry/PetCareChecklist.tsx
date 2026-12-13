@@ -9,6 +9,13 @@ const fields=[
   {id:'careCondition',label:'End-of-visit observation',options:{settled:'Settled',needs_followup:'Needs follow-up',not_observed:'Not observed'}},
 ] as const;
 type Data=Record<string,unknown>;
+export type CareObservations={careWater:string;careActivity:string;careCondition:string};
+export function readCareObservations(form:FormData):CareObservations|null{
+  if(!form.has('includeCareChecklist'))return null;
+  const values={careWater:String(form.get('careWater')??''),careActivity:String(form.get('careActivity')??''),
+    careCondition:String(form.get('careCondition')??'')};
+  return fields.every(({id,options})=>Object.hasOwn(options,values[id]))?values:null;
+}
 export function careChecklistText(data:Data){
   if(typeof data.careRecordedAt!=='string')return '';
   return ['Care checklist',...fields.map(({id,label,options})=>label+': '+(Object.entries(options).find(([key])=>key===data[id])?.[1]??'Not recorded')),
@@ -20,8 +27,8 @@ export function careChecklistSubmission(form:FormData):IndustryData{
     careCondition:String(form.get('careCondition')??''),shareCareChecklist:form.has('includeReport')&&form.has('shareCareChecklist')};
 }
 
-export function PetCareChecklist({canShare,inputStyle}:{canShare:boolean;inputStyle:CSSProperties}){
-  const [enabled,setEnabled]=useState(false);
+export function PetCareChecklist({canShare,inputStyle,recovered}:{canShare:boolean;inputStyle:CSSProperties;recovered?:CareObservations}){
+  const [enabled,setEnabled]=useState(Boolean(recovered));
   return <fieldset style={{display:'grid',gap:8}}>
     <legend>Care checklist</legend>
     <label><input type="checkbox" name="includeCareChecklist" checked={enabled} onChange={event=>setEnabled(event.target.checked)}/>
@@ -29,7 +36,7 @@ export function PetCareChecklist({canShare,inputStyle}:{canShare:boolean;inputSt
     {enabled&&<>
       <p>The assigned account and recorded time are added when this completion is saved. This is an internal attestation, not a signature from the owner.</p>
       {fields.map(({id,label,options})=><label key={id} style={{display:'grid',gap:4}}>{label}
-        <select name={id} aria-label={label} defaultValue="" required style={inputStyle}>
+        <select name={id} aria-label={label} defaultValue={recovered?.[id]??''} required style={inputStyle}>
           <option value="" disabled>Choose an observation</option>
           {Object.entries(options).map(([value,description])=><option value={value} key={value}>{description}</option>)}
         </select>
