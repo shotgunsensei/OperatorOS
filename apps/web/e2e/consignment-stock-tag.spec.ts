@@ -73,6 +73,16 @@ async function start(page:Page,path:string,rows:Row[]){
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
   }
+  if(u.pathname.endsWith('/industry-operations/consignor-document-preview/doc-preview-source')){
+    expect(r.request().method()).toBe('GET');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(u.searchParams.get('version')).toBe('1');
+    expect(u.searchParams.has('consignorId')).toBe(false);
+    return r.fulfill({json:{statement:{month:'2026-11',periodStart:'2026-11-01',periodThrough:'2026-11-30',name:'Preview consignor',
+      openingCents:1000,salePayableCents:801,recordedPaidCents:200,recordedReturnCents:100,adjustmentCents:-1,closingCents:1500},
+      inventory:{asOf:'2026-12-13',knownActive:1,omitted:0,nextOffset:null,snapshot:'1'.repeat(64),
+        lines:[{label:'Display-safe lamp',sku:'PREVIEW-01',stage:'On floor',askingCents:2521}]}}});
+  }
   if(u.pathname.endsWith('/industry-operations/payout-subset-preview')){
     expect(r.request().method()).toBe('POST');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -384,6 +394,25 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
 
+test('manager previews one internal consignor statement with active stock and no private references on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const sources=[row('doc-preview-source','period_statement','Private archive title','closed',{
+   month:'2026-11',consignorTitle:'Preview consignor',tenderReference:'PRIVATE-REFERENCE',consignorReference:'PRIVATE-PARTY',
+ })];
+ await start(page,'consignor-doc-phone',sources);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Preview a consignor-facing statement',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Choose consignor document'});
+ await form.getByLabel('Closed statement for document').selectOption('doc-preview-source');
+ await form.getByRole('button',{name:'Preview statement and stock'}).click();
+ const doc=page.getByRole('article',{name:'Consignor statement document preview'});
+ await expect(doc.getByRole('heading',{name:'Preview consignor'})).toBeVisible();
+ await expect(doc.getByText('Balance at period close: $15.00')).toBeVisible();
+ await expect(doc.getByText('Display-safe lamp · PREVIEW-01 · On floor · $25.21 asking')).toBeVisible();
+ await expect(doc.getByText(/PRIVATE-REFERENCE|PRIVATE-PARTY|doc-preview-source/)).toHaveCount(0);
+ await expect(doc.getByRole('button',{name:/send|share|publish|release|print/i})).toHaveCount(0);
+ expect(sources).toHaveLength(1);
+});
 test('manager compares selected and remaining unpaid shares without recording a payout on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const archives=[row('bookkeeper-subset','period_statement','Closed native statement','closed',{month:'2026-11',consignorTitle:'Subset shop',closingCents:1958})];

@@ -11,6 +11,12 @@ type Assessment=Comparison&{latest:Packet|null;reason?:string};
 type Review={expectedVersion:number;expectedPreviousSha256:string|null;reconciliation:Comparison;sourceSha256:string;projectTitle:string;
   entries:Array<{id:string;kind:string;title:string;rowVersion:number;reference?:string;outcome?:string;recordedSigner?:string;fileContent?:'no_original_file'|'not_applicable'}>;
   coverage?:{verifiedInternalEntries:number;referenceOnlyEntries:number;originalFilesIncluded:number;externalSignaturesVerified:boolean};};
+type Handoff={state:'current'|'legacy'|'superseded'|'blocked'|'changed';version:number;attestedAt:string;digest:string;
+  summary:{requirements:{kind:string;count:number}[];internalRecordCount:number;originalFilesIncluded:0;externalSignaturesVerified:false;deliveryRecorded:false}|null};
+const holdReason={legacy:'This packet uses a legacy format.',superseded:'A newer packet superseded this version.',
+  blocked:'Current requirements are not ready.',changed:'The job evidence changed after attestation.'};
+const handoffLabels:Record<string,string>={permit:'Permits',inspection:'Inspections',assigned_correction:'Corrections',field_punch:'Punch items',
+  crew_milestone:'Crew milestones',closeout:'Turnover sign-offs'};
 type Index={packets:Packet[];nextBefore:number|null};
 type AttestRequest={expectedVersion:number;expectedPreviousSha256:string|null;expectedSourceSha256:string;requestId:string};
 class RequestFailure extends Error {
@@ -47,6 +53,7 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
 }) {
   const [index,setIndex]=useState<Index>();
   const [assessment,setAssessment]=useState<Assessment>();
+  const [handoff,setHandoff]=useState<Handoff>();
   const [review,setReview]=useState<Review>();
   const [error,setError]=useState('');
   const [status,setStatus]=useState('');
@@ -61,7 +68,7 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
   useEffect(()=>{
     visible.current=scopeKey;
     const abort=new AbortController();
-    setIndex(undefined);setAssessment(undefined);setReview(undefined);setConfirmed(false);setError('');setStatus('');setWorking(false);request.current=undefined;inFlight.current=false;
+    setHandoff(undefined);setIndex(undefined);setAssessment(undefined);setReview(undefined);setConfirmed(false);setError('');setStatus('');setWorking(false);request.current=undefined;inFlight.current=false;
     const api=getApi(tenantId,projectId);
     void api<Index>('',{signal:abort.signal}).then(value=>{if(!abort.signal.aborted)setIndex(value);},
       failure=>{if(!abort.signal.aborted)setError(errorText(failure));});
@@ -82,12 +89,12 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
     finally{if(visible.current===scopeKey){inFlight.current=false;setWorking(false);}}
   }
   async function refresh(){
-    setAssessment(undefined);
+    setHandoff(undefined);setAssessment(undefined);
     const [data,current]=await Promise.all([baseRequest<Index>(''),baseRequest<Assessment>('/applicability')]);
     if(visible.current===scopeKey){setIndex(data);setAssessment(current);}
   }
   async function loadReview(){
-    setConfirmed(false);setReview(undefined);request.current=undefined;
+    setHandoff(undefined);setConfirmed(false);setReview(undefined);request.current=undefined;
     const next=await baseRequest<Review>('/review');
     if(visible.current===scopeKey)setReview(next);
   }
@@ -123,6 +130,17 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
       <p><strong>Version {packet.serial}{i===0?' · Most recent stored':''}</strong> · {stamp(packet.attestedAt)}</p>
       {packet.format==='operatoros-permit-closeout-v2'&&<p>Verified internal record manifest · Original files: none included</p>}
       <p>Fingerprint: <code>{packet.digest}</code>{packet.previousDigest && <> · Previous: <code>{packet.previousDigest}</code></>}</p>
+      <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void run(async()=>{
+        setHandoff(undefined);
+        const result=await baseRequest<Handoff>('/'+encodeURIComponent(packet.id)+'/handoff?digest='+encodeURIComponent(packet.digest));
+        if(visible.current===scopeKey&&result.digest===packet.digest&&result.version===packet.serial)setHandoff(result);
+      })}>Check handoff v{packet.serial}</button>
+      {handoff?.digest===packet.digest&&handoff.version===packet.serial&&<section aria-label={'Handoff check v'+packet.serial}>
+        {handoff.state==='current'&&handoff.summary?<><p>Version {handoff.version} matched current internal evidence when checked.</p>
+          <ul>{handoff.summary.requirements.map(r=><li key={r.kind}>{handoffLabels[r.kind]}: {r.count}</li>)}</ul>
+          <p>No original files, external signatures or delivery confirmation. Internal review only.</p></>:
+          <p>Do not use this packet as the current handoff. {handoff.state!=='current'&&holdReason[handoff.state]}</p>}
+      </section>}
       <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void run(async()=>{
         const value=await baseRequest<{packet:Packet & {manifest:string}}>('/'+encodeURIComponent(packet.id));
         if(visible.current===scopeKey)await saveManifest(value.packet,packet,()=>visible.current===scopeKey&&getActiveTenantId()===tenantId);

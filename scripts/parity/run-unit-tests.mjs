@@ -8,6 +8,7 @@ const files = [
   'scripts/parity/parity-compiler.test.mjs',
   'scripts/parity/quality-gates.test.mjs',
   'scripts/parity/industry-acceptance-ledger.test.mjs',
+  'scripts/parity/industry-native-proof.test.mjs',
   'scripts/phase22-shared-equivalent-contract.test.mjs',
 ];
 const result = await runCaptured(process.execPath, ['--test', ...files], {

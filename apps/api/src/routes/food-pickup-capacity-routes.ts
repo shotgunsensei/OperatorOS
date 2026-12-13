@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
-import {readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
+import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readPickupMenuBoard} from '../lib/industry/food-pickup-menu-board.js';
 import {confirmPickupMenu,PickupMenuError,pickupMenuReview,readPickupMenu} from '../lib/industry/food-pickup-menu.js';
 import {PickupCapacityError,readPickupCapacity,reviewPickupCapacity} from '../lib/industry/food-pickup-capacity.js';
@@ -68,6 +68,13 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     catch{app.log.warn('Private stop stock planning unavailable until schema verification');}
   }
   if(stopStockEnabled){
+    app.get(root+'/stock-plans/:capId/replan-readiness',read,async(request,reply)=>{
+      const p=path.extend({capId:pickupCapacityId}).safeParse(request.params);
+      if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+      const s=scope(request,p.data.stopId,p.data.stationId);
+      if(!s?.manager)return reply.code(403).send({code:'PICKUP_PLAN_MANAGER_REQUIRED',error:'Manager access is required for cap diagnostics.'});
+      try{return await readStopStockReplan(s,p.data.capId);}catch(e){return fail(request,reply,e);}
+    });
     app.get(root+'/stock-desk',read,async(request,reply)=>{
       const p=path.safeParse(request.params);
       if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);

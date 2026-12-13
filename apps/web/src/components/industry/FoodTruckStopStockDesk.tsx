@@ -2,19 +2,25 @@
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api} from '@/lib/auth';
-import type {StopStockDesk,StopStockTicket,StopStockAction,StopStockReview} from '@/lib/food-stock-stop-desk';
+import type {StopStockDesk,StopStockTicket,StopStockAction,StopStockReview,StopStockReplan} from '@/lib/food-stock-stop-desk';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:44,whiteSpace:'normal'} satisfies CSSProperties;
 const utc=(s:string)=>s.slice(0,16).replace('T',' ')+' UTC';
 const codes=new Set(['STOP_STOCK_NOT_FOUND','STOP_STOCK_STALE','STOP_STOCK_CONFLICT','STOP_STOCK_TENDER','STOP_STOCK_CAPACITY','PICKUP_PLAN_MANAGER_REQUIRED']);
+const reasons:Record<string,string>={paused:'The pickup plan is paused.',plan_unavailable:'The stop or plan is no longer current.',
+  plan_revision_changed:'The reviewed pickup plan revision changed.',menu_unconfirmed:'There is no exact reviewed service menu.',menu_changed:'The reviewed menu edition changed.',
+  offline_pending:'Unreconciled offline work remains at this station.',no_exact_current_count:'No physical count matches the current reviewed menu.',
+  count_revision_changed:'A different count revision now exists.',zero_count:'The latest exact observation is zero.',marked_sold_out:'The item is marked sold out.',
+  unreleased_claims:'Prior planning claims have no exact release.'};
 type Pending={kind:'review';id:string;body:StopStockReview}|{kind:'ticket';id:string;ticket:StopStockTicket;body:StopStockAction};
 
 export default function FoodTruckStopStockDesk({tenant,stop,station,revision,canManage}:{
   tenant:string;stop:string;station:string;revision:number;canManage:boolean;
 }){
   const [desk,setDesk]=useState<StopStockDesk|null>(null);
+  const [replan,setReplan]=useState<StopStockReplan|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
   const [busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[notice,setNotice]=useState('');
   const lock=useRef(false),readRequest=useRef<AbortController|null>(null);
@@ -26,7 +32,7 @@ export default function FoodTruckStopStockDesk({tenant,stop,station,revision,can
     finally{lock.current=false;setBusy(false);}
   };
   const load=async()=>{
-    readRequest.current?.abort();setDesk(null);
+    readRequest.current?.abort();setDesk(null);setReplan(null);
     const ac=new AbortController();readRequest.current=ac;
     const evidence=await api.stopStockDesk(tenant,stop,station,ac.signal);
     if(ac.signal.aborted)return;
@@ -54,6 +60,15 @@ export default function FoodTruckStopStockDesk({tenant,stop,station,revision,can
     setNotice(entry.kind==='review'?'Private cap reviewed. No inventory changed.':entry.body.action==='release'?
       'Planning claim released. No physical stock was added.':'Private planning claim recorded. No stock or payment changed.');
     await load();
+  });
+  const inspect=(capId:string)=>run(async()=>{
+    setReplan(null);readRequest.current?.abort();
+    const ac=new AbortController();readRequest.current=ac;
+    const record=await api.stopStockReplan(tenant,stop,station,capId,ac.signal);
+    if(ac.signal.aborted)return;
+    if(record.prior.id!==capId||record.currentPlanRevision!==revision||record.successorSupported!==false)
+      throw new Error('This cap or plan changed. Refresh the pickup plan.');
+    setReplan(record);
   });
   function review(event:FormEvent<HTMLFormElement>,row:StopStockDesk['candidates'][number]){
     event.preventDefault();if(!canManage||desk?.status!=='planning_only')return;
@@ -84,8 +99,16 @@ export default function FoodTruckStopStockDesk({tenant,stop,station,revision,can
         <h4>Reviewed item caps</h4>
         {!desk.plans.length&&<p>No current reviewed item caps.</p>}
         {desk.plans.map(row=><p key={row.id}>{row.itemId} · Planning cap {row.quantity} · Count revision {row.countRevision}, {utc(row.countAt)}</p>)}
-        {canManage&&desk.blockedCaps.map(row=><p key={row.id}>{row.itemId}: prior count revision {row.countRevision} stays sealed.
-          Replacement planning is blocked until a manager reset workflow is available. No new claims can use this cap.</p>)}
+        {canManage&&desk.blockedCaps.map(row=><article key={row.id}>
+          <p>{row.itemId}: prior count revision {row.countRevision} stays sealed. No new claims can use this cap.</p>
+          <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void inspect(row.id)}>Why is this cap blocked?</button>
+          {replan?.prior.id===row.id&&<section aria-label="Why replan is blocked">
+            <p>Read-only evidence. No replacement is available; the prior cap and claims remain unchanged.</p>
+            <ul>{replan.reasons.map(reason=><li key={reason}>{reasons[reason]??'A required source could not be verified.'}</li>)}</ul>
+            {replan.latestObservedCount&&<p>Latest exact observation: {replan.latestObservedCount.units} units · Count revision {replan.latestObservedCount.revision}</p>}
+            <p>Unreleased claims: {replan.outstanding.total} · Held {replan.outstanding.held} · Tendered {replan.outstanding.paidOrTendered} · Other {replan.outstanding.other}</p>
+          </section>}
+        </article>)}
         {canManage&&desk.status==='planning_only'&&desk.candidates.map(row=><form key={row.itemId+':'+row.countRevision} style={panel}
           aria-label={'Review private cap for '+row.itemName} onSubmit={event=>review(event,row)}>
           <p>{row.itemName} · Counted {row.units} at {utc(row.countAt)} · Count revision {row.countRevision}</p>

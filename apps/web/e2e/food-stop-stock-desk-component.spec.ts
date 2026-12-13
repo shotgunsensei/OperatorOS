@@ -22,7 +22,7 @@ test.beforeAll(async()=>{
       plugin.onLoad({filter:/.*/,namespace:'stock'},args=>({loader:'js',contents:args.path==='colors'?'export '+palette:`
         const json=async(path,input)=>{const r=await fetch(path,{method:input?'PUT':'GET',headers:{'content-type':'application/json'},
           body:input?JSON.stringify(input):undefined});const v=await r.json();if(!r.ok)throw v;return v;};
-        export const foodRegisterApi={stopStockDesk:()=>json('/desk'),
+        export const foodRegisterApi={stopStockDesk:()=>json('/desk'),stopStockReplan:(_t,_s,_st,cap)=>json('/why/'+cap),
           reviewStopStock:(_t,_s,_st,id,input)=>json('/plan/'+id,input),
           writeStopStock:(_t,_s,_st,drawer,order,id,input)=>json('/command/'+drawer+'/'+order+'/'+id,input)};
       `}));
@@ -39,6 +39,9 @@ test('390px current count review and exact assigned-ticket claim/release use the
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="fixture"></div>'});
+    if(url.pathname==='/why/sealed-old')return route.fulfill({json:{prior:old,currentPlanRevision:1,reviewedMenuId:'m',
+      successorSupported:false,basisDigest:'a'.repeat(64),latestObservedCount:{revision:4,units:2,countAt:old.countAt,markedSoldOut:false},
+      outstanding:{total:'1',units:'1',held:'0',paidOrTendered:'1',other:'0'},reasons:['count_revision_changed','unreleased_claims']}});
     if(url.pathname==='/desk')return route.fulfill({json:{date:current.date,stopId:'s',stationId:'n',planRevision:1,status:'planning_only',
       blockedCaps:[old],plans:cap?[current]:[],candidates:cap?[]:[{...current,itemName:'Taco',units:1}],
       tickets:state==='released'||!cap?[]:[{drawerId:'d',orderId:'abcdef-123456',orderVersion:2,capId:current.id,itemId:'taco',units:1,
@@ -57,6 +60,11 @@ test('390px current count review and exact assigned-ticket claim/release use the
   await page.getByText('Private stop stock planning',{exact:true}).click();
   await page.getByRole('button',{name:'Load stop stock planning'}).click();
   await expect(page.getByText(/prior count revision 3 stays sealed/)).toBeVisible();
+  await page.getByRole('button',{name:'Why is this cap blocked?'}).click();
+  const why=page.getByRole('region',{name:'Why replan is blocked'});
+  await expect(why.getByText('Latest exact observation: 2 units · Count revision 4')).toBeVisible();
+  await expect(why.getByText('Unreleased claims: 1 · Held 0 · Tendered 1 · Other 0')).toBeVisible();
+  expect(writes).toHaveLength(0);
   await page.getByLabel('Planned units').fill('1');
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Review counted cap'}).click();

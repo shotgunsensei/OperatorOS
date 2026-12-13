@@ -1712,7 +1712,34 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',assign(orderIds[3]),cashier,{...takeSlot,slotStart:'17:45',revision:1}),409);
     const slotCount=await db.execute(sql`SELECT count(*)::int AS n FROM food_pickup_allocations WHERE tenant_id=${t} AND stop_id=${allocationStop}`);
     assert.equal(slotCount.rows[0]?.n,6);
+    const why=allocationPlan+'/stock-plans/'+capId+'/replan-readiness';
+    await(async()=>{
+      check(await call('GET',why,cashier),403);
+      check(await call('GET',why,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',why.replace(capId,randomUUID()),manager),404);
+      const prior=check(await call('GET',why,manager),200);
+      assert.equal(prior.successorSupported,false);
+      assert.equal(prior.latestObservedCount.revision,1);
+      assert.equal(prior.outstanding.total,'1');assert.equal(prior.outstanding.units,'1');
+      assert.ok(prior.reasons.includes('unreleased_claims'));
+      assert.equal('orderId' in prior.outstanding,false);
+      check(await call('PUT',allocationSpot+'/availability/taco',manager,{expectedMenuId:allocationMenu,revision:1,
+        soldOut:false,countedUnits:2,commandId:randomUUID()}),200);
+      const changed=check(await call('GET',why,manager),200);
+      assert.equal(changed.basisDigest,prior.basisDigest);
+      assert.deepEqual(changed.prior,prior.prior);
+      assert.equal(changed.latestObservedCount.revision,2);assert.equal(changed.latestObservedCount.units,2);
+      assert.ok(changed.reasons.includes('count_revision_changed'));
+      assert.equal(changed.successorSupported,false);
+      check(await call('PUT',allocationPlan+'/stock-plans/'+randomUUID(),manager,{...planCap,countRevision:2,quantity:2}),409);
+      assert.deepEqual((await db.execute(sql`SELECT count(*)::int AS n FROM food_stop_stock_caps WHERE tenant_id=${t}
+        AND stop_id=${allocationStop}`)).rows,[{n:1}]);
+    })();
     check(await call('PUT',allocationPlan+'/'+randomUUID(),manager,{...allocationInput,baseRevision:1,paused:true}),201);
+    const pausedEvidence=check(await call('GET',why,manager),200);
+    assert.ok(pausedEvidence.reasons.includes('paused'));
+    assert.equal(pausedEvidence.latestObservedCount,null);
+    assert.equal(pausedEvidence.outstanding.total,'1');
     assert.deepEqual(check(await call('GET',allocationPlan+'/stock-plans',cashier),200).current,[]);
     check(await call('PUT',stockClaim(orderIds[3]),cashier,{action:'claim',capId,orderVersion:1,allocationRevision:1}),409);
 

@@ -1,5 +1,6 @@
 'use client';
 
+import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
@@ -358,6 +359,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetEligibilityDesk key={tenantId} store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready}/>
     <PetStaffRequestIntake key={tenantId} store={store} canWrite={canWrite}/>
+    <PetWorkerCoverage key={tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
     <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>

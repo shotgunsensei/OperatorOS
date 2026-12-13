@@ -1,4 +1,5 @@
 import type {Pool} from 'pg';
+import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {z} from 'zod';
 import {databasePool,db} from '../../db.js';
@@ -191,6 +192,62 @@ export async function readStopStockDesk(s:Scope){
       ) SELECT * FROM eligible WHERE "canClaim" OR "canRelease" ORDER BY "orderId","capId" LIMIT 31`)).rows;
     return {...context,status:active?'planning_only' as const:'plan_unavailable' as const,
       plans:current.map(capWire),candidates,blockedCaps:s.manager?all.filter(cap=>!current.some(c=>c.id===cap.id)).map(capWire):[],tickets:rows.slice(0,30),truncated:rows.length>30};
+  });
+}
+
+export async function readStopStockReplan(s:Scope,capId:string){
+  if(!s.manager)throw fail('STOP_STOCK_NOT_FOUND');
+  return db.transaction(async tx=>{
+    const p=await site(tx,s,false);
+    const cap=(await tx.execute<Cap & {exactAt:string}>(sql`SELECT ${caps},
+      to_char(count_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') AS "exactAt"
+      FROM food_stop_stock_caps WHERE ${spot(s)} AND id=${capId}::uuid`)).rows[0];
+    if(!cap)throw fail('STOP_STOCK_NOT_FOUND');
+    const reviewed=p.available?await readPickupMenuInTransaction(tx,s):null;
+    const active=reviewed?.status==='reviewed'?reviewed.menu.id:null;
+    const offline=await stationHasOfflineHold(tx,s.tenant,s.station);
+    const count=(await tx.execute<{menuId:string;revision:number;units:number|null;at:Date|string;markedSoldOut:boolean}>(sql`
+      SELECT menu_id AS "menuId",revision,counted_units AS units,recorded_at AS at,sold_out AS "markedSoldOut"
+      FROM food_register_availability WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND item_id=${cap.itemId}
+      ORDER BY revision DESC LIMIT 1`)).rows[0];
+    const claims=(await tx.execute<{total:string;units:string;held:string;paidOrTendered:string;other:string}>(sql`
+      WITH unresolved AS (
+        SELECT e.quantity, CASE WHEN EXISTS(SELECT 1 FROM food_register_cash_postings cash
+          WHERE cash.tenant_id=e.tenant_id AND cash.drawer_id=e.drawer_id AND cash.order_id=e.order_id)
+          OR (o.total_cents>0 AND o.remaining_cents<o.total_cents) THEN 'tendered'
+          WHEN o.id IS NOT NULL AND d.closed_at IS NULL AND o.voided_at IS NULL AND o.total_cents>0 AND o.remaining_cents=o.total_cents
+          THEN 'held' ELSE 'other' END AS state
+        FROM food_stop_stock_events e LEFT JOIN food_register_orders o
+          ON o.tenant_id=e.tenant_id AND o.drawer_id=e.drawer_id AND o.id=e.order_id
+        LEFT JOIN food_register_drawers d ON d.tenant_id=o.tenant_id AND d.id=o.drawer_id
+        WHERE e.tenant_id=${s.tenant} AND e.stop_id=${s.stop} AND e.station_id=${s.station}
+          AND e.cap_id=${capId}::uuid AND e.action='claim'
+          AND NOT EXISTS(SELECT 1 FROM food_stop_stock_events x WHERE x.tenant_id=e.tenant_id AND x.cap_id=e.cap_id
+            AND x.claim_id=e.id AND x.action='release')
+      )
+      SELECT count(*)::text AS total,coalesce(sum(quantity),0)::text AS units,
+        (count(*) FILTER(WHERE state='held'))::text AS held,(count(*) FILTER(WHERE state='tendered'))::text AS "paidOrTendered",
+        (count(*) FILTER(WHERE state='other'))::text AS other FROM unresolved`)).rows[0];
+    const reasons:string[]=[];
+    if(!p.available)reasons.push(p.row?.paused?'paused':'plan_unavailable');
+    else if(p.row?.revision!==cap.planRevision)reasons.push('plan_revision_changed');
+    if(!active)reasons.push('menu_unconfirmed');
+    else if(active!==cap.menuId)reasons.push('menu_changed');
+    if(offline)reasons.push('offline_pending');
+    if(!count||!active||count.menuId!==active||count.units===null)reasons.push('no_exact_current_count');
+    else{
+      if(count.revision!==cap.countRevision)reasons.push('count_revision_changed');
+      if(count.units===0)reasons.push('zero_count');
+      if(count.markedSoldOut)reasons.push('marked_sold_out');
+    }
+    if(claims.total!=='0')reasons.push('unreleased_claims');
+    const {exactAt,...capFacts}=cap;
+    return {prior:capWire(capFacts),basisDigest:createHash('sha256').update(JSON.stringify([
+      s.tenant,s.stop,s.station,cap.id,cap.menuId,cap.itemId,cap.planRevision,cap.countRevision,cap.quantity,cap.date,exactAt,
+    ])).digest('hex'),currentPlanRevision:p.row?.revision??0,reviewedMenuId:active,
+      latestObservedCount:count&&active&&count.menuId===active&&count.units!==null?
+        {revision:count.revision,units:count.units,countAt:iso(count.at),markedSoldOut:count.markedSoldOut}:null,
+      outstanding:claims,reasons,successorSupported:false as const};
   });
 }
 

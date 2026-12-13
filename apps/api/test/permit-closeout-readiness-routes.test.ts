@@ -91,6 +91,29 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     assert.equal(complete.originalFilesIncluded,0);
     const review=expectStatus(await call(owner,'GET','/projects/'+project.id+'/closeout-packets/review'),200);
     assert.equal(complete.sourceSha256,review.sourceSha256);
+    const packets='/projects/'+project.id+'/closeout-packets';
+    const final=expectStatus(await call(owner,'POST',packets,{expectedVersion:review.expectedVersion,expectedSourceSha256:review.sourceSha256,
+      expectedPreviousSha256:review.expectedPreviousSha256,requestId:randomUUID()}),201).packet;
+    const suffix='/'+final.id+'/handoff?digest='+final.digest;
+    const selected=await call(owner,'GET',packets+suffix);
+    assert.equal(selected.headers['cache-control'],'private, no-store');
+    const result=expectStatus(selected,200);
+    assert.equal(result.state,'current');assert.equal(result.version,final.serial);assert.equal(result.digest,final.digest);
+    assert.equal(result.summary.internalRecordCount,4);
+    assert.equal(result.summary.originalFilesIncluded,0);assert.equal(result.summary.deliveryRecorded,false);
+    assert.doesNotMatch(selected.body,/Example address|SYN-123|Synthetic Crew|Synthetic internal recorder|Synthetic closeout job|manifest/);
+    expectStatus(await call(staff,'GET',packets+suffix),404);
+    expectStatus(await call(other,'GET',packets+suffix),404);
+    expectStatus(await call(owner,'GET','/projects/'+neighborJob.id+'/closeout-packets'+suffix),404);
+    expectStatus(await call(owner,'GET',packets+'/'+final.id+'/handoff?digest='+'f'.repeat(64)),409);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+project.id,{expectedVersion:project.version,title:'Updated synthetic project'}),200);
+    const changed=expectStatus(await call(owner,'GET',packets+suffix),200);
+    assert.equal(changed.state,'changed');assert.equal(changed.summary,null);
+    const newer=expectStatus(await call(owner,'GET',packets+'/review'),200);
+    expectStatus(await call(owner,'POST',packets,{expectedVersion:newer.expectedVersion,expectedSourceSha256:newer.sourceSha256,
+      expectedPreviousSha256:newer.expectedPreviousSha256,requestId:randomUUID()}),201);
+    const superseded=expectStatus(await call(owner,'GET',packets+suffix),200);
+    assert.equal(superseded.state,'superseded');assert.equal(superseded.summary,null);
   }finally{
     await app.close();
     if(membership){

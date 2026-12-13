@@ -6,6 +6,7 @@ import {
   stripExternalProviderEnvironment,
 } from './lib/database.mjs';
 import { runCaptured, spawnLogged, stopChild, waitForHttp, waitForPort } from './lib/process.mjs';
+import { industryNativeProofCases, industryNativeProofGrep } from './lib/industry-native-proof.mjs';
 
 const suiteIndex = process.argv.indexOf('--suite');
 const suite = suiteIndex >= 0 ? process.argv[suiteIndex + 1] : 'all';
@@ -16,7 +17,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -181,6 +182,15 @@ try {
       env: runtimeEnv,
     });
     exitCode = browserResult.status;
+  }
+  if (suite === 'industry-native-ops' || (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim())) {
+    // Keep an explicit seven-case witness in the ordinary release contract.
+    // Missing, skipped, duplicated, or retried evidence must not pass.
+    const cases = industryNativeProofCases.map(({ file }) => 'e2e/' + file);
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
+      '--reporter=line,./e2e/industry-native-proof-reporter.ts', '--grep', industryNativeProofGrep, ...cases],
+      { cwd: webRoot, env: runtimeEnv });
+    if (exitCode === 0) exitCode = proof.status;
   }
   if (suite === 'visual' || suite === 'all') {
     const visualArgs = ['test', '--config', 'playwright.visual.config.ts'];

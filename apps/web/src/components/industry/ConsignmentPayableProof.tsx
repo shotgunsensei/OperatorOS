@@ -4,6 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
+import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}), style={...cardStyle,padding:space.md,minWidth:0,display:'grid',gap:space.sm};
 type Archive={id:string;month:string;consignorTitle:string;openingCents:number|null;salePayableCents:number|null;recordedPaidCents:number|null;
@@ -51,6 +52,7 @@ export default function ConsignmentPayableProof({tenantId,statements}:{tenantId:
     </form>
     {!statements.length&&<p>No archived statements yet.</p>}
     {!!statements.length&&<ConsignmentPayoutSubset key={tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentDocumentPreview key={tenantId} tenantId={tenantId} statements={statements}/>}
     {working&&<p role="status">Rechecking archived source evidence.</p>}
     {error&&<p role="alert">{error}</p>}
     {result&&<>

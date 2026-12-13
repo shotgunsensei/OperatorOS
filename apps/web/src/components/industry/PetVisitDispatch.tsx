@@ -60,7 +60,7 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
   }
   return <details style={css.panel}>
     <summary>Visit dispatch</summary>
-    <p style={css.quiet}>Record late or missed coverage before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
+    <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
     {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready||!bookings.length} aria-expanded={adding}
       onClick={()=>setAdding(!adding)}>Report coverage issue</button></div>}
     {!bookings.length&&<p style={css.quiet}>No assigned booked visits are available for a new incident.</p>}
@@ -75,7 +75,7 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
     </form>}
     {!incidents.length&&<p style={css.quiet}>No dispatch incidents recorded.</p>}
     {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} style={css.panel}>
-      <strong>{incident.data.incident==='late'?'Late':'Missed'} · {incident.data.visitDate} at {incident.data.visitTime}</strong>
+      <strong>{incident.data.incident==='coverage_gap'?'Coverage gap':incident.data.incident==='late'?'Late':'Missed'} · {incident.data.visitDate} at {incident.data.visitTime}</strong>
       <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
       <p style={css.quiet}>{incident.data.incidentNote}</p>
       {incident.status==='reassigned'&&<p role="status">Reassigned to {incident.data.replacementStaff}</p>}

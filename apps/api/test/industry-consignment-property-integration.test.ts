@@ -1315,6 +1315,32 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       return {p1,p2,close,worksheetBody,monthBody};
     }
     const payout=await makePayoutFixture('Payout seller');
+    const previewPath=inventory+'/consignor-document-preview/'+payout.close.id+'?version='+payout.close.version;
+    const previewItem=await checked('POST',inventory,{kind:'stock_item',title:'Display-safe lamp',data:{
+      ...stockData,consignorId:payout.p1.data.consignorId,sku:'PREVIEW-01',askingPriceCents:2521,
+    }});
+    assert.equal((await call('GET',previewPath,undefined,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',previewPath,undefined,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('GET',previewPath,undefined,outsider)).statusCode,404);
+    assert.equal((await call('GET',previewPath+'&consignorId='+consignor.id)).statusCode,400);
+    assert.equal((await call('GET',previewPath+'&offset=25')).statusCode,400);
+    const preview=await call('GET',previewPath);
+    assert.equal(preview.statusCode,200,preview.body);
+    assert.equal(preview.headers['cache-control'],'private, no-store');
+    assert.deepEqual(preview.json().statement,{month:endMonth,periodStart:payout.close.data.periodStart,
+      periodThrough:payout.close.data.periodThrough,name:'Payout seller',openingCents:0,salePayableCents:1808,
+      recordedPaidCents:0,recordedReturnCents:0,adjustmentCents:0,closingCents:1808});
+    assert.deepEqual(preview.json().inventory.lines,[{label:'Display-safe lamp',sku:'PREVIEW-01',stage:'Received',askingCents:2521}]);
+    assert.equal(preview.json().inventory.knownActive,1);
+    assert(!preview.body.includes(payout.p1.id));assert(!preview.body.includes(previewItem.id));assert(!preview.body.includes(staff.id));
+    await stage(inventory,previewItem,'on_floor');
+    const expiredPreview=await call('GET',previewPath+'&offset=0&snapshot='+preview.json().inventory.snapshot);
+    assert.equal(expiredPreview.statusCode,409,expiredPreview.body);
+    const recentPreview=(await call('GET',previewPath)).json();
+    assert.equal(recentPreview.inventory.lines[0].stage,'On floor');
+    assert.deepEqual(recentPreview.statement,preview.json().statement);
+    assert.deepEqual((await checked('GET',inventory)).records.find((r:IndustryRow)=>r.id===payout.close.id),payout.close);
+
     const subPath=inventory+'/payout-subset-preview';
     const subInput={statementId:payout.close.id,version:payout.close.version,selection:[{id:payout.p1.id,version:payout.p1.version}]};
     assert.equal((await call('POST',subPath,subInput,coworker,staff.currentTenantId)).statusCode,403);

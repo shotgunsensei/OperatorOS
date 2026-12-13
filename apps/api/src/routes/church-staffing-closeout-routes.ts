@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
-import { churchScope } from '../lib/industry/church-service-handoff.js';
+import { churchContract } from '../lib/industry/church.js';
+import { churchScope,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/staffing-closeout';
 const closeKind='church_service_staffing_closeout',rowLimit=250;
@@ -13,6 +14,15 @@ const uuid=z.string().uuid(),key=z.object({id:uuid});
 const version=z.number().int().positive().max(2_147_483_646);
 const query=z.object({serviceVersion:z.coerce.number().int().positive().max(2_147_483_646)}).strict();
 const seal=z.object({serviceVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
+const dueDate=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>{
+  const parsed=new Date(value+'T00:00:00Z');
+  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
+});
+const followup=z.object({closeoutId:uuid,closeoutDigest:z.string().regex(/^[a-f0-9]{64}$/),roleId:uuid,roleVersion:version,
+  ownerUserId:uuid,due:dueDate,adultStaffVerified:z.literal(true),confirmed:z.literal(true)}).strict();
+const followupKind='church_service_followup';
+const closeoutField=sql<string>`${items.data} ->> 'staffingCloseoutId'`;
+const roleField=sql<string>`${items.data} ->> 'staffingRoleId'`;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Actor={tenantId:string;userId:string};
@@ -38,6 +48,22 @@ function archived(row:Row){
   if(typeof payload!=='string'||hash(payload)!==row.data.snapshotDigest)throw conflict('The sealed evidence could not be verified.');
   return {id:row.id,digest:row.data.snapshotDigest,sealedAt:row.createdAt,summary:JSON.parse(payload) as Summary};
 }
+function followupView(row:Row){
+  return {id:row.id,status:row.status,version:row.version,roleId:row.data.staffingRoleId,roleVersion:row.data.staffingRoleVersion,
+    ownerUserId:row.data.ownerUserId,due:row.data.due,acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
+}
+async function followups(tx:Tx,who:Actor,closedId:string){
+  const history=await tx.select().from(items).where(and(...churchScope(who.tenantId,followupKind),eq(closeoutField,closedId)))
+    .orderBy(asc(items.id)).limit(rowLimit+1);
+  if(history.length>rowLimit)throw conflict('The archived staffing follow-up history needs review.');
+  return history.map(followupView);
+}
+const gapAction:Partial<Record<State,string>>={
+  open:'Review why this role remained open and prepare the next staffing plan.',
+  'not-confirmed':'Review the unconfirmed assignment and prepare the next staffing plan.',
+  'no-arrival-record':'Review the missing arrival record. It does not establish that anyone failed to attend.',
+  'unmatched-arrival':'Review the earlier or unmatched arrival evidence without changing the original record.',
+};
 async function reconstruct(tx:Tx,who:Actor,serviceId:string,serviceVersion:number):Promise<Summary>{
   const [service]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'service'),eq(items.id,serviceId))).limit(1);
   if(!service)throw missing();
@@ -97,7 +123,7 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
         const prior=await stored(tx,who,id);
         if(prior){
           if(prior.data.serviceVersion!==serviceVersion)throw conflict('That is not the sealed service version.');
-          return {receipt:archived(prior)};
+          return {receipt:archived(prior),followups:await followups(tx,who,prior.id)};
         }
         const summary=await reconstruct(tx,who,id,serviceVersion);
         return {review:{summary,digest:hash([who.tenantId,who.userId,summary])}};
@@ -125,6 +151,45 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
             snapshot,snapshotDigest:hash(snapshot),reviewDigest:input.digest},
         }).returning();
         return reply.code(201).send({receipt:archived(saved)});
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:id/follow-up',options,async(request,reply)=>{
+    try{
+      const who=actor(request),{id}=key.parse(request.params),input=followup.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        const closing=await stored(tx,who,id);
+        if(!closing||closing.id!==input.closeoutId)throw missing();
+        const frozen=archived(closing);
+        if(frozen.digest!==input.closeoutDigest||frozen.summary.serviceId!==id)
+          throw conflict('The sealed staffing closeout changed. Reload its exact evidence.');
+        const line=frozen.summary.rows.find(row=>row.roleId===input.roleId&&row.roleVersion===input.roleVersion);
+        const instruction=line?gapAction[line.state]:undefined;
+        if(!line||!instruction)throw conflict('Choose an exact unresolved staffing line, not a verified arrival.');
+        if(input.due<frozen.summary.date)throw conflict('The handoff due date cannot precede the archived service date.');
+        const anchors=await tx.select({id:items.id}).from(items).where(and(...churchScope(who.tenantId,'church_service_archive'),
+          eq(items.id,frozen.summary.archiveId),eq(serviceField,id),eq(items.status,'recorded'),
+          sql`(${items.data} ->> 'serviceVersion')=${String(frozen.summary.serviceVersion)}`)).limit(1);
+        if(anchors.length!==1)throw conflict('The original archived service could not be verified.');
+        const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,followupKind),eq(closeoutField,closing.id),
+          eq(roleField,line.roleId))).limit(1);
+        if(prior){
+          if(prior.createdByUserId===who.userId&&prior.data.ownerUserId===input.ownerUserId&&prior.data.due===input.due&&
+            prior.data.staffingRoleVersion===line.roleVersion)return {followup:followupView(prior)};
+          throw conflict('This exact staffing line already has a private follow-up.');
+        }
+        const data=churchContract.church_service_followup.parse({serviceId:id,ownerUserId:input.ownerUserId,due:input.due,
+          team:'Service operations',task:line.role+': '+instruction});
+        await enforceChurchFollowupCreate({tx,tenantId:who.tenantId,slug,kind:followupKind,
+          next:{status:'assigned',data},badState:conflict,notFound:missing});
+        const [saved]=await tx.insert(items).values({tenantId:who.tenantId,createdByUserId:who.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+followupKind,title:'Review archived staffing gap',status:'assigned',
+          data:{...data,staffingCloseoutId:closing.id,staffingCloseoutDigest:frozen.digest,
+            staffingRoleId:line.roleId,staffingRoleVersion:line.roleVersion,staffingArchiveId:frozen.summary.archiveId,
+            staffingServiceVersion:frozen.summary.serviceVersion,adultStaffOwnerVerified:true},
+        }).returning();
+        return reply.code(201).send({followup:followupView(saved)});
       });
     }catch(e){return fail(reply,e);}
   });

@@ -4,6 +4,7 @@ import { registerPropertyCaseRoutes } from './property-case-routes.js';
 import { registerPropertyVendorWorkRoutes } from './property-vendor-work-routes.js';
 import { registerPropertyPreventiveRoutes } from './property-preventive-routes.js';
 import { registerPropertyOwnershipRoutes } from './property-ownership-routes.js';
+import { mountPropertyOwnershipEvidenceDeltaIfEnabled } from './property-ownership-evidence-delta-routes.js';
 import { registerPropertyBoardMinutesRoutes } from './property-board-minutes-routes.js';
 import { registerPropertyPolicyRecordsRoutes } from './property-policy-records-routes.js';
 import { mountPropertyAdvisoryPollIfEnabled } from '../lib/industry/property-advisory-poll-integration.js';
@@ -661,6 +662,7 @@ export async function registerModuleShellRoutes(app: FastifyInstance, environmen
   registerPropertyVendorWorkRoutes(app);
   registerPropertyPreventiveRoutes(app);
   registerPropertyOwnershipRoutes(app);
+  await mountPropertyOwnershipEvidenceDeltaIfEnabled(app,environment);
   registerPropertyAssessmentReviewRoutes(app);
   await mountPropertyReceivableReviewIfEnabled(app,environment);
   registerPropertyBoardMinutesRoutes(app);

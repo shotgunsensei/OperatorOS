@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativeProof} from './lib/industry-native-proof.mjs';
+
+const completed = () => industryNativeProofCases.map(({file, title}) =>
+  ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
+test('the seven declared native browser cases point to exact tracked fixture titles', () => {
+  const pattern = new RegExp(industryNativeProofGrep);
+  assert.equal(industryNativeProofCases.length, 7);
+  assert.equal(new Set(industryNativeProofCases.map(({id}) => id)).size, 7);
+  for (const {file, title} of industryNativeProofCases) {
+    const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
+    assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
+    assert.match('[chromium] ' + file + ' ' + title, pattern);
+    assert.doesNotMatch(title + ' not this test', pattern);
+  }
+  assert.equal(auditIndustryNativeProof(completed()).passed, true);
+});
+
+test('missing, duplicate, unexpected, skipped or retried native browser cases cannot pass', () => {
+  const baseline = completed();
+  assert.equal(auditIndustryNativeProof(baseline.slice(1)).results[0].result, 'missing');
+  assert.equal(auditIndustryNativeProof([...baseline, baseline[0]]).results[0].result, 'duplicate');
+  assert.equal(auditIndustryNativeProof([...baseline, {...baseline[0], title:'Another native case'}]).unexpected, 1);
+  for (const overrides of [
+    {outcome:'skipped', statuses:['skipped']},
+    {expectedStatus:'failed', statuses:['failed']},
+    {outcome:'flaky', statuses:['failed','passed']},
+    {statuses:[]},
+  ]) {
+    assert.equal(auditIndustryNativeProof([{...baseline[0], ...overrides}, ...baseline.slice(1)]).passed, false);
+  }
+});

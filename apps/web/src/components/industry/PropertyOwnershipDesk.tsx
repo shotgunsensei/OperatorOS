@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyUnitTimeZoneEntry from './PropertyUnitTimeZoneEntry';
+import PropertyOwnershipEvidenceDelta from './PropertyOwnershipEvidenceDelta';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -8,7 +9,7 @@ type Choice={id:string;name:string};
 type Directory={units:Choice[];principals:Choice[]};
 type Receipt={id:string;unitId:string|null;ownerAccountId:string|null;effectiveOn:string;recordedAt:string;priorId:string|null};
 type Period=Receipt & {untilOnExclusive:string|null};
-type Timeline={asOf:string;primary:Period|null;timeline:Period[]};
+type Timeline={asOf:string;primary:Period|null;timeline:Period[];ownershipEvidenceDeltaAvailable?:true};
 type Snapshot=Timeline & {unitId:string};
 type Draft={id:string;unitId:string;asOf:string;body:{ownerAccountId:string;effectiveOn:string;expectedPriorId:string|null;sourceConfirmed:true}};
 const root='/api/modules/hoa-property-management/primary-owner-ledger';
@@ -159,6 +160,8 @@ function Desk({tenantId}:{tenantId:string}){
           <label><input type="checkbox" name="source" required disabled={busy||Boolean(retry)}/> I verified the unit, designated owner and effective date against the association’s source records.</label>
           <button style={buttonStyles.primary} disabled={busy||Boolean(retry)}>Record verified designation</button>
         </form>}
+      {snapshot.ownershipEvidenceDeltaAvailable===true&&<PropertyOwnershipEvidenceDelta
+        key={snapshot.unitId+':'+snapshot.asOf+':'+(newest?.id??'none')} tenantId={tenantId} unitId={snapshot.unitId}/>}
       <section aria-label="Designation history">
         <h3>Immutable designation history</h3>
         {!snapshot.timeline.length?<p>No designations recorded.</p>:<ul style={{paddingInlineStart:20}}>

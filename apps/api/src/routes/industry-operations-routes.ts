@@ -1,3 +1,4 @@
+import {listPetWorkerCoverage,validCoverageDate} from '../lib/industry/pet-worker-coverage.js';
 import { registerChurchStaffingCloseoutRoutes } from './church-staffing-closeout-routes.js';
 import {registerPetCompletedCareHandoff} from './pet-completed-care-handoff-routes.js';
 import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
@@ -47,6 +48,7 @@ import { registerConstructionCloseoutRoutes } from './construction-closeout-rout
 import { recordConsignmentCheckout } from '../lib/industry/consignment-checkout.js';
 import { applyConsignmentMarkdown, scheduleConsignmentMarkdown, withdrawConsignmentMarkdown } from '../lib/industry/consignment-markdowns.js';
 import { registerConsignmentStockCsv } from '../lib/industry/consignment-stock-csv.js';
+import { registerConsignmentDocumentPreview } from '../lib/industry/consignment-document-preview.js';
 import { registerConsignmentPayoutSubset } from '../lib/industry/consignment-payout-subset.js';
 import { registerConsignmentStockReport } from '../lib/industry/consignment-stock-report.js';
 import { recordConsignmentBinTransfer } from '../lib/industry/consignment-bin-transfer.js';
@@ -260,6 +262,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   registerConsignmentPickupWorklist(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentStockReport(app,hasManagerAccess);
   registerConsignmentPayoutSubset(app,hasManagerAccess);
+  registerConsignmentDocumentPreview(app,hasManagerAccess);
   registerConsignmentStockCsv(app,hasManagerAccess);
   registerConsignmentRollForward(app,hasManagerAccess);
   await registerChurchSmallGroupJoinRoutes(app);
@@ -276,6 +279,17 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
     const path = `/v1/modules/${slug}/industry-operations`;
     if (slug === 'pet-service-manager') {
+      app.get(path + '/worker-coverage', {preHandler:writeGuards}, async(request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        if(!hasManagerAccess(request))return reply.code(404).send({error:'Worker coverage review not found.'});
+        const parsed=z.object({date:z.string().refine(validCoverageDate)}).strict().safeParse(request.query);
+        if(!parsed.success)return reply.code(400).send({error:'Choose one valid recorded visit date.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        try{return await db.transaction(tx=>listPetWorkerCoverage(tx,tenantId,parsed.data.date),
+          {isolationLevel:'repeatable read',accessMode:'read only'});}
+        catch{request.log.error('Pet worker coverage review unavailable');
+          return reply.code(503).send({error:'Worker coverage could not be verified.'});}
+      });
       registerPetCompletedCareHandoff(app,path+'/completed-care-handoff',writeGuards,hasManagerAccess,
         (tx,tenantId)=>lockScope(tx,tenantId,slug));
       app.get(path + '/care-recovery-scope', {preHandler:writeGuards}, async(request,reply)=>{
