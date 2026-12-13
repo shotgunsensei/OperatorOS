@@ -1,55 +1,10 @@
-import { z } from 'zod';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { latestAvailability, type Availability } from './food-register-availability.js';
 
-const key = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
-const label = z.string().trim().min(1).max(100);
-const maximumCents = 999_999_999;
-const money = z.number().int().min(0).max(maximumCents);
-const option = z.object({ id: key, name: label, cents: money }).strict();
-const group = z.object({
-  id: key, name: label, minimum: z.number().int().min(0).max(8), maximum: z.number().int().min(1).max(8),
-  options: z.array(option).min(1).max(12),
-}).strict();
-const variant = z.object({ id: key, name: label, priceCents: money.min(1) }).strict();
-const item = z.object({
-  id: key, name: label, allergyNotes: z.string().trim().max(300),
-  prepLane: z.enum(['hot','cold']).optional(),
-  variants: z.array(variant).min(1).max(10), modifierGroups: z.array(group).max(8),
-}).strict();
-const unique = (ids: readonly string[]) => new Set(ids).size === ids.length;
+import { registerMenuDefinition, type RegisterMenuDefinition } from '@operatoros/sdk/food-register-pricing';
+export { registerMenuDefinition, type RegisterMenuDefinition };
 
-export const registerMenuDefinition = z.object({
-  label, taxBasisPoints: z.number().int().min(0).max(10_000),
-  effectiveAt: z.string().datetime({ offset: true }).transform(value => new Date(value).toISOString()).nullable(),
-  favoriteItemIds: z.array(key).max(24), items: z.array(item).min(1).max(60),
-}).strict().superRefine((menu, ctx) => {
-  const invalid = (path: (string | number)[], message: string) =>
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path, message });
-  const ids = menu.items.map(entry => entry.id);
-  if (!unique(ids)) invalid(['items'],'Item IDs must be unique.');
-  const available = new Set(ids);
-  if (!unique(menu.favoriteItemIds) || menu.favoriteItemIds.some(id => !available.has(id))) {
-    invalid(['favoriteItemIds'],'Favorites must be distinct items in this menu.');
-  }
-  for (const [i,entry] of menu.items.entries()) {
-    if (!unique(entry.variants.map(v => v.id))) invalid(['items',i,'variants'],'Variant IDs must be unique per item.');
-    if (!unique(entry.modifierGroups.map(g => g.id)) || !unique(entry.modifierGroups.flatMap(g => g.options.map(o => o.id)))) {
-      invalid(['items',i,'modifierGroups'],'Group and option IDs must be unambiguous per item.');
-    }
-    let maxPrice = Math.max(...entry.variants.map(v => v.priceCents));
-    for (const [j,g] of entry.modifierGroups.entries()) {
-      if (g.minimum > g.maximum || g.maximum > g.options.length) {
-        invalid(['items',i,'modifierGroups',j],'Selection counts must match the available options.');
-      }
-      maxPrice += g.options.map(o => o.cents).sort((a,b) => b - a).slice(0,g.maximum).reduce((sum,n) => sum+n,0);
-    }
-    if (maxPrice > maximumCents) invalid(['items',i],'A variant and its add-ons exceed the maximum sale amount.');
-  }
-});
-
-export type RegisterMenuDefinition = z.infer<typeof registerMenuDefinition>;
 type Menu = {
   id: string; stationId: string; definition: RegisterMenuDefinition;
   effectiveAt: string | Date; publishedAt: string | Date;

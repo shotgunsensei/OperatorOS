@@ -572,6 +572,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('PUT',enrollPath,cashier,request),200),grant);
       assert.deepEqual(await enrollOfflineDrawer(offlineScope,request),grant);
       assert.equal(grant.menuId,next);
+      assert.equal(grant.stationId,s);
+      assert.deepEqual(grant.definition,check(await call('GET',menus+'active',cashier),200).definition);
       assert.deepEqual(grant.soldOutItemIds,['salsa']);
       const otherDevice=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
       const changed={...request,devicePublicKey:otherDevice.publicKey.export({type:'spki',format:'der'}).toString('base64url')};
@@ -595,6 +597,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const { offlineCashMessage, reconcileOfflineCash } =
         await import('../src/lib/industry/food-register-offline-cash.js');
       const quoteCents = finalPayment.appliedCents + 200;
+      const { quoteRegisterMenuSelection }=await import('@operatoros/sdk/food-register-pricing');
+      assert.equal(quoteRegisterMenuSelection(grant.definition,clientOrder).totalCents,quoteCents);
       const sale = {orderId:randomUUID(),receivedCents:quoteCents+133,expectedTotalCents:quoteCents,
         tipCents:clientOrder.tipCents,lines:clientOrder.lines};
       const batch = {grantId:request.grantId,menuId:next,complete:true as const,sales:[sale]};

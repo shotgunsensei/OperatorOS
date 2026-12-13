@@ -20,18 +20,39 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
   await attach(context);
   await page.goto(origin);
   const scope={tenant:randomUUID(),actor:randomUUID(),drawer:randomUUID()};
-  const menuId=randomUUID(),grantId=randomUUID(),orderId=randomUUID(),receiptId=randomUUID();
-  const sale={orderId,expectedTotalCents:250,receivedCents:300,tipCents:0,
-    lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:[]}]};
-  const ready=await page.evaluate(async ({scope,menuId,grantId,sale})=>{
+  const stationId=randomUUID(),menuId=randomUUID(),grantId=randomUUID(),orderId=randomUUID(),receiptId=randomUUID();
+  const sale={orderId,expectedTotalCents:270,receivedCents:300,tipCents:0,
+    lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:['oat']}]};
+  const tea={id:'tea',name:'Tea',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:225}],
+    modifierGroups:[{id:'milk',name:'Milk',minimum:1,maximum:1,options:[{id:'oat',name:'Oat',cents:25}]}]};
+  const definition={label:'Frozen menu',taxBasisPoints:800,effectiveAt:null,favoriteItemIds:['tea'],
+    items:[tea,{...tea,id:'empty',name:'Sold out'}]};
+  const grant={grantId,menuId,stationId,definition,soldOutItemIds:['empty'],expiresAt:new Date(Date.now()+120_000).toISOString()};
+  const ready=await page.evaluate(async ({scope,menuId,grantId,grant,stationId,sale})=>{
     const api=globalThis as unknown as {journal:typeof import('../src/components/industry/food-offline-journal').withOfflineCashJournal};
     return api.journal(scope,async j=>{
-      const request=await j.prepare(menuId,grantId);
+      const request=await j.prepare(menuId,grantId,stationId);
       if((await j.inspect()).state!=='prepared')throw new Error('No durable enrollment request');
-      await j.confirm({grantId,menuId,soldOutItemIds:['empty'],expiresAt:new Date(Date.now()+120_000).toISOString()});
-      const stale=new Date(Date.now()-1000).toISOString();
-      await j.confirm({grantId,menuId,soldOutItemIds:['empty'],expiresAt:stale}).then(()=>{throw new Error('replaced grant');},
+      await j.confirm({...grant,stationId:crypto.randomUUID()}).then(()=>{throw new Error('wrong station armed');},
         (error:Error)=>{if(error.message!=='GRANT_CONFLICT')throw error;});
+      await j.confirm({...grant,definition:{}} as typeof grant).then(()=>{throw new Error('invalid menu armed');},
+        (error:Error)=>{if(error.message!=='GRANT_CONFLICT')throw error;});
+      await j.confirm(grant);
+      const stale=new Date(Date.now()-1000).toISOString();
+      await j.confirm({...grant,expiresAt:stale}).then(()=>{throw new Error('replaced grant');},
+        (error:Error)=>{if(error.message!=='GRANT_CONFLICT')throw error;});
+      await j.confirm({...grant,definition:{...grant.definition,taxBasisPoints:1000}}).then(()=>{throw new Error('changed quote under same menu ID');},
+        (error:Error)=>{if(error.message!=='GRANT_CONFLICT')throw error;});
+      const provisioned=await j.readMenu();
+      if(provisioned.menuId!==menuId||provisioned.stationId!==stationId||provisioned.soldOutItemIds[0]!=='empty')
+        throw new Error('wrong menu binding');
+      provisioned.definition.taxBasisPoints=2500;
+      const quote=await j.quote(sale);
+      if(quote.totalCents!==270||quote.taxCents!==20||quote.subtotalCents!==250)throw new Error('wrong menu quote');
+      await j.beginHandoff({...sale,expectedTotalCents:250}).then(()=>{throw new Error('short cash offer');},
+        (error:Error)=>{if(error.message!=='OFFLINE_TOTAL_MISMATCH')throw error;});
+      await j.beginHandoff({...sale,lines:[{...sale.lines[0],modifierIds:[]}]}).then(()=>{throw new Error('required modifier skipped');},
+        (error:Error)=>{if(error.message!=='INVALID_SALE')throw error;});
       await j.record(sale).then(()=>{throw new Error('recorded without a handoff');},
         (error:Error)=>{if(error.message!=='HANDOFF_REQUIRED')throw error;});
       const sold={...sale,lines:[{...sale.lines[0],itemId:'empty'}]};
@@ -64,7 +85,7 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
         throw new Error('failed final write lost pending handoff');
       return {request,first,retry};
     });
-  },{scope,menuId,grantId,sale});
+  },{scope,menuId,grantId,grant,stationId,sale});
   expect(ready.first).toEqual('collect');
   expect(ready.retry).toEqual('pending');
   const publicKey=createPublicKey({key:Buffer.from(ready.request.devicePublicKey,'base64url'),format:'der',type:'spki'});
@@ -95,6 +116,8 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
     const api=globalThis as unknown as {journal:typeof import('../src/components/industry/food-offline-journal').withOfflineCashJournal};
     return api.journal(scope,async j=>{
       const status=await j.inspect();
+      if((await j.readMenu()).definition.taxBasisPoints!==800||(await j.quote(sale)).totalCents!==270)
+        throw new Error('pinned quote lost on reopen');
       if(status.state!=='handoff_pending'||status.pendingOrderId!==sale.orderId)throw new Error('handoff lost on reopen');
       await j.seal([]).then(()=>{throw new Error('discarded pending cash');},
         (error:Error)=>{if(error.message!=='HANDOFF_PENDING')throw error;});
@@ -117,7 +140,7 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
   const parsed=JSON.parse(firstSeal);
   expect(verify('sha256',Buffer.from(JSON.stringify([
     'operatoros-food-offline-cash-v1',scope.tenant,scope.actor,scope.drawer,grantId,menuId,true,
-    [[orderId,250,300,0,[['tea','standard',1,[]]]]],
+    [[orderId,270,300,0,[['tea','standard',1,['oat']]]]],
   ])),{key:publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(parsed.signature,'base64url'))).toBe(true);
   await second.close();
 
@@ -142,8 +165,8 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
       const afterRestart=await j.seal([sale.orderId]);
       await j.record(sale).then(()=>{throw new Error('post-seal sale accepted');},
         (error:Error)=>{if(error.message!=='JOURNAL_NOT_OPEN')throw error;});
-      const item={orderId:sale.orderId,receiptId,appliedCents:250,changeCents:50};
-      await j.confirmReceipt({grantId,sales:[{...item,changeCents:49}]}).then(()=>{throw new Error('bad receipt accepted');},
+      const item={orderId:sale.orderId,receiptId,appliedCents:270,changeCents:30};
+      await j.confirmReceipt({grantId,sales:[{...item,changeCents:29}]}).then(()=>{throw new Error('bad receipt accepted');},
         (error:Error)=>{if(error.message!=='RECEIPT_MISMATCH')throw error;});
       await j.confirmReceipt({grantId,sales:[item]});
       return {afterRestart,state:(await j.inspect()).state};

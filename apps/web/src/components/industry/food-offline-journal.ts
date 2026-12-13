@@ -1,13 +1,16 @@
+import { quoteRegisterMenuSelection, registerMenuDefinition, type RegisterMenuDefinition } from '@operatoros/sdk/food-register-pricing';
+
 // Local pilot primitive only. No UI should offer cash capture until the
 // exact offline shell, durable storage and server enrollment are all proven.
 type Scope = {tenant:string;actor:string;drawer:string};
 type Line = {itemId:string;variantId:string;quantity:number;modifierIds:string[]};
 type Sale = {orderId:string;expectedTotalCents:number;receivedCents:number;tipCents:number;lines:Line[]};
-type Grant = {grantId:string;menuId:string;soldOutItemIds:string[];expiresAt:string};
+type Grant = {grantId:string;menuId:string;stationId:string;definition:RegisterMenuDefinition;soldOutItemIds:string[];expiresAt:string};
+type Selection=Pick<Sale,'lines'|'tipCents'>;
 type Enrollment = {grantId:string;expectedMenuId:string;devicePublicKey:string;signature:string};
 type Receipt = {grantId:string;sales:Array<{orderId:string;receiptId:string;appliedCents:number;changeCents:number}>};
 type Entry = {
-  key:string; privateKey:CryptoKey; enrollment:Enrollment; grant?:Grant;
+  key:string; privateKey:CryptoKey; enrollment:Enrollment; stationId:string; grant?:Grant;
   sales:Sale[]; lastCaptureAt:number; serialized?:string; receipt?:Receipt;
   handoff?:{sale:Sale;startedAt:number};
 };
@@ -74,6 +77,14 @@ function normalizeSale(input:Sale,grant:Grant):Sale {
     tipCents:input.tipCents,lines};
 }
 
+function price(input:Selection,grant:Grant) {
+  if(!grant.definition)failure('JOURNAL_NOT_OPEN');
+  if(!Array.isArray(input.lines)||input.lines.length>50||input.lines.some(line=>grant.soldOutItemIds.includes(line.itemId)))
+    failure('INVALID_SALE');
+  try { return quoteRegisterMenuSelection(grant.definition,input); }
+  catch { return failure('INVALID_SALE'); }
+}
+
 function batchPayload(grant:Grant,sales:Sale[],signature:string) {
   return {grantId:grant.grantId,menuId:grant.menuId,complete:true,sales,signature};
 }
@@ -81,7 +92,9 @@ function batchPayload(grant:Grant,sales:Sale[],signature:string) {
 type Journal = {
   inspect:()=>Promise<{state:'missing'|'prepared'|'active'|'handoff_pending'|'sealed'|'settled';orderIds:string[];pendingOrderId?:string}>;
   beginHandoff:(sale:Sale)=>Promise<'collect'|'pending'|'recorded'>;
-  prepare:(menuId:string,grantId:string)=>Promise<Enrollment>;
+  prepare:(menuId:string,grantId:string,stationId:string)=>Promise<Enrollment>;
+  readMenu:()=>Promise<Pick<Grant,'menuId'|'stationId'|'definition'|'soldOutItemIds'>>;
+  quote:(input:Selection)=>Promise<ReturnType<typeof price>>;
   confirm:(grant:Grant)=>Promise<void>;
   record:(sale:Sale)=>Promise<{sequence:number;replayed:boolean}>;
   seal:(confirmedOrderIds:readonly string[])=>Promise<string>;
@@ -120,11 +133,11 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
         return {state:!e?'missing':e.receipt?'settled':e.serialized?'sealed':e.handoff?'handoff_pending':e.grant?'active':'prepared',
           orderIds:e?.sales.map(sale=>sale.orderId)??[],...(e?.handoff?{pendingOrderId:e.handoff.sale.orderId}:{})};
       }),
-      prepare:(menuId,grantId)=>use(async()=>{
-        if(!UUID.test(menuId)||!UUID.test(grantId))failure('GRANT_CONFLICT');
+      prepare:(menuId,grantId,stationId)=>use(async()=>{
+        if(!UUID.test(menuId)||!UUID.test(grantId)||!UUID.test(stationId))failure('GRANT_CONFLICT');
         const existing=await read(db,key);
         if(existing){
-          if(existing.enrollment.grantId!==grantId||existing.enrollment.expectedMenuId!==menuId||existing.serialized)
+          if(existing.enrollment.grantId!==grantId||existing.enrollment.expectedMenuId!==menuId||existing.stationId!==stationId||existing.serialized)
             failure('GRANT_CONFLICT');
           return existing.enrollment;
         }
@@ -134,26 +147,40 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
         const signature=await signed(pair.privateKey,['operatoros-food-register-offline-enroll-v1',...ids(scope),
           grantId,menuId,publicKey]);
         const enrollment={grantId,expectedMenuId:menuId,devicePublicKey:publicKey,signature};
-        await persist(db,{key,privateKey:pair.privateKey,enrollment,sales:[],lastCaptureAt:0});
+        await persist(db,{key,privateKey:pair.privateKey,enrollment,stationId,sales:[],lastCaptureAt:0});
         const stored=await required();
-        if(stored.privateKey.extractable||stored.enrollment.signature!==signature)failure('JOURNAL_NOT_SAVED');
+        if(stored.privateKey.extractable||stored.enrollment.signature!==signature||stored.stationId!==stationId)failure('JOURNAL_NOT_SAVED');
         return enrollment;
       }),
+      // Accept only the JSON from the successful same-origin enrollment call.
       confirm:grant=>use(async()=>{
         const e=await required();
+        const menu=registerMenuDefinition.safeParse(grant.definition);
         if(grant.grantId!==e.enrollment.grantId||grant.menuId!==e.enrollment.expectedMenuId||
+          !UUID.test(grant.stationId)||grant.stationId!==e.stationId||!menu.success||
           !Array.isArray(grant.soldOutItemIds)||grant.soldOutItemIds.length>60||
-          grant.soldOutItemIds.some(value=>!ITEM.test(value))||
+          grant.soldOutItemIds.some(value=>!menu.data.items.some(item=>item.id===value))||
           new Set(grant.soldOutItemIds).size!==grant.soldOutItemIds.length||
           typeof grant.expiresAt!=='string'||!Number.isFinite(Date.parse(grant.expiresAt))||
           new Date(grant.expiresAt).toISOString()!==grant.expiresAt||e.serialized)failure('GRANT_CONFLICT');
-        const pinned={grantId:grant.grantId,menuId:grant.menuId,soldOutItemIds:[...grant.soldOutItemIds].sort(),
+        const pinned={grantId:grant.grantId,menuId:grant.menuId,stationId:grant.stationId,definition:menu.data,soldOutItemIds:[...grant.soldOutItemIds].sort(),
           expiresAt:grant.expiresAt};
         if(e.grant){
           if(serialize(e.grant)!==serialize(pinned))failure('GRANT_CONFLICT');
           return;
         }
         await persist(db,{...e,grant:pinned});
+      }),
+      readMenu:()=>use(async()=>{
+        const {grant}=await required();
+        if(!grant?.definition)failure('JOURNAL_NOT_OPEN');
+        const {menuId,stationId,definition,soldOutItemIds}=grant;
+        return {menuId,stationId,definition,soldOutItemIds};
+      }),
+      quote:input=>use(async()=>{
+        const e=await required();
+        if(!e.grant)failure('JOURNAL_NOT_OPEN');
+        return price(input,e.grant);
       }),
       beginHandoff:sale=>use(async()=>{
         const e=await required();
@@ -170,6 +197,8 @@ export async function withOfflineCashJournal<T>(inputScope:Scope,run:(journal:Jo
           if(serialize(e.handoff.sale)!==serialize(normalized))failure('SALE_CONFLICT');
           return 'pending'; // Never offer to collect again, even in the same tab.
         }
+        if(price(normalized,grant).totalCents!==normalized.expectedTotalCents)
+          failure('OFFLINE_TOTAL_MISMATCH');
         const now=Date.now();
         const expiry=Date.parse(grant.expiresAt);
         if(now>=expiry||now<e.lastCaptureAt)failure('GRANT_NOT_CURRENT');

@@ -4,7 +4,7 @@ import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { registerMenuDefinition, type RegisterMenuDefinition } from './food-register-menu.js';
 import { latestAvailability } from './food-register-availability.js';
-import { quoteOrder } from './food-register-money.js';
+import { quoteRegisterMenuSelection } from '@operatoros/sdk/food-register-pricing';
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 export const registerOrderInput = z.object({
@@ -34,24 +34,8 @@ export class RegisterOrderError extends Error {
 }
 
 export function quoteTicket(menu: RegisterMenuDefinition, input: Input) {
-  const details = input.lines.map(selection => {
-    const item = menu.items.find(value => value.id === selection.itemId);
-    const variant = item?.variants.find(value => value.id === selection.variantId);
-    if (!item || !variant) throw new RegisterOrderError('REGISTER_INVALID_ORDER');
-    return { item, variant, selection };
-  });
   try {
-    const quoted = quoteOrder(details.map(({item,variant,selection}) => ({
-      name: item.name, unitCents: variant.priceCents, quantity: selection.quantity,
-      modifierGroups: item.modifierGroups, selectedModifierIds: selection.modifierIds,
-    })), { discountCents: 0, tipCents: input.tipCents, taxBasisPoints: menu.taxBasisPoints });
-    return {
-      ...quoted, lines: quoted.lines.map((line, i) => ({
-        ...line, itemId: details[i].item.id, variantId: details[i].variant.id,
-        variantName: details[i].variant.name, allergyNotes: details[i].item.allergyNotes,
-        ...(details[i].item.prepLane ? { prepLane: details[i].item.prepLane } : {}),
-      })),
-    };
+    return quoteRegisterMenuSelection(menu,input);
   } catch (error) {
     if (error instanceof RangeError) throw new RegisterOrderError('REGISTER_INVALID_ORDER');
     throw error;

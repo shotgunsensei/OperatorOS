@@ -6,6 +6,7 @@ import { databasePool, db } from '../../db.js';
 import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { latestAvailability } from './food-register-availability.js';
+import { registerMenuDefinition } from '@operatoros/sdk/food-register-pricing';
 
 type Scope={tenant:string;actor:string;drawer:string};
 const uuid=z.string().uuid().refine(s=>s===s.toLowerCase());
@@ -14,7 +15,7 @@ const enrollment=z.object({grantId:uuid,expectedMenuId:uuid,
   signature:z.string().regex(/^[A-Za-z0-9_-]{86}$/),
 }).strict();
 type Enrollment=z.infer<typeof enrollment>;
-type Reply={grantId:string;menuId:string;soldOutItemIds:string[];expiresAt:string|Date};
+type GrantRow={grantId:string;menuId:string;stationId:string;soldOutItemIds:string[];expiresAt:string|Date};
 type Code='REGISTER_OFFLINE_UNAVAILABLE'|'REGISTER_OFFLINE_DEVICE_PROOF'|'REGISTER_OFFLINE_MENU_CHANGED'|
   'REGISTER_OFFLINE_BATCH_INVALID'|'REGISTER_OFFLINE_BATCH_CONFLICT'|'REGISTER_OFFLINE_TOTAL_MISMATCH'|
   'REGISTER_OFFLINE_GRANT_CONFLICT'|'REGISTER_DRAWER_ORDERS_PENDING'|'REGISTER_DRAWER_OFFLINE_PENDING'|'REGISTER_DRAWER_OFFLINE_ALREADY_USED';
@@ -101,8 +102,8 @@ export function disposablePilotDatabase(tenant:string) {
   } catch {return null;}
 }
 
-const resultColumns=sql`id AS "grantId",menu_id AS "menuId",sold_out_item_ids AS "soldOutItemIds",expires_at AS "expiresAt"`;
-const serialize=(row:Reply)=>({...row,expiresAt:new Date(row.expiresAt).toISOString()});
+const serialize=(row:GrantRow,definition:unknown)=>({...row,definition:registerMenuDefinition.parse(definition),
+  expiresAt:new Date(row.expiresAt).toISOString()});
 
 // Internal synthetic service only. Do not mount an HTTP route until there is a
 // tested signed cash reconciliation path and a controlled durable browser shell.
@@ -128,14 +129,17 @@ export async function enrollOfflineDrawer(s:Scope,input:unknown) {
     const station=await tx.execute(sql`SELECT 1 FROM food_register_stations WHERE tenant_id=${s.tenant}
       AND id=${drawer.stationId} AND cashier_id=${s.actor} FOR NO KEY UPDATE`);
     if(!station.rows.length)throw new RegisterOfflineError('REGISTER_OFFLINE_UNAVAILABLE');
-    const prior=(await tx.execute<Reply & {matches:boolean;reconciledAt:Date|null}>(sql`
-      SELECT ${resultColumns},reconciled_at AS "reconciledAt",
-        (menu_id=${command.expectedMenuId} AND device_public_key=${command.devicePublicKey} AND actor_id=${s.actor}) AS matches
-      FROM food_register_offline_grants WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND id=${command.grantId}::uuid`)).rows[0];
+    const prior=(await tx.execute<GrantRow & {definition:unknown;matches:boolean;reconciledAt:Date|null}>(sql`
+      SELECT g.id AS "grantId",g.menu_id AS "menuId",g.station_id AS "stationId",m.definition,
+        g.sold_out_item_ids AS "soldOutItemIds",g.expires_at AS "expiresAt",g.reconciled_at AS "reconciledAt",
+        (g.menu_id=${command.expectedMenuId} AND g.device_public_key=${command.devicePublicKey} AND g.actor_id=${s.actor}) AS matches
+      FROM food_register_offline_grants g JOIN food_register_menus m
+      ON m.tenant_id=g.tenant_id AND m.station_id=g.station_id AND m.id=g.menu_id
+      WHERE g.tenant_id=${s.tenant} AND g.drawer_id=${s.drawer} AND g.id=${command.grantId}::uuid`)).rows[0];
     if(prior){
-      const {matches,reconciledAt,...row}=prior;
+      const {matches,reconciledAt,definition,...row}=prior;
       if(!matches||reconciledAt)throw new RegisterOfflineError('REGISTER_OFFLINE_GRANT_CONFLICT');
-      return serialize(row);
+      return serialize(row,definition);
     }
     if(await drawerHasOfflineHold(tx,s.tenant,s.drawer))throw new RegisterOfflineError('REGISTER_DRAWER_OFFLINE_PENDING');
     // Enrollment and reconciliation both lock the drawer. A reconciled session
@@ -147,20 +151,21 @@ export async function enrollOfflineDrawer(s:Scope,input:unknown) {
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer} AND remaining_cents>0 AND voided_at IS NULL LIMIT 1`);
     if(pending.rows.length)throw new RegisterOfflineError('REGISTER_DRAWER_ORDERS_PENDING');
 
-    const active=(await tx.execute<{id:string;soldOutItemIds:string[]}>(sql`
+    const active=(await tx.execute<{id:string;definition:unknown;soldOutItemIds:string[]}>(sql`
       WITH active AS (SELECT * FROM food_register_menus WHERE tenant_id=${s.tenant} AND station_id=${drawer.stationId}
         AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1)
-      SELECT m.id,COALESCE((SELECT json_agg(item->>'id' ORDER BY item->>'id')
+      SELECT m.id,m.definition,COALESCE((SELECT json_agg(item->>'id' ORDER BY item->>'id')
         FROM jsonb_array_elements(m.definition->'items') AS item
         CROSS JOIN LATERAL (${latestAvailability(sql`m.tenant_id`,sql`m.station_id`,sql`item->>'id'`)}) state
         WHERE state.sold_out),'[]'::json) AS "soldOutItemIds" FROM active m`)).rows[0];
     if(active?.id!==command.expectedMenuId)throw new RegisterOfflineError('REGISTER_OFFLINE_MENU_CHANGED');
     const now=sql`statement_timestamp()`;
-    const row=(await tx.execute<Reply>(sql`INSERT INTO food_register_offline_grants
+    const row=(await tx.execute<GrantRow>(sql`INSERT INTO food_register_offline_grants
       (tenant_id,drawer_id,station_id,id,actor_id,menu_id,device_public_key,sold_out_item_ids,created_at,expires_at)
       VALUES (${s.tenant},${s.drawer},${drawer.stationId},${command.grantId}::uuid,${s.actor},${active.id},
         ${command.devicePublicKey},${JSON.stringify(active.soldOutItemIds)}::jsonb,${now},${now}+interval '45 minutes')
-      RETURNING ${resultColumns}`)).rows[0];
-    return serialize(row);
+      RETURNING id AS "grantId",menu_id AS "menuId",station_id AS "stationId",
+        sold_out_item_ids AS "soldOutItemIds",expires_at AS "expiresAt"`)).rows[0];
+    return serialize(row,active.definition);
   });
 }

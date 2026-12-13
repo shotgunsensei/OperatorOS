@@ -48,3 +48,14 @@ batch. If an attended count confirms cash was received, recording the same
 sale atomically stores it and clears the marker, even after the grant expires.
 A failed final write leaves the marker intact. There is no automatic
 cancellation or assumption of payment, and no cashier-facing UI in this slice.
+
+The synthetic enrollment response now includes the authoritative immutable menu
+definition and its assigned station. The journal pins that snapshot and the
+grant's sold-out list for this drawer, not a later menu fetch. It rejects
+missing menus, a different station, or changes to a confirmed snapshot. The
+server and journal use the same bounded integer-cent quote implementation,
+including variants, required modifiers, tax and tips. The journal checks the
+total before offering to collect; the server still computes it independently
+from its own stored menu when syncing. Nothing from the grant is stored in
+the public shell cache. No database migration or live cashier feature is
+introduced here.
