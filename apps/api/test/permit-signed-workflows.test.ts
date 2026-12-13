@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import { db } from '../src/db.js';
+import { activityFeed, moduleWorkflowItems, tenantModules } from '../src/schema.js';
+import { cleanupModule,cleanupUser,createTestModule,createTestUser,ensureSchemaReady } from './_setup.js';
+
+test('signed-in permit and warranty commands preserve scoped immutable history', async()=>{
+  await ensureSchemaReady();
+  const fastify=(await import('fastify')).default;
+  const cookie=(await import('@fastify/cookie')).default;
+  const {signToken}=await import('../src/lib/auth.js');
+  const {registerIndustryOperationsRoutes}=await import('../src/routes/industry-operations-routes.js');
+  const app=fastify();
+  const roster: Awaited<ReturnType<typeof createTestUser>>[]=[];
+  let module: Awaited<ReturnType<typeof createTestModule>>|undefined;
+  const base='/v1/modules/permit-warranty/industry-operations';
+  type Actor=Awaited<ReturnType<typeof createTestUser>>;
+  const auth=(u:Actor)=>({
+    authorization:'Bearer '+signToken({userId:u.id,email:u.email,role:u.role,tokenVersion:u.tokenVersion,sessionType:'platform'}),
+    'x-tenant-id':u.currentTenantId,
+  });
+  const call=(method:'GET'|'POST'|'PATCH',u:Actor,payload?:Record<string,unknown>,id?:string)=>
+    app.inject({method,url:base+(id?'/'+id:''),headers:auth(u),payload});
+  const accepted=(response:Awaited<ReturnType<typeof call>>,status:number)=>{
+    assert.equal(response.statusCode,status,response.body);
+    return response.json();
+  };
+  try{
+    const owner=await createTestUser();roster.push(owner);
+    const outsider=await createTestUser();roster.push(outsider);
+    module=await createTestModule('permit-warranty');
+    await db.insert(tenantModules).values(roster.map(u=>({
+      tenantId:u.currentTenantId,moduleId:module!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await app.register(cookie);
+    await registerIndustryOperationsRoutes(app);
+    await app.ready();
+    const add=(kind:string,title:string,data:Record<string,string>,u=owner)=>call('POST',u,{kind,title,data});
+    const patch=(row:{id:string;version:number},body:Record<string,unknown>,u=owner)=>call('PATCH',u,{expectedVersion:row.version,...body},row.id);
+    const project=accepted(await add('project','Synthetic reception retrofit',{site:'Example address',owner:'Example coordinator',targetDate:'2026-12-21'}),201);
+    const permit=accepted(await add('permit','Building permit',{projectId:project.id,authority:'Example County',number:'',nextDate:'2026-12-14',note:''}),201);
+    const inspection=accepted(await add('inspection','Door egress check',{permitId:permit.id,date:'2026-12-14',inspector:'Example inspector',result:''}),201);
+    const issue={inspectionId:inspection.id,occurred:'2026-12-14',inspector:'Example inspector',outcome:'corrections_required',findings:'Repair door closer',correctionDue:'2026-12-16',reference:'SYN-001'};
+    accepted(await add('inspection_attempt','Foreign attempt',issue,outsider),404);
+    const failed=accepted(await add('inspection_attempt','Needs correction',issue),201);
+    accepted(await patch(failed,{title:'Forged passing title'}),409);
+    accepted(await patch(failed,{data:{findings:'Rewritten cross-tenant'}},outsider),404);
+    const passed=accepted(await add('inspection_attempt','Passed at reinspection',{...issue,occurred:'2026-12-16',outcome:'passed',findings:'Door closer passed',correctionDue:'',reference:'SYN-002'}),201);
+    const claim=accepted(await add('warranty','Door latch callback',{projectId:project.id,reported:'2026-12-16',due:'2026-12-20',contact:'Example property lead',note:'Latch sticks',resolution:''}),201);
+    const work={claimId:claim.id,appointment:'2026-12-18',assignee:'Example technician',arrival:'',completed:'',summary:'',evidence:''};
+    accepted(await add('warranty_visit','Cross-tenant visit',work,outsider),404);
+    const dispatch=accepted(await add('warranty_visit','Assigned visit',work),201);
+    const final={completed:'2026-12-18',summary:'Replaced strike plate',evidence:'SYN-003'};
+    accepted(await patch(dispatch,{status:'completed',data:{arrival:'2026-12-18',...final}}),409);
+    const arrival=accepted(await patch(dispatch,{status:'arrived',data:{arrival:'2026-12-18'}}),200);
+    accepted(await patch(arrival,{status:'completed',data:final},outsider),404);
+    const completed=accepted(await patch(arrival,{status:'completed',data:final}),200);
+    accepted(await patch(completed,{data:{evidence:'Altered proof'}}),409);
+    const saved=accepted(await call('GET',owner),200).records as Array<{id:string;status:string;data:Record<string,string>}>;
+    const byId=new Map(saved.map(entry=>[entry.id,entry]));
+    assert.equal(byId.get(failed.id)?.data.findings,'Repair door closer');
+    assert.equal(byId.get(passed.id)?.data.outcome,'passed');
+    assert.equal(byId.get(completed.id)?.data.evidence,'SYN-003');
+    assert.equal(byId.get(claim.id)?.status,'reported','repair completion is not a coverage/claim decision');
+    assert.deepEqual(accepted(await call('GET',outsider),200).records,[]);
+  }finally{
+    await app.close();
+    const ids=roster.map(u=>u.currentTenantId);
+    if(ids.length){
+      await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,ids));
+      await db.delete(tenantModules).where(inArray(tenantModules.tenantId,ids));
+    }
+    for(const user of [...roster].reverse())await cleanupUser(user.id);
+    if(module)await cleanupModule(module.id);
+  }
+});
