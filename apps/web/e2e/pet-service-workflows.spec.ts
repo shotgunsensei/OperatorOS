@@ -33,8 +33,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',visit_dispatch:'open',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='visit_dispatch'){
+       const visit=rows.find(r=>r.id===body.data.visitId)!;
+       const original=rows.find(r=>r.id===visit.data.workerQualificationId)!;
+       Object.assign(saved.data,{originalQualificationId:original.id,originalWorkerId:original.data.workerId,
+         originalStaff:visit.data.staff,originalBookingVersion:visit.version,visitDate:visit.data.date,visitTime:visit.data.startTime});
+     }
      if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
      if(body.kind==='class_series'){
        expect(body.data.timeZone).toBe('America/New_York');
@@ -55,6 +61,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
           minimumTrialsSnapshot:goal.data.minimumTrials});
       }
 
+      if(old.kind==='visit_dispatch'&&body.status==='reassigned'){
+        const backup=rows.find(r=>r.id===body.data.replacementQualificationId)!;
+        const booking=rows.find(r=>r.id===old.data.visitId)!;
+        Object.assign(booking.data,{staff:backup.title,workerQualificationId:backup.id});
+        booking.version+=1;
+        Object.assign(saved.data,{replacementWorkerId:backup.data.workerId,replacementStaff:backup.title,
+          reassignedBookingVersion:booking.version});
+      }
       if(old.kind==='class_series'&&body.status==='published'){
         for(const entry of JSON.parse(String(old.data.preview))){
           rows.push(row('new-'+rows.length,'group_class',old.title,'open',{...entry,
@@ -317,4 +331,39 @@ test('pet progress can go on an owner report only after an explicit share choice
   for await(const part of await download.createReadStream())result.push(Buffer.from(part));
   expect(Buffer.concat(result).toString('utf8')).toBe(
     'Visit report for Moss\nVisit date: 2027-11-02\nOutcome: Completed as planned\n\nWe practiced calm waits at the door.\n\nTraining progress: Calm doorway · 4 of 5 successful attempts\n');
+});
+
+
+test('pet manager records a coverage incident and assigns a qualified backup on the original visit',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:''}),
+    row('primary','worker_qualification','Morgan','qualified',{...terms,workerId:'morgan'}),
+    row('backup','worker_qualification','Casey','qualified',{...terms,workerId:'casey'}),
+    row('affected','service_booking','Private training','booked',{petId:'pet',date:'2027-07-09',startTime:'10:00',duration:45,
+      staff:'Morgan',workerQualificationId:'primary',location:'Blue studio',instruction:'',followUp:''})];
+  await openFixture(page,'pet',records);
+  const panel=page.getByText('Visit dispatch',{exact:true});
+  await panel.click();
+  await page.getByRole('button',{name:'Report coverage issue'}).click();
+  const opening=page.getByRole('form',{name:'Report visit dispatch incident'});
+  await opening.getByLabel('Affected visit').selectOption({label:'2027-07-09 10:00 · Private training · Morgan'});
+  await opening.getByLabel('Coverage issue').selectOption('missed');
+  await opening.getByLabel('Private incident note').fill('Morgan was unable to attend.');
+  await opening.getByRole('button',{name:'Open dispatch incident'}).click();
+  const incident=page.getByRole('article',{name:'2027-07-09 dispatch'});
+  await expect(incident.getByText('Original worker: Morgan',{exact:true})).toBeVisible();
+  const form=incident.getByRole('form',{name:'Resolve dispatch incident'});
+  await form.getByLabel('Backup worker').selectOption({label:'Casey'});
+  await form.getByLabel('Decision reason').fill('Casey confirmed coverage.');
+  await form.getByRole('button',{name:'Record dispatch decision'}).click();
+  await expect(page.getByRole('button',{name:'Refresh'})).toBeEnabled();
+  await expect(panel).toBeVisible();
+  if(!await panel.evaluate(element=>element.parentElement?.hasAttribute('open')))await panel.click();
+  await expect(incident.getByText('Reassigned to Casey',{exact:true})).toBeVisible();
+  await expect(incident.getByText('Original worker: Morgan',{exact:true})).toBeVisible();
+  await page.getByLabel('Agenda date').fill('2027-07-09');
+  await expect(page.getByText('Casey · Blue studio',{exact:true})).toBeVisible();
+  expect(records.filter(r=>r.kind==='service_booking').map(r=>r.id)).toEqual(['affected']);
 });

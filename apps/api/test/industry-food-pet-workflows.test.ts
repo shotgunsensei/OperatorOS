@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess, users as userAccounts } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 const food = 'food-truck-ops', pet = 'pet-service-manager';
@@ -392,6 +392,56 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await patch(pet,shared,{data:{shareProgress:false}},staff),409);
     check(await patch(pet,goal,{status:'achieved'},staff),403);
     check(await patch(pet,goal,{status:'achieved'}),200);
+
+    const backupAccount=await createTestUser(); users.push(backupAccount);
+    await db.update(userAccounts).set({name:'Backup Jules'}).where(eq(userAccounts.id,backupAccount.id));
+    await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:backupAccount.id,role:'member'});
+    const backupActor={...backupAccount,currentTenantId:owner.currentTenantId};
+    const backupPass=check(await post(pet,qualification(backupActor.id,'Backup Jules')),201);
+    const unusablePass=qualification(helper.id,'Unavailable account');
+    const expiredPass=check(await post(pet,{...unusablePass,data:{...unusablePass.data,validThrough:'2027-06-01'}}),201);
+    const dispatchVisit=(startTime:string)=>({...practice(startTime),data:{...practice(startTime).data,date:'2027-06-08'}});
+    const atRisk=check(await post(pet,dispatchVisit('09:30')),201);
+    const reportDispatch=(visitId:string,incident:'late'|'missed'='late')=>({kind:'visit_dispatch',title:'Visit dispatch incident',
+      data:{visitId,incident,incidentNote:'Assigned worker reported delayed.'}});
+    check(await post(pet,reportDispatch(atRisk.id),staff),403);
+    check(await post(pet,reportDispatch(atRisk.id),other),404);
+    const dispatch=check(await post(pet,reportDispatch(atRisk.id)),201);
+    check(await post(pet,reportDispatch(atRisk.id)),409);
+    assert.equal(dispatch.data.originalWorkerId,staff.id);
+    assert.equal(dispatch.data.originalQualificationId,replacement.id);
+    assert.equal(dispatch.data.originalBookingVersion,atRisk.version);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===dispatch.id),false);
+    const decision=(replacementQualificationId:string)=>({status:'reassigned',
+      data:{replacementQualificationId,resolutionNote:'Backup confirmed by manager.'}});
+    check(await patch(pet,dispatch,decision(backupPass.id),staff),404);
+    check(await patch(pet,dispatch,decision(replacement.id)),409);
+    check(await patch(pet,dispatch,decision(expiredPass.id)),409);
+    check(await patch(pet,dispatch,{...decision(backupPass.id),data:{...decision(backupPass.id).data,originalStaff:'Forged'}}),409);
+    const overlapVisit=dispatchVisit('09:45');
+    const conflictVisit=check(await post(pet,{...overlapVisit,data:{...overlapVisit.data,
+      petId:roomPet2.id,staff:'Backup Jules',workerQualificationId:null}},staff),201);
+    check(await patch(pet,dispatch,decision(backupPass.id)),409);
+    check(await patch(pet,conflictVisit,{status:'cancelled'},staff),200);
+    const raceDispatch=await Promise.all([patch(pet,dispatch,decision(backupPass.id)),patch(pet,dispatch,decision(backupPass.id))]);
+    assert.deepEqual(raceDispatch.map(r=>r.statusCode).sort(),[200,409]);
+    const dispatchReceipt=raceDispatch.find(r=>r.statusCode===200)!.json();
+    assert.equal(dispatchReceipt.data.originalQualificationId,replacement.id);
+    assert.equal(dispatchReceipt.data.replacementWorkerId,backupActor.id);
+    assert.equal(dispatchReceipt.data.reassignedBookingVersion,atRisk.version+1);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===atRisk.id),false);
+    const assignedBackup=check(await list(pet,backupActor),200).records.find((r:{id:string})=>r.id===atRisk.id);
+    assert.deepEqual([assignedBackup.data.staff,assignedBackup.data.petId,assignedBackup.data.startTime],
+      ['Backup Jules',atRisk.data.petId,atRisk.data.startTime]);
+    check(await patch(pet,assignedBackup,{status:'arrived'},staff),404);
+    check(await patch(pet,assignedBackup,{status:'arrived'},backupActor),200);
+    check(await patch(pet,dispatchReceipt,{data:{resolutionNote:'Rewrite'}},owner),409);
+    const changedVisit=check(await post(pet,dispatchVisit('13:30')),201);
+    const staleIncident=check(await post(pet,reportDispatch(changedVisit.id,'missed')),201);
+    check(await patch(pet,changedVisit,{data:{startTime:'14:00'}},owner),200);
+    check(await patch(pet,staleIncident,decision(backupPass.id)),409);
+    check(await patch(pet,staleIncident,{status:'closed_no_change',data:{replacementQualificationId:null,
+      resolutionNote:'Original visit was rescheduled by the desk.'}}),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

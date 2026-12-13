@@ -62,6 +62,39 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  visit_dispatch: {
+    managerOnly:true,initial:'open',transitions:{open:['reassigned','closed_no_change'],reassigned:[],closed_no_change:[]},
+    parent:{kind:'service_booking',field:'visitId'},
+    parse(raw: unknown): Data {
+      const original=['originalQualificationId','originalWorkerId','originalStaff','originalBookingVersion','visitDate','visitTime'];
+      const assigned=['replacementWorkerId','replacementStaff','reassignedBookingVersion'];
+      const resolution=['resolutionNote','replacementQualificationId'];
+      const present=(fields:string[])=>raw!==null&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['visitId','incident','incidentNote',...(present(original)?original:[]),
+        ...(present(assigned)?assigned:[]),...(present(resolution)?resolution:[])]);
+      if(r.incident!=='late'&&r.incident!=='missed')throw new Error('PET_DISPATCH_INCIDENT_INVALID');
+      const data:Data={visitId:id(r.visitId),incident:r.incident,incidentNote:string(r.incidentNote,300)};
+      function version(v:unknown){
+        if(typeof v!=='number'||!Number.isSafeInteger(v)||v<1)throw new Error('PET_DISPATCH_VERSION_INVALID');
+        return v;
+      }
+      if(present(original))Object.assign(data,{originalQualificationId:id(r.originalQualificationId),
+        originalWorkerId:id(r.originalWorkerId),originalStaff:string(r.originalStaff,100),
+        originalBookingVersion:version(r.originalBookingVersion),visitDate:date(r.visitDate),visitTime:time(r.visitTime)});
+      if(present(resolution))Object.assign(data,{resolutionNote:string(r.resolutionNote,300),
+        replacementQualificationId:r.replacementQualificationId===null?null:id(r.replacementQualificationId)});
+      if(present(assigned))Object.assign(data,{replacementWorkerId:id(r.replacementWorkerId),replacementStaff:string(r.replacementStaff,100),
+        reassignedBookingVersion:version(r.reassignedBookingVersion)});
+      return data;
+    },
+    validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
+      if(current&&(current.status!=='open'||next.status==='open'))throw new Error('The incident cannot be amended after recording.');
+      if(current&&['incident','incidentNote'].some(key=>current.data[key]!==next.data[key]))throw new Error('The original incident cannot be changed.');
+      if(next.status!=='open'&&!next.data.resolutionNote)throw new Error('Document the decision before closing dispatch.');
+      if(next.status==='reassigned'&&!next.data.replacementQualificationId)throw new Error('Choose a qualified replacement worker.');
+      if(next.status==='closed_no_change'&&next.data.replacementQualificationId!==null)throw new Error('No replacement belongs on this resolution.');
+    },
+  },
   training_goal: {
     managerWriteOnly:true,initial:'working',transitions:{working:['achieved','retired'],achieved:[],retired:[]},
     parent:{kind:'pet_profile',field:'petId'},

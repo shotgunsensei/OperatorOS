@@ -3,6 +3,7 @@
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetClassSeries } from './PetClassSeries';
 import { PetGroupClasses } from './PetGroupClasses';
@@ -306,6 +307,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
+    <PetVisitDispatch store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetGroupClasses store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
