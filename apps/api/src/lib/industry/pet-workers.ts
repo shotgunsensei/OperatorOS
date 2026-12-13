@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
+import {assertPetWorkerNotAbsent,enforcePetWorkerTimeOff} from './pet-worker-time-off.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 type Data=Record<string,string|number|boolean|null>;
@@ -22,6 +23,10 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;manager:boolean;
   badState(message:string):Error;notFound():Error;
 }) {
+  if (kind==='worker_time_off'){
+    await enforcePetWorkerTimeOff({tx,tenantId,next,current,badState,notFound});
+    return;
+  }
   if (kind==='worker_qualification' && !current) {
     if (!await activePetWorker(tx,tenantId,{id:String(next.data.workerId)})) throw notFound();
     const [prior]=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,tenantId),
@@ -47,6 +52,8 @@ export async function enforcePetWorker({tx,tenantId,kind,next,current,actorId,ma
   const date=String(next.data.date);
   const available=record.status==='qualified'&&String(record.data.effectiveFrom)<=date&&String(record.data.validThrough)>=date &&
     await activePetWorker(tx,tenantId,{id:String(record.data.workerId)});
+  if(available&&['booked','arrived'].includes(next.status))
+    await assertPetWorkerNotAbsent(tx,tenantId,String(record.data.workerId),date,badState);
   if(!available)throw badState('The assigned worker is not qualified for this visit date.');
   if(prior!==chosen && next.data.staff!==(available.name??'').trim())throw badState('Use the selected worker’s account name.');
   if(prior===chosen && current?.data.staff!==next.data.staff)throw badState('Change the qualified worker rather than editing the account name.');

@@ -155,6 +155,29 @@ export const petContract = {
       return { householdId: id(r.householdId), species: r.species, handling: string(r.handling, 500, false) };
     },
   },
+  worker_time_off: {
+    managerOnly:true,initial:'draft',transitions:{draft:['active','withdrawn'],active:['withdrawn'],withdrawn:[]},
+    parent:{kind:'worker_qualification',field:'qualificationId'},
+    parse(raw:unknown):Data{
+      const privateFields=['workerId','workerLabel','reviewCount','reviewVisits'];
+      const hasReceipt=raw!==null&&typeof raw==='object'&&privateFields.some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['qualificationId','from','through','privateReason',...(hasReceipt?privateFields:[])]);
+      const from=date(r.from),through=date(r.through);
+      const range=(Date.parse(through)-Date.parse(from))/86400000;
+      if(!Number.isInteger(range)||range<0||range>89)throw new Error('PET_TIME_OFF_RANGE_INVALID');
+      const base:Data={qualificationId:id(r.qualificationId),from,through,privateReason:string(r.privateReason,300)};
+      if(hasReceipt){
+        if(typeof r.reviewCount!=='number'||!Number.isSafeInteger(r.reviewCount)||r.reviewCount<0)throw new Error('PET_TIME_OFF_REVIEW_INVALID');
+        Object.assign(base,{workerId:id(r.workerId),workerLabel:string(r.workerLabel,160),
+          reviewCount:r.reviewCount,reviewVisits:string(r.reviewVisits,16000)});
+      }
+      return base;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status===next.status||Object.keys(current.data).some(key=>current.data[key]!==next.data[key])))
+        throw new Error('Record a new reviewed period to change the dates or the note.');
+    },
+  },
   visit_dispatch: {
     managerOnly:true,initial:'open',transitions:{open:['reassigned','closed_no_change'],reassigned:[],closed_no_change:[]},
     parent:{kind:'service_booking',field:'visitId'},
