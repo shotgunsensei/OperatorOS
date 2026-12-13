@@ -1102,6 +1102,68 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const timedVsVisit=await Promise.all([patch(pet,anotherWindow,{status:'active'}),post(pet,shortTeamVisit('2027-06-11','16:00'))]);
     assert.equal(timedVsVisit.filter(r=>r.statusCode===409).length,1);
     assert.equal(timedVsVisit.filter(r=>[200,201].includes(r.statusCode)).length,1);
+    const [gradPet,missedGradPet]=await Promise.all([extra('Synthetic graduate'),extra('Incomplete graduation')]);
+    const courseDraft=check(await post(pet,{...seriesInput,data:{...seriesInput.data,classLabel:'Graduation course',
+      startsOn:'2027-11-14',startTime:'17:15',sessions:2}}),201);
+    const courseReady=check(await patch(pet,courseDraft,{status:'published'}),200);
+    const gradeGoal=(petId:string)=>({kind:'training_goal',title:'Synthetic graduation measurement',
+      data:{petId,goalLabel:'Steady lead work',targetPercent:80,minimumTrials:5}});
+    const grade=check(await post(pet,gradeGoal(gradPet.id)),201);
+    const otherGrade=check(await post(pet,gradeGoal(missedGradPet.id)),201);
+    const assess=(petId=gradPet.id,goalId=grade.id,seriesId=courseReady.id)=>({
+      kind:'class_graduation',title:'Synthetic graduation review',data:{petId,goalId,seriesId},
+    });
+    check(await post(pet,assess(gradPet.id,grade.id,recDraft.id)),404);
+    check(await post(pet,assess(gradPet.id,otherGrade.id)),409);
+    check(await post(pet,assess(),staff),403);
+    check(await post(pet,assess(),other),404);
+    const [gradedFirst,gradedSecond]=(await db.select().from(moduleWorkflowItems).where(and(
+      eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'industry_v1:group_class'),
+      sql`${moduleWorkflowItems.data}->>'seriesId'=${courseReady.id}`))).sort((a,b)=>String(a.data.date).localeCompare(String(b.data.date)));
+    const firstPresence=check(await post(pet,candidateSeat(gradPet.id,gradedFirst.id),staff),201);
+    const secondPresence=check(await post(pet,candidateSeat(gradPet.id,gradedSecond.id),staff),201);
+    const unrelatedNoShow=check(await post(pet,candidateSeat(missedGradPet.id,gradedFirst.id),staff),201);
+    const stayPartial=check(await post(pet,assess()),201);
+    assert.deepEqual([stayPartial.data.attendedCount,stayPartial.data.requiredCount,stayPartial.data.metRequirements],[0,2,false]);
+    check(await patch(pet,stayPartial,{status:'approved'},owner),409);
+    check(await patch(pet,stayPartial,{status:'voided'}),200);
+    check(await patch(pet,firstPresence,{status:'attended'},staff),200);
+    check(await patch(pet,secondPresence,{status:'attended'},staff),200);
+    check(await patch(pet,unrelatedNoShow,{status:'no_show'},staff),200);
+    check(await patch(pet,gradedFirst,{status:'completed'},owner),200);
+    check(await patch(pet,gradedSecond,{status:'completed'},owner),200);
+    const fakeRoster=check(await post(pet,prerequisiteClass('Graduation course','2027-12-20',1)),201);
+    check(await patch(pet,fakeRoster,{status:'completed',data:{seriesId:courseReady.id,timeZone:'America/New_York',
+      startsAtUtc:'2027-12-20T22:15:00.000Z'}},owner),409);
+    check(await patch(pet,grade,{status:'achieved'}),409);
+    const measurementVisit=check(await post(pet,{...visit,data:{...visit.data,petId:gradPet.id,date:'2027-10-26',startTime:'17:10'}},staff),201);
+    const measurementArrived=check(await patch(pet,measurementVisit,{status:'arrived'},staff),200);
+    const measuredGrade=check(await patch(pet,measurementArrived,{status:'completed',data:{followUp:'Private synthetic graduation note',
+      trainingGoalId:grade.id,observedAttempts:5,observedSuccesses:4,shareProgress:false}},staff),200);
+    const withoutApproval=check(await post(pet,assess()),201);
+    assert.deepEqual([withoutApproval.data.attendedCount,withoutApproval.data.goalVisitId,withoutApproval.data.metRequirements],[2,null,false]);
+    check(await patch(pet,withoutApproval,{status:'approved'}),409);
+    check(await patch(pet,grade,{status:'achieved'}),200);
+    check(await patch(pet,withoutApproval,{status:'approved'}),409);
+    check(await patch(pet,withoutApproval,{status:'voided'}),200);
+    const notGraduated=check(await post(pet,assess(missedGradPet.id,otherGrade.id)),201);
+    assert.deepEqual([notGraduated.data.attendedCount,notGraduated.data.metRequirements],[0,false]);
+    const graduationDraft=check(await post(pet,assess()),201);
+    assert.deepEqual([graduationDraft.data.goalVisitId,graduationDraft.data.observedSuccesses,graduationDraft.data.observedAttempts,
+      graduationDraft.data.metRequirements],[measuredGrade.id,4,5,true]);
+    assert.deepEqual(JSON.parse(graduationDraft.data.attendance).map((item:{seatId:string})=>item.seatId),[firstPresence.id,secondPresence.id]);
+    check(await post(pet,assess()),409);
+    check(await patch(pet,graduationDraft,{status:'approved'},staff),404);
+    check(await patch(pet,graduationDraft,{status:'approved',data:{attendance:'[]'}},owner),409);
+    const gradeApproval=await Promise.all([patch(pet,graduationDraft,{status:'approved'}),patch(pet,graduationDraft,{status:'approved'})]);
+    assert.deepEqual(gradeApproval.map(r=>r.statusCode).sort(),[200,409]);
+    const approvedGrade=gradeApproval.find(r=>r.statusCode===200)!.json();
+    assert.equal(approvedGrade.data.approvedBy,owner.id);
+    assert.ok(Date.parse(approvedGrade.data.approvedAt));
+    assert.equal(approvedGrade.data.attendance,graduationDraft.data.attendance);
+    assert.equal(JSON.stringify(approvedGrade).includes('Private synthetic graduation note'),false);
+    check(await patch(pet,approvedGrade,{status:'voided'}),409);
+    assert.equal(check(await list(pet,staff),200).records.some((r:{kind:string})=>r.kind==='class_graduation'),false);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);

@@ -449,8 +449,41 @@ export const petContract = {
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='open'||next.status==='open'||
-        current.data.prerequisiteId!==next.data.prerequisiteId||Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
+        ['prerequisiteId','seriesId','timeZone','startsAtUtc'].some(key=>current.data[key]!==next.data[key])||Object.keys(current.data).some(field=>current.data[field]!==next.data[field])))
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
+    },
+  },
+  class_graduation: {
+    managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    parent:{kind:'class_series',field:'seriesId'},
+    parse(raw:unknown):Data{
+      const evidence=['seriesLabel','petLabel','attendance','attendedCount','requiredCount','goalLabel','goalStatus','goalVisitId',
+        'observedAttempts','observedSuccesses','targetPercent','minimumTrials','metRequirements'];
+      const receipt=['approvedAt','approvedBy'];
+      const present=(keys:string[])=>raw!==null&&typeof raw==='object'&&keys.some(key=>Object.hasOwn(raw,key));
+      const hasEvidence=present(evidence),hasReceipt=present(receipt);
+      const r=exact(raw,['seriesId','petId','goalId',...(hasEvidence?evidence:[]),...(hasReceipt?receipt:[])]);
+      const data:Data={seriesId:id(r.seriesId),petId:id(r.petId),goalId:id(r.goalId)};
+      function integer(v:unknown,max:number){
+        if(typeof v!=='number'||!Number.isInteger(v)||v<0||v>max)throw new Error('PET_GRADUATION_EVIDENCE_INVALID');
+        return v;
+      }
+      if(hasEvidence){
+        if(typeof r.metRequirements!=='boolean'||!['working','achieved','retired'].includes(String(r.goalStatus)))
+          throw new Error('PET_GRADUATION_EVIDENCE_INVALID');
+        Object.assign(data,{seriesLabel:string(r.seriesLabel,100),petLabel:string(r.petLabel,160),
+          attendance:string(r.attendance,1950),attendedCount:integer(r.attendedCount,12),requiredCount:integer(r.requiredCount,12),
+          goalLabel:string(r.goalLabel,100),goalStatus:r.goalStatus,goalVisitId:r.goalVisitId===null?null:id(r.goalVisitId),
+          observedAttempts:r.observedAttempts===null?null:integer(r.observedAttempts,100),
+          observedSuccesses:r.observedSuccesses===null?null:integer(r.observedSuccesses,100),targetPercent:integer(r.targetPercent,100),
+          minimumTrials:integer(r.minimumTrials,100),metRequirements:r.metRequirements});
+      }
+      if(hasReceipt)Object.assign(data,{approvedAt:string(r.approvedAt,32),approvedBy:id(r.approvedBy)});
+      return data;
+    },
+    validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
+      if(current&&(current.status!=='draft'||next.status==='draft'||Object.keys(current.data).some(key=>next.data[key]!==current.data[key])))
+        throw new Error('Graduation reviews cannot be edited. Void the draft before recording new evidence.');
     },
   },
   class_makeup: {

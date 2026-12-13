@@ -42,7 +42,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='package_renewal'){
        const pack=rows.find(item=>item.id===body.data.packageId)!;
@@ -85,6 +85,21 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        const original=rows.find(r=>r.id===visit.data.workerQualificationId)!;
        Object.assign(saved.data,{originalQualificationId:original.id,originalWorkerId:original.data.workerId,
          originalStaff:visit.data.staff,originalBookingVersion:visit.version,visitDate:visit.data.date,visitTime:visit.data.startTime});
+     }
+     if(body.kind==='class_graduation'){
+       const pet=rows.find(item=>item.id===body.data.petId)!;
+       const series=rows.find(item=>item.id===body.data.seriesId)!;
+       const goal=rows.find(item=>item.id===body.data.goalId)!;
+       const group=rows.filter(item=>item.kind==='group_class'&&item.data.seriesId===series.id);
+       const attendance=group.map(item=>({date:item.data.date,state:item.status==='completed'&&rows.some(seat=>
+         seat.kind==='class_enrollment'&&seat.data.classId===item.id&&seat.data.petId===pet.id&&seat.status==='attended')?'attended':'no_attendance'}));
+       const proof=rows.find(item=>item.kind==='service_booking'&&item.data.trainingGoalId===goal.id&&item.status==='completed');
+       const attendedCount=attendance.filter(item=>item.state==='attended').length;
+       Object.assign(saved.data,{petLabel:pet.title,seriesLabel:series.data.classLabel,attendance:JSON.stringify(attendance),
+         attendedCount,requiredCount:series.data.sessions,goalLabel:goal.data.goalLabel,goalStatus:goal.status,goalVisitId:proof?.id??null,
+         observedAttempts:proof?.data.observedAttempts??null,observedSuccesses:proof?.data.observedSuccesses??null,
+         targetPercent:goal.data.targetPercent,minimumTrials:goal.data.minimumTrials,
+         metRequirements:attendedCount===series.data.sessions&&goal.status==='achieved'&&Boolean(proof)});
      }
      if(body.kind==='class_makeup'){
        const missed=rows.find(item=>item.id===body.data.sourceEnrollmentId)!;
@@ -161,6 +176,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
           }));
         }
       }
+      if(old.kind==='class_graduation'&&body.status==='approved')
+        Object.assign(saved.data,{approvedAt:'2027-11-22T14:30:00.000Z',approvedBy:'synthetic-manager'});
       if(old.kind==='class_makeup'&&body.status==='approved'){
         const seat=row('new-'+rows.length,'class_enrollment','Makeup class reservation','reserved',
           {classId:old.data.targetClassId,petId:old.data.petId});
@@ -1113,4 +1130,40 @@ test('pet partial-day worker exception shows straddling visits but preserves adj
   await evidence.getByRole('button',{name:'Activate time off'}).click();
   await expect(evidence.getByText(/Blocked for assignments/)).toBeVisible();
   expect(records.find(item=>item.id==='later')?.status).toBe('booked');
+});
+
+test('pet manager approves internal graduation only after attendance and measured goal evidence',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const classes=['2027-11-14','2027-11-21'].map((date,index)=>row('class-'+index,'group_class','Graduation course','completed',
+    {date,seriesId:'series',classLabel:'Graduation course',startTime:'17:15',duration:45,capacity:4}));
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('birch','pet_profile','Birch','active',{householdId:'house',species:'Dog'}),
+    row('series','class_series','Graduation course','published',{classLabel:'Graduation course',startsOn:'2027-11-14',sessions:2}),
+    ...classes,...classes.map(item=>row('seen-'+item.id,'class_enrollment','Attendance','attended',{classId:item.id,petId:'moss'})),
+    row('goal','training_goal','Steady lead work','achieved',{petId:'moss',goalLabel:'Steady lead work',targetPercent:80,minimumTrials:5}),
+    row('measure','service_booking','Measurement visit','completed',{petId:'moss',date:'2027-10-26',startTime:'17:10',duration:45,
+      staff:'Morgan',location:'Studio',trainingGoalId:'goal',observedAttempts:5,observedSuccesses:4,followUp:'Private staff note'}),
+    row('partial','class_graduation','Earlier review','draft',{petId:'birch',petLabel:'Birch',seriesId:'series',seriesLabel:'Graduation course',
+      attendance:'[{"date":"2027-11-14","state":"no_attendance"},{"date":"2027-11-21","state":"open"}]',attendedCount:0,requiredCount:2,
+      goalLabel:'A different goal',targetPercent:80,minimumTrials:5,metRequirements:false})];
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private class graduation review');
+  await desk.getByText('Class graduation review',{exact:true}).click();
+  const blocked=desk.getByRole('article',{name:'Birch graduation'});
+  await expect(blocked.getByText(/Incomplete evidence/)).toBeVisible();
+  await expect(blocked.getByRole('button',{name:'Approve graduation'})).toBeDisabled();
+  const form=desk.getByRole('form',{name:'Review class graduation'});
+  await form.getByLabel('Graduation pet').selectOption('moss');
+  await form.getByLabel('Published series').selectOption('series');
+  await form.getByLabel('Measurable goal').selectOption('goal');
+  await form.getByRole('button',{name:'Review graduation evidence'}).click();
+  const reviewed=desk.getByRole('article',{name:'Moss graduation'});
+  await expect(reviewed.getByText('2 of 2 sessions closed with attendance.')).toBeVisible();
+  await expect(reviewed.getByText(/4 of 5 successful in a qualifying completed visit/)).toBeVisible();
+  await expect(reviewed.getByText(/Private staff note/)).toHaveCount(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await reviewed.getByRole('button',{name:'Approve graduation'}).click();
+  await expect(reviewed.getByText(/Graduation approved/)).toBeVisible();
+  await expect(reviewed.getByRole('button',{name:'Approve graduation'})).toHaveCount(0);
 });
