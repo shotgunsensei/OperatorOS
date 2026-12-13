@@ -123,3 +123,32 @@ test('reviewer portal clears board-only evidence after the server revokes the de
   await expect(page.getByLabel('Board-only note')).toHaveCount(0);
   await expect(page.getByText(description)).toHaveCount(0);
 });
+
+test('resident retries a lost follow-up with its original key and sees just one note',async({page,context})=>{
+  const id=randomUUID(), note='Synthetic follow-up: still leaking after the rain.';
+  const thread='/'+id+'/follow-ups';
+  let first:{path:string;body:unknown}|null=null;
+  let calls=0;
+  await installBundle(context,({path,method,body})=>{
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false,followups:true}};
+    if(path==='/mine')return {status:200,body:{units:[unit],reports:[{id,status:'under_review',version:2,update:'Review started'}]}};
+    if(path===thread&&method==='GET')return {status:200,body:{followups:[]}};
+    if(path.startsWith(thread+'/')&&method==='PUT'){
+      calls++;
+      if(!first){first={path,body};return {status:200,abort:true};}
+      expect({path,body}).toEqual(first);
+      return {status:200,body:{id:path.split('/').at(-1),note,receivedAt:'2026-12-13T00:00:00Z'}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('button',{name:'View follow-ups'}).click();
+  await page.getByLabel('Follow-up note').fill(note);
+  await page.getByRole('button',{name:'Send follow-up'}).click();
+  await expect(page.getByLabel('Follow-up note')).toBeDisabled();
+  await page.getByRole('button',{name:'Retry the same follow-up'}).click();
+  await expect(page.getByText('Follow-up received.')).toBeVisible();
+  await expect(page.getByText(note,{exact:true})).toHaveCount(1);
+  await expect(page.getByLabel('Follow-up note')).toHaveValue('');
+  expect(calls).toBe(2);
+});

@@ -8,6 +8,8 @@ import { propertyCaseService, PropertyCaseError, type PropertyActor } from '../l
 const base = `/v1/modules/${slug}/private-cases`;
 const uuid = z.string().uuid().transform(s=>s.toLowerCase());
 const casePath = z.object({caseId:uuid}).strict();
+const followupPath=z.object({caseId:uuid,followupId:uuid}).strict();
+const followupBody=z.object({note:z.string().trim().min(1).max(1500)}).strict();
 const principalPath=z.object({userId:uuid}).strict();
 const grantPath = z.object({unitId:uuid,userId:uuid}).strict();
 const version = z.number().int().min(1).max(2147483646);
@@ -37,7 +39,7 @@ function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
 }
 
 /** Register only after the resident/vendor role fences cover other module surfaces. */
-export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool)) {
+export function registerPropertyCaseRoutes(app:FastifyInstance, service=propertyCaseService(databasePool),options:{followups?:boolean}={}) {
   const read = {
     onRequest: async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
@@ -48,9 +50,28 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       empty.parse(request.query);
       const access=await service.access(actor(request));
       const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
-      return {...access,canReview:access.canReview&&(level==='user'||level==='manager')};
+      return {...access,canReview:access.canReview&&(level==='user'||level==='manager'),...(options.followups?{followups:true}:{})};
     } catch(error){return respond(reply,request,error);}
   });
+  if(options.followups) {
+    app.get(base+'/:caseId/follow-ups',read,async(request,reply)=>{
+      try {
+        empty.parse(request.query);
+        const {caseId}=casePath.parse(request.params);
+        const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
+        return await service.readFollowups(actor(request),caseId,level==='user'||level==='manager');
+      } catch(error){return respond(reply,request,error);}
+    });
+    app.put(base+'/:caseId/follow-ups/:followupId',write,async(request,reply)=>{
+      try {
+        empty.parse(request.query);
+        const {caseId,followupId}=followupPath.parse(request.params);
+        const {note}=followupBody.parse(request.body);
+        const result=await service.addFollowup(actor(request),caseId,followupId,note);
+        return reply.code(result.created?201:200).send(result.followup);
+      } catch(error){return respond(reply,request,error);}
+    });
+  }
   app.put(base+'/portal-only/:userId',write,async(request,reply)=>{
     try {
       empty.parse(request.query);

@@ -8,6 +8,8 @@ type Row = {
   case_id: string; unit_id: string | null; reporter_id: string | null; reviewer_id: string | null;
   description: string; status: Status; version: number; public_note: string | null; internal_note: string | null;
 };
+type FollowupRow={followup_id:string;note:string;received_at:Date};
+const followupReceipt=(row:FollowupRow)=>({id:row.followup_id,note:row.note,receivedAt:row.received_at.toISOString()});
 type Event = 'resident_granted' | 'resident_revoked' | 'submitted' | 'reviewer_assigned' | 'reviewer_removed' | 'review_updated';
 
 export class PropertyCaseError extends Error {
@@ -162,6 +164,48 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
         if (row.reporter_id !== actor.userId || row.unit_id !== unit) throw absent();
         if (row.description !== description) throw conflict();
         return { created:false, receipt:receipt(row) };
+      });
+    },
+
+    async addFollowup(actor:PropertyActor, caseId:string, followupId:string, note:string) {
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,caseId,true);
+        if(row.reporter_id!==actor.userId || !(await resident(client,actor.tenantId,row.unit_id,actor.userId))) throw absent();
+        const same=await client.query<FollowupRow>(`
+          SELECT followup_id,note,received_at FROM hoa_case_followups
+          WHERE tenant_id=$1 AND case_id=$2 AND followup_id=$3
+        `,[actor.tenantId,caseId,followupId]);
+        if(same.rows[0]) {
+          if(same.rows[0].note!==note) throw conflict();
+          return {created:false,followup:followupReceipt(same.rows[0])};
+        }
+        if(row.status==='closed') throw conflict();
+        const count=await client.query<{at_limit:boolean}>(`
+          SELECT count(*)>=50 AS at_limit FROM hoa_case_followups WHERE tenant_id=$1 AND case_id=$2
+        `,[actor.tenantId,caseId]);
+        if(count.rows[0]?.at_limit) throw conflict();
+        const added=await client.query<FollowupRow>(`
+          INSERT INTO hoa_case_followups(tenant_id,case_id,followup_id,note) VALUES ($1,$2,$3,$4)
+          RETURNING followup_id,note,received_at
+        `,[actor.tenantId,caseId,followupId,note]);
+        // A reviewer cannot close from a snapshot that predates the resident follow-up.
+        await client.query(`
+          UPDATE hoa_private_cases SET version=version+1,updated_at=now() WHERE tenant_id=$1 AND case_id=$2
+        `,[actor.tenantId,caseId]);
+        return {created:true,followup:followupReceipt(added.rows[0])};
+      });
+    },
+
+    async readFollowups(actor:PropertyActor, caseId:string, reviewerAllowed:boolean) {
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,caseId);
+        const isReporter=row.reporter_id===actor.userId && await resident(client,actor.tenantId,row.unit_id,actor.userId);
+        if(!isReporter && !(reviewerAllowed && await canReview(client,actor,row))) throw absent();
+        const history=await client.query<FollowupRow>(`
+          SELECT followup_id,note,received_at FROM hoa_case_followups
+          WHERE tenant_id=$1 AND case_id=$2 ORDER BY received_at,followup_id LIMIT 50
+        `,[actor.tenantId,caseId]);
+        return {followups:history.rows.map(followupReceipt)};
       });
     },
 
