@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import ChurchFreeEventAttendance from './ChurchFreeEventAttendance';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
@@ -64,6 +65,7 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
       {row.status!=='closed'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'closed'}))}>Close registration</button>}
       {row.status!=='draft'&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(()=>refresh(row.id))}>Load coordinator queue</button>}
+      {row.status!=='draft'&&<ChurchFreeEventAttendance key={tenantId+'-'+row.id} tenantId={tenantId} eventId={row.id} disabled={disabled}/>}
       {queue?.eventId===row.id&&<section aria-label="Coordinator queue">
         <p>{queue.rows.filter(r=>r.status==='confirmed').length} confirmed · {queue.rows.filter(r=>r.status==='waitlisted').length} waitlisted</p>
         <ul>{queue.rows.map(r=><li key={r.id}>Account {r.userId} · {r.status}

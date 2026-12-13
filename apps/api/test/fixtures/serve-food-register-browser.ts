@@ -11,6 +11,9 @@ import { registerModuleShellRoutes } from '../../src/routes/module-shell-routes.
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
 await ensureSchemaReady();
+const {ensureFoodShiftDiscrepancy,verifyFoodShiftDiscrepancy}=await import('../../src/lib/industry/food-shift-discrepancy-schema.js');
+await ensureFoodShiftDiscrepancy();
+await verifyFoodShiftDiscrepancy();
 const user=await createTestUser();
 const tenant=user.currentTenantId, slug='food-truck-ops';
 const station=randomUUID(), menu=randomUUID();

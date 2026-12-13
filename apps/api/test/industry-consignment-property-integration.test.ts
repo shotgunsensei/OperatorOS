@@ -731,8 +731,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(batchAudit.length,1);
     assert.equal(batchAudit[0].userId,staff.id);
 
-    const prepareCustody=async(title:string)=>stage(inventory,await checked('POST',inventory,{
-      kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000},
+    const prepareCustody=async(title:string,sku=title)=>stage(inventory,await checked('POST',inventory,{
+      kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku,consignorShareBps:6000},
     }),'on_floor');
     const departure=await prepareCustody('Awaiting pickup chair');
     const stockPath=inventory+'/'+departure.id;
@@ -840,6 +840,53 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert(!staffRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
     const outsiderRead=await call('GET',inventory,undefined,outsider);
     assert(!outsiderRead.json().records.some((r:IndustryRow)=>r.id===storedProof.id));
+    const newlyKnown=await prepareCustody('Previously missing POS fixture','POS-NOW-KNOWN');
+    const unknownPacket={kind:'pos_unknown_resolution',title:'Reviewed missing SKU fixture',data:{
+      sourceId:storedProof.id,sourceSha256:storedProof.data.sourceSha256,rowNumber:3,stockId:newlyKnown.id,
+      expectedVersion:newlyKnown.version,observedSku:'POS-NOW-KNOWN',reference:'UNKNOWN-POS-EVIDENCE-01',
+      reason:'Original file fingerprint and newly received tag match.',reviewed:true,
+    }};
+    assert.equal((await call('POST',inventory,unknownPacket,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,unknownPacket,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,unknownPacket,outsider)).statusCode,404);
+    for(const patch of [{rowNumber:2},{rowNumber:4},{sourceSha256:'b'.repeat(64)},{expectedVersion:newlyKnown.version-1},
+      {observedSku:'POS-TAG-ALIAS'}]){
+      const denied=await call('POST',inventory,{...unknownPacket,data:{...unknownPacket.data,...patch}});
+      assert.equal(denied.statusCode,409,denied.body);
+    }
+    const heldUnknown=await stage(inventory,await prepareCustody('Held POS identity fixture','POS-HELD-TAG'),'held');
+    const reserveDenied=await call('POST',inventory,{...unknownPacket,data:{...unknownPacket.data,stockId:heldUnknown.id,
+      observedSku:'POS-HELD-TAG',expectedVersion:heldUnknown.version}});
+    assert.equal(reserveDenied.statusCode,409,reserveDenied.body);
+    const collision=await prepareCustody('Duplicate POS barcode fixture A','POS-COLLISION');
+    await prepareCustody('Duplicate POS barcode fixture B','pos-collision');
+    const collisionDenied=await call('POST',inventory,{...unknownPacket,data:{...unknownPacket.data,stockId:collision.id,
+      observedSku:'POS-COLLISION',expectedVersion:collision.version}});
+    assert.equal(collisionDenied.statusCode,409,collisionDenied.body);
+    assert.match(collisionDenied.body,/ambiguous/);
+    const resolveRace=await Promise.all([
+      call('POST',inventory,unknownPacket),
+      call('POST',inventory,{...unknownPacket,data:{...unknownPacket.data,reference:'unknown-pos-evidence-01',observedSku:'pos-now-known'}}),
+    ]);
+    assert.deepEqual(resolveRace.map(result=>result.statusCode).sort(),[200,201],resolveRace.map(result=>result.body).join(' '));
+    const savedUnknownResolution=resolveRace[0].json();
+    assert.equal(resolveRace[1].json().id,savedUnknownResolution.id);
+    assert.equal(savedUnknownResolution.data.observedSku,'POS-NOW-KNOWN');
+    assert.equal(savedUnknownResolution.data.originalDisposition,'missing_sku');
+    assert.equal(savedUnknownResolution.data.stageAtReview,'on_floor');
+    assert.equal(savedUnknownResolution.data.reviewerId,staff.id);
+    assert.equal((await call('POST',inventory,{...unknownPacket,data:{...unknownPacket.data,reference:'SECOND-UNKNOWN-RESOLUTION'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+savedUnknownResolution.id,{expectedVersion:savedUnknownResolution.version,title:'Rewrite resolution'})).statusCode,409);
+    const completeUnknownReview=(await checked('GET',inventory)).records as IndustryRow[];
+    assert.deepEqual(completeUnknownReview.find(item=>item.id===storedProof.id),storedProof);
+    assert.deepEqual(completeUnknownReview.find(item=>item.id===newlyKnown.id),newlyKnown);
+    const memberUnknownView=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
+    assert(!memberUnknownView.json().records.some((item:IndustryRow)=>item.id===savedUnknownResolution.id));
+    const unknownAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,savedUnknownResolution.id),eq(activityFeed.action,'consignment_pos_unknown_sku_resolved')));
+    assert.equal(unknownAudit.length,1);
+    assert.equal(unknownAudit[0].userId,staff.id);
+
     const cartA=await stage(inventory,await prepareCustody('Cart lamp'),'held');
     const cartB=await stage(inventory,await prepareCustody('Cart vase'),'held');
     const entries=[cartA,cartB].map(row=>({id:row.id,version:row.version,askingCents:Number(row.data.askingPriceCents)}));

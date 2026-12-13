@@ -3344,6 +3344,14 @@ export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
   drawerId:string; issuedAt:string;
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
+export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
+export type FoodShiftDiscrepancyInput={revision:number;basisDigest:string;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;reviewed:true};
+export type FoodShiftDiscrepancyClose={closeAt:string;openingFloatCents:number;appliedCashCents:string;movementNetCents:string;
+  refundedCashCents:string;expectedCents:string;countedCents:number;varianceCents:string};
+export type FoodShiftDiscrepancyReview={revision:number;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;
+  reviewedBy:string|null;reviewedAt:string;frozenClose:FoodShiftDiscrepancyClose};
+export type FoodShiftDiscrepancy={basisDigest:string;close:FoodShiftDiscrepancyClose;operator:{id:string|null;name:string|null};
+  nonzero:boolean;canReview:boolean;revision:number;reviews:FoodShiftDiscrepancyReview[]};
 export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number; refundedCashCents:number }
 export interface FoodRegisterRefundInput { amountCents:number; reason:string }
 export interface FoodRegisterRefund extends FoodRegisterRefundInput {
@@ -3597,6 +3605,11 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
     foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
+  shiftDiscrepancy:(tenant:string,station:string,drawer:string)=>
+    foodRegisterFetch<FoodShiftDiscrepancy>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/discrepancy'),
+  reviewShiftDiscrepancy:(tenant:string,station:string,drawer:string,command:string,input:FoodShiftDiscrepancyInput)=>
+    foodRegisterFetch<FoodShiftDiscrepancyReview>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/discrepancy/'+encodeURIComponent(command),'PUT',input),
   closedShiftExport:(tenant:string,station:string,drawer:string)=>
     foodRegisterFetch<import('./food-shift-export').FoodShiftExport>(tenant,
       '/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/close-export'),

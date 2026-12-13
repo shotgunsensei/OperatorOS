@@ -486,6 +486,13 @@ export const petContract = {
         throw new Error('Class terms cannot be edited. Close the class or cancel it and create another.');
     },
   },
+  class_drop_in: {
+    managerOnly:true,initial:'recorded',transitions:{recorded:[]},parent:{kind:'group_class',field:'classId'},
+    parse(raw:unknown):Data{
+      const r=exact(raw,['classId','petId','date','qualificationId']);
+      return {classId:id(r.classId),petId:id(r.petId),date:date(r.date),qualificationId:id(r.qualificationId)};
+    },
+  },
   class_graduation: {
     managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
     parent:{kind:'class_series',field:'seriesId'},

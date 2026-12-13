@@ -178,6 +178,14 @@ async function start(page:Page,path:string,rows:Row[]){
       });
       rows.push(receipt);return r.fulfill({status:201,json:receipt});
     }
+    if(d.kind==='pos_unknown_resolution'){
+      expect(d.data).toMatchObject({sourceId:'unknown-fingerprint-phone',sourceSha256:'9'.repeat(64),rowNumber:3,
+        stockId:'unknown-tag-resolved',expectedVersion:1,observedSku:'NEW-EXACT-TAG',reference:'UNKNOWN-PHONE-007',reviewed:true});
+      const saved=row('unknown-resolution-phone','pos_unknown_resolution','Reviewed originally unknown POS SKU','resolved',{
+        ...d.data,stockTitle:'New inventory lamp',stageAtReview:'on_floor',originalDisposition:'missing_sku',reviewerId:'manager-phone-fixture',
+      });
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='pos_sale_association'){
       expect(d.data).toMatchObject({sourceId:'saved-pos-fingerprint',sourceSha256:'e'.repeat(64),rowNumber:2,
         stockId:'pos-already-sold',expectedVersion:1,sourceSku:'POS-TAG-01',sourceSaleOn:'2026-12-10',
@@ -523,6 +531,46 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await scan.fill('BATCH-PHONE-A');await scan.press('Enter');
  await expect(page.getByText('Intake: excellent · Home',{exact:true})).toBeVisible();
  expect(rows.filter(item=>item.kind==='batch_intake')).toHaveLength(1);
+});
+
+test('manager resolves an original unknown POS row by exact active barcode and reopens the retained history on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unknownSource=row('unknown-fingerprint-phone','pos_evidence_review','Saved unknown fingerprint','recorded',{
+  sourceSha256:'9'.repeat(64),mappingVersion:'normalized-pos-v1',evidenceA:'M+00002sU+000000',evidenceB:'',evidenceC:'',evidenceD:'',
+  totalRows:2,reviewed:1,duplicates:0,conflicts:0,invalid:0,unresolved:1,saleBasisCents:100,saleBasis:100,refundBasisCents:0,
+ });
+ const resolvedStock=row('unknown-tag-resolved','stock_item','New inventory lamp','on_floor',{
+  sku:'NEW-EXACT-TAG',askingPriceCents:4500,consignorShareBps:6000,
+ });
+ const rows=[unknownSource,resolvedStock,row('unknown-held-item','stock_item','Held stock','held',{
+  sku:'HELD-TAG',askingPriceCents:900,consignorShareBps:6000,
+ })];
+ await start(page,'unknown-pos-phone',rows);
+ const saved=page.getByText(/Saved unknown fingerprint.*1\/2 matched/);
+ await page.getByRole('button',{name:'POS review',exact:true}).click();
+ await saved.click();
+ const evidenceRow=page.getByRole('list',{name:'Saved POS evidence rows'}).getByRole('listitem').filter({hasText:'Row 3'});
+ await expect(evidenceRow.getByText('Row 3 · unresolved',{exact:true})).toBeVisible();
+ await evidenceRow.getByText('Resolve originally unknown SKU',{exact:true}).click();
+ const scan=evidenceRow.getByLabel('Exact barcode from original row');
+ await scan.fill('HELD-TAG');await scan.press('Enter');
+ await expect(evidenceRow.getByRole('alert')).toContainText('Only received or on-floor items');
+ await scan.fill('new-exact-tag');await scan.press('Enter');
+ const review=evidenceRow.getByRole('form',{name:'Review unknown SKU row 3'});
+ await expect(review.getByText('NEW-EXACT-TAG · New inventory lamp · Stock version 1',{exact:true})).toBeVisible();
+ await review.getByLabel('Resolution evidence reference').fill('UNKNOWN-PHONE-007');
+ await review.getByLabel('What establishes the match?').fill('Verified original export and exact newly received barcode.');
+ await review.getByRole('checkbox',{name:/verified the original file fingerprint/}).check();
+ await review.getByRole('button',{name:'Record reviewed SKU resolution'}).click();
+ await expect(evidenceRow.getByText('Follow-up: exact active barcode reviewed',{exact:true})).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'POS review',exact:true}).click();
+ await saved.click();
+ await evidenceRow.getByText('Follow-up: exact active barcode reviewed',{exact:true}).click();
+ await expect(evidenceRow.getByText('The original row remains unknown as originally reviewed. No stock, sale or balance changed.',{exact:true})).toBeVisible();
+ await expect(evidenceRow.getByText(/Evidence UNKNOWN-PHONE-007/)).toBeVisible();
+ expect(rows.find(record=>record.id===unknownSource.id)).toEqual(unknownSource);
+ expect(rows.find(record=>record.id===resolvedStock.id)).toEqual(resolvedStock);
 });
 
 test('manager links one reviewed POS line to the original sale and reopens the immutable evidence on a phone',async({page})=>{

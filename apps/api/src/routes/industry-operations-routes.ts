@@ -21,6 +21,7 @@ import { enforceChurchAdultAttendance } from '../lib/industry/church-adult-atten
 import { registerChurchRosterImportRoutes } from './church-roster-import-routes.js';
 import { registerChurchVolunteerSelfRoutes } from './church-volunteer-self-routes.js';
 import { registerChurchFreeEventRoutes } from './church-free-events-routes.js';
+import { registerChurchFreeEventAttendanceRoutes } from './church-free-event-attendance-routes.js';
 import { registerChurchSmallGroupRoutes } from './church-small-group-routes.js';
 import { registerChurchSmallGroupJoinRoutes } from './church-small-group-join-routes.js';
 import { registerChurchServiceFollowupRoutes } from './church-service-followup-routes.js';
@@ -41,6 +42,7 @@ import { registerConsignmentCashShift } from '../lib/industry/consignment-cash-s
 import { attachConsignmentCustodyTermsAtIntake,recordConsignmentCustodyTerms } from '../lib/industry/consignment-custody-terms.js';
 import { recordConsignmentCheckoutLineReturn } from '../lib/industry/consignment-checkout-line-return.js';
 import { assertConsignmentBatchSkuAvailable,recordConsignmentBatchIntake } from '../lib/industry/consignment-batch-intake.js';
+import { recordConsignmentPosUnknownResolution } from '../lib/industry/consignment-pos-unknown-resolution.js';
 import { recordConsignmentPosAssociation } from '../lib/industry/consignment-pos-association.js';
 import { recordConsignmentPickupReview } from '../lib/industry/consignment-pickup-queue.js';
 import { recordConsignmentDiscrepancyReview } from '../lib/industry/consignment-discrepancy-review.js';
@@ -225,6 +227,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchVolunteerSelfRoutes(app,hasManagerAccess);
   registerConstructionCloseoutRoutes(app,hasManagerAccess);
   await registerChurchFreeEventRoutes(app,hasManagerAccess);
+  await registerChurchFreeEventAttendanceRoutes(app,hasManagerAccess);
   await registerChurchSmallGroupRoutes(app);
   registerConsignmentCashShift(app,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
   registerConsignmentDrawerReview(app,hasManagerAccess,(tx,tenantId)=>lockScope(tx,tenantId,'consignment'));
@@ -301,6 +304,15 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const { id: userId } = (request as any).user as { id: string };
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
+          if (slug === 'pet-service-manager' && input.kind === 'class_drop_in') {
+            const [prior] = await tx.select().from(items).where(and(...scope(tenantId,slug),
+              eq(items.itemType,typeName('class_drop_in')),sql`${items.data}->>'classId'=${data.classId}`,
+              sql`${items.data}->>'petId'=${data.petId}`)).limit(1);
+            if (prior) {
+              if (prior.createdByUserId===userId && Object.entries(data).every(([key,value])=>prior.data[key]===value)) return {record:prior,replay:true};
+              throw badState('A drop-in receipt already exists for this pet and class.');
+            }
+          }
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
           await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
           await enforceChurchResourceReservation({tx,tenantId,slug,kind:input.kind,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired:resourceManagerRequired});
@@ -325,6 +337,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             async consignorId=>{const last=await latestConsignmentStatement(tx,tenantId,consignorId);return typeof last?.periodThrough==='string'?last.periodThrough:null;},badState,notFound);
           if(slug==='consignment'&&input.kind==='batch_intake')return recordConsignmentBatchIntake(tx,{tenantId,actorId:userId},data,badState);
           if(slug==='consignment'&&input.kind==='stock_item')await assertConsignmentBatchSkuAvailable(tx,tenantId,data.sku,null,badState);
+          if(slug==='consignment'&&input.kind==='pos_unknown_resolution')return recordConsignmentPosUnknownResolution(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pos_sale_association')return recordConsignmentPosAssociation(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='pickup_queue_review')return recordConsignmentPickupReview(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='cycle_discrepancy_review')return recordConsignmentDiscrepancyReview(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -476,6 +489,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='batch_intake')throw badState('A reviewed batch intake receipt cannot be rewritten.');
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&['batchIntakeId','batchCondition','batchCategory'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Reviewed batch intake facts cannot be changed on a stock record.');
+          if(slug==='consignment'&&kind==='pos_unknown_resolution')throw badState('An unknown-SKU evidence resolution cannot be rewritten.');
           if(slug==='consignment'&&kind==='pos_sale_association')throw badState('A recorded POS sale association cannot be rewritten.');
           if(slug==='consignment'&&kind==='pickup_queue_review')throw badState('A recorded pickup follow-up cannot be rewritten.');
           if(slug==='consignment'&&kind==='cycle_discrepancy_review')throw badState('A recorded count review cannot be rewritten.');

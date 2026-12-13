@@ -29,6 +29,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterMenus();
   await ensureFoodRegisterOrders();
   await ensureFoodRegisterCloses();
+  const {ensureFoodShiftDiscrepancy,verifyFoodShiftDiscrepancy}=await import('../src/lib/industry/food-shift-discrepancy-schema.js');
+  await ensureFoodShiftDiscrepancy();await ensureFoodShiftDiscrepancy();await verifyFoodShiftDiscrepancy();
   const { ensureFoodRegisterCashRefunds, verifyFoodRegisterCashRefunds } = await import('../src/lib/industry/food-register-refunds-db-init.js');
   await ensureFoodRegisterCashRefunds();
   await ensureFoodRegisterCashRefunds();
@@ -945,6 +947,45 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',voidRoute,manager,reason),200),voided);
     const nextDrawer = check(await open(cashier,randomUUID(),4500),201).id;
     const history = spot+'/history', lookup = spot+'/receipt-lookup';
+    await (async()=>{
+      const audit=history+'/'+d+'/discrepancy',reviewPath=audit+'/'+randomUUID();
+      const original=check(await call('GET',audit,manager),200);
+      assert.equal(original.operator.id,cashier.id);
+      assert.equal(original.close.expectedCents,String(closed.expectedCents));
+      assert.equal(original.close.countedCents,closed.countedCents);
+      assert.equal(original.close.varianceCents,String(closed.varianceCents));
+      assert.equal(original.nonzero,true);
+      assert.equal(original.canReview,true);
+      assert.deepEqual(original.reviews,[]);
+      const own=check(await call('GET',audit,cashier),200);
+      assert.equal(own.canReview,false);
+      assert.equal(own.basisDigest,original.basisDigest);
+      check(await call('GET',audit,coworker),404);
+      check(await call('GET',audit,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',second+'/history/'+d+'/discrepancy',manager),404);
+      check(await call('GET',history+'/'+nextDrawer+'/discrepancy',manager),404);
+      const command={revision:0,basisDigest:original.basisDigest,outcome:'followup_required',reason:'Count deviation requires second review',
+        sourceRef:'INTERNAL-TILL-42',reviewed:true};
+      check(await call('PUT',reviewPath,cashier,command),403);
+      check(await call('PUT',reviewPath,manager,{...command,basisDigest:'0'.repeat(64)}),409);
+      check(await call('PUT',reviewPath,manager,{...command,varianceCents:0}),400);
+      const auditRace=await Promise.all([call('PUT',reviewPath,manager,command),call('PUT',reviewPath,manager,command)]);
+      assert.deepEqual(auditRace.map(response=>response.statusCode).sort(),[200,201]);
+      const firstAudit=auditRace[0].json();
+      assert.deepEqual(firstAudit,auditRace[1].json());
+      assert.deepEqual(firstAudit.frozenClose,original.close);
+      assert.equal(firstAudit.cashierId,cashier.id); assert.equal(firstAudit.reviewedBy,manager.id);
+      check(await call('PUT',reviewPath,manager,{...command,sourceRef:'CHANGED'}),409);
+      check(await call('PUT',audit+'/'+randomUUID(),manager,command),409);
+      check(await call('PUT',audit+'/'+randomUUID(),manager,{...command,revision:1,outcome:'explained',reason:'Verified internal count log'}),201);
+      const trail=check(await call('GET',audit,cashier),200);
+      assert.deepEqual(trail.reviews.map((entry:{revision:number;outcome:string})=>[entry.revision,entry.outcome]),
+        [[2,'explained'],[1,'followup_required']]);
+      assert.equal(trail.close.varianceCents,String(closed.varianceCents));
+      assert.deepEqual(check(await call('GET',closePath,cashier),200),closed);
+      assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+      assert.deepEqual(check(await call('PUT',reviewPath,manager,command),200),firstAudit);
+    })();
     const historyResult = { shifts:[{ ...closed, openedAt:session.openedAt }], nextCursor:null };
     assert.deepEqual(check(await call('GET',history,cashier),200),historyResult);
     assert.deepEqual(check(await call('GET',history,manager),200),historyResult);
@@ -1397,6 +1438,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'no_drawers');
     check(await call('PUT',linkPath,manager,link),409);
     assert.equal(check(await call('PUT','/drawers/'+cleanDrawer+'/close',cashier,{countedCents:12260}),201).varianceCents,0);
+    const balancedAudit=cleanStation+'/history/'+cleanDrawer+'/discrepancy';
+    const balancedReview=check(await call('GET',balancedAudit,manager),200);
+    assert.equal(balancedReview.canReview,false);
+    assert.equal(check(await call('PUT',balancedAudit+'/'+randomUUID(),manager,{revision:0,basisDigest:balancedReview.basisDigest,
+      outcome:'explained',reason:'Balanced no variance',sourceRef:null,reviewed:true}),409).code,'SHIFT_DISCREPANCY_BALANCED');
     const candidate=check(await call('GET',stopLedger+'/candidates',manager),200).drawers.find((entry:{id:string})=>entry.id===cleanDrawer);
     assert.ok(candidate);
     const links=await Promise.all([call('PUT',linkPath,manager,link),call('PUT',linkPath,manager,link)]);

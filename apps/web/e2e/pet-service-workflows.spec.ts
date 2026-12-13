@@ -37,8 +37,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_dispatch:'open',visit_invoice:'draft',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_drop_in:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='class_drop_in'){
+       rows.push(row('new-seat-'+rows.length,'class_enrollment','Same-day drop-in','attended',{classId:body.data.classId,petId:body.data.petId}));
+     }
      if(body.kind==='homework_handoff'){
        const visit=rows.find(item=>item.id===body.data.visitId)!;
        const pet=rows.find(item=>item.id===visit.data.petId)!;
@@ -1224,4 +1227,34 @@ test('pet manager retains an exact practice acknowledgement without claiming own
   await expect(review.getByRole('button',{name:'Download internal acknowledgement'})).toHaveCount(0);
   await expect(review.getByText(/Manager acknowledged at/)).toBeVisible();
   expect(records.find(item=>item.id==='completed')?.version).toBe(1);
+});
+
+
+test('Pet same-day drop-in is a compact manager attendance form at phone size',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const start=new Date(Date.now()-60_000).toISOString(),date=start.slice(0,10);
+  const data={classLabel:'Drop-in clinic',date,startTime:start.slice(11,16),startsAtUtc:start,timeZone:'UTC',duration:45,capacity:1};
+  const rows=[
+    row('house','household','Sample Household','active',{handoff:''}),
+    row('pet','pet_profile','Sample Moss','active',{householdId:'house',species:'Dog',handling:''}),
+    row('active','group_class','Drop-in clinic','open',data),
+    row('future','group_class','Future clinic','open',{...data,classLabel:'Future clinic',startsAtUtc:new Date(Date.now()+86400000).toISOString()}),
+    row('qualified','worker_qualification','Morgan','qualified',{effectiveFrom:date,validThrough:date,workerId:'morgan'}),
+  ];
+  await openFixture(page,'pet',rows,{userId:'manager',manager:true});
+  const desk=page.getByRole('region',{name:'Group class desk'});
+  const current=desk.getByRole('article',{name:'Drop-in clinic'});
+  await current.getByRole('button',{name:'Show class roster'}).click();
+  const form=current.getByRole('form',{name:'Record same-day class drop-in'});
+  await form.getByLabel('Drop-in pet').selectOption('pet');
+  await form.getByLabel('Qualified worker').selectOption('qualified');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record attendance'}).click();
+  await expect(current.getByText('Sample Moss · Attended · Drop-in')).toBeVisible();
+  await expect(current.getByText('0 seat(s) available',{exact:false})).toBeVisible();
+  expect(rows.find(r=>r.kind==='class_drop_in')!.data).toEqual({classId:'active',petId:'pet',qualificationId:'qualified',date});
+  const future=desk.getByRole('article',{name:'Future clinic'});
+  await future.getByRole('button',{name:'Show class roster'}).click();
+  await expect(future.getByRole('form',{name:'Record same-day class drop-in'})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

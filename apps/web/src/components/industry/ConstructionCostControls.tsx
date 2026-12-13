@@ -1,5 +1,6 @@
 'use client';
 
+import {ConstructionCostToComplete} from './ConstructionCostToComplete';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -25,6 +26,7 @@ const cents=(f:FormData)=>{
 export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite}:{
   tenantId:string;projectId:string;estimateId:string;canWrite:boolean;
 }){
+  const [ledgerRevision,setLedgerRevision]=useState(0);
   const [ledger,setLedger]=useState<Ledger>();
   const [planId,setPlanId]=useState('');
   const [error,setError]=useState('');
@@ -60,7 +62,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   },[base,tenantId]);
   async function refresh(signal:AbortSignal){
     const next=await api<Ledger>({signal});
-    if(!signal.aborted)setLedger(next);
+    if(!signal.aborted){setLedger(next);setLedgerRevision(n=>n+1);}
   }
   async function run(fn:(signal:AbortSignal)=>Promise<void>){
     if(inFlight.current||!request.current)return;
@@ -85,6 +87,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   const plan=ledger?.unapprovedPlans.find(p=>p.id===planId);
   return <section aria-label="Accepted estimate cost controls" style={layout}>
     <h4>Estimate vs trade costs</h4>
+    <ConstructionCostToComplete tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} ledgerRevision={ledgerRevision}/>
     <p>This private ledger records written approvals, committed trade costs and actual incurred costs. It does not create invoices, move money or send anything.</p>
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>void run(async signal=>{
