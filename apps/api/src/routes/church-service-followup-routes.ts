@@ -7,6 +7,8 @@ import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteA
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import {churchArchivedCues, churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
 
+import { churchFollowupDue,compareChurchFollowupDue } from '../lib/industry/church-followup-due.js';
+
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/service-followups';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Actor={tenantId:string;userId:string};
@@ -76,6 +78,51 @@ export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,ha
         return {archive:projection(archive)};
       });
     } catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/manager/queue',managers,async(request,reply)=>{
+    try{
+      if(!hasManagerAccess(request))throw missing();
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const now=Date.now();
+        const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,'church_service_followup'),
+          inArray(items.status,['assigned','acknowledged']))).limit(501);
+        if(rows.length>500)throw new Refusal(409,'Too many open handoffs to calculate a complete priority queue. Review existing service tasks.');
+        if(!rows.length)return {tasks:[],nextDueId:null};
+        const serviceIds=[...new Set(rows.map(row=>String(row.data.serviceId)))];
+        const ownerIds=[...new Set(rows.map(row=>String(row.data.ownerUserId)))];
+        const services=await tx.select({id:items.id,data:items.data,status:items.status}).from(items).where(and(
+          ...churchScope(actor.tenantId,'service'),inArray(items.id,serviceIds),
+        ));
+        const anchors=await tx.select({id:items.id,title:items.title,data:items.data}).from(items).where(and(
+          ...churchScope(actor.tenantId,'church_service_archive'),eq(items.status,'recorded'),
+          inArray(sql<string>`${items.data} ->> 'serviceId'`,serviceIds),
+        ));
+        const campusIds=[...new Set(services.flatMap(row=>typeof row.data.recurringCampusId==='string'?[row.data.recurringCampusId]:[]))];
+        const campuses=campusIds.length?await tx.select({id:items.id,timeZone:sql<string>`${items.data} ->> 'timeZone'`}).from(items)
+          .where(and(...churchScope(actor.tenantId,'church_campus'),inArray(items.id,campusIds))):[];
+        const members=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+          inArray(tenantUsers.userId,ownerIds),inArray(tenantUsers.role,['owner','admin','member'])));
+        const memberSet=new Set(members.map(row=>row.id));
+        const tasks=rows.map(row=>{
+          const serviceId=String(row.data.serviceId),ownerUserId=String(row.data.ownerUserId);
+          const service=services.find(entry=>entry.id===serviceId);
+          const originals=anchors.filter(entry=>entry.data.serviceId===serviceId);
+          const anchor=originals.length===1?originals[0]:null;
+          // Recurring campus provenance and its IANA clock are immutable in the regular write paths.
+          const clock=anchor&&service?.status==='completed'?campuses.find(entry=>entry.id===service.data.recurringCampusId)?.timeZone:null;
+          return {id:row.id,version:row.version,title:row.title,team:row.data.team,task:row.data.task,status:row.status,
+            ownerUserId,ownerCurrentMember:memberSet.has(ownerUserId),assignedAt:row.createdAt,
+            acknowledgedAt:row.data.acknowledgedAt||null,due:churchFollowupDue(row.data.due,clock,now),
+            source:anchor?{serviceId,archiveId:anchor.id,title:anchor.title,serviceVersion:anchor.data.serviceVersion,
+              date:anchor.data.date,time:anchor.data.time,closedAt:anchor.data.closedAt}:null};
+        }).sort(compareChurchFollowupDue);
+        const nextDue=tasks.find(row=>row.due.state==='due-today'||row.due.state==='upcoming');
+        return {tasks,nextDueId:nextDue?.id??null};
+      });
+    }catch(e){return fail(reply,e);}
   });
 
   app.get(base+'/manager/:id/archive',managers,async(request,reply)=>{

@@ -66,6 +66,62 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
     </li>)}</ul>
   </details>;
 }
+type QueueTask={
+  id:string;version:number;title:string;team:string;task:string;status:'assigned'|'acknowledged';
+  ownerUserId:string;ownerCurrentMember:boolean;assignedAt:string;acknowledgedAt:string|null;
+  due:{state:'overdue'|'due-today'|'upcoming'|'clock-unverified'|'date-unverified';dueDate:string|null;localToday:string|null;timeZone:string|null};
+  source:{serviceId:string;archiveId:string;title:string;serviceVersion:number;date:string;time:string;closedAt:string}|null;
+};
+const dueLabels:Record<QueueTask['due']['state'],string>={
+  overdue:'Overdue','due-today':'Due today',upcoming:'Upcoming',
+  'clock-unverified':'Campus clock not verified','date-unverified':'Due date not verified',
+};
+export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;disabled:boolean}){
+  const [queue,setQueue]=useState<{tasks:QueueTask[];nextDueId:string|null}|null>(null);
+  const [archive,setArchive]=useState<Archive|null>(null),[error,setError]=useState(''),[working,setWorking]=useState(false);
+  const busy=useRef(false);
+  async function load(action:()=>Promise<void>){
+    if(busy.current||disabled)return;
+    busy.current=true;setWorking(true);setError('');
+    try{await action();}
+    catch(e){setError(e instanceof Error?e.message:'Could not verify the manager handoff queue.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  const next=queue?.tasks.find(row=>row.id===queue.nextDueId);
+  return <details>
+    <summary>Manager after-service handoff queue</summary>
+    <p>Only recorded due dates are used. A task is overdue after its due date ends in the verified campus clock. No due time is assumed. Legacy services without a verified clock are listed separately.</p>
+    <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
+      setQueue(null);setArchive(null);setQueue(await api(tenantId,'/manager/queue'));
+    })}>Load manager handoff queue</button>
+    {error&&<p role="alert">{error}</p>}
+    {queue&&<section aria-label="Open after-service handoffs">
+      <h3>Open after-service handoffs</h3>
+      {queue.tasks.length===0?<p>No pending or acknowledged handoffs.</p>:<>
+        <p>{queue.tasks.filter(row=>row.due.state==='overdue').length} overdue · {queue.tasks.filter(row=>row.due.state==='due-today').length} due today</p>
+        {next?<p>Next recorded campus due: <strong>{next.title}</strong> · {String(next.due.dueDate)} ({String(next.due.timeZone)})</p>
+          :<p>No verified upcoming campus due date in this queue.</p>}
+        {queue.tasks.map(row=><article key={row.id} aria-label={row.title} style={{paddingBlock:'0.7rem',borderBottom:'1px solid currentColor',overflowWrap:'anywhere'}}>
+          <h4>{row.title}</h4>
+          <p>{dueLabels[row.due.state]} · {row.due.dueDate??'No verified recorded date'}{row.due.timeZone?' · '+row.due.timeZone:''}</p>
+          <p>{row.team} · {row.status==='acknowledged'?'Owner acknowledged':'Awaiting owner acknowledgement'} · Task v{row.version}</p>
+          <p>Exact owner account: {row.ownerUserId}{row.ownerCurrentMember?'':' · No current organization membership verified'}</p>
+          <p>Assigned UTC: <time dateTime={row.assignedAt}>{row.assignedAt}</time>{row.acknowledgedAt&&<> · Acknowledged UTC: <time dateTime={row.acknowledgedAt}>{row.acknowledgedAt}</time></>}</p>
+          <p>{row.task}</p>
+          {row.source?<><p>Archived source: {row.source.title} · {row.source.date} at {row.source.time} · source v{row.source.serviceVersion}</p>
+            <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
+              setArchive(null);
+              const result=await api<{archive:Archive}>(tenantId,'/manager/'+row.source!.serviceId+'/archive');
+              if(result.archive.id!==row.source!.archiveId)throw new Error('Source archive changed; reload the queue.');
+              setArchive(result.archive);
+            })}>Open original archive for {row.title}</button></>:<p>Original archive is unavailable for review.</p>}
+        </article>)}
+      </>}
+    </section>}
+    {archive&&<RunSheet archive={archive}/>}
+  </details>;
+}
+
 export default function ChurchServiceFollowupOwner(){
   const [tenant,setTenant]=useState(''),[rows,setRows]=useState<Task[]|null>(null),[archive,setArchive]=useState<Archive|null>(null);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
