@@ -1,13 +1,14 @@
 // Disposable-pilot launcher bridge. The static shell doesn't mount cash controls yet.
 import { withOfflineCashJournal } from './food-offline-journal.js';
 import { sameOfflineSelection, withOfflineSelection, type OfflineSelection } from './food-offline-selection.js';
+import { clearStagedOfflineSetup, offlineRegisterLauncherPath, readStagedOfflineSetup } from './food-offline-workspace.js';
 
 type Scope=Parameters<typeof withOfflineCashJournal>[0];
 type Journal=Parameters<Parameters<typeof withOfflineCashJournal>[1]>[0];
 type Sale=Parameters<Journal['record']>[0];
 type Grant=Parameters<Journal['confirm']>[0];
 type Receipt=Parameters<Journal['confirmReceipt']>[0];
-const path='/food-register-offline/index.html';
+const path=offlineRegisterLauncherPath;
 const worker='/food-register-offline/sw.js';
 const version='1';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -81,6 +82,22 @@ export function prepareOfflineRegister(input:Scope,menu:string,station:string,gr
       return pinned;
     });
   }));
+}
+
+// Always finish the already selected enrollment first; a new tab or
+// expired handoff cannot replace a drawer which may be held on the server.
+export async function prepareStagedOfflineRegister() {
+  const existing=await inspectOfflineSelection();
+  if(existing){
+    if(existing.state!=='linking')throw new Error('OFFLINE_DRAWER_ALREADY_SELECTED');
+    const ready=await prepareOfflineRegister(existing,existing.menu,existing.station,existing.grantId);
+    clearStagedOfflineSetup(existing.grantId);
+    return ready;
+  }
+  const staged=readStagedOfflineSetup();
+  const ready=await prepareOfflineRegister(staged,staged.menu,staged.station,staged.grantId);
+  clearStagedOfflineSetup(staged.grantId);
+  return ready;
 }
 
 function useSelected<T>(input:Scope,task:(journal:Journal)=>Promise<T>):Promise<T> {

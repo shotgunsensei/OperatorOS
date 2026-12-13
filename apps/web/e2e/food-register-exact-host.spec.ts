@@ -299,8 +299,11 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const bundle=await build({stdin:{
       resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'ts',
       contents:`import * as cash from './food-offline-session';
+        import * as launch from './food-offline-workspace';
         if (location.href==='https://app.operatoros.net/food-register-offline/index.html')
-          Object.assign(globalThis,{foodPilot:cash});`,
+          Object.assign(globalThis,{foodPilot:cash});
+        if (location.href==='https://app.operatoros.net/app/apps/food-truck-ops')
+          Object.assign(globalThis,{foodWorkspace:launch});`,
     },bundle:true,write:false,format:'iife',platform:'browser'});
     await context.addInitScript({content:bundle.outputFiles[0].text});
     let launcher=await context.newPage();
@@ -308,7 +311,7 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       const menu=(await pg.query<{id:string}>(`SELECT id FROM food_register_menus
         WHERE tenant_id=$1 AND station_id=$2 AND effective_at<=statement_timestamp() ORDER BY effective_at DESC LIMIT 1`,
       [actor.tenant_id,stationId])).rows[0].id;
-      const grantId=randomUUID(),orderId=randomUUID();
+      const orderId=randomUUID();
       const scope={tenant:actor.tenant_id,actor:actor.id,drawer};
       const sale={orderId,expectedTotalCents:250,receivedCents:300,tipCents:0,
         lines:[{itemId:'tea',variantId:'standard',quantity:1,modifierIds:[]}]};
@@ -319,9 +322,16 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
           headers:{'Content-Type':'application/json','X-Tenant-Id':tenant},body:JSON.stringify(body)});
         return {status:res.status,cache:res.headers.get('cache-control'),body:await res.json()};
       },{path,body,tenant:actor.tenant_id});
-      await launcher.goto(appOrigin+launcherPath);
+      await launcher.goto(appOrigin+'/app/apps/food-truck-ops');
+      type Workspace=typeof import('../src/components/industry/food-offline-workspace');
+      const stage=await launcher.evaluate(({scope})=>{
+        const {foodWorkspace}=globalThis as unknown as {foodWorkspace:Workspace};
+        return foodWorkspace.stageWorkspaceOfflineSetup(scope.tenant,scope.drawer);
+      },{scope});
+      expect(stage).toEqual({path:launcherPath});
+      await launcher.goto(appOrigin+stage.path);
       await expect(launcher.getByRole('status')).toHaveText('Offline screen verified');
-      await expect(launcher.evaluate(async ({scope,menu,stationId,grantId})=>{
+      await expect(launcher.evaluate(async ()=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         const original=IDBObjectStore.prototype.put;
         IDBObjectStore.prototype.put=function(...args:Parameters<IDBObjectStore['put']>){
@@ -329,9 +339,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
           if(this.name==='current')this.transaction.abort();
           return request;
         };
-        try {return await foodPilot.prepareOfflineRegister(scope,menu,stationId,grantId);}
+        try {return await foodPilot.prepareStagedOfflineRegister();}
         finally{IDBObjectStore.prototype.put=original;}
-      },{scope,menu,stationId,grantId})).rejects.toThrow('OFFLINE_SELECTION_NOT_SAVED');
+      })).rejects.toThrow('OFFLINE_SELECTION_NOT_SAVED');
       const premature=await pg.query('SELECT 1 FROM food_register_offline_grants WHERE tenant_id=$1 AND drawer_id=$2',
         [scope.tenant,drawer]);
       expect(premature.rowCount).toBe(0);
@@ -346,16 +356,18 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         expect(response.status()).toBe(200);
         await route.abort('failed');
       },{times:1});
-      const prepare=()=>launcher.evaluate(({scope,menu,stationId,grantId})=>{
+      const prepare=()=>launcher.evaluate(()=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
-        return foodPilot.prepareOfflineRegister(scope,menu,stationId,grantId);
-      },{scope,menu,stationId,grantId});
+        return foodPilot.prepareStagedOfflineRegister();
+      });
       await expect(prepare()).rejects.toThrow(/fetch/i);
       const selected=()=>launcher.evaluate(()=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.inspectOfflineSelection();
       });
-      expect(await selected()).toEqual({...scope,grantId,menu,station:stationId,state:'linking'});
+      const pendingSelection=await selected();
+      expect(pendingSelection).toEqual({...scope,grantId:expect.any(String),menu,station:stationId,state:'linking'});
+      const grantId=pendingSelection!.grantId;
       await expect(launcher.evaluate(({scope,sale})=>{
         const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
         return foodPilot.beginOfflineRegisterHandoff(scope,sale);
