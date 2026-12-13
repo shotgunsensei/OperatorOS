@@ -15,6 +15,7 @@ import { registerCashInDatabase } from '../lib/industry/food-register-postgres.j
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
+import {readStationCloseDay,stationCloseDay} from '../lib/industry/food-register-station-day.js';
 import {readCashRefundAcknowledgment} from '../lib/industry/food-refund-acknowledgment.js';
 import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
@@ -209,6 +210,17 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     if (!path.success || !query.success) return invalidReceipt(reply);
     try { return await findStationReceipt(registerReadScope(request,''),path.data.stationId,query.data); }
     catch (error) { return receiptFailure(request,reply,error); }
+  });
+  app.get(station+'/history/daily-close',read,async(request,reply)=>{
+    const p=stationSchema.safeParse(request.params),q=stationCloseDay.safeParse(request.query);
+    if(!p.success||!q.success)return reply.code(400).send({code:'DAILY_CLOSE_INVALID',error:'Choose one exact UTC calendar date.'});
+    const s=registerReadScope(request,'');
+    if(!s.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required for station-level close comparison.'});
+    try{
+      const report=await readStationCloseDay(s,p.data.stationId,q.data.day);
+      if(!report)return reply.code(404).send({code:'DAILY_CLOSE_UNAVAILABLE',error:'This station is not available.'});
+      return report;
+    }catch(error){return closeFailure(request,reply,error);}
   });
   app.get(station + '/history', read, async (request, reply) => {
     const path = stationSchema.safeParse(request.params), query = listQuery.safeParse(request.query);

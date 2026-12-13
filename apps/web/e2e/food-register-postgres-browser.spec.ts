@@ -171,6 +171,12 @@ test('signed-in phone recovers the actual persisted receipt after a dropped fina
   await page.getByText('Shift history and receipt lookup',{exact:true}).click();
   const history=page.getByRole('region',{name:'Shift history and receipt lookup'});
   await history.getByRole('button',{name:'Load closed shifts'}).click();
+  await history.getByText('Station daily cash close',{exact:true}).click();
+  const dayClose=history.getByRole('region',{name:'Station daily cash close'});
+  await dayClose.getByRole('button',{name:'Compare sealed drawers'}).click();
+  await expect(dayClose.getByRole('heading',{name:'Verified sealed drawers (1)'})).toBeVisible();
+  await expect(dayClose.getByText('Expected cash $35.67 · Cashier counted $35.50 · Difference −$0.17')).toBeVisible();
+  await expect(dayClose.getByRole('heading',{name:'Still open, not counted (0)'})).toBeVisible();
   await expect(history.getByText('Counted $35.50 · Expected $35.67 · Short $0.17',{exact:true})).toBeVisible();
   await history.getByText('Unpaid void review',{exact:true}).click();
   const voidReview=history.getByRole('region',{name:'Unpaid void review'});

@@ -10,6 +10,7 @@ import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
 import FoodTruckVoidReviews from './FoodTruckVoidReviews';
+import FoodTruckStationDayClose from './FoodTruckStationDayClose';
 import FoodTruckSafeDrops from './FoodTruckSafeDrops';
 import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import FoodTruckAvailability from './FoodTruckAvailability';
@@ -191,6 +192,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   return <details>
     <summary>Shift history and receipt lookup</summary>
     <section aria-label="Shift history and receipt lookup" style={{display:'grid',gap:8,minWidth:0}}>
+      {canManage&&<FoodTruckStationDayClose tenant={tenant} station={station}/> }
       {error&&<p role="alert">{error}</p>}
       <form onSubmit={find} style={{display:'grid',gap:8}}>
         <label>Reference type<select name="kind" style={input}><option value="receiptId">Receipt ID</option><option value="orderId">Order ID</option></select></label>

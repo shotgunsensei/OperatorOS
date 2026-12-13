@@ -1,14 +1,15 @@
 'use client';
 
+import {ConstructionCrewPredecessors,type DependencyMilestone} from './ConstructionCrewPredecessors';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Milestone={id:string;title:string;status:string;data:Fields};
-type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean};
+type Milestone=DependencyMilestone;
+type Appointment={id:string;title:string;status:string;version:number;data:Fields;canAcknowledge:boolean;canChange:boolean;dependencyBlocked?:boolean};
 type Team={id:string;name:string};
-type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;
+type WindowReview={startsAt:string;endsAt:string;windowStatus:'recorded_overlap'|'unknown'|'no_recorded_overlap';unverifiedSources:number;limited:boolean;predecessorReady?:boolean;
   overlaps:{id:string;kind:'crew'|'warranty_service';workTitle:string;projectTitle:string;startsAt:string;endsAt:string;sameJob:boolean}[];
   milestone:{title:string;stage:string;planning:{start:string;due:string}|null}};
 const windowStatus={
@@ -162,6 +163,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
           {x.kind==='crew'?'Crew dispatch':'Warranty service'} · {x.sameJob?'This job':x.projectTitle} · {x.workTitle} · {stamp(x.startsAt)} to {stamp(x.endsAt)}
         </li>)}</ul>}
         {review.unverifiedSources>0&&<p>{review.limited?'Some recorded assignments were outside this bounded check. ':'Some source records could not be verified. '}Do not treat this as availability.</p>}
+        {review.predecessorReady===false&&<p>The current recorded predecessor is incomplete. Worker confirmation remains blocked.</p>}
         <p>{milestoneStatus[review.milestone.stage]}{review.milestone.planning?' · '+review.milestone.planning.start+' to '+review.milestone.planning.due:''}.</p>
         <p>Official authority appointment and inspection dependencies are unverified. No time was reserved or changed.</p>
       </section>}
@@ -171,6 +173,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   if(!canManage&&appointments?.length===0&&!error)return null;
   return <section aria-label="Crew dispatch board" style={panel}>
     <h3>Crew dispatch board</h3>
+    {canManage&&<ConstructionCrewPredecessors tenantId={tenantId} projectId={projectId} canWrite={canWrite} milestones={milestones}/>}
     <p>Time and date are shown in your device’s local time zone ({zone}). This schedules internal work only; no appointment messages are sent.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {appointments?.length===0&&<p>No crew appointments for this job yet.</p>}
@@ -183,6 +186,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
         <h4>{r.title} · {r.status.charAt(0).toUpperCase()+r.status.slice(1)}</h4>
         <p>{stamp(r.data.startsAt)} to {stamp(r.data.endsAt)}</p>
         <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
+        {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
         {r.data.assignmentNote&&<small>{String(r.data.assignmentNote)}</small>}
         {r.data.cancellationReason&&<small>Cancelled: {String(r.data.cancellationReason)}</small>}
         {r.data.replacementReason&&<small>Replaced: {String(r.data.replacementReason)}</small>}
