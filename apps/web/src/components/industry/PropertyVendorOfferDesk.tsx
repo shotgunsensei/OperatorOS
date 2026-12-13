@@ -1,5 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import PropertyVendorVisitPilot from './PropertyVendorVisitPilot';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 const root='/api/modules/hoa-property-management/vendor-offers';
@@ -144,6 +145,7 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
           {row.nextVendorId&&' to '+person(row.nextVendorId)}{row.reason&&': '+row.reason}
           <p>Receipt: {row.receiptHash}</p>
         </li>)}</ol>}
+        <PropertyVendorVisitPilot tenantId={tenantId} jobId={detail.id}/>
         {detail.canReassign&&<form style={field} onSubmit={reassign}>
           <label style={field}>Replacement vendor<select name="vendor" defaultValue="" required disabled={locked}>
             <option value="">Select a different eligible fenced vendor</option>
