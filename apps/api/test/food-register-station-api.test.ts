@@ -478,12 +478,21 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('PUT',orderPath,cashier,orderInput),200),order);
     const next = randomUUID();
     check(await call('PUT',menus+next+'?base=none',manager,{...definition,taxBasisPoints:850}),409);
-    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold'},salsa,{...taco,id:'hot-taco'}] };
+    const changedDefinition = { ...definition, taxBasisPoints:850, items:[{...taco, prepLane:'cold',quickPickBadge:{kind:'number',value:7}},
+      {...salsa,quickPickBadge:{kind:'letter',value:'T'}},{...taco,id:'hot-taco',quickPickBadge:{kind:'icon',value:'meal'}}] };
+    check(await call('PUT',menus+randomUUID(),cashier,changedDefinition),403);
+    check(await call('PUT',menus+randomUUID(),manager,{...changedDefinition,items:[changedDefinition.items[0],
+      {...salsa,quickPickBadge:{kind:'number',value:7}}],favoriteItemIds:['taco']}),400);
+    check(await call('PUT',menus+randomUUID(),manager,{...changedDefinition,items:[{...taco,quickPickBadge:{kind:'icon',value:'external-svg'}},salsa]}),400);
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),201);
     check(await call('PUT',menus+next+'?base='+v1,manager,changedDefinition),200);
     const stale = check(await call('PUT',menus+randomUUID()+'?base='+v1,manager,definition),409);
     assert.equal(stale.code,'REGISTER_MENU_BASE_CHANGED');
-    assert.equal(check(await call('GET',menus+'active',cashier),200).id,next);
+    const styled=check(await call('GET',menus+'active',cashier),200);
+    assert.equal(styled.id,next);
+    assert.deepEqual(styled.definition.items.map((x:{quickPickBadge:unknown})=>x.quickPickBadge),
+      [{kind:'number',value:7},{kind:'letter',value:'T'},{kind:'icon',value:'meal'}]);
+    assert.ok(check(await call('GET',second+'/menus/active',cashier),200).definition.items.every((x:Record<string,unknown>)=>!('quickPickBadge'in x)));
     await(async()=>{
       const reviewedStation='/stations/'+randomUUID();
       check(await call('PUT',reviewedStation,manager,{label:'Synthetic modifier review window',cashierId:cashier.id}),201);
