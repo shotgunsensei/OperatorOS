@@ -34,6 +34,9 @@ export function buildConstructionCloseout(scope:ConstructionPacketScope,records:
   const inspections=linked('inspection','permitId',ids(permits));
   const attempts=linked('inspection_attempt','inspectionId',ids(inspections));
   const evidence=linked('inspection_evidence','inspectionId',ids(inspections));
+  const punch=linked('field_punch','projectId',job);
+  if(punch.some(row=>row.status!=='accepted'||!get(row,'beforeReference')||!get(row,'afterReference')||!get(row,'acceptedBy')))
+    throw new Error('Accept every listed punch item before attesting closeout.');
   const corrections=linked('assigned_correction','projectId',job);
   if(corrections.some(row=>row.status!=='verified'||!get(row,'verifiedBy')||!get(row,'evidenceId')||!get(row,'reinspectionId')))
     throw new Error('Verify assigned inspection corrections before attesting closeout.');
@@ -56,6 +59,10 @@ export function buildConstructionCloseout(scope:ConstructionPacketScope,records:
     ...attempts.map(row=>({kind:'inspection_attempt',id:row.id,title:row.title,rowVersion:row.version,
       outcome:get(row,'outcome'),reference:get(row,'reference')})),
     ...evidence.map(row=>({kind:'inspection_evidence',id:row.id,title:row.title,rowVersion:row.version,reference:get(row,'reference')})),
+    ...punch.flatMap(row=>[
+      {kind:'punch_before_reference',id:row.id+':before',title:row.title,rowVersion:row.version,reference:get(row,'beforeReference')},
+      {kind:'punch_after_reference',id:row.id+':after',title:row.title,rowVersion:row.version,reference:get(row,'afterReference')},
+    ]),
     ...corrections.map(row=>({kind:'verified_correction',id:row.id,title:row.title,rowVersion:row.version,
       reference:get(row,'reinspectionId')})),
     ...signoffs.map(row=>({kind:'turnover_signoff',id:row.id,title:row.title,rowVersion:row.version,recordedSigner:get(row,'signedBy'),
