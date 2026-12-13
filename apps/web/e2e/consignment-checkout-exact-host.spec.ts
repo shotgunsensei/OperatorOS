@@ -1,0 +1,196 @@
+import { expect, test } from '@playwright/test';
+import { randomInt, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+
+const appOrigin = 'https://app.operatoros.net';
+const authOrigin = 'https://auth.operatoros.net';
+const workspacePath = '/app/apps/consignment';
+const operationsPath = '/api/modules/consignment/industry-operations';
+type InventoryRecord = { id: string; version: number; status: string };
+
+test('Consignment exact-host cashier records scanned basket and reopens persisted receipt', async ({ page, context, request }) => {
+  test.setTimeout(90_000);
+  const { database, apiUrl, rootUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  const suffix = randomUUID().slice(0, 12);
+  const ownerEmail = 'consignment-owner-' + suffix + '@example.test';
+  const cashierEmail = 'consignment-cashier-' + suffix + '@example.test';
+  const password = 'Consignment-Disposable-Only-89!';
+  const reference = 'RECORD-ONLY-' + suffix.toUpperCase();
+  const skuA = 'DISH-' + suffix.toUpperCase();
+  const skuB = 'VASE-' + suffix.toUpperCase();
+  const permitted = new Set([rootUrl, appOrigin, authOrigin]);
+  // Browser exact-host mappings come from the existing loopback parity config.
+  // Abort unrelated destinations; every allowed request goes to the real app.
+  // Represent one distinct synthetic browser behind the guarded loopback proxy;
+  // production sign-in throttles remain in effect.
+  const cashierIp = '10.79.24.' + randomInt(10, 230);
+  await context.route('**/*', route => permitted.has(new URL(route.request().url()).origin)
+    ? route.continue({headers:{...route.request().headers(),'x-forwarded-for':cashierIp}}) : route.abort());
+  for (const [i, email] of [ownerEmail, cashierEmail].entries()) {
+    const registered = await request.post(apiUrl + '/v1/auth/register', {
+      maxRedirects: 0,
+      headers: { host: 'auth.operatoros.net', 'x-forwarded-host': 'auth.operatoros.net',
+        'x-forwarded-proto': 'https', 'x-forwarded-for': '10.79.' + (20 + i) + '.' + randomInt(10, 230) },
+      data: { email, password, name: i === 0 ? 'Disposable Consignment Owner' : 'Disposable Consignment Cashier' },
+    });
+    expect(registered.status(), await registered.text()).toBe(202);
+  }
+
+  const pg = new Client({ connectionString: database.url });
+  await pg.connect();
+  let promotedId: string | undefined;
+  try {
+    const actors = await pg.query<{ id: string; email: string; tenant_id: string }>(
+      'SELECT id,email,current_tenant_id AS tenant_id FROM users WHERE email=ANY($1::text[])',
+      [[ownerEmail, cashierEmail]],
+    );
+    expect(actors.rows).toHaveLength(2);
+    const owner = actors.rows.find(row => row.email === ownerEmail)!;
+    const cashier = actors.rows.find(row => row.email === cashierEmail)!;
+    const tenant = owner.tenant_id;
+    const promoted = await pg.query<{ id: string }>(`
+      UPDATE modules SET status='beta' WHERE slug='consignment'
+        AND base_url=$1 AND category='industry' AND plan_min='operatoros-v2'
+        AND archived_at IS NULL AND entitlement_webhook_url IS NULL AND status='coming_soon'
+      RETURNING id`, [workspacePath]);
+    promotedId = promoted.rows[0]?.id;
+    const grant = await pg.query(`
+      INSERT INTO tenant_modules (tenant_id,module_id,status,source,allow_all_members)
+      SELECT $1,id,'enabled','admin',true FROM modules WHERE slug='consignment'
+      AND base_url=$2 AND archived_at IS NULL AND status IN ('beta','live','active')
+      ON CONFLICT (tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=true`,
+      [tenant, workspacePath],
+    );
+    expect(grant.rowCount).toBe(1);
+    const membership = await pg.query(
+      "INSERT INTO tenant_users (tenant_id,user_id,role) VALUES ($1,$2,'member')", [tenant, cashier.id],
+    );
+    expect(membership.rowCount).toBe(1);
+    await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2', [tenant, cashier.id]);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    let logins = 0;
+    context.on('request', req => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/auth/login') logins++;
+    });
+    await page.goto(rootUrl + '/app');
+    await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+    const authStart = new URL(page.url());
+    expect(authStart.searchParams.get('redirect_uri')).toBe(appOrigin + '/sso');
+    expect(authStart.searchParams.get('code_challenge_method')).toBe('S256');
+    await page.getByTestId('input-email').fill(cashierEmail);
+    await page.getByTestId('input-password').fill(password);
+    await page.getByTestId('button-login').click();
+    await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+    await expect.poll(async () => (await context.cookies(appOrigin)).some(c => c.name === 'operatoros_session')).toBe(true);
+    await expect.poll(() => new URL(page.url()).searchParams.has('code')).toBe(false);
+    const session = (await context.cookies(appOrigin)).find(c => c.name === 'operatoros_session');
+    expect(session).toMatchObject({ domain: 'app.operatoros.net', secure: true, httpOnly: true, sameSite: 'Lax', path: '/' });
+
+    const nav = page.getByTestId('nav-my-apps');
+    if (!(await nav.isVisible())) await page.getByTestId('button-open-sidebar').click();
+    await nav.click();
+    const workspace = page.getByTestId('page-my-apps');
+    await expect(workspace).toBeVisible();
+    const launch = workspace.locator('a[href="' + workspacePath + '"]').first();
+    await expect(launch).toBeVisible();
+    await launch.click();
+    await expect(page).toHaveURL(appOrigin + workspacePath);
+
+    const api = (method: 'GET' | 'POST' | 'PATCH', path: string, data?: object) =>
+      page.evaluate(async ({ path, method, data, tenant }) => {
+        const response = await fetch(path, { method, credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': tenant },
+          body: data ? JSON.stringify(data) : undefined,
+        });
+        return { status: response.status, body: await response.text() };
+      }, { path, method, data, tenant });
+    const active = await api('GET', operationsPath);
+    expect(active.status, active.body).toBe(200);
+    expect(JSON.parse(active.body).capabilities).toMatchObject({ manager: false });
+    const consignor = await api('POST', operationsPath, {
+      kind: 'consignor', title: 'Synthetic checkout consignor', data: { reference: 'QA-' + suffix },
+    });
+    expect(consignor.status, consignor.body).toBe(201);
+    const consignorId: string = JSON.parse(consignor.body).id;
+    async function seedStock(title: string, sku: string, askingPriceCents: number): Promise<string> {
+      const data = { consignorId, sku, askingPriceCents, consignorShareBps: 6000,
+        saleCents: null, saleDate: null, settledDate: null, settlementReference: null };
+      const response = await api('POST', operationsPath, { kind: 'stock_item', title, data });
+      expect(response.status, response.body).toBe(201);
+      const stock: InventoryRecord = JSON.parse(response.body);
+      const staged = await api('PATCH', operationsPath + '/' + stock.id, {
+        expectedVersion: stock.version, status: 'on_floor', data,
+      });
+      expect(staged.status, staged.body).toBe(200);
+      expect(JSON.parse(staged.body)).toMatchObject({ id: stock.id, status: 'on_floor' });
+      return stock.id;
+    }
+    const dishId = await seedStock('Dish', skuA, 1100);
+    const vaseId = await seedStock('Vase', skuB, 2001);
+    await page.reload();
+    const inventory = page.getByRole('region', { name: 'Stock queue' });
+    const scan = inventory.getByRole('textbox', { name: 'Scan or enter a tag' });
+    for (const sku of [skuA, skuB]) {
+      await scan.fill(sku.toLowerCase());
+      await scan.press('Enter');
+      await expect(inventory.getByText('One exact tag match.')).toBeVisible();
+      await page.getByRole('button', { name: 'Hold and add to checkout' }).click();
+      await expect(page.getByRole('button', { name: 'In checkout', exact: true })).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'Checkout', exact: true }).click();
+    const checkout = page.getByRole('region', { name: 'Recorded tender checkout' });
+    await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
+    await checkout.getByRole('combobox', { name: 'Already accepted tender' }).selectOption('cash');
+    await checkout.getByRole('textbox', { name: 'External receipt or unique cash drawer reference' }).fill(reference);
+    await checkout.getByRole('textbox', { name: 'Tax charged externally (USD)' }).fill('1.25');
+    await checkout.getByRole('textbox', { name: 'Full tender already accepted (USD)' }).fill('32.26');
+    await checkout.getByRole('checkbox', { name: /verified every held item/ }).check();
+    const posted = page.waitForResponse(res => new URL(res.url()).origin === appOrigin &&
+      new URL(res.url()).pathname === operationsPath && res.request().method() === 'POST');
+    await checkout.getByRole('button', { name: 'Record checkout and create receipt' }).click();
+    const response = await posted;
+    expect(response.status(), await response.text()).toBe(201);
+    const created: InventoryRecord = await response.json();
+    const receipts = page.getByRole('region', { name: 'Recorded checkout receipts' });
+    const summary = receipts.locator('summary').filter({ hasText: reference });
+    await expect(summary).toContainText('$32.26');
+    await expect(receipts.getByText('Receipt ' + created.id + ' · 2 item(s)')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Checkout', exact: true }).click();
+    await receipts.getByRole('textbox', { name: 'Find exact external reference' }).fill(reference.toLowerCase());
+    await expect(summary).toHaveCount(1);
+    await summary.click();
+    await expect(receipts.getByText('Receipt ' + created.id + ' · 2 item(s)')).toBeVisible();
+    await expect(receipts.getByText(skuA + ' · Dish · $11.00', { exact: true })).toBeVisible();
+    await expect(receipts.getByText(skuB + ' · Vase · $20.01', { exact: true })).toBeVisible();
+    await expect(receipts.getByText('Item proceeds $31.01 · Tax recorded $1.25')).toBeVisible();
+    await expect(receipts.getByText('Internal record of an external tender, not a payment receipt issued by a provider.')).toBeVisible();
+    expect(logins).toBe(1);
+
+    const proof = await pg.query(`
+      SELECT id,item_type,status,created_by_user_id,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='consignment' AND deleted_at IS NULL
+        AND (id IN ($2,$3) OR (item_type='industry_v1:recorded_cart' AND data->>'tenderReference'=$4))`,
+      [tenant, dishId, vaseId, reference],
+    );
+    expect(proof.rows).toHaveLength(3);
+    const receipt = proof.rows.find(row => row.item_type === 'industry_v1:recorded_cart');
+    expect(receipt).toMatchObject({ id: created.id, status: 'recorded', created_by_user_id: cashier.id,
+      data: { tenderReference: reference, recordedTenderCents: 3226, proceedsCents: 3101, externalTaxCents: 125, itemCount: 2 } });
+    expect(JSON.parse(receipt!.data.receiptLines)).toEqual(expect.arrayContaining([
+      { id: dishId, sku: skuA, title: 'Dish', proceedsCents: 1100 },
+      { id: vaseId, sku: skuB, title: 'Vase', proceedsCents: 2001 },
+    ]));
+    for (const [id, cents] of [[dishId, 1100], [vaseId, 2001]] as const) {
+      expect(proof.rows.find(row => row.id === id)).toMatchObject({ status: 'sold',
+        data: { saleCents: cents, consignorShareBps: 6000, checkoutReceiptId: created.id, checkoutTenderRef: reference } });
+    }
+  } finally {
+    try {
+      if (promotedId) await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND slug='consignment' AND status='beta'", [promotedId]);
+    } finally { await pg.end(); }
+  }
+});
