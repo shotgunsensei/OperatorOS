@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyPreventiveSchema,verifyPropertyPreventiveSchema} from '../../src/lib/industry/property-preventive.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+import {applyPropertyPreventiveExceptionsSchema,verifyPropertyPreventiveExceptionsSchema} from '../../src/lib/industry/property-preventive-exceptions.js';
+import {registerPropertyPreventiveExceptionRoutes} from '../../src/routes/property-preventive-exception-routes.js';
+import {applyPropertyPreventiveWorkOrderSchema} from '../../src/lib/industry/property-preventive-work-order.js';
+import {mountPropertyPreventiveWorkOrderIfEnabled} from '../../src/routes/property-preventive-work-order-routes.js';
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/preventive-maintenance';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('signed preventive action creates one ordinary internal work order with exact receipt', async ()=>{
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await ensureSchemaReady();
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyPreventiveSchema(databasePool);
+  await applyPropertyPreventiveSchema(databasePool);
+  await verifyPropertyPreventiveSchema(databasePool);
+  await applyPropertyPreventiveExceptionsSchema(databasePool);
+  await applyPropertyPreventiveExceptionsSchema(databasePool);
+  await verifyPropertyPreventiveExceptionsSchema(databasePool);
+  await applyPropertyPreventiveWorkOrderSchema(databasePool);
+  await applyPropertyPreventiveWorkOrderSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<5;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===reviewer?'admin' as const:'member' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerPropertyCaseRoutes}=await import('../../src/routes/property-case-routes.js');
+    const {registerPropertyPreventiveRoutes}=await import('../../src/routes/property-preventive-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    registerPropertyCaseRoutes(app);
+    registerPropertyPreventiveRoutes(app);
+    registerPropertyPreventiveExceptionRoutes(app,true);
+    const {registerIndustryOperationsRoutes}=await import('../../src/routes/industry-operations-routes.js');
+    await registerIndustryOperationsRoutes(app);
+    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{}),'disabled');
+    assert.equal(await mountPropertyPreventiveWorkOrderIfEnabled(app,{OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED:'1'}),'registered');
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restriction=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,
+      headers:signed(manager),payload:{}});
+    assert.equal(restriction.statusCode,200,restriction.body);
+    const {rows:[clock]}=await databasePool.query<{today:string}>("SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today");
+    const epoch=Date.parse(clock.today+'T00:00:00Z');
+    const days=(ago:number)=>new Date(epoch+ago*86_400_000).toISOString().slice(0,10);
+    const id=randomUUID();
+    const seed={unitId:unit.id,assetLabel:'Courtyard gate',checkScope:'Inspect the latch and record observed condition.',firstDue:days(-2),intervalDays:14};
+    assert.equal((await call('PUT','/'+id,vendor,seed)).statusCode,403);
+    assert.equal((await call('GET','',vendor)).statusCode,403);
+    assert.equal((await call('PUT','/'+id,manager,{...seed,firstDue:'2026-02-30'})).statusCode,400);
+
+
+    const plan=await call('PUT','/'+id,manager,seed);
+    assert.equal(plan.statusCode,201,plan.body);
+    const due=days(-2),path='/v1/modules/'+slug+'/preventive-work-orders/'+id+'/occurrences/'+due;
+    const compare=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:path,headers:signed(who,tenantId),payload});
+    const opened=await compare('GET',manager);
+    assert.equal(opened.statusCode,200,opened.body);
+    assert.equal(opened.headers['cache-control'],'no-store');
+    assert.equal(opened.json().status,'eligible');
+    const args={sourceDigest:opened.json().sourceDigest,internalOrderConfirmed:true};
+    assert.equal((await compare('GET',vendor)).statusCode,403);
+    assert.equal((await compare('PUT',vendor,args)).statusCode,403);
+    assert.equal((await compare('GET',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const parallel=await Promise.all([compare('PUT',manager,args),compare('PUT',reviewer,args)]);
+    assert.deepEqual(parallel.map(item=>item.statusCode).sort(),[200,201],parallel.map(item=>item.body).join('\n'));
+    assert.deepEqual(parallel[0].json(),parallel[1].json());
+    const receipt=parallel[0].json();
+    assert.equal(receipt.initialState,'reported');
+    assert.equal((await compare('PUT',manager,{...args,sourceDigest:'f'.repeat(64)})).statusCode,409);
+    assert.equal((await compare('GET',manager)).json().workState,'reported');
+    const nativePath='/v1/modules/'+slug+'/industry-operations';
+    const board=await api.inject({method:'GET',url:nativePath,headers:signed(manager)});
+    assert.equal(board.statusCode,200,board.body);
+    const records=board.json().records.filter((r:{kind:string})=>r.kind==='maintenance');
+    assert.equal(records.length,1);
+    assert.equal((await databasePool.query('SELECT 1 FROM activity_feed WHERE tenant_id=$1 AND entity_id=$2 AND action=$3',[tenant,receipt.workOrderId,slug+'_industry_created'])).rowCount,1);
+    assert.equal(records[0].id,receipt.workOrderId);
+    assert.equal(records[0].status,'reported');
+    assert.equal(records[0].data.unitId,unit.id);
+    assert.equal(records[0].data.assignee,null);
+    assert.equal(records[0].data.scheduledDate,null);
+    assert.doesNotMatch(JSON.stringify(records[0]),/Courtyard gate|Inspect the latch/);
+    const invalidAssignment=await api.inject({method:'PATCH',url:nativePath+'/'+receipt.workOrderId,
+      headers:signed(manager),payload:{expectedVersion:records[0].version,status:'assigned'}});
+    assert.equal(invalidAssignment.statusCode,409,invalidAssignment.body);
+    const completed=await call('PUT','/'+id+'/completions/'+due,manager,{observation:'Observed normal fixture gate operation.'});
+    assert.equal(completed.statusCode,201,completed.body);
+    assert.equal((await compare('GET',manager)).json().status,'occurrence-changed');
+    assert.deepEqual((await compare('PUT',manager,args)).json(),receipt);
+    const history=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});
+    assert.deepEqual(history.json().receipts,[{...receipt,workState:'reported'}]);
+    const nextPath=path.replace(due,days(12));
+    const future=await api.inject({method:'GET',url:nextPath,headers:signed(manager)});
+    assert.equal(future.json().status,'not-due');
+    const delayedId=randomUUID();
+    assert.equal((await call('PUT','/'+delayedId,manager,seed)).statusCode,201);
+    const held=await call('PUT','/'+delayedId+'/missed-exceptions/'+due,manager,
+      {reviewDue:days(5),reason:'Manager preserved separate future review.'});
+    assert.equal(held.statusCode,201,held.body);
+    assert.equal((await api.inject({method:'GET',url:path.replace(id,delayedId),headers:signed(manager)})).json().status,'internal-review-hold');
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_preventive_work_order_receipts','hoa_preventive_plans','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await databasePool.query("DELETE FROM activity_feed WHERE tenant_id=ANY($1) AND entity_type='industry_v1:maintenance'",[tenants]);
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});

@@ -1,0 +1,69 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {verifyPropertyCasesSchema} from '../lib/industry/property-cases-db.js';
+import {isPropertyPreventiveWorkOrderMounted,markPropertyPreventiveWorkOrderMounted} from '../lib/industry/property-preventive-work-order-capability.js';
+import {verifyPropertyPreventiveSchema} from '../lib/industry/property-preventive.js';
+import {verifyPropertyPreventiveExceptionsSchema} from '../lib/industry/property-preventive-exceptions.js';
+import {databasePool} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {propertyPreventiveWorkOrderService,verifyPropertyPreventiveWorkOrderSchema} from '../lib/industry/property-preventive-work-order.js';
+
+const base='/v1/modules/'+slug+'/preventive-work-orders';
+const uuid=z.string().uuid().transform(id=>id.toLowerCase());
+const day=z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(value=>{
+ const d=new Date(value+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===value;
+});
+const path=z.object({planId:uuid,dueOn:day}).strict();
+const input=z.object({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),internalOrderConfirmed:z.literal(true)}).strict();
+const empty=z.object({}).strict();
+function actor(request:FastifyRequest):PropertyActor{
+  const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
+  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
+  return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
+}
+function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
+  if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_PREVENTIVE_WORK_ORDER_INVALID',error:'Check the work fields.'});
+  if(error instanceof PropertyCaseError){
+    if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
+    if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_PREVENTIVE_WORK_ORDER_CONFLICT',error:'The occurrence or hold changed. Refresh the exact schedule.'});
+    return reply.code(404).send({code:'HOA_PREVENTIVE_WORK_ORDER_NOT_FOUND',error:'Exact preventive plan not found.'});
+  }
+  request.log.error('HOA preventive work-order operation failed');
+  return reply.code(503).send({code:'HOA_PREVENTIVE_WORK_ORDER_RETRY',error:'Could not confirm the operation.'});
+}
+
+/** Separate opt-in registrar. Mount only after schema verification and portal fences. */
+export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInstance,environment:NodeJS.ProcessEnv=process.env){
+  if(environment.OPERATOROS_HOA_PREVENTIVE_WORK_ORDER_ENABLED!=='1')return 'disabled' as const;
+  if(isPropertyPreventiveWorkOrderMounted(app))return 'registered' as const;
+  try{await verifyPropertyCasesSchema(databasePool);await verifyPropertyPreventiveSchema(databasePool);await verifyPropertyPreventiveExceptionsSchema(databasePool);await verifyPropertyPreventiveWorkOrderSchema(databasePool);}catch{return 'schema_unavailable' as const;}
+  const service=propertyPreventiveWorkOrderService(databasePool);
+  const read={
+    onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
+  };
+
+
+
+ app.get(base+'/:planId/history',read,async(request,reply)=>{
+  try{empty.parse(request.query);return await service.history(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ const exact=base+'/:planId/occurrences/:dueOn';
+ app.get(exact,read,async(request,reply)=>{
+  try{empty.parse(request.query);const a=path.parse(request.params);return await service.review(actor(request),a.planId,a.dueOn);}
+  catch(error){return sendError(reply,request,error);}
+ });
+ app.put(exact,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
+  try{
+   empty.parse(request.query);const a=path.parse(request.params);
+   const result=await service.create(actor(request),a.planId,a.dueOn,input.parse(request.body).sourceDigest);
+   return reply.code(result.created?201:200).send(result.receipt);
+  }catch(error){return sendError(reply,request,error);}
+ });
+ markPropertyPreventiveWorkOrderMounted(app);
+ return 'registered' as const;
+}
