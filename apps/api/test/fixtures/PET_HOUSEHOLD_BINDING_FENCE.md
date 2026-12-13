@@ -1,0 +1,5 @@
+# Disposable Pet external-subject boundary proof
+
+This registers only when a synthetic test passes a trusted fixture authority reader and manifest reader and the environment is explicitly a disposable test database. No application registrar imports these files. A signed ordinary subject does not acquire workspace access: only a current, externally supplied single subject→tenant→household authority plus one manager-bound version can cross the manifest read fence. Neither the signed viewer nor a manager can choose a household by email, contact name, or generic account membership.
+
+Bindings and revocations run under one same-subject transaction lock. Revoked proof IDs and older sequences cannot be reused. The signed test asserts that unsafe or conflicting authority and revoked/inactive bindings do not call the manifest reader at all, and that valid scopes receive only a synthetic count. The injected authority is not a hosted identity, consent, account-provisioning or global egress service. This is a failure-boundary proof, not authorization to expose a real customer portal or mount a production route.
