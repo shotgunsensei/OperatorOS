@@ -1,6 +1,6 @@
 export const DATABASE_RELEASE_CONTRACT = Object.freeze({
   contractVersion: 1,
-  releaseVersion: 111,
+  releaseVersion: 112,
   mode: 'idempotent-apply',
   destructive: false,
   rollback: 'restore-to-new-database-and-switch-traffic',
@@ -118,4 +118,5 @@ export const DATABASE_RELEASE_STEPS = Object.freeze([
   { id: 'hoa_private_governance_budget', kind: 'ddl' },
   { id: 'food_pickup_capacity_allocations', kind: 'ddl' },
   { id: 'hoa_private_vendor_historical_references', kind: 'ddl' },
+  { id: 'hoa_private_arc_condition_evidence', kind: 'ddl' },
 ] as const);

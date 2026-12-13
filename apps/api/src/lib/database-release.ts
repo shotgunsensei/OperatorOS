@@ -4,6 +4,7 @@ import { databasePool, db } from '../db.js';
 import { ensureFoodRegisterDiscounts, verifyFoodRegisterDiscounts } from './industry/food-register-discount-schema.js';
 import { ensureFoodRegisterStopLedger, verifyFoodRegisterStopLedger } from './industry/food-register-stop-ledger-schema.js';
 import { applyPropertyPolicyRecordsSchema, verifyPropertyPolicyRecordsSchema } from './industry/property-policy-records.js';
+import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from './industry/property-arc-condition.js';
 import {applyPropertyHistoricalVendorRefSchema,verifyPropertyHistoricalVendorRefSchema} from './industry/property-vendor-historical-ref.js';
 import {applyPropertyBudgetPlanSchema,verifyPropertyBudgetPlanSchema} from './industry/property-budget-plan.js';
 import { propertyAdvisoryPollReleaseHook } from './industry/property-advisory-poll-integration.js';
@@ -230,6 +231,7 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_governance_budget: () => applyPropertyBudgetPlanSchema(databasePool),
   food_pickup_capacity_allocations: ensureFoodPickupAllocation,
   hoa_private_vendor_historical_references: () => applyPropertyHistoricalVendorRefSchema(databasePool),
+  hoa_private_arc_condition_evidence: () => applyPropertyArcConditionSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -855,6 +857,7 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyBudgetPlanSchema(databasePool);
   await verifyFoodPickupAllocation();
   await verifyPropertyHistoricalVendorRefSchema(databasePool);
+  await verifyPropertyArcConditionSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {

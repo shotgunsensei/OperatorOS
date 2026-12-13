@@ -1146,3 +1146,31 @@ test('pet manager approves internal graduation only after attendance and measure
   await expect(reviewed.getByText(/Graduation approved/)).toBeVisible();
   await expect(reviewed.getByRole('button',{name:'Approve graduation'})).toHaveCount(0);
 });
+
+test('pet room planning report distinguishes reserved, turnaround and released seat-minutes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const appointment=(id:string,status:string,startTime:string,duration:number,roomId='room')=>row(id,'service_booking','Private fixture booking '+id,status,
+    {petId:'pet',roomId,date:'2027-06-10',startTime,duration,staff:'Private staff identity'});
+  const records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('room','pet_room','Managed planning room','available',{roomLabel:'Managed planning room',capacity:2,turnaroundMinutes:10}),
+    row('incomplete','pet_room','Room with incomplete evidence','available',{roomLabel:'Room with incomplete evidence',capacity:1,turnaroundMinutes:0}),
+    appointment('booked','booked','09:00',30),appointment('arrived','arrived','09:25',20),
+    appointment('completed','completed','09:40',30),appointment('cancelled','cancelled','09:15',30),
+    appointment('noshow','no_show','08:50',20),appointment('unknown','booked','unverified',20,'incomplete')];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Managed room usage report');
+  await desk.getByText('Managed room usage',{exact:true}).click();
+  await desk.getByLabel('Report room').selectOption('room');
+  await desk.getByLabel('Usage from date').fill('2027-06-10');
+  await desk.getByLabel('Usage through date').fill('2027-06-10');
+  await desk.getByLabel('Daily window ends').fill('10:00');
+  const evidence=desk.getByRole('region',{name:'Room usage evidence'});
+  await expect(evidence.getByText('70 scheduled + 20 turnaround seat-minutes')).toBeVisible();
+  await expect(evidence.getByText('Peak room load: 2 of 2 places.')).toBeVisible();
+  await expect(evidence.getByText('30 seat-minutes not reserved in the selected window.')).toBeVisible();
+  await expect(evidence.getByText('1 booked · 1 checked in · 1 completed · 1 cancelled · 1 no-show').first()).toBeVisible();
+  await expect(evidence.getByText(/Private fixture booking|Private staff identity/)).toHaveCount(0);
+  await desk.getByLabel('Report room').selectOption('incomplete');
+  await expect(evidence.getByRole('alert')).toHaveText(/Unverified room records: 1/);
+  await expect(evidence.getByText(/seat-minutes not reserved/)).toHaveCount(0);
+});

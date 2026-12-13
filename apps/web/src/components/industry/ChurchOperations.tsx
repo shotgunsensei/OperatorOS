@@ -10,6 +10,7 @@ import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
+import { ChurchProducerCoordinator } from './ChurchProducer';
 import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
@@ -294,6 +295,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             disabled={disabled||!!error} create={create} run={handle}/>}
           {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
             records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
+            service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
+            disabled={disabled||!!error} reload={reload}/>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>

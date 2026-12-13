@@ -13,6 +13,7 @@ import { ConstructionCrewDispatch } from './ConstructionCrewDispatch';
 import { ConstructionSubmissionPacket } from './ConstructionSubmissionPacket';
 import { ConstructionPunchList } from './ConstructionPunchList';
 import { ConstructionJobIntake } from './ConstructionJobIntake';
+import { ConstructionInspectionReadiness } from './ConstructionInspectionReadiness';
 import { ConstructionInspectionCorrections } from './ConstructionInspectionCorrections';
 import { ConstructionPrivateCloseout } from './ConstructionPrivateCloseout';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -357,6 +358,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <p>{String(item.data.date)} · <strong>{titleOf(item.status)}</strong> · {permits.find(permit => permit.id === item.data.permitId)?.title}</p>
             {item.data.inspector && <p>Inspector: {String(item.data.inspector)}</p>}
             {item.data.result && <p style={{ whiteSpace: 'pre-wrap' }}>{String(item.data.result)}</p>}
+            {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}/>}
             <details className={bench.history} open={jump?.id === item.id || undefined}>
               <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
               <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>

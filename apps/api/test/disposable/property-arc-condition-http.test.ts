@@ -1,0 +1,152 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { databasePool, db } from '../../src/db.js';
+import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../../src/schema.js';
+import { applyPropertyCasesSchema } from '../../src/lib/industry/property-cases-db.js';
+import {applyPropertyArcConditionSchema,verifyPropertyArcConditionSchema} from '../../src/lib/industry/property-arc-condition.js';
+import {applyPropertyOwnershipSchema} from '../../src/lib/industry/property-ownership.js';
+import {applyPropertyArcSchema} from '../../src/lib/industry/property-arc.js';
+import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
+
+const slug='hoa-property-management';
+const base='/v1/modules/'+slug+'/architectural-conditions';
+type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
+
+test('ARC condition follow-through preserves exact approved unit and immutable reinspection receipts', async ()=>{
+  await ensureSchemaReady();
+  const dbTarget=new URL(databasePool.options.connectionString ?? '');
+  assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
+  assert.ok(!dbTarget.search && !dbTarget.hash && /(?:^|[-_])(?:test|disposable)(?:[-_]|$)/i.test(dbTarget.pathname.slice(1)));
+  const safety=await databasePool.query<{safe:boolean}>(`
+    SELECT current_database()=$1 AND (inet_server_addr()<<='127.0.0.0/8' OR inet_server_addr()='::1') AS safe
+  `,[dbTarget.pathname.slice(1)]);
+  assert.equal(safety.rows[0]?.safe,true);
+  await applyPropertyCasesSchema(databasePool);
+  await applyPropertyOwnershipSchema(databasePool);
+  await applyPropertyArcSchema(databasePool);
+  await applyPropertyArcConditionSchema(databasePool);
+  await applyPropertyArcConditionSchema(databasePool);
+  await verifyPropertyArcConditionSchema(databasePool);
+  process.env.SESSION_SECRET ||= 'hoa-private-case-disposable-test-only';
+  const users:FixtureUser[]=[];
+  const tenants:string[]=[];
+  const modules:string[]=[];
+  let app:FastifyInstance | undefined;
+  try {
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,alternate]=users;
+    const tenant=manager.currentTenantId;
+    tenants.push(tenant, outsider.currentTenantId);
+    const module = await createTestModule(slug);
+    modules.push(module.id);
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===vendor?'member' as const:'admin' as const,
+    })));
+    await db.insert(tenantModules).values(tenants.map(tenantId=>({
+      tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
+    })));
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,alternate].map(user=>({
+      tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
+    })));
+    const [unit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-1'},
+    }).returning();
+    const Fastify=(await import('fastify')).default;
+    const cookie=(await import('@fastify/cookie')).default;
+    const {signToken}=await import('../../src/lib/auth.js');
+    const {registerModuleShellRoutes}=await import('../../src/routes/module-shell-routes.js');
+    app=Fastify();
+    await app.register(cookie);
+    await registerModuleShellRoutes(app,{OPERATOROS_HOA_ARC_CONDITIONS_ENABLED:'1'});
+    await app.ready();
+    const api=app;
+    const signed=(user:FixtureUser,tenantId=tenant)=>({
+      authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
+      'x-tenant-id':tenantId,
+    });
+    const call=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:base+path,payload,headers:signed(user,tenantId)});
+    const restricted=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/private-cases/portal-only/'+vendor.id,headers:signed(manager),payload:{}});
+    assert.equal(restricted.statusCode,200,restricted.body);
+    const eligibility=await call('GET','/access',manager);
+    assert.deepEqual(eligibility.json(),{enabled:true});
+    assert.equal(eligibility.headers['cache-control'],'no-store');
+    assert.equal((await call('GET','/access',vendor)).statusCode,403);
+
+    const ownership=await api.inject({method:'PUT',url:'/v1/modules/'+slug+'/primary-owner-ledger/'+unit.id+'/transfers/'+randomUUID(),
+      headers:signed(manager),payload:{ownerAccountId:resident.id,effectiveOn:'2026-01-01',expectedPriorId:null,sourceConfirmed:true}});
+    assert.equal(ownership.statusCode,201,ownership.body);
+    const caseId=randomUUID(),arc='/v1/modules/'+slug+'/architectural-review/'+caseId;
+    const flow=(method:'GET'|'PUT',path:string,user:FixtureUser,payload?:Record<string,unknown>)=>
+      api.inject({method,url:arc+path,payload,headers:signed(user)});
+    const first=await flow('PUT','/drafts/'+randomUUID(),manager,{unitId:unit.id,title:'Synthetic porch review',
+      summary:'A fictional proposed change requires an internal review.',expectedRevision:null,amendmentReason:null});
+    assert.equal(first.statusCode,201,first.body);
+    assert.deepEqual((await call('GET','',manager)).json().sources,[]);
+    assert.equal((await flow('PUT','/revisions/1/assign',manager,{reviewerId:reviewer.id})).statusCode,200);
+    const draft=(await flow('GET','',reviewer)).json().current;
+    const recommendation=await flow('PUT','/revisions/1/decide',reviewer,{digest:draft.digest,outcome:'recommended',
+      reason:'Fit for this fictional internal recommendation.',internalOnlyConfirmed:true});
+    assert.equal(recommendation.statusCode,200,recommendation.body);
+    const [source]=(await call('GET','',manager)).json().sources;
+    assert.equal(source.unitId,unit.id);
+    assert.equal(source.decisionHash,recommendation.json().decisionHash);
+    const {rows:[clock]}=await databasePool.query<{today:string}>("SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today");
+    const day=(delta:number)=>new Date(Date.parse(clock.today+'T00:00:00Z')+delta*86400000).toISOString().slice(0,10);
+    const id=randomUUID(),path='/'+id;
+    const body={caseId,revision:1,decisionHash:source.decisionHash,title:'Synthetic finish check',directive:'Inspect the fictional finish and retain evidence.',
+      inspectorId:alternate.id,dueOn:day(7),internalOnlyConfirmed:true};
+    assert.equal((await call('PUT',path,manager,{...body,decisionHash:'0'.repeat(64)})).statusCode,409);
+    for(const conflict of [manager,reviewer,resident,vendor])
+      assert.equal((await call('PUT',path,manager,{...body,inspectorId:conflict.id})).statusCode,409);
+    assert.equal((await call('PUT',path,alternate,body)).statusCode,404);
+    const opened=await call('PUT',path,manager,body);
+    assert.equal(opened.statusCode,201,opened.body);
+    assert.equal(opened.headers['cache-control'],'no-store');
+    assert.equal(opened.json().unitId,unit.id);
+    assert.deepEqual((await call('PUT',path,manager,body)).json(),opened.json());
+    assert.equal((await call('GET',path,vendor)).statusCode,403);
+    assert.equal((await call('GET',path,reviewer)).statusCode,404);
+    assert.equal((await call('GET',path,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const checked=(await call('GET',path,alternate)).json();
+    assert.equal(checked.canInspect,true);
+    const evidence={expectedCount:0,snapshotDigest:checked.condition.digest,inspectedOn:day(0),outcome:'needs_reinspection',
+      nextDue:day(9),referenceCode:'SYNTHETIC-FINDING-1',finding:'Fictional finish needs another inspection.',internalOnlyConfirmed:true};
+    const inspect=(key:string,user:FixtureUser,data:Record<string,unknown>)=>call('PUT',path+'/inspections/'+key,user,data);
+    assert.equal((await inspect(randomUUID(),manager,evidence)).statusCode,404);
+    assert.equal((await inspect(randomUUID(),alternate,{...evidence,nextDue:null})).statusCode,400);
+    assert.equal((await inspect(randomUUID(),alternate,{...evidence,inspectedOn:day(1)})).statusCode,409);
+    const key=randomUUID();
+    const firstCheck=await inspect(key,alternate,evidence);
+    assert.equal(firstCheck.statusCode,201,firstCheck.body);
+    assert.equal(firstCheck.json().scheduledDue,day(7));
+    assert.match(firstCheck.json().receiptHash,/^[a-f0-9]{64}$/);
+    assert.deepEqual((await inspect(key,alternate,evidence)).json(),firstCheck.json());
+    assert.equal((await inspect(randomUUID(),alternate,evidence)).statusCode,409);
+    const next=(await call('GET',path,alternate)).json();
+    assert.equal(next.condition.nextDue,day(9));
+    const final={...evidence,expectedCount:1,snapshotDigest:next.condition.digest,outcome:'satisfied_internally',nextDue:null,
+      referenceCode:'SYNTHETIC-FINDING-2',finding:'Fictional internal reinspection complete.'};
+    const checkedTwice=await Promise.all([1,2].map(()=>inspect(randomUUID(),alternate,final)));
+    assert.deepEqual(checkedTwice.map(r=>r.statusCode).sort(),[201,409],checkedTwice.map(r=>r.body).join('\n'));
+    const archive=(await call('GET',path,manager)).json();
+    assert.equal(archive.condition.state,'satisfied');
+    assert.equal(archive.canInspect,false);
+    assert.deepEqual(archive.attempts[1],firstCheck.json());
+  } finally {
+    await app?.close();
+    if(tenants.length){
+      for(const table of ['hoa_arc_conditions','hoa_arc_cases','hoa_unit_ownership_events','hoa_case_audit','hoa_private_cases','hoa_case_residents','hoa_case_portal_principals']){
+        await databasePool.query('DELETE FROM '+table+' WHERE tenant_id=ANY($1)',[tenants]);
+      }
+      await db.delete(moduleWorkflowItems).where(inArray(moduleWorkflowItems.tenantId,tenants));
+    }
+    for(const user of users.reverse())await cleanupUser(user.id);
+    for(const id of modules.reverse())await cleanupModule(id);
+  }
+});

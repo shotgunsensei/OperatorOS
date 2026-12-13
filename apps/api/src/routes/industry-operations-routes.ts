@@ -1,5 +1,7 @@
 import { enforceChurchCampusSchedule } from '../lib/industry/church-campus-schedule.js';
 import { registerChurchCampusScheduleRoutes } from './church-campus-schedule-routes.js';
+import { enforceChurchProducerCueFence } from '../lib/industry/church-producer-integrity.js';
+import { registerChurchProducerRoutes } from './church-producer-routes.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 import {consignmentPeriodSourceDigest,registerConsignmentRollForward} from '../lib/industry/consignment-roll-forward.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -226,6 +228,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchServiceFollowupRoutes(app,hasManagerAccess);
   await registerChurchNewcomerFollowupRoutes(app);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
+  await registerChurchProducerRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {
     const readGuards = [requireTenantMember, requireTenantModuleAccess(slug)];
     const writeGuards = [...readGuards, requireTenantModuleWriteAccess];
@@ -300,6 +303,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchFollowupCreate({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind:input.kind,title:input.title,next:{status:contract.initial,data},badState,notFound});
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind:input.kind,next:{status:contract.initial,data},badState,notFound});
+          await enforceChurchProducerCueFence({tx,tenantId,slug,kind:input.kind,serviceId:data.serviceId,badState});
           if(slug==='consignment'&&input.kind==='recorded_cart')return recordConsignmentCheckout(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_plan')return scheduleConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
           if(slug==='consignment'&&input.kind==='markdown_application')return applyConsignmentMarkdown(tx,{tenantId,actorId:userId},data,badState,notFound);
@@ -512,6 +516,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           await enforceChurchCommunicationDraft({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
           await enforceChurchNewcomerIntake({tx,tenantId,slug,kind,title:input.title??current.title,next:{status,data},current,badState,notFound});
           await enforceChurchCampusSchedule({tx,tenantId,slug,kind,next:{status,data},current,badState,notFound});
+          await enforceChurchProducerCueFence({tx,tenantId,slug,kind,serviceId:data.serviceId,badState});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

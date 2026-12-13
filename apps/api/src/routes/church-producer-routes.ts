@@ -1,0 +1,197 @@
+import type { FastifyInstance,FastifyReply } from 'fastify';
+import { and,desc,eq,inArray,sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db.js';
+import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import { churchProducerControl,producerControlKind,producerEvidenceKind,producerField,producerScope,
+  type ChurchProducerTx as Tx } from '../lib/industry/church-producer-integrity.js';
+
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/producer-control';
+type Actor={tenantId:string;userId:string};
+type Row=typeof items.$inferSelect;
+const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646);
+const key=z.object({serviceId:id});
+const assignment=z.discriminatedUnion('action',[
+  z.object({action:z.literal('assign'),operatorUserId:id,expectedVersion:version.nullable()}).strict(),
+  z.object({action:z.literal('release'),expectedVersion:version}).strict(),
+]);
+const stepKeys={serviceVersion:version,controlVersion:version,requestKey:id};
+const step=z.discriminatedUnion('action',[
+  z.object({...stepKeys,action:z.literal('acknowledge')}).strict(),
+  z.object({...stepKeys,action:z.literal('advance'),cueId:id,cueVersion:version}).strict(),
+]);
+const auth=(request:unknown):Actor=>{
+  const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
+  return {tenantId:tenantContext.tenantId,userId:user.id};
+};
+const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+id+':'+slug}, 0))`);
+class Refusal extends Error {constructor(readonly status:number,message:string){super(message);}}
+const missing=()=>new Refusal(404,'No matching assigned producer service was found.');
+const conflict=(message:string)=>new Refusal(409,message);
+function fail(reply:FastifyReply,e:unknown) {
+  if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});
+  if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the producer action and exact version fields.'});
+  throw e;
+}
+async function member(tx:Tx,actor:Actor) {
+  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
+  if(!row)throw missing();
+}
+async function service(tx:Tx,actor:Actor,serviceId:string) {
+  const [row]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service'),eq(items.id,serviceId))).limit(1);
+  if(!row)throw missing();
+  return row;
+}
+async function requireControl(tx:Tx,actor:Actor,serviceId:string) {
+  const control=await churchProducerControl(tx,actor.tenantId,serviceId);
+  if(!control||control.data.operatorUserId!==actor.userId||!['offered','active'].includes(control.status))throw missing();
+  return control;
+}
+const cmp=(a:string,b:string)=>a<b?-1:a>b?1:0;
+async function cuesFor(tx:Tx,actor:Actor,serviceId:string) {
+  const cues=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service_cue'),
+    eq(producerField('serviceId'),serviceId),inArray(items.status,['waiting','done']))).limit(1001);
+  if(cues.length>1000)throw conflict('The run sheet is too large to verify exact cue order.');
+  return cues.sort((a,b)=>cmp(String(a.data.time),String(b.data.time))||cmp(a.title,b.title)||cmp(a.id,b.id));
+}
+function cue(row:Row|undefined) {
+  return row?{id:row.id,title:row.title,version:row.version,time:row.data.time,lead:row.data.owner,instruction:row.data.instruction}:null;
+}
+async function evidence(tx:Tx,actor:Actor,serviceId:string,data:Row['data']) {
+  const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+    itemType:'industry_v1:'+producerEvidenceKind,title:'Producer control evidence',status:'recorded',data:{serviceId,...data}}).returning();
+  return saved;
+}
+export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  const gate=async(request:unknown,reply:FastifyReply)=>{
+    const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
+    if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
+      return reply.code(403).send({error:'This session is bound to a different module.'});
+    if(!await tenantHasModuleEntitlement(auth(request).tenantId,slug))
+      return reply.code(404).send({error:'Organization producer workspace is unavailable.'});
+  };
+  const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,gate],bodyLimit:4096};
+  const managers={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  function managerOnly(request:unknown) {if(!hasManagerAccess(request))throw missing();}
+
+  app.get(base+'/manager/:serviceId',managers,async(request,reply)=>{
+    try {
+      managerOnly(request);
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await service(tx,actor,serviceId);
+        const current=await churchProducerControl(tx,actor.tenantId,serviceId);
+        const logs=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+          eq(producerField('serviceId'),serviceId))).orderBy(desc(sql`(${items.data} ->> 'resultVersion')::integer`),desc(items.id)).limit(200);
+        return {control:current?{status:current.status,version:current.version,operatorUserId:current.data.operatorUserId}:null,
+          history:logs.map(row=>({id:row.id,action:row.data.action,actorId:row.createdByUserId,operatorUserId:row.data.operatorUserId,
+            previousOperatorUserId:row.data.previousOperatorUserId,cueTitle:row.data.cueTitle,controlVersion:row.data.resultVersion,at:row.createdAt}))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/manager/:serviceId',managers,async(request,reply)=>{
+    try {
+      managerOnly(request);
+      const actor=auth(request),{serviceId}=key.parse(request.params),input=assignment.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw conflict('Only a planned service can change producer control.');
+        const current=await churchProducerControl(tx,actor.tenantId,serviceId);
+        if((current?.version??null)!==input.expectedVersion)throw conflict('Producer control changed. Reload before assigning or releasing it.');
+        if(input.action==='release'&&(!current||current.status==='released'))throw conflict('There is no active or offered producer to release.');
+        if(input.action==='assign') {
+          await member(tx,{...actor,userId:input.operatorUserId});
+          if(current?.status!=='released'&&current?.data.operatorUserId===input.operatorUserId)
+            throw conflict('This exact account already holds the open handoff.');
+        }
+        const operatorUserId=input.action==='assign'?input.operatorUserId:null;
+        const status=input.action==='assign'?'offered':'released';
+        const data={serviceId,operatorUserId,controlEra:(Number(current?.data.controlEra??0)+1)};
+        let saved:Row;
+        if(current) {
+          [saved]=await tx.update(items).set({status,data,version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id)).returning();
+        } else {
+          [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+            itemType:'industry_v1:'+producerControlKind,title:'Named producer control',status,data}).returning();
+        }
+        await evidence(tx,actor,serviceId,{action:input.action,operatorUserId,previousOperatorUserId:current?.data.operatorUserId??null,
+          resultVersion:saved.version});
+        return {control:{status:saved.status,version:saved.version,operatorUserId:saved.data.operatorUserId}};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/mine',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const assigned=tx.select({id:producerField('serviceId')}).from(items).where(and(...producerScope(actor.tenantId,producerControlKind),
+          eq(producerField('operatorUserId'),actor.userId),inArray(items.status,['offered','active'])));
+        const rows=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service'),eq(items.status,'planned'),
+          sql`${items.id} in (${assigned})`)).limit(201);
+        if(rows.length>200)throw conflict('Too many assigned producer services to load.');
+        return {services:rows.map(row=>({id:row.id,title:row.title,date:row.data.date,time:row.data.time}))
+          .sort((a,b)=>cmp(String(a.date),String(b.date))||cmp(String(a.time),String(b.time)))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/mine/:serviceId',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
+        return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
+          control:{status:control.status,version:control.version},complete:cues.length-waiting.length,total:cues.length,
+          current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/mine/:serviceId',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{serviceId}=key.parse(request.params),input=step.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const [prior]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+          eq(producerField('serviceId'),serviceId),eq(items.createdByUserId,actor.userId),eq(producerField('requestKey'),input.requestKey))).limit(1);
+        if(prior) {
+          if(prior.data.controlEra!==control.data.controlEra||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
+            throw conflict('This producer request reference was used for a different or superseded action.');
+          return {receiptId:prior.id,action:input.action};
+        }
+        if(control.version!==input.controlVersion||planned.version!==input.serviceVersion)
+          throw conflict('Producer control or service changed. Reload this device before continuing.');
+        let cueEvidence:Row['data']={};
+        if(input.action==='acknowledge') {
+          if(control.status!=='offered')throw conflict('This handoff is no longer awaiting acknowledgement.');
+        } else {
+          if(control.status!=='active')throw conflict('Acknowledge this named handoff before advancing cues.');
+          const current=(await cuesFor(tx,actor,serviceId)).find(row=>row.status==='waiting');
+          if(!current||current.id!==input.cueId||current.version!==input.cueVersion)
+            throw conflict('The current cue changed. Reload before advancing; only the first unfinished cue can move.');
+          await tx.update(items).set({status:'done',version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id));
+          cueEvidence={cueTitle:current.title,cueTime:current.data.time,cueFromStatus:current.status,cueToStatus:'done',cueResultVersion:current.version+1};
+        }
+        const nextVersion=control.version+1;
+        await tx.update(items).set({status:'active',version:nextVersion,updatedAt:new Date()}).where(eq(items.id,control.id));
+        const receipt=await evidence(tx,actor,serviceId,{...input,...cueEvidence,operatorUserId:actor.userId,
+          controlEra:control.data.controlEra,resultVersion:nextVersion});
+        return {receiptId:receipt.id,action:input.action};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+}
