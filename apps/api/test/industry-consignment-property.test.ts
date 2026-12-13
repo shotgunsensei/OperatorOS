@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyConsignmentStockHold, consignmentContract } from '../src/lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -10,7 +10,7 @@ const sale = {...intake,saleCents:9501,saleDate:'2026-12-04'};
 test('consignment links inventory to consignor and records a sale and external settlement with immutable facts', () => {
   assert.equal(stock.parent.kind,'consignor');
   assert.deepEqual(stock.transitions.on_floor,['sold','returned','held']);
-  assert.deepEqual(stock.transitions.sold,['settled']);
+  assert.deepEqual(stock.transitions.sold,['settled','sale_returned']);
   stock.validateState({ status:'received',data:stock.parse(intake) });
   stock.validateState({ status:'sold',data:stock.parse(sale) },{status:'on_floor',data:intake});
   stock.validateState({ status:'settled',data:stock.parse({...sale,settledDate:'2026-12-05',settlementReference:'CHECK-BATCH-7'}) },{status:'sold',data:sale});
@@ -56,6 +56,23 @@ test('single stock hold prevents another staff account from logging a sale and r
   applyConsignmentStockHold(release,held,'clerk-B',now+900_000);
   stock.validateState(release,held);
   assert.equal(Object.hasOwn(release.data,'holdBy'),false);
+});
+
+test('full external refund preserves the original sale and reverses its exact outstanding split',()=>{
+  const current={status:'sold',data:sale};
+  const data=stock.parse({...sale,returnDate:'2026-12-05',saleReceiptReference:'SALE-36.1',refundReceiptReference:'REFUND-5.1',
+    returnDisposition:'quarantine',refundedItemCents:9501});
+  const next={status:'sale_returned',data};
+  assert.throws(()=>applyConsignmentSaleReturn({status:next.status,data:{...data,refundedItemCents:9500}},current,'2026-12-05'),/full refund/);
+  assert.throws(()=>applyConsignmentSaleReturn({status:next.status,data:{...data,returnDate:'2026-12-03'}},current,'2026-12-05'),/refund date/);
+  assert.throws(()=>applyConsignmentSaleReturn({status:next.status,data:{...data,refundReceiptReference:'sale-36.1'}},current,'2026-12-05'),/distinct references/);
+  assert.throws(()=>applyConsignmentSaleReturn(next,{...current,status:'settled'},'2026-12-05'),/unsettled sale/);
+  applyConsignmentSaleReturn(next,current,'2026-12-05');
+  stock.validateState(next,current);
+  assert.equal(next.data.saleCents,9501);
+  assert.equal(next.data.returnConsignorCents,5724);
+  assert.equal(next.data.returnShopCents,3777);
+  assert.throws(()=>stock.validateState(next,next),/cannot be rewritten/);
 });
 
 const jobs=propertyContract.maintenance;

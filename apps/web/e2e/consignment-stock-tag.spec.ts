@@ -29,6 +29,18 @@ async function start(page:Page,path:string,rows:Row[]){
     rows[rows.indexOf(current)]=saved;
     return r.fulfill({json:saved});
   }
+  if(r.request().method()==='PATCH'&&u.pathname.endsWith('/industry-operations/stock-return')){
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    const current=rows.find(record=>record.id==='stock-return')!;
+    const d=r.request().postDataJSON();
+    expect(d.expectedVersion).toBe(current.version);
+    expect(d.status).toBe('sale_returned');
+    expect(d.data.refundedItemCents).toBe(9501);
+    expect(d.data.returnConsignorCents).toBeUndefined();
+    const saved={...current,status:d.status,data:{...current.data,...d.data,returnConsignorCents:5724,returnShopCents:3777},version:current.version+1};
+    rows[rows.indexOf(current)]=saved;
+    return r.fulfill({json:saved});
+  }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
@@ -37,6 +49,29 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager records external refund, removes original payable, and quarantines the item',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const today=new Date().toISOString().slice(0,10);
+ const rows=[row('stock-return','stock_item','Reading chair return','sold',{
+   sku:'CHAIR-01',askingPriceCents:10001,consignorShareBps:6025,saleCents:9501,saleDate:today,
+ })];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Settlements',exact:true}).click();
+ await expect(page.getByText('owed across',{exact:false})).toContainText('$57.24');
+ await page.getByText('Record a full sale return',{exact:true}).click();
+ await page.getByRole('textbox',{name:'External original sale receipt or line reference'}).fill('SALE-240/01');
+ await page.getByRole('textbox',{name:'External refund receipt or line reference'}).fill('REF-900/01');
+ await page.getByLabel('External refund date').fill(today);
+ await page.getByRole('combobox',{name:'Stock disposition'}).selectOption('quarantine');
+ await page.getByRole('button',{name:'Save sale return'}).click();
+ await expect(page.getByText('owed across',{exact:false})).toContainText('$0.00');
+ await expect(page.getByText('$57.24 removed from consignor payable',{exact:false})).toBeVisible();
+ await expect(page.getByText('Sale SALE-240/01 · Refund REF-900/01',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await expect(page.getByText('Held out of stock for inspection',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Log sale',exact:true})).toHaveCount(0);
+});
 
 test('cashier holds an item, sees it is unpaid, releases it, and returns to available stock',async({page})=>{
  await page.setViewportSize({width:390,height:844});

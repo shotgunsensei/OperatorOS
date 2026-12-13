@@ -158,6 +158,32 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(completed.data.holdUntil,undefined);
     assert.equal(completed.data.agreementId,current.id);
 
+    const reverse={expectedVersion:completed.version,status:'sale_returned',data:{
+      returnDate:today,saleReceiptReference:'SALE-42/01',refundReceiptReference:'REFUND-92/01',
+      refundedItemCents:8_000,returnDisposition:'quarantine',
+    }};
+    assert.equal((await call('PATCH',holdPath,reverse,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',holdPath,reverse,outsider)).statusCode,404);
+    assert.equal((await call('PATCH',holdPath,{...reverse,data:{...reverse.data,returnConsignorCents:0}})).statusCode,400);
+    assert.equal((await call('PATCH',holdPath,{...reverse,data:{...reverse.data,refundedItemCents:7_999}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+paid.id,{...reverse,expectedVersion:paid.version})).statusCode,409);
+    const refunds=await Promise.all([call('PATCH',holdPath,reverse),call('PATCH',holdPath,reverse)]);
+    assert.deepEqual(refunds.map(r=>r.statusCode).sort(),[200,409],refunds.map(r=>r.body).join(' '));
+    const returned=refunds.find(r=>r.statusCode===200)!.json();
+    assert.equal(returned.status,'sale_returned');
+    assert.equal(returned.data.saleCents,8_000);
+    assert.equal(returned.data.returnConsignorCents,5_200);
+    assert.equal(returned.data.returnShopCents,2_800);
+    assert.equal(returned.data.returnDisposition,'quarantine');
+    assert.equal(returned.data.agreementId,current.id);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:returned.version,status:'settled'})).statusCode,409);
+    assert.equal((await call('PATCH',holdPath,{expectedVersion:returned.version,data:{returnDisposition:'returned_to_consignor'}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+nextSold.id,{...reverse,expectedVersion:nextSold.version,data:{
+      ...reverse.data,refundReceiptReference:'refund-92/01',refundedItemCents:9_011,
+    }})).statusCode,409);
+    const returnsView=await checked('GET',inventory);
+    assert.deepEqual(returnsView.records.find((r:IndustryRow)=>r.id===returned.id),returned);
+
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);
     assert.deepEqual(concurrent.map(r=>r.statusCode).sort(),[200,201],concurrent.map(r=>r.body).join(' '));

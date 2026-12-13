@@ -28,7 +28,13 @@ function parseStock(raw:unknown):Data {
   const keys=['consignorId','sku','askingPriceCents','consignorShareBps','saleCents','saleDate','settledDate','settlementReference'];
   const hasAgreement=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'agreementId');
   const hasHold=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'holdBy');
-  const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[])]);
+  const hasReturn=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnDate');
+  const hasReturnTotals=typeof raw==='object'&&raw!==null&&Object.hasOwn(raw,'returnConsignorCents');
+  const row=strict(raw,[...keys,...(hasAgreement?['agreementId','agreementEffectiveOn']:[]),...(hasHold?['holdBy','holdUntil']:[]),
+    ...(hasReturn?['returnDate','saleReceiptReference','refundReceiptReference','returnDisposition','refundedItemCents']:[]),
+    ...(hasReturnTotals?['returnConsignorCents','returnShopCents']:[])]);
+  if(hasReturn&&row.returnDisposition!=='quarantine'&&row.returnDisposition!=='returned_to_consignor')
+    throw new Error('CONSIGNMENT_FIELDS_INVALID');
   const holdUntil=hasHold?textField(row.holdUntil,24):null;
   if(holdUntil&&(!Number.isFinite(Date.parse(holdUntil))||new Date(holdUntil).toISOString()!==holdUntil))
     throw new Error('CONSIGNMENT_DATE_INVALID');
@@ -43,6 +49,11 @@ function parseStock(raw:unknown):Data {
     settlementReference: row.settlementReference === null ? null : textField(row.settlementReference, 90),
     ...(hasAgreement?{agreementId:textField(row.agreementId,36),agreementEffectiveOn:date(row.agreementEffectiveOn)}:{}),
     ...(hasHold?{holdBy:textField(row.holdBy,36),holdUntil}:{}),
+    ...(hasReturn?{returnDate:date(row.returnDate),saleReceiptReference:textField(row.saleReceiptReference,90),
+      refundReceiptReference:textField(row.refundReceiptReference,90),returnDisposition:row.returnDisposition,
+      refundedItemCents:integer(row.refundedItemCents,1,dollarsLimit)}:{}),
+    ...(hasReturnTotals?{returnConsignorCents:integer(row.returnConsignorCents,0,dollarsLimit),
+      returnShopCents:integer(row.returnShopCents,0,dollarsLimit)}:{}),
   };
 }
 
@@ -69,11 +80,44 @@ export function applyConsignmentStockHold(next:Stage,current:Stage,actorId:strin
   }
 }
 
+export const consignmentAllocation=(total:number,basisPoints:number)=>{
+  const consignorCents=Math.floor((total*basisPoints+5000)/10_000);
+  return {consignorCents,shopCents:total-consignorCents};
+};
+
+// Prepare the accounting reversal only for an external full refund
+// against the original unsettled one-of-one sale. Never processes a payment.
+export function applyConsignmentSaleReturn(next:Stage,current:Stage,utcToday:string) {
+  if(next.status!=='sale_returned')return;
+  if(current.status!=='sold')throw new Error('Only an unsettled sale can be reversed here.');
+  const {returnDate,refundedItemCents,saleReceiptReference,refundReceiptReference}=next.data;
+  if(typeof returnDate!=='string'||typeof current.data.saleDate!=='string'||returnDate<current.data.saleDate||returnDate>utcToday)
+    throw new Error('Use a refund date from the original sale date through today (UTC).');
+  if(typeof refundedItemCents!=='number'||refundedItemCents!==current.data.saleCents)
+    throw new Error('Only a full refund of the original item proceeds can be recorded here.');
+  if(typeof saleReceiptReference!=='string'||typeof refundReceiptReference!=='string'||
+    saleReceiptReference.toLowerCase()===refundReceiptReference.toLowerCase())
+    throw new Error('Enter distinct references for the original sale and its refund.');
+  const split=consignmentAllocation(refundedItemCents,Number(current.data.consignorShareBps));
+  next.data.returnConsignorCents=split.consignorCents;
+  next.data.returnShopCents=split.shopCents;
+}
+
 function validateStock(next: Stage, current?:Stage) {
   const data = next.data;
   if((next.status==='held')!==Boolean(data.holdBy&&data.holdUntil))
     throw new Error('A hold requires a register and an expiration time.');
-  const sold = next.status === 'sold' || next.status === 'settled';
+  const reversed=next.status==='sale_returned';
+  if(current?.status==='sale_returned')throw new Error('Recorded sale returns cannot be rewritten.');
+  if(reversed) {
+    if(typeof data.returnDate!=='string'||typeof data.refundedItemCents!=='number'||
+      typeof data.returnConsignorCents!=='number'||typeof data.returnShopCents!=='number'||
+      data.refundedItemCents!==data.saleCents||data.returnConsignorCents+data.returnShopCents!==data.refundedItemCents)
+      throw new Error('A sale return requires an exact-cent accounting reversal.');
+  } else if(['returnDate','returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(data,key))) {
+    throw new Error('Return details can only be recorded against a sale return.');
+  }
+  const sold = next.status === 'sold' || next.status === 'settled' || reversed;
   if (sold ? data.saleCents === null || !data.saleDate : data.saleCents !== null || data.saleDate !== null) throw new Error('Enter the sale date and positive item proceeds when recording a sale.');
   if (next.status === 'settled') {
     if (typeof data.settledDate !== 'string' || typeof data.saleDate !== 'string' || data.settledDate < data.saleDate || !data.settlementReference) throw new Error('Use a settlement date on or after the sale and include an external receipt reference.');
@@ -123,7 +167,7 @@ export const consignmentContract = {
   stock_item: {
     parse: parseStock,
     initial: 'received',
-    transitions: {received:['on_floor','returned'],on_floor:['sold','returned','held'],held:['on_floor','sold'],sold:['settled'],settled:[],returned:[]},
+    transitions: {received:['on_floor','returned'],on_floor:['sold','returned','held'],held:['on_floor','sold'],sold:['settled','sale_returned'],settled:[],sale_returned:[],returned:[]},
     parent: {kind:'consignor',field:'consignorId'},
     validateState: validateStock,
   },

@@ -6,7 +6,7 @@ import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { constructionContract } from '../lib/industry/construction.js';
-import { applyConsignmentStockHold, consignmentContract } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -286,8 +286,24 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           if(slug==='consignment'&&kind==='stock_item'&&input.data&&
             ['holdBy','holdUntil','heldByMe'].some(key=>Object.hasOwn(input.data!,key)))
             throw invalid('Use the stock hold action to reserve an item.');
+          if(slug==='consignment'&&kind==='stock_item'&&input.data&&
+            ['returnConsignorCents','returnShopCents'].some(key=>Object.hasOwn(input.data!,key)))
+            throw invalid('The workspace calculates the accounting reversal.');
+          if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
+            throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='stock_item'){
+            if(status==='sale_returned'&&input.title&&input.title!==current.title)
+              throw badState('Keep the original sold item title with its return.');
+            if(status==='sale_returned'&&current.status==='sold'){
+              try {applyConsignmentSaleReturn({status,data},current,new Date().toISOString().slice(0,10));}
+              catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+              const [alreadyRecorded]=await tx.select({id:items.id}).from(items).where(and(
+                ...scope(tenantId,slug),eq(items.itemType,typeName('stock_item')),eq(items.status,'sale_returned'),
+                sql`lower(${items.data} ->> 'refundReceiptReference') = lower(${data.refundReceiptReference})`,
+              )).limit(1);
+              if(alreadyRecorded)throw badState('This refund reference is already used. Include its item line for a multi-item receipt.');
+            }
             if((status==='held'||current.status==='held')&&input.title&&input.title!==current.title)
               throw badState('Release the hold before editing this item.');
             try {applyConsignmentStockHold({status,data},current,userId,Date.now());}

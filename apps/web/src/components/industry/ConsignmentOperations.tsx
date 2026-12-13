@@ -12,7 +12,7 @@ const grid:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'rep
 const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexWrap:'wrap'};
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
-const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',returned:'Returned'};
+const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor'};
 const tabs = ['Inventory','Consignors','Settlements','POS review'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
@@ -50,10 +50,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const stock=ops.records.filter(r=>r.kind==='stock_item');
   const unsettled=stock.filter(r=>r.status==='sold');
   const settled=stock.filter(r=>r.status==='settled');
+  const returnedSales=stock.filter(r=>r.status==='sale_returned');
   const statementOwner=consignors.find(c=>c.id===settlementConsignor);
   const filterSettlement=(r:typeof stock[number])=>!settlementConsignor||r.data.consignorId===settlementConsignor;
   const visibleOutstanding=unsettled.filter(filterSettlement);
   const visibleHistory=settled.filter(filterSettlement);
+  const visibleReturns=returnedSales.filter(filterSettlement);
   const exactScan=matchConsignmentTag(stock,scannedSku);
   const visibleStock=scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
     [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
@@ -87,6 +89,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       'OUTSTANDING: '+money(outstandingTotal),
       ...(visibleOutstanding.length?visibleOutstanding.map(item):['None']), '',
       'RECORDED SETTLEMENTS', ...(visibleHistory.length?visibleHistory.map(item):['None']), '',
+      'RECORDED FULL SALE RETURNS (external refunds only)',
+      ...(visibleReturns.length?visibleReturns.map(r=>[
+        line(r.data.sku),line(r.title),'Refunded item proceeds '+money(Number(r.data.refundedItemCents)),
+        'Consignor payable reversed '+money(Number(r.data.returnConsignorCents)),'Date '+line(r.data.returnDate),
+        'Sale ref '+line(r.data.saleReceiptReference),'Refund ref '+line(r.data.refundReceiptReference),
+      ].join(' | ')):['None']), '',
     ].join('\n');
     const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
     const link=document.createElement('a'); link.href=url; link.download='consignor-settlement-summary.txt';
@@ -141,6 +149,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
             <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>
+            {record.status==='sale_returned'&&<small>{record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>}
             {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
             {canWrite && ['received','on_floor','held'].includes(record.status) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
@@ -233,12 +242,31 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <label style={field}>External receipt or batch reference<input name="reference" maxLength={90} required/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Record settlement</button>
           </form></details>}
+          {ops.canManage&&canWrite&&<details><summary>Record a full sale return</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'sale_returned',data:{
+            returnDate:text(form,'returnDate'),saleReceiptReference:text(form,'saleReceipt'),refundReceiptReference:text(form,'refundReceipt'),
+            refundedItemCents:amount(text(form,'refundedItem'),99_999_999,1),returnDisposition:text(form,'disposition'),
+          }}))}>
+            <small>Use only after a full external refund. This reverses the unpaid consignor amount. OperatorOS does not send a refund.</small>
+            <label style={field}>External original sale receipt or line reference<input name="saleReceipt" maxLength={90} required/></label>
+            <label style={field}>External refund receipt or line reference<input name="refundReceipt" maxLength={90} required/></label>
+            <label style={field}>Refunded item proceeds, excluding tax (USD)<input name="refundedItem" defaultValue={(amounts.sale/100).toFixed(2)} required inputMode="decimal"/></label>
+            <label style={field}>External refund date<input name="returnDate" type="date" min={String(record.data.saleDate)} max={shopDate} required/></label>
+            <label style={field}>Stock disposition<select name="disposition" required defaultValue=""><option value="">Choose a disposition</option><option value="quarantine">Hold out of stock for inspection</option><option value="returned_to_consignor">Handed back to consignor</option></select></label>
+            <button style={buttonStyles.primary} disabled={!canEdit}>Save sale return</button>
+          </form></details>}
         </article>})}
       </section>
       <section style={panel} aria-label="Settlement history">
         <h2 style={{margin:0}}>Recorded history</h2>
         {!visibleHistory.length && <p>No settlements recorded in this view.</p>}
         {visibleHistory.map(record=><article key={record.id} style={panel}><strong>{record.title}</strong><span>{money(split(record).seller)} recorded on {String(record.data.settledDate)}</span><small>Reference: {String(record.data.settlementReference)}</small></article>)}
+        <h3>Full sale returns</h3>
+        {!visibleReturns.length&&<p>No full sale returns recorded in this view.</p>}
+        {visibleReturns.map(record=><article key={record.id} style={panel}>
+          <strong>{record.title}</strong><span>{money(Number(record.data.refundedItemCents))} external item refund · {money(Number(record.data.returnConsignorCents))} removed from consignor payable</span>
+          <small>{String(record.data.returnDate)} · {record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>
+          {ops.canManage&&<small>Sale {String(record.data.saleReceiptReference)} · Refund {String(record.data.refundReceiptReference)}</small>}
+        </article>)}
       </section>
       </div>
     </>}
