@@ -1,3 +1,4 @@
+import {enforcePetStaffRequestIntake} from './pet-staff-request-intake.js';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -15,6 +16,10 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
   tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;badState(message:string):Error;
   notFound():Error;
 }) {
+  if(kind==='staff_request_intake'){
+    await enforcePetStaffRequestIntake({tx,tenantId,next,current,actorId,badState,notFound});
+    return;
+  }
   if(kind!=='visit_dispatch')return;
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));

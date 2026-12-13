@@ -364,6 +364,35 @@ export const petContract = {
         throw new Error('Record a new reviewed period to change the dates or the note.');
     },
   },
+  staff_request_intake: {
+    managerOnly:true,initial:'pending',transitions:{pending:['follow_up_reviewed','declined','closed_stale'],
+      follow_up_reviewed:[],declined:[],closed_stale:[]},parent:{kind:'service_booking',field:'visitId'},
+    parse(raw:unknown):Data{
+      const fields=['householdId','petId','visitId','visitVersion','requestType','source','preferredDate','preferredWindow','staffVerified'];
+      const optional=['originalDate','originalTime','recordedAt','recordedBy','reviewedAt','reviewedBy','reviewReason']
+        .filter(key=>raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,key));
+      const r=exact(raw,[...fields,...optional]);
+      if(r.staffVerified!==true||typeof r.visitVersion!=='number'||!Number.isSafeInteger(r.visitVersion)||r.visitVersion<1||
+        (r.requestType!=='alternate_time'&&r.requestType!=='previsit_safety_review')||
+        (r.source!=='in_person_verified'&&r.source!=='existing_verified_request'))
+        throw new Error('PET_STAFF_REQUEST_INVALID');
+      if(r.requestType==='alternate_time'?!['morning','afternoon','evening','any'].includes(String(r.preferredWindow)):
+        r.preferredDate!==null||r.preferredWindow!==null)throw new Error('PET_STAFF_REQUEST_INVALID');
+      const data:Data={householdId:id(r.householdId),petId:id(r.petId),visitId:id(r.visitId),visitVersion:r.visitVersion,
+        requestType:r.requestType,source:r.source,staffVerified:true,
+        preferredDate:r.requestType==='alternate_time'?date(r.preferredDate):null,
+        preferredWindow:r.requestType==='alternate_time'?String(r.preferredWindow):null};
+      if(optional.includes('originalDate'))data.originalDate=date(r.originalDate);
+      if(optional.includes('originalTime'))data.originalTime=time(r.originalTime);
+      for(const key of ['recordedAt','reviewedAt'])if(optional.includes(key))data[key]=string(r[key],32);
+      for(const key of ['recordedBy','reviewedBy'])if(optional.includes(key))data[key]=id(r[key]);
+      if(optional.includes('reviewReason')){
+        if(!['staff_follow_up_needed','not_proceeding','booking_changed'].includes(String(r.reviewReason)))throw new Error('PET_STAFF_REQUEST_INVALID');
+        data.reviewReason=String(r.reviewReason);
+      }
+      return data;
+    },
+  },
   visit_dispatch: {
     managerOnly:true,initial:'open',transitions:{open:['reassigned','closed_no_change'],reassigned:[],closed_no_change:[]},
     parent:{kind:'service_booking',field:'visitId'},
