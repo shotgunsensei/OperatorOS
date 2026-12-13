@@ -5,9 +5,11 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {constructionEquipmentEditionDigest,constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
+import {registerConstructionWarrantyEvidenceReview} from './construction-warranty-evidence-review-routes.js';
 import {ConstructionCloseoutError,readConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
-const slug='permit-warranty',itemType='construction_equipment_warranty_edition_v1';
+const slug='permit-warranty',itemType=constructionEquipmentWarrantyEditionType;
 const path='/v1/modules/'+slug+'/projects/:projectId/equipment-warranty-register';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const params=z.object({projectId:uuid}).strict();
@@ -23,11 +25,8 @@ const cmd=z.object({requestId:uuid,expectedVersion:z.number().int().min(0).max(2
   .refine(value=>value.endsOn>=value.startsOn);
 type Row=typeof items.$inferSelect;
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const keys=['projectId','assetTag','equipment','warrantyReference','startsOn','endsOn','sourceId','sourceSha256',
-  'sourceSerial','sourceAttestedAt','reviewNote','reviewerId','edition','previousId','previousSha256'] as const;
-function digest(data:Row['data']) {return hash(Object.fromEntries(keys.map(key=>[key,data[key]])));}
 function view(row:Row){
-  if(row.data.editionSha256!==digest(row.data)||row.data.reviewerId!==row.createdByUserId)
+  if(!verifiesConstructionEquipmentEdition(row.data,row.createdByUserId))
     throw new RegisterConflict('The stored equipment edition could not be verified.');
   const {requestId:_,inputSha256:__,...data}=row.data;
   return {id:row.id,data,recordedAt:row.createdAt.toISOString()};
@@ -38,6 +37,7 @@ const reject=(reply:FastifyReply,status:number,error:string)=>reply.code(status)
 const missing=(reply:FastifyReply)=>reject(reply,404,'Job or signed turnover source not found.');
 
 export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  registerConstructionWarrantyEvidenceReview(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
   for(const method of ['GET','POST'] as const) app.route({method,url:path,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
@@ -78,7 +78,7 @@ export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,
             edition:expectedVersion+1,previousId:prior?.id??null,previousSha256:prior?.data.editionSha256??null,inputSha256};
           const at=new Date();
           const [entry]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType,createdByUserId:actorId,title:input.equipment,
-            status:'recorded',data:{...data,editionSha256:digest(data)},createdAt:at,updatedAt:at}).returning();
+            status:'recorded',data:{...data,editionSha256:constructionEquipmentEditionDigest(data)},createdAt:at,updatedAt:at}).returning();
           await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:itemType,entityId:entry.id,
             action:'permit_equipment_warranty_reviewed',metadata:{projectId,edition:data.edition}});
           return {edition:view(entry),replayed:false};
