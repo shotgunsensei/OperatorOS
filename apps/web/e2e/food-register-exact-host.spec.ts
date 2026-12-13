@@ -161,6 +161,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
   await coldReadiness.getByRole('button',{name:'Mark ready',exact:true}).click();
   await expect(coldReadiness.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
+  if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
+    await prepReadiness.getByRole('button',{name:'Load private handoff receipts',exact:true}).click();
+    await expect(prepReadiness.getByText(/A different manager must record the receiving station/)).toBeVisible();
+    await expect(coldReadiness.getByRole('button',{name:'Record manager handoff'})).toHaveCount(0);
+  }else{
+    await expect(prepReadiness.getByRole('button',{name:'Load private handoff receipts',exact:true})).toHaveCount(0);
+  }
   await expect(prepReadiness.getByText(/\$45\.36/)).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Close catering'}).click();

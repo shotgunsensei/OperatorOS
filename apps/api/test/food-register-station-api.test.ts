@@ -71,6 +71,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodCateringReadiness();
   await ensureFoodCateringReadiness();
   await verifyFoodCateringReadiness();
+  const {ensureFoodCateringPrepHandoff,verifyFoodCateringPrepHandoff}=await import('../src/lib/industry/food-catering-prep-handoff.js');
+  await ensureFoodCateringPrepHandoff();await ensureFoodCateringPrepHandoff();await verifyFoodCateringPrepHandoff();
   const {ensureFoodRegisterStopLedger,verifyFoodRegisterStopLedger}=await import('../src/lib/industry/food-register-stop-ledger-schema.js');
   await ensureFoodRegisterStopLedger();
   await ensureFoodRegisterStopLedger();
@@ -142,6 +144,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     try {
       const { registerFoodRegisterRoutes }=await import('../src/routes/food-register-routes.js');
       await registerFoodRegisterRoutes(unarmed);
+      assert.equal(unarmed.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),false);
       assert.equal(unarmed.hasRoute({method:'PUT',url:base+'/drawers/:drawerId/offline/enrollment'}),false);
       assert.equal(unarmed.hasRoute({method:'GET',url:base+'/drawers/:drawerId/offline/setup'}),false);
       const {registerFoodRegisterStationRoutes}=await import('../src/routes/food-register-station-routes.js');
@@ -157,14 +160,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     } finally { await unarmed.close(); }
     process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID=t;
     process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID=t;
+    process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED='1';
     try { await registerModuleShellRoutes(app); }
     finally {
       delete process.env.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID;
       delete process.env.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID;
+      delete process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED;
     }
     assert.equal(app.hasRoute({method:'GET',url:base+'/stations/:stationId/pickup-display/board'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/receipts/:receiptId'}),true);
     assert.equal(app.hasRoute({method:'PUT',url:base+'/stations/:stationId/pickup-display/entries/:code'}),true);
+    assert.equal(app.hasRoute({method:'GET',url:base+'/catering/:id/quotes/:quoteId/prep-handoffs'}),true);
     await app.ready();
     const call = (method: 'GET'|'PUT'|'POST', path: string, user: User, payload?: Record<string, unknown>, tenant = t) =>
       app.inject({ method, url: base + path, payload, headers: {
@@ -214,7 +220,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const readinessPath=catPath+'/quotes/'+approval.requestId+'/prep-readiness', shortRef=readinessPath+'/2/'+randomUUID();
     const shortInput={state:'shortage',shortfall:1,revision:0};
     const unreviewedFood=check(await call('GET',readinessPath,manager),200);
-    assert.deepEqual(unreviewedFood,{serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,headcount:48,
+    assert.deepEqual(unreviewedFood,{serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,headcount:48,internalHandoffEnabled:true,
       lines:[{lineNo:1,item:'Bean trays',lane:'hot',quantity:3,review:null},{lineNo:2,item:'Iced tea carafes',lane:'cold',quantity:2,review:null}]});
     check(await call('GET',readinessPath,cashier),403);
     check(await call('PUT',shortRef,cashier,shortInput),403);
@@ -250,6 +256,32 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT', spot, manager, { ...setup, cashierId: outsider.id }), 404);
     const configured = check(await call('PUT', spot, manager, setup), 201);
     assert.deepEqual(configured, { id: s, ...setup });
+    await(async()=>{
+      const handoff=catPath+'/quotes/'+approval.requestId+'/prep-handoffs',path=handoff+'/1/'+randomUUID();
+      const input={stationId:s,reviewRevision:1,readyUnits:3,shortfall:0,reference:'SYN-PREP-021',internalOnly:true};
+      check(await call('PUT',path,cashier,input),403);
+      check(await call('PUT',path,outsider,input,outsider.currentTenantId),404);
+      assert.equal(check(await call('PUT',path,manager,input),403).code,'HANDOFF_INDEPENDENT');
+      await db.update(tenantUserModuleAccess).set({accessLevel:'manager'}).where(eq(tenantUserModuleAccess.userId,coworker.id));
+      try{
+        check(await call('PUT',path,coworker,{...input,readyUnits:2}),409);
+        check(await call('PUT',path,coworker,{...input,stationId:randomUUID()}),404);
+        check(await call('PUT',path,coworker,{...input,reviewRevision:2}),409);
+        assert.deepEqual(check(await call('GET',handoff,coworker),200).eligible,[1]);
+        const race=await Promise.all([call('PUT',path,coworker,input),call('PUT',path,coworker,input)]);
+        assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,201]);
+        const saved=race[0].json();assert.deepEqual(race[1].json(),saved);
+        assert.equal(saved.stationLabel,setup.label);assert.equal(saved.readyUnits,3);
+        assert.equal('actorId' in saved,false);
+        assert.deepEqual(check(await call('GET',handoff,manager),200).handoffs,[saved]);
+        const secondRead=readinessPath+'/2/'+randomUUID();
+        check(await call('PUT',secondRead,manager,{state:'shortage',shortfall:1,revision:3}),201);
+        const partial=check(await call('PUT',handoff+'/2/'+randomUUID(),coworker,{...input,reviewRevision:4,readyUnits:1,shortfall:1,
+          reference:'SYN-PREP-022'}),201);
+        assert.equal(partial.shortfall,1);assert.equal(partial.readyUnits,1);
+        assert.deepEqual(check(await call('GET',catPath,manager),200),cateringRead);
+      }finally{await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,coworker.id));}
+    })();
     assert.deepEqual(check(await call('PUT', spot, manager, setup), 200), configured);
     check(await call('PUT', spot, manager, { ...setup, label: 'Different setup' }), 409);
     assert.deepEqual(check(await call('GET','/stations', coworker),200), { stations: [], nextCursor: null });
