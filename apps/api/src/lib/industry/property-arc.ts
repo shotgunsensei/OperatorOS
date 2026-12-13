@@ -1,0 +1,264 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+
+type Query=Pick<PoolClient,'query'>;
+type Case={case_id:string;unit_id:string|null;title:string;author_id:string|null};
+type Packet={revision:number;draft_id:string;summary:string;amendment_reason:string|null;reviewer_id:string|null;assigned_by:string|null;
+  recusal_reason:string|null;recused_at:Date|null;outcome:'recommended'|'not_recommended'|'more_information'|null;
+  decision_reason:string|null;decided_at:Date|null;decision_hash:string|null};
+type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null};
+const fields='revision,draft_id,summary,amendment_reason,reviewer_id,assigned_by,recusal_reason,recused_at,outcome,decision_reason,decided_at,decision_hash';
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const hash=(items:unknown[])=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
+const digest=(c:Case,p:Packet)=>hash([c.case_id,c.unit_id,c.title,p.revision,p.draft_id,p.summary,p.amendment_reason,p.reviewer_id]);
+const status=(p:Packet)=>p.decided_at?'decided':p.recused_at?'recused':p.reviewer_id?'assigned':'unassigned';
+const view=(c:Case,p:Packet,maySee:boolean)=>({id:c.case_id,unitId:c.unit_id,title:c.title,revision:p.revision,draftId:p.draft_id,
+  status:status(p),reviewerId:p.reviewer_id,...(maySee?{summary:p.summary,amendmentReason:p.amendment_reason,digest:digest(c,p),
+    recusalReason:p.recusal_reason,outcome:p.outcome,decisionReason:p.decision_reason,decidedAt:p.decided_at,decisionHash:p.decision_hash}:{})});
+
+export async function applyPropertyArcSchema(db:Query){
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_arc_cases(
+      tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      case_id uuid NOT NULL,
+      unit_id varchar(36) REFERENCES module_workflow_items(id) ON DELETE SET NULL,
+      title text NOT NULL,
+      author_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      PRIMARY KEY(tenant_id,case_id),
+      CONSTRAINT hoa_arc_cases_title CHECK(char_length(title) BETWEEN 4 AND 120)
+    );
+    CREATE TABLE IF NOT EXISTS hoa_arc_packets(
+      tenant_id varchar(36) NOT NULL,
+      case_id uuid NOT NULL,
+      revision integer NOT NULL,
+      draft_id uuid NOT NULL,
+      summary text NOT NULL,
+      amendment_reason text,
+      reviewer_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      assigned_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      recusal_reason text,
+      recused_at timestamptz,
+      outcome text,
+      decision_reason text,
+      decided_at timestamptz,
+      decision_hash varchar(64),
+      PRIMARY KEY(tenant_id,case_id,revision),
+      CONSTRAINT hoa_arc_packets_draft_key UNIQUE(tenant_id,case_id,draft_id),
+      CONSTRAINT hoa_arc_packets_case_fk FOREIGN KEY(tenant_id,case_id) REFERENCES hoa_arc_cases(tenant_id,case_id) ON DELETE CASCADE,
+      CONSTRAINT hoa_arc_packets_summary CHECK(char_length(summary) BETWEEN 10 AND 1500),
+      CONSTRAINT hoa_arc_packets_amend CHECK((revision=1 AND amendment_reason IS NULL) OR
+        (revision>1 AND amendment_reason IS NOT NULL AND char_length(amendment_reason) BETWEEN 8 AND 300)),
+      CONSTRAINT hoa_arc_packets_review CHECK(
+        (recused_at IS NULL AND recusal_reason IS NULL AND decided_at IS NULL AND outcome IS NULL AND decision_reason IS NULL AND decision_hash IS NULL)
+        OR (recused_at IS NOT NULL AND recusal_reason IS NOT NULL AND char_length(recusal_reason) BETWEEN 5 AND 300
+            AND decided_at IS NULL AND outcome IS NULL AND decision_reason IS NULL AND decision_hash IS NULL)
+        OR (recused_at IS NULL AND recusal_reason IS NULL AND decided_at IS NOT NULL AND outcome IS NOT NULL
+            AND outcome IN ('recommended','not_recommended','more_information') AND decision_reason IS NOT NULL
+            AND char_length(decision_reason) BETWEEN 5 AND 600 AND decision_hash IS NOT NULL AND decision_hash ~ '^[a-f0-9]{64}$')
+      )
+    );
+  `);
+}
+export async function verifyPropertyArcSchema(db:Query){
+  const check=await db.query<{ready:boolean}>(`
+    SELECT NOT EXISTS (
+      SELECT 1 FROM (VALUES ('hoa_arc_cases','hoa_arc_cases_pkey','p',NULL),
+       ('hoa_arc_cases','hoa_arc_cases_tenant_id_fkey','f','c'),('hoa_arc_cases','hoa_arc_cases_unit_id_fkey','f','n'),
+       ('hoa_arc_cases','hoa_arc_cases_author_id_fkey','f','n'),('hoa_arc_cases','hoa_arc_cases_title','c',NULL),
+       ('hoa_arc_packets','hoa_arc_packets_pkey','p',NULL),('hoa_arc_packets','hoa_arc_packets_draft_key','u',NULL),
+       ('hoa_arc_packets','hoa_arc_packets_case_fk','f','c'),('hoa_arc_packets','hoa_arc_packets_reviewer_id_fkey','f','n'),
+       ('hoa_arc_packets','hoa_arc_packets_assigned_by_fkey','f','n'),('hoa_arc_packets','hoa_arc_packets_summary','c',NULL),
+       ('hoa_arc_packets','hoa_arc_packets_amend','c',NULL),('hoa_arc_packets','hoa_arc_packets_review','c',NULL)
+      ) AS required(table_name,name,kind,del)
+      LEFT JOIN pg_constraint c ON c.conrelid=to_regclass(required.table_name) AND c.convalidated
+        AND c.conname=required.name AND c.contype::text=required.kind AND (required.del IS NULL OR c.confdeltype::text=required.del)
+      WHERE c.oid IS NULL
+    ) AND to_regclass('hoa_unit_ownership_events') IS NOT NULL AS ready
+  `);
+  if(!check.rows[0]?.ready)throw new Error('Database release verification failed: HOA ARC schema is incomplete');
+}
+
+export function propertyArcService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const auth=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(auth.rows.length!==1||auth.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      const result=await op(db);await db.query('COMMIT');return result;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+  async function unit(db:Query,tenant:string,id:string|null,lock=true){
+    if(!id)throw missing();
+    const result=await db.query(`
+      SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL
+        AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' ${lock?'FOR UPDATE':''}
+    `,[tenant,id]);
+    if(result.rows.length!==1)throw missing();
+  }
+  async function arc(db:Query,tenant:string,id:string,write=false){
+    const result=await db.query<Case>(`
+      SELECT case_id,unit_id,title,author_id FROM hoa_arc_cases WHERE tenant_id=$1 AND case_id=$2 ${write?'FOR UPDATE':'FOR SHARE'}
+    `,[tenant,id]);
+    if(!result.rows[0])throw missing();
+    return result.rows[0];
+  }
+  async function latest(db:Query,tenant:string,id:string){
+    const result=await db.query<Packet>(`
+      SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 ORDER BY revision DESC LIMIT 1
+    `,[tenant,id]);
+    return result.rows[0]??null;
+  }
+  async function eligible(db:Query,actor:PropertyActor,c:Case,user:string){
+    if(!c.author_id||user===c.author_id||!c.unit_id)return false;
+    const result=await db.query(`
+      SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('owner','admin') AND u.status='active' AND u.deleted_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=$1 AND p.user_id=$2)
+        AND NOT EXISTS(SELECT 1 FROM hoa_case_residents r WHERE r.tenant_id=$1 AND r.unit_id=$3 AND r.user_id=$2 AND r.active)
+        AND (SELECT o.owner_user_id FROM hoa_unit_ownership_events o
+          WHERE o.tenant_id=$1 AND o.unit_key=$3 AND o.effective_on<=(now() AT TIME ZONE 'UTC')::date
+          ORDER BY o.effective_on DESC LIMIT 1) IS DISTINCT FROM $2
+        AND NOT EXISTS(SELECT 1 FROM hoa_arc_packets p WHERE p.tenant_id=$1 AND p.case_id=$4 AND p.reviewer_id=$2 AND p.recused_at IS NOT NULL)
+      FOR SHARE OF m,u
+    `,[actor.tenantId,user,c.unit_id,c.case_id]);
+    return result.rows.length===1;
+  }
+  return{
+    queue(actor:PropertyActor){
+      return managed(actor,async db=>{
+        // List routing metadata only; packet evidence is restricted to author/current named reviewer.
+        const rows=await db.query<Case & Packet>(`
+          SELECT c.case_id,c.unit_id,c.title,p.revision,p.draft_id,p.reviewer_id,p.recused_at,p.decided_at
+          FROM hoa_arc_cases c JOIN LATERAL(SELECT revision,draft_id,reviewer_id,recused_at,decided_at FROM hoa_arc_packets
+            WHERE tenant_id=c.tenant_id AND case_id=c.case_id ORDER BY revision DESC LIMIT 1)p ON true
+          WHERE c.tenant_id=$1 ORDER BY c.title,c.case_id LIMIT 100
+        `,[actor.tenantId]);
+        return {requests:rows.rows.map(row=>view(row,row,false))};
+      });
+    },
+    options(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const units=await db.query<{id:string;name:string}>(`
+          SELECT id,concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name FROM module_workflow_items
+          WHERE tenant_id=$1 AND module_slug='hoa-property-management' AND item_type='industry_v1:unit'
+            AND deleted_at IS NULL AND status='active' ORDER BY name,id LIMIT 200
+        `,[actor.tenantId]);
+        const reviewers=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.status='active' AND u.deleted_at IS NULL AND u.id<>$2
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
+          ORDER BY u.name,u.id LIMIT 100
+        `,[actor.tenantId,actor.userId]);
+        return {units:units.rows,reviewers:reviewers.rows};
+      });
+    },
+    read(actor:PropertyActor,id:string){
+      return managed(actor,async db=>{
+        const c=await arc(db,actor.tenantId,id);
+        const packet=await latest(db,actor.tenantId,id);
+        if(!packet)throw missing();
+        const author=c.author_id===actor.userId;
+        const reviewer=packet.reviewer_id===actor.userId&&!packet.recused_at&&await eligible(db,actor,c,actor.userId);
+        const history=author?await db.query<{revision:number;outcome:Packet['outcome'];decided_at:Date|null;decision_hash:string|null;decision_reason:string|null}>(`
+          SELECT revision,outcome,decided_at,decision_hash,decision_reason FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2
+          ORDER BY revision DESC LIMIT 100
+        `,[actor.tenantId,id]):null;
+        return {current:view(c,packet,author||reviewer),canEdit:author&&(!packet.decided_at||packet.outcome==='more_information'),
+          canAssign:!packet.reviewer_id&&!packet.decided_at&&!packet.recused_at,canDecide:reviewer&&!packet.decided_at,
+          canRecuse:packet.reviewer_id===actor.userId&&!packet.recused_at&&!packet.decided_at,
+          history:history?history.rows.map(row=>({revision:row.revision,outcome:row.outcome,decidedAt:row.decided_at,
+            decisionHash:row.decision_hash,decisionReason:row.decision_reason})):[]};
+      });
+    },
+    save(actor:PropertyActor,id:string,draftId:string,input:Draft){
+      return managed(actor,async db=>{
+        if(input.expectedRevision===null){
+          await unit(db,actor.tenantId,input.unitId,false);
+          await db.query(`
+            INSERT INTO hoa_arc_cases(tenant_id,case_id,unit_id,title,author_id) VALUES($1,$2,$3,$4,$5)
+            ON CONFLICT(tenant_id,case_id) DO NOTHING
+          `,[actor.tenantId,id,input.unitId,input.title,actor.userId]);
+        }
+        const c=await arc(db,actor.tenantId,id,true);
+        if(c.author_id!==actor.userId||c.unit_id!==input.unitId||c.title!==input.title)throw missing();
+        await unit(db,actor.tenantId,input.unitId);
+        const replay=await db.query<Packet>(`
+          SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND draft_id=$3
+        `,[actor.tenantId,id,draftId]);
+        if(replay.rows[0]){
+          const p=replay.rows[0];
+          if(p.summary!==input.summary||p.amendment_reason!==input.amendmentReason||(p.revision===1?null:p.revision-1)!==input.expectedRevision)throw conflict();
+          return {created:false,packet:view(c,p,true)};
+        }
+        const before=await latest(db,actor.tenantId,id);
+        if((before?.revision??null)!==input.expectedRevision||(before?.decided_at&&before.outcome!=='more_information')||
+          ((before===null)!==(input.amendmentReason===null)))throw conflict();
+        const saved=await db.query<Packet>(`
+          INSERT INTO hoa_arc_packets(tenant_id,case_id,revision,draft_id,summary,amendment_reason) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields}
+        `,[actor.tenantId,id,(before?.revision??0)+1,draftId,input.summary,input.amendmentReason]);
+        return {created:true,packet:view(c,saved.rows[0],true)};
+      });
+    },
+    assign(actor:PropertyActor,id:string,revision:number,user:string){
+      return managed(actor,async db=>{
+        const c=await arc(db,actor.tenantId,id,true);
+        const p=await latest(db,actor.tenantId,id);
+        if(!p||p.revision!==revision||p.recused_at||p.decided_at)throw conflict();
+        await unit(db,actor.tenantId,c.unit_id);
+        if(actor.userId===user||!(await eligible(db,actor,c,user)))throw conflict();
+        if(p.reviewer_id){
+          if(p.reviewer_id!==user)throw conflict();
+          return view(c,p,c.author_id===actor.userId);
+        }
+        const updated=await db.query<Packet>(`
+          UPDATE hoa_arc_packets SET reviewer_id=$4,assigned_by=$5 WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 RETURNING ${fields}
+        `,[actor.tenantId,id,revision,user,actor.userId]);
+        return view(c,updated.rows[0],c.author_id===actor.userId);
+      });
+    },
+    recuse(actor:PropertyActor,id:string,revision:number,reason:string){
+      return managed(actor,async db=>{
+        const c=await arc(db,actor.tenantId,id,true);
+        const p=await latest(db,actor.tenantId,id);
+        if(!p||p.revision!==revision||p.reviewer_id!==actor.userId||p.decided_at)throw conflict();
+        if(p.recused_at){
+          if(p.recusal_reason!==reason)throw conflict();
+          return view(c,p,false);
+        }
+        const updated=await db.query<Packet>(`
+          UPDATE hoa_arc_packets SET recusal_reason=$4,recused_at=now() WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 RETURNING ${fields}
+        `,[actor.tenantId,id,revision,reason]);
+        return view(c,updated.rows[0],false);
+      });
+    },
+    decide(actor:PropertyActor,id:string,revision:number,snapshot:string,outcome:NonNullable<Packet['outcome']>,reason:string){
+      return managed(actor,async db=>{
+        const c=await arc(db,actor.tenantId,id,true);
+        const p=await latest(db,actor.tenantId,id);
+        if(!p||p.revision!==revision||p.reviewer_id!==actor.userId||p.recused_at||digest(c,p)!==snapshot)throw conflict();
+        await unit(db,actor.tenantId,c.unit_id);
+        if(!(await eligible(db,actor,c,actor.userId)))throw conflict();
+        if(p.decided_at){
+          if(p.outcome!==outcome||p.decision_reason!==reason)throw conflict();
+          return view(c,p,true);
+        }
+        const decisionHash=hash([snapshot,outcome,reason]);
+        const updated=await db.query<Packet>(`
+          UPDATE hoa_arc_packets SET outcome=$4,decision_reason=$5,decided_at=now(),decision_hash=$6
+          WHERE tenant_id=$1 AND case_id=$2 AND revision=$3 RETURNING ${fields}
+        `,[actor.tenantId,id,revision,outcome,reason,decisionHash]);
+        return view(c,updated.rows[0],true);
+      });
+    },
+  };
+}

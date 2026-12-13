@@ -1,0 +1,169 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/architectural-review';
+const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const ref=(id:string)=>'/'+encodeURIComponent(id);
+type Choice={id:string;name:string};
+type Outcome='recommended'|'not_recommended'|'more_information';
+type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided';
+  summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
+type Details={current:Row;canEdit:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
+  history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null}>};
+type Pending={caseId:string;path:string;body:unknown;action:'draft'|'assign'|'recuse'|'decide'};
+const outcomes={recommended:'Recommended internally',not_recommended:'Not recommended internally',more_information:'More information requested'};
+const statuses={unassigned:'Awaiting reviewer',assigned:'Assigned',recused:'Reviewer recused',decided:'Internal decision recorded'};
+const errors:Record<number,string>={400:'Check the required request fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
+  404:'The request or unit is unavailable.',409:'This version changed or the reviewer is ineligible. Reload the request to verify current access.'};
+class ArcError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new ArcError(403);
+  const res=await fetch(root+path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal,method:body===undefined?'GET':'PUT',
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new ArcError(403);
+  if(!res.ok)throw new ArcError(res.status);
+  return await res.json() as T;
+}
+
+/** Mount only for a current unfenced HOA manager; never in the resident/vendor entry. */
+export default function PropertyArchitecturalReview({tenantId}:{tenantId:string}){
+  return <Desk tenantId={tenantId} key={tenantId}/>;
+}
+function Desk({tenantId}:{tenantId:string}){
+  const [options,setOptions]=useState<{units:Choice[];reviewers:Choice[]}|null>(null);
+  const [queue,setQueue]=useState<Row[]>([]);
+  const [details,setDetails]=useState<Details|null>(null);
+  const [editing,setEditing]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [retry,setRetry]=useState<Pending|null>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Pending|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof ArcError&&[401,403].includes(cause.status)){
+          setOptions(null);setQueue([]);setDetails(null);setEditing(false);setRetry(null);pending.current=null;
+        }
+        setError(cause instanceof ArcError?cause.message:'Could not confirm the operation. Retry the same request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const refresh=useCallback(()=>void run(async signal=>{
+    const [directory,index]=await Promise.all([request<{units:Choice[];reviewers:Choice[]}>(tenantId,'/routing-options',signal),
+      request<{requests:Row[]}>(tenantId,'',signal)]);
+    if(!signal.aborted){setOptions(directory);setQueue(index.requests);}
+  }),[run,tenantId]);
+  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  async function read(id:string,signal:AbortSignal){
+    const result=await request<Details>(tenantId,ref(id),signal);
+    if(!signal.aborted)setDetails(result);
+  }
+  function open(id:string){setDetails(null);setEditing(false);if(id)void run(signal=>read(id,signal));}
+  function save(draft:Pending){
+    pending.current=draft;
+    void run(async signal=>{
+      let receipt:Row;
+      try{
+        receipt=await request<Row>(tenantId,draft.path,signal,draft.body);
+      }catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof ArcError&&[400,401,403,404,409].includes(cause.status)){
+            pending.current=null;setRetry(null);
+            if([404,409].includes(cause.status)){setDetails(null);setEditing(false);}
+          }else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setEditing(false);setDetails(null);
+      const safe={id:receipt.id,unitId:receipt.unitId,title:receipt.title,revision:receipt.revision,status:receipt.status};
+      setQueue(rows=>rows.some(row=>row.id===receipt.id)?rows.map(row=>row.id===receipt.id?safe:row):[safe,...rows].slice(0,100));
+      setNotice(({draft:'Frozen request version saved.',assign:'Reviewer assigned privately.',recuse:'Recusal recorded. Packet review access removed.',
+        decide:'Exact internal decision recorded.'})[draft.action]);
+      await read(draft.caseId,signal);
+    });
+  }
+  const current=details?.current;
+  const locked=busy||Boolean(retry);
+  function draft(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current)return;
+    const data=new FormData(event.currentTarget),caseId=current?.id??crypto.randomUUID();
+    save({caseId,path:ref(caseId)+'/drafts'+ref(crypto.randomUUID()),action:'draft',body:{
+      unitId:current?.unitId??String(data.get('unit')??''),title:current?.title??String(data.get('title')??'').trim(),expectedRevision:current?.revision??null,
+      summary:String(data.get('summary')??'').trim(),amendmentReason:String(data.get('amendment')??'').trim()||null,
+    }});
+  }
+  function command(event:FormEvent<HTMLFormElement>,action:'assign'|'decide'|'recuse'){
+    event.preventDefault();if(!current||pending.current)return;
+    const data=new FormData(event.currentTarget),reason=String(data.get('reason')??'').trim();
+    if(action==='decide'&&(!current.digest||data.get('internal')!=='on'))return;
+    const body=action==='assign'?{reviewerId:String(data.get('reviewer')??'')}:action==='recuse'?{reason}:
+      {digest:current.digest,internalOnlyConfirmed:true,outcome:String(data.get('outcome')??''),reason};
+    save({caseId:current.id,path:ref(current.id)+'/revisions/'+current.revision+'/'+action,action,body});
+  }
+  return <section aria-label="Private architectural review" style={card}>
+    <h2 style={{margin:0}}>Architectural requests</h2>
+    <p>Internal committee recommendation only. No notices, permits, regulatory approval, fines or charges.</p>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same {retry.action}</button>}
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh architectural queue</button>
+    <button type="button" style={buttonStyles.secondary} disabled={locked||!options?.units.length}
+      onClick={()=>{setDetails(null);setEditing(true);}}>Create request draft</button>
+    <label style={field}>Open request<select style={{width:'100%',minWidth:0}} value={current?.id??''} disabled={locked}
+      onChange={event=>open(event.target.value)}>
+      <option value="">Select a request</option>
+      {queue.map(row=><option key={row.id} value={row.id}>{row.title} · {statuses[row.status]}</option>)}
+    </select></label>
+    {editing&&<form key={current?.revision??'new'} onSubmit={draft} style={card}>
+      {!current&&<>
+        <label style={field}>Exact property unit<select style={{width:'100%',minWidth:0}} required name="unit" defaultValue="" disabled={locked}>
+          <option value="">Select an active unit</option>{options?.units.map(unit=><option value={unit.id} key={unit.id}>{unit.name}</option>)}
+        </select></label>
+        <label style={field}>Request title<input name="title" required minLength={4} maxLength={120} disabled={locked}/></label>
+      </>}
+      <label style={field}>Packet summary<textarea name="summary" rows={5} required minLength={10} maxLength={1500}
+        defaultValue={current?.summary??''} disabled={locked}/></label>
+      {current&&<label style={field}>Why this version changes<textarea name="amendment" rows={3} required minLength={8} maxLength={300} disabled={locked}/></label>}
+      <button style={buttonStyles.primary} disabled={locked}>Save frozen request version</button>
+    </form>}
+    {current&&!editing&&<section style={card} aria-label="Selected architectural request">
+      <h3 style={wrap}>{current.title}</h3>
+      <p>Version {current.revision} · {statuses[current.status]}</p>
+      <p style={wrap}>Unit: {options?.units.find(unit=>unit.id===current.unitId)?.name??current.unitId}</p>
+      {current.summary&&<p style={wrap}>{current.summary}</p>}
+      {current.digest&&<p style={wrap}>Packet digest: {current.digest}</p>}
+      {current.decisionHash&&<p style={wrap}>Decision receipt: {current.decisionHash}</p>}
+      {current.outcome&&<p style={wrap}>{outcomes[current.outcome]} · {current.decisionReason}</p>}
+      {details?.canEdit&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setEditing(true)}>Prepare next version</button>}
+      {details?.canAssign&&<form style={field} onSubmit={event=>command(event,'assign')}>
+        <label style={field}>Designated reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
+          <option value="">Select an independent manager</option>{options?.reviewers.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}
+        </select></label>
+        <small>Unit owners, residents and recused reviewers are rejected by the server.</small>
+        <button style={buttonStyles.secondary} disabled={locked}>Assign reviewer</button>
+      </form>}
+      {details?.canRecuse&&<form style={field} onSubmit={event=>command(event,'recuse')}>
+        <label style={field}>Recusal reason<textarea name="reason" rows={2} required minLength={5} maxLength={300} disabled={locked}/></label>
+        <button style={buttonStyles.secondary} disabled={locked}>Recuse from this request</button>
+      </form>}
+      {details?.canDecide&&<form style={field} onSubmit={event=>command(event,'decide')}>
+        <label style={field}>Internal outcome<select name="outcome" defaultValue="" required disabled={locked}>
+          <option value="">Choose a recommendation</option>{Object.entries(outcomes).map(([key,label])=><option value={key} key={key}>{label}</option>)}
+        </select></label>
+        <label style={field}>Decision reason<textarea name="reason" rows={4} required minLength={5} maxLength={600} disabled={locked}/></label>
+        <label><input name="internal" type="checkbox" required disabled={locked}/> I reviewed this exact version and have no conflict. This is internal only.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Record internal decision</button>
+      </form>}
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>open(current.id)}>Reload selected request</button>
+    </section>}
+  </section>;
+}
