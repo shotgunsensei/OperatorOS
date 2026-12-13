@@ -41,7 +41,8 @@ async function login(page:Page,root:string,email:string,password:string){
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
 }
 
-test('Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation',async({page,context,browser,request})=>{
+test('Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation',async({page:initialPage,context,browser,request})=>{
+  let page=initialPage;
   test.setTimeout(100_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const allowed=new Set([rootUrl,app,auth]);
@@ -118,17 +119,18 @@ test('Pet care exact-host reloads only three sealed choices and completes only a
     await page.goto(app+workspace);
     await expect(page).toHaveURL(app+workspace);
     expect(await page.evaluate(()=>window.isSecureContext)).toBe(true);
-    const agenda=page.getByRole('region',{name:'Visit agenda'});
-    async function openVisit(){
+    async function openVisit(action='Record completion'){
+      const agenda=page.getByRole('region',{name:'Visit agenda'});
       await agenda.getByLabel('Agenda date',{exact:true}).fill(serviceDay);
       const visit=agenda.getByRole('article',{name:'Synthetic assigned care visit',exact:true});
-      await visit.getByRole('button',{name:'Record completion',exact:true}).click();
+      await visit.getByRole('button',{name:action,exact:true}).click();
+      return agenda.getByRole('form',{name:'Complete visit',exact:true});
     }
-    const form=agenda.getByRole('form',{name:'Complete visit',exact:true});
-    const recovery=form.getByRole('region',{name:'Interrupted checklist recovery',exact:true});
+    let form=await openVisit();
+    const recoveryRegion=()=>form.getByRole('region',{name:'Interrupted checklist recovery',exact:true});
     const changes:string[]=[];
     const checks:string[]=[];
-    page.on('request',req=>{
+    context.on('request',req=>{
       const url=new URL(req.url());
       if(url.pathname===operations+'/'+booked.id&&req.method()!=='GET')changes.push(req.method());
       if(url.pathname===operations+'/care-recovery-scope'){
@@ -141,25 +143,28 @@ test('Pet care exact-host reloads only three sealed choices and completes only a
     const snapshot=async()=>(await pg.query<Row>(`SELECT id,status,version,data FROM module_workflow_items
       WHERE tenant_id=$1 AND module_slug=$2 AND id=$3`,[tenant,slug,booked.id])).rows[0];
     const before=await snapshot();
-    await openVisit();
     await form.getByLabel('Record the care I provided on this visit').check();
     await form.getByLabel('Water',{exact:true}).selectOption('offered');
     await form.getByLabel('Planned activity',{exact:true}).selectOption('adapted');
     await form.getByLabel('End-of-visit observation',{exact:true}).selectOption('needs_followup');
     await form.getByLabel('Follow-up for staff',{exact:true}).fill('Synthetic draft note never retained');
     const [sealed]=await Promise.all([page.waitForResponse(res=>new URL(res.url()).pathname===operations+'/care-recovery-scope'),
-      recovery.getByRole('button',{name:'Secure choices for restart',exact:true}).click()]);
+      recoveryRegion().getByRole('button',{name:'Secure choices for restart',exact:true}).click()]);
     expect(sealed.status()).toBe(200);
     expect(sealed.headers()['cache-control']).toContain('no-store');
     expect(Object.keys(await sealed.json())).toEqual(['scopeSeal']);
-    await expect(recovery.getByRole('status').filter({hasText:/^Three choices secured on this browser for up to 20 minutes\. Nothing was submitted\.$/})).toBeVisible();
+    await expect(recoveryRegion().getByRole('status').filter({hasText:/^Three choices secured on this browser for up to 20 minutes\. Nothing was submitted\.$/})).toBeVisible();
     expect(await snapshot()).toEqual(before);
     expect(changes).toEqual([]);
 
-    await page.reload({waitUntil:'domcontentloaded'});
-    await openVisit();
-    await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
-    await recovery.getByRole('button',{name:'Recover saved checklist',exact:true}).click();
+    await page.close();
+    page=await context.newPage();
+    page.on('pageerror',error=>pageErrors.push(error.message));
+    await page.goto(app+workspace);
+    await expect(page).toHaveURL(app+workspace);
+    await expect(page.getByRole('form',{name:'Complete visit',exact:true})).toHaveCount(0);
+    expect(checks).toEqual(['GET']);
+    form=await openVisit('Check for a saved checklist');
     await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
     await expect(form.getByLabel('Planned activity',{exact:true})).toHaveValue('adapted');
     await expect(form.getByLabel('End-of-visit observation',{exact:true})).toHaveValue('needs_followup');

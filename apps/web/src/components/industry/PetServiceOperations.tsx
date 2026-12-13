@@ -459,7 +459,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
                 <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
                   ready={ready&&!store.refreshRequired}/>}
-              {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
+              {canWrite && row.status === 'arrived' && <div style={css.row}>
+                <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button>
+                {careDraft.trusted(row)&&!(editing?.id===row.id&&editing.kind==='complete')&&
+                  <button type="button" disabled={!ready||store.refreshRequired||careDraft.checking} style={buttonStyles.secondary}
+                    onClick={()=>{setEditing({id:row.id,kind:'complete'});void careDraft.restart(row);}}>Check for a saved checklist</button>}
+              </div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>
                 {roomChoices.length>0&&<Field label="Move visit to room"><select name="roomReplacement" style={css.input}>

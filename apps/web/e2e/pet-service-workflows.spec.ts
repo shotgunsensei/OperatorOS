@@ -1901,9 +1901,10 @@ test('Pet sealed restart restores only fixed choices, rechecks the new signed sc
   expect(await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)])).toEqual(['tenant-sample']);
   await page.reload();
   await page.addScriptTag({content:bundle});
-  await openForm();
-  await expect(form.getByLabel('Record the care I provided on this visit')).not.toBeChecked();
-  await controls.getByRole('button',{name:'Recover saved checklist'}).click();
+  await page.getByLabel('Agenda date').fill('2027-06-09');
+  await expect(form).toHaveCount(0);
+  expect(scopeReads).toBe(1);
+  await page.getByRole('button',{name:'Check for a saved checklist'}).click();
   await expect(form.getByLabel('Water',{exact:true})).toHaveValue('offered');
   await expect(form.getByLabel('Planned activity')).toHaveValue('adapted');
   await expect(form.getByLabel('End-of-visit observation')).toHaveValue('needs_followup');
