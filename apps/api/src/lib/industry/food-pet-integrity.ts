@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
 import { enforcePetGroupClass } from './pet-group-class.js';
+import { enforcePetTrainingProgress } from './pet-training-progress.js';
 import { enforcePetRoomCapacity } from './pet-room-capacity.js';
 import { enforcePetEligibility } from './pet-eligibility.js';
 
@@ -46,6 +47,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
   }
   if (slug === 'pet-service-manager') {
     await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
+    await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
     await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});
     await enforcePetRoomCapacity({tx, tenantId, kind, next, current, badState, notFound});
   }

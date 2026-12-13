@@ -33,7 +33,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',service_booking:'booked',worker_qualification:'qualified',pet_room:'available',training_goal:'working',group_class:'open',class_series:'draft',class_enrollment:'reserved',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='class_waitlist')saved.data.queuePosition=rows.filter(r=>r.kind==='class_waitlist').length;
      if(body.kind==='class_series'){
@@ -49,6 +49,12 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
       const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
       const old=rows[at];expect(body.expectedVersion).toBe(old.version);
       const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      if(saved.kind==='service_booking'&&body.status==='completed'&&body.data?.trainingGoalId){
+        const goal=rows.find(r=>r.id===body.data.trainingGoalId&&r.kind==='training_goal');
+        if(goal)Object.assign(saved.data,{goalLabelSnapshot:goal.data.goalLabel,targetPercentSnapshot:goal.data.targetPercent,
+          minimumTrialsSnapshot:goal.data.minimumTrials});
+      }
+
       if(old.kind==='class_series'&&body.status==='published'){
         for(const entry of JSON.parse(String(old.data.preview))){
           rows.push(row('new-'+rows.length,'group_class',old.title,'open',{...entry,
@@ -73,7 +79,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[]){
 }
 test('pet issuer and booking desk reflect one credit across reservation, completed attendance and reload',async({page},info)=>{
  await page.setViewportSize({width:1024,height:768});
- await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'})]);
+ await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'}),row('goal','training_goal','Staff tracking goal','working',{petId:'pet',goalLabel:'Staff tracking goal',targetPercent:80,minimumTrials:5})]);
  await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
  await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
  await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByText('Studio pass',{exact:true})).toBeVisible();
@@ -85,10 +91,14 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  await f.getByRole('button',{name:'Save appointment'}).click();await expect(page.getByText('Studio pass · Credit reserved')).toBeVisible();
  await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
  await page.getByLabel('Follow-up for staff').fill('Repeat calm entry next session.');
+ await page.getByLabel('Record progress on a training goal').selectOption({label:'Staff tracking goal'});
+ await page.getByLabel('Observed attempts',{exact:true}).fill('4');
+ await page.getByLabel('Successful attempts',{exact:true}).fill('3');
  await page.getByLabel('At-home practice for the pet owner (optional)').fill('Practice a calm sit twice before opening the door.');
  await page.getByLabel('Add an owner-facing visit report').check();
  await page.getByLabel('Visit outcome').selectOption('adapted');
  await page.getByLabel('Summary to share with owner').fill('We practiced shorter leash sessions today.');
+ await expect(page.getByLabel('Include this goal name and measurement on the owner report')).not.toBeChecked();
  await page.getByRole('button',{name:'Complete visit'}).click();
  await expect(page.getByText('Studio pass · Credit used')).toBeVisible();
  await page.getByRole('button',{name:'Refresh'}).click();await page.getByText('Booking ledger (1)').click();
@@ -268,4 +278,43 @@ test('pet manager reviews a weekly series before publishing dated attendance ros
   await later.getByRole('button',{name:'Mark attended'}).click();
   await expect(later.getByText('Moss · Attended',{exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+
+test('pet progress can go on an owner report only after an explicit share choice',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{handoff:''}),
+    row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Private handling note'}),
+    row('visit','service_booking','Private practice','arrived',{petId:'pet',date:'2027-11-02',startTime:'10:00',
+      duration:45,staff:'Morgan',location:'North studio',instruction:'Internal instructions',followUp:''})];
+  await openFixture(page,'pet',records);
+  const goals=page.getByText('Training goals & progress',{exact:true});
+  await goals.click();
+  await page.getByRole('button',{name:'Add training goal'}).click();
+  const form=page.getByRole('form',{name:'Set training goal'});
+  await form.getByLabel('Owner-friendly goal name').fill('Calm doorway');
+  await form.getByRole('button',{name:'Save goal'}).click();
+  await expect(page.getByRole('button',{name:'Mark goal achieved'})).toBeDisabled();
+  await page.getByLabel('Agenda date').fill('2027-11-02');
+  await page.getByRole('button',{name:'Record completion'}).click();
+  const completion=page.getByRole('form',{name:'Complete visit'});
+  await completion.getByLabel('Follow-up for staff').fill('Internal-only progress detail');
+  await completion.getByLabel('Record progress on a training goal').selectOption({label:'Calm doorway'});
+  await completion.getByLabel('Observed attempts',{exact:true}).fill('5');
+  await completion.getByLabel('Successful attempts',{exact:true}).fill('4');
+  await completion.getByLabel('Add an owner-facing visit report').check();
+  await completion.getByLabel('Visit outcome').selectOption('as_planned');
+  await expect(completion.getByLabel('Include this goal name and measurement on the owner report')).not.toBeChecked();
+  await completion.getByLabel('Include this goal name and measurement on the owner report').check();
+  await completion.getByLabel('Summary to share with owner').fill('We practiced calm waits at the door.');
+  await completion.getByRole('button',{name:'Complete visit'}).click();
+  await expect(page.getByText('2027-11-02 · 4/5 successful · Included in owner report',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Mark goal achieved'}).click();
+  await expect(page.getByRole('article',{name:'Calm doorway'}).getByText('Achieved',{exact:true})).toBeVisible();
+  await page.getByText('Owner visit reports',{exact:true}).click();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download owner report'}).click()]);
+  const result:Buffer[]=[];
+  for await(const part of await download.createReadStream())result.push(Buffer.from(part));
+  expect(Buffer.concat(result).toString('utf8')).toBe(
+    'Visit report for Moss\nVisit date: 2027-11-02\nOutcome: Completed as planned\n\nWe practiced calm waits at the door.\n\nTraining progress: Calm doorway · 4 of 5 successful attempts\n');
 });

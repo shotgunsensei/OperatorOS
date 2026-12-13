@@ -357,6 +357,41 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,conflicting),409);
     const generatedSeat=check(await post(pet,candidateSeat(roomPet3.id,generated[0].id),staff),201);
     check(await patch(pet,generatedSeat,{status:'attended'},staff),200);
+
+    const goalInput={kind:'training_goal',title:'Calm doorway',data:{petId:roomPet1.id,goalLabel:'Calm doorway',targetPercent:80,minimumTrials:5}};
+    check(await post(pet,goalInput,staff),403);
+    check(await post(pet,goalInput,other),404);
+    const goal=check(await post(pet,goalInput),201);
+    const wrongGoal=check(await post(pet,{...goalInput,data:{...goalInput.data,petId:roomPet2.id}}),201);
+    check(await patch(pet,goal,{status:'achieved'}),409);
+    check(await patch(pet,goal,{data:{targetPercent:10}}),409);
+    const practice=(startTime:string)=>({...visit,data:{...visit.data,petId:roomPet1.id,date:'2027-06-05',
+      startTime,staff:worker.name,workerQualificationId:replacement.id}});
+    const firstPractice=check(await post(pet,practice('09:00')),201);
+    const measurement={trainingGoalId:goal.id,observedAttempts:4,observedSuccesses:4,shareProgress:false};
+    check(await patch(pet,firstPractice,{data:measurement},owner),409);
+    const checkedPractice=check(await patch(pet,firstPractice,{status:'arrived'},staff),200);
+    const progress={status:'completed',data:{...measurement,followUp:'Internal-only appointment note.'}};
+    check(await patch(pet,checkedPractice,progress,helper),404);
+    check(await patch(pet,checkedPractice,{...progress,data:{...progress.data,trainingGoalId:wrongGoal.id}},staff),404);
+    check(await patch(pet,checkedPractice,{...progress,data:{...progress.data,shareProgress:true}},staff),400);
+    check(await patch(pet,checkedPractice,{...progress,data:{...progress.data,goalLabelSnapshot:'Forged label',
+      targetPercentSnapshot:5,minimumTrialsSnapshot:1}},staff),409);
+    const observed=check(await patch(pet,checkedPractice,progress,staff),200);
+    assert.equal(observed.data.goalLabelSnapshot,'Calm doorway');
+    assert.equal(observed.data.shareProgress,false);
+    assert.equal(observed.data.targetPercentSnapshot,80);
+    assert.equal(observed.data.minimumTrialsSnapshot,5);
+    assert.equal(check(await list(pet,helper),200).records.some((r:{id:string})=>r.id===observed.id),false);
+    check(await patch(pet,goal,{status:'achieved'}),409);
+    const secondPractice=check(await post(pet,practice('10:00')),201);
+    const checkedSecond=check(await patch(pet,secondPractice,{status:'arrived'},staff),200);
+    const shared=check(await patch(pet,checkedSecond,{status:'completed',data:{...progress.data,observedAttempts:5,
+      shareProgress:true,careOutcome:'as_planned',ownerSummary:'We practiced calm waits by the door.'}},staff),200);
+    assert.equal(shared.data.shareProgress,true);
+    check(await patch(pet,shared,{data:{shareProgress:false}},staff),409);
+    check(await patch(pet,goal,{status:'achieved'},staff),403);
+    check(await patch(pet,goal,{status:'achieved'}),200);
   } finally {
     await app.close();
     const ids = users.map(u => u.currentTenantId);
