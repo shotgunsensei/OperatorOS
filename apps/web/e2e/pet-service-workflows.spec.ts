@@ -566,6 +566,45 @@ test('pet progress can go on an owner report only after an explicit share choice
 });
 
 
+test('Pet dispatch recovers the exact saved decision after a lost response on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};
+  const data={visitDate:'2027-07-09',visitTime:'10:00',incident:'late',originalWorkerId:'morgan',originalStaff:'Morgan'};
+  const original=row('target-incident','visit_dispatch','Visit dispatch incident','open',{...data,visitId:'affected'});
+  const records=[row('backup','worker_qualification','Casey','qualified',{...terms,workerId:'casey'}),
+    original,row('another-incident','visit_dispatch','Visit dispatch incident','reassigned',
+      {...data,visitId:'another',replacementStaff:'Decoy worker'})];
+  await openFixture(page,'pet',records);
+  let writes=0;
+  await page.route('**/target-incident**',async route=>{
+    if(route.request().method()!=='PATCH')return route.fallback();
+    writes++;
+    expect(route.request().postDataJSON()).toMatchObject({expectedVersion:1,status:'reassigned',
+      data:{replacementQualificationId:'backup',resolutionNote:'Synthetic coverage confirmed'}});
+    original.version=2;
+    original.status='reassigned';
+    original.data.replacementStaff='Casey';
+    await route.abort('connectionreset');
+  });
+  await page.getByText('Visit dispatch',{exact:true}).click();
+  const decision=page.getByRole('form',{name:'Resolve dispatch incident'});
+  await decision.getByLabel('Backup worker').selectOption('backup');
+  await decision.getByLabel('Decision reason').fill('Synthetic coverage confirmed');
+  const submit=decision.getByRole('button',{name:'Record dispatch decision'});
+  await submit.click();
+  const recovery=page.getByRole('region',{name:'Dispatch decision recovery'});
+  await expect(recovery.getByRole('status')).toContainText('was not confirmed');
+  await expect(submit).toBeDisabled();
+  await recovery.getByRole('button',{name:'Check exact incident'}).click();
+  await expect(recovery.getByRole('status')).toContainText('reassignment to Casey');
+  await expect(recovery.getByRole('status')).not.toContainText('Decoy worker');
+  await expect(recovery.getByRole('status')).not.toContainText('Synthetic coverage confirmed');
+  await recovery.getByRole('button',{name:'Return to dispatch'}).click();
+  await expect(recovery).toHaveCount(0);
+  expect(writes).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('pet manager records a coverage incident and assigns a qualified backup on the original visit',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};

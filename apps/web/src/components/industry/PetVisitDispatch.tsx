@@ -16,7 +16,7 @@ const css={
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 
-function DispatchDecision({incident,workers,store,ready}:{incident:Row;workers:Row[];store:Store;ready:boolean}){
+function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
   const [decision,setDecision]=useState('reassigned');
   const candidates=workers.filter(worker=>worker.data.workerId!==incident.data.originalWorkerId &&
     String(worker.data.effectiveFrom)<=String(incident.data.visitDate)&&String(worker.data.validThrough)>=String(incident.data.visitDate));
@@ -27,7 +27,7 @@ function DispatchDecision({incident,workers,store,ready}:{incident:Row;workers:R
       await store.update(incident,{status:decision,data:{resolutionNote:text(f,'reason'),
         replacementQualificationId:decision==='reassigned'?text(f,'backup'):null}});
       store.reload();
-    } catch { /* Preserve the reasoning until the server confirms the decision. */ }
+    } catch { onUnconfirmed(incident); }
   }
   return <form aria-label="Resolve dispatch incident" style={css.fields} onSubmit={event=>void finish(event)}>
     <label style={css.field}>Dispatch decision<select value={decision} onChange={event=>setDecision(event.target.value)} style={css.input}>
@@ -44,8 +44,13 @@ function DispatchDecision({incident,workers,store,ready}:{incident:Row;workers:R
 
 export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [adding,setAdding]=useState(false);
-  if(!store.canManage)return null;
+  const [recovery,setRecovery]=useState<{id:string;version:number;checking:boolean}|null>(null);
+  // A failed response is not evidence of a failed write. Keep only the exact record key
+  // in this mounted organization; use a fresh authorized read, never a blind write retry.
+  if(!store.canManage&&(!recovery?.checking||!store.loading&&!store.error))return null;
   const incidents=store.records.filter(row=>row.kind==='visit_dispatch');
+  const exact=recovery?.checking&&!store.loading&&!store.error&&!store.refreshRequired
+    ?incidents.find(row=>row.id===recovery.id):undefined;
   const bookings=store.records.filter(row=>row.kind==='service_booking'&&row.status==='booked'&&row.data.workerQualificationId
     &&!incidents.some(incident=>incident.status==='open'&&incident.data.visitId===row.id));
   const workers=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
@@ -58,7 +63,23 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
       setAdding(false);
     } catch { /* Keep an unconfirmed report. */ }
   }
-  return <details style={css.panel}>
+  return <>
+    {recovery&&<section aria-label="Dispatch decision recovery" style={css.panel}>
+      {!recovery.checking?<p role="status">The decision response was not confirmed. Check this exact incident before trying again.</p>
+        :store.loading?<p role="status">Checking the exact dispatch incident…</p>
+        :!exact||exact.version<recovery.version?<p role="status">The exact incident could not be verified. Do not assume a decision was saved.</p>
+        :exact.status==='open'?<p role="status">The exact incident is still open. Review its current details before submitting any new decision.</p>
+        :exact.status==='reassigned'?<p role="status">The saved incident records reassignment to {exact.data.replacementStaff}. Verify this is the intended decision.</p>
+        :exact.status==='closed_no_change'?<p role="status">The saved incident was closed without changing the visit.</p>
+        :<p role="status">The exact incident has an unrecognized status. Do not assume a decision was saved.</p>}
+      <div style={css.row}>
+        <button type="button" style={buttonStyles.secondary} disabled={store.loading||store.working}
+          onClick={()=>{setRecovery({...recovery,checking:true});store.reload();}}>Check exact incident</button>
+        <button type="button" style={buttonStyles.secondary} disabled={store.loading||!recovery.checking||!exact}
+          onClick={()=>setRecovery(null)}>Return to dispatch</button>
+      </div>
+    </section>}
+    {store.canManage&&<details style={css.panel}>
     <summary>Visit dispatch</summary>
     <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
     {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready||!bookings.length} aria-expanded={adding}
@@ -81,7 +102,8 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
       {incident.status==='reassigned'&&<p role="status">Reassigned to {incident.data.replacementStaff}</p>}
       {incident.status==='closed_no_change'&&<p>Closed without changing visit.</p>}
       {incident.status!=='open'&&<p style={css.quiet}>{incident.data.resolutionNote}</p>}
-      {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready}/>}
+      {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready&&!store.refreshRequired&&!recovery} onUnconfirmed={row=>setRecovery({id:row.id,version:row.version,checking:false})}/>}
     </article>)}
-  </details>;
+  </details>}
+  </>;
 }
