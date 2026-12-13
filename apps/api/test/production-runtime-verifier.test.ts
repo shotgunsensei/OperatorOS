@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { DATABASE_RELEASE_CONTRACT, DATABASE_RELEASE_STEPS } from '../src/lib/database-release-contract.js';
 import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -81,18 +82,24 @@ test('release identity validator requires the intended commit, database release,
     deployedAt: '2026-07-29T20:05:00.000Z',
     lockfileSha256: 'c'.repeat(64),
     databaseRelease: {
-      contractVersion: 1,
-      releaseVersion: 84,
-      stepCount: 84,
-      lastStep: 'hoa_private_case_followups',
+      contractVersion: DATABASE_RELEASE_CONTRACT.contractVersion,
+      releaseVersion: DATABASE_RELEASE_CONTRACT.releaseVersion,
+      stepCount: DATABASE_RELEASE_STEPS.length,
+      lastStep: DATABASE_RELEASE_STEPS.at(-1)!.id,
     },
   };
   assert.deepEqual(verifier.validateReleaseIdentity(valid, commit), []);
   assert.ok(verifier.validateReleaseIdentity({ ...valid, deployedAt: 'invalid' }, commit).length > 0);
-  assert.ok(verifier.validateReleaseIdentity({
-    ...valid,
-    databaseRelease: { ...valid.databaseRelease, releaseVersion: 37 },
-  }, commit).length > 0);
+  for (const mismatch of [
+    { contractVersion: valid.databaseRelease.contractVersion + 1 },
+    { releaseVersion: valid.databaseRelease.releaseVersion - 1 },
+    { stepCount: valid.databaseRelease.stepCount - 1 },
+    { lastStep: DATABASE_RELEASE_STEPS.at(-2)!.id },
+  ]) {
+    assert.ok(verifier.validateReleaseIdentity({
+      ...valid, databaseRelease: { ...valid.databaseRelease, ...mismatch },
+    }, commit).some((issue: string) => issue.includes('database release identity')));
+  }
   assert.ok(verifier.validateReleaseIdentity(valid, 'd'.repeat(40)).length > 0);
 });
 
