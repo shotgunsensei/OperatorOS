@@ -5,6 +5,7 @@ import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import { registerChurchSelfAvailabilityRoutes } from './church-volunteer-self-availability-routes.js';
 import { churchVolunteerCalendarAttachment } from '../lib/industry/church-volunteer-calendar.js';
 import { enforceChurchScheduling } from '../lib/industry/church-scheduling-integrity.js';
 
@@ -55,6 +56,7 @@ async function linkedRoster(tx:Tx,actor:Actor) {
 }
 
 export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  await registerChurchSelfAvailabilityRoutes(app);
   const noCache=async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   const sameModule=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
