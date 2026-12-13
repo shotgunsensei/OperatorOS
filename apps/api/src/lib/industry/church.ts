@@ -62,7 +62,30 @@ const reservationTime:Field={max:5,required:true,check:value=>/^(?:[01]\d|2[0-3]
 
 const recordVersion:Field={max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647};
 
+const contactChannel:Field={max:5,required:true,check:value=>value==='email'||value==='sms'};
+const reviewDigest:Field={max:64,check:value=>value===''||/^[0-9a-f]{64}$/.test(value)};
+const audienceCount:Field={max:3,check:value=>value===''||/^[1-9]\d{0,2}$/.test(value)};
 export const churchContract = {
+  volunteer_consent: {
+    parse:record({volunteerId:id,channel:contactChannel,attestation:{max:8,required:true,check:value=>value==='explicit'}}),initial:'opted_in',managerOnly:true,
+    transitions:{opted_in:['withdrawn'],withdrawn:[]},parent:{kind:'volunteer',field:'volunteerId'},
+    validateState(next,current) {
+      if(current&&(current.status==='withdrawn'||next.status!=='withdrawn'||next.data.volunteerId!==current.data.volunteerId||next.data.channel!==current.data.channel))
+        throw new Error('Consent cannot be edited. Withdraw the current record; document new explicit opt-in separately.');
+    },
+  },
+  communication_draft: {
+    parse:record({team:required(90),channel:contactChannel,message:required(1200),audienceDigest:reviewDigest,audienceCount}),
+    initial:'draft',managerOnly:true,transitions:{draft:['reviewed','cancelled'],reviewed:[],cancelled:[]},
+    validateState(next,current) {
+      if(current&&current.status!=='draft')throw new Error('This communication review is locked. Start a new draft.');
+      const reviewed=next.status==='reviewed', hasEvidence=!!next.data.audienceDigest&&!!next.data.audienceCount;
+      if(reviewed?!hasEvidence:!!next.data.audienceDigest||!!next.data.audienceCount)
+        throw new Error('Review evidence is required only when locking a verified audience.');
+      if(reviewed&&current&&['team','channel','message'].some(key=>current.data[key]!==next.data[key]))
+        throw new Error('Save and review the changed draft before locking it.');
+    },
+  },
   volunteer_attendance: {
     parse:record({serviceId:id,coverageId:id,volunteerId:id,serviceDate:day,serviceVersion:recordVersion,coverageVersion:recordVersion}),
     initial:'checked_in',managerOnly:true,parent:{kind:'coverage',field:'coverageId'},transitions:{checked_in:[]},
