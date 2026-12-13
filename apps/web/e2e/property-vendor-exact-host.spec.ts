@@ -20,7 +20,9 @@ async function login(page:Page,root:string,email:string,password:string) {
   await page.getByTestId('input-email').fill(email);
   await page.getByTestId('input-password').fill(password);
   await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+  // /sso can remove the query after issuing the final redirect but before it
+  // commits. Wait for the actual landing document; a cookie alone is premature.
+  await page.waitForURL(app+'/', {waitUntil:'domcontentloaded'});
   await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
   await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
 }
