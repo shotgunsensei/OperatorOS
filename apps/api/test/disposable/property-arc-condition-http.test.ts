@@ -113,6 +113,16 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal((await call('GET',path,vendor)).statusCode,403);
     assert.equal((await call('GET',path,reviewer)).statusCode,404);
     assert.equal((await call('GET',path,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const dueToday=randomUUID();
+    assert.equal((await call('PUT','/'+dueToday,manager,{...body,title:'Synthetic same-day condition',dueOn:day(0)})).statusCode,201);
+    const queue=await call('GET','',alternate);
+    assert.equal(queue.statusCode,200,queue.body);
+    assert.deepEqual(queue.json().dueQueue.map((row:{id:string;window:string})=>[row.id,row.window]),[[dueToday,'today'],[id,'upcoming']]);
+    assert.doesNotMatch(JSON.stringify(queue.json().dueQueue),/directive|inspectorId|recordedBy|Synthetic finish needs/);
+    assert.deepEqual((await call('GET','',manager)).json().dueQueue,[]);
+    assert.deepEqual((await call('GET','',reviewer)).json().conditions,[]);
+    assert.deepEqual((await call('GET','',outsider,undefined,outsider.currentTenantId)).json().dueQueue,[]);
+    assert.equal((await call('GET','',vendor)).statusCode,403);
     const checked=(await call('GET',path,alternate)).json();
     assert.equal(checked.canInspect,true);
     const evidence={expectedCount:0,snapshotDigest:checked.condition.digest,inspectedOn:day(0),outcome:'needs_reinspection',
@@ -138,6 +148,12 @@ test('ARC condition follow-through preserves exact approved unit and immutable r
     assert.equal(archive.condition.state,'satisfied');
     assert.equal(archive.canInspect,false);
     assert.deepEqual(archive.attempts[1],firstCheck.json());
+    assert.deepEqual((await call('GET','',alternate)).json().dueQueue.map((row:{id:string})=>row.id),[dueToday]);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    assert.deepEqual((await call('GET','',alternate)).json().dueQueue,[]);
+    assert.deepEqual((await call('GET','',alternate)).json().conditions,[]);
+    assert.equal((await call('GET','/'+dueToday,alternate)).statusCode,404);
+    assert.equal((await call('GET',path,manager)).json().attempts.length,2);
   } finally {
     await app?.close();
     if(tenants.length){
