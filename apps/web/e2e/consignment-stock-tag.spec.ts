@@ -13,7 +13,7 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
-async function start(page:Page,path:string,rows:Row[]){
+async function start(page:Page,path:string,rows:Row[],manager=true){
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
  let drawerCloseFixture:Record<string,unknown>|null=null;
  await page.route('**/*',async r=>{
@@ -212,7 +212,7 @@ async function start(page:Page,path:string,rows:Row[]){
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
   expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
-  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
+  if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
     if(d.kind==='bin_transfer'){
@@ -1415,4 +1415,33 @@ test('stock tag identifies the exact SKU, exports a printable label, and flags a
  await expect(page.getByRole('status')).toHaveText('No item has this tag.');
  await page.getByRole('button',{name:'Clear tag lookup'}).click();
  await expect(page.getByText('Tall vase',{exact:true})).toBeVisible();
+});
+
+test('editing an exact scan on a phone hides the previous item before Enter',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('tag-a','stock_item','Original bowl','on_floor',{sku:'BOWL-01',askingPriceCents:1101}),
+  row('tag-b','stock_item','Next vase','on_floor',{sku:'VASE-010',askingPriceCents:2001})];
+ await start(page,'scan-retry',rows,false);
+ const stock=page.getByRole('region',{name:'Stock queue'});
+ const input=stock.getByRole('textbox',{name:'Scan or enter a tag'});
+ await expect(input).toHaveAttribute('autocomplete','off');
+ await expect(input).toHaveAttribute('autocapitalize','none');
+ await input.fill('bowl-01');await input.press('Enter');
+ await expect(stock.getByRole('status')).toHaveText('One exact tag match.');
+ await stock.getByRole('button',{name:'Review item',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Selected stock item'})).toBeVisible();
+ await input.fill('vase-');
+ await expect(stock.getByRole('status')).toContainText('Press Enter');
+ await expect(stock.getByText('Original bowl',{exact:true})).toHaveCount(0);
+ await expect(stock.getByRole('button',{name:'Hold and add to checkout',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Selected stock item'})).toHaveCount(0);
+ await input.fill('vase-010');await input.press('Enter');
+ await expect(stock.getByRole('status')).toHaveText('One exact tag match.');
+ await expect(stock.getByText('Next vase',{exact:true})).toBeVisible();
+ await expect(stock.getByText('Original bowl',{exact:true})).toHaveCount(0);
+ await expect(stock.getByRole('button',{name:'Hold and add to checkout',exact:true})).toHaveCount(1);
+ await stock.getByRole('button',{name:'Clear tag lookup',exact:true}).click();
+ await expect(input).toBeFocused();
+ await input.fill('   ');
+ await expect(stock.getByRole('button',{name:'Find exact tag'})).toBeDisabled();
 });
