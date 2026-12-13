@@ -7,6 +7,7 @@ import PropertyOperations from './PropertyOperations';
 import PropertyVendorWork from './PropertyVendorWork';
 import PropertyVendorOffersEntry from './PropertyVendorOffersEntry';
 import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
+import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyOwnershipDesk from './PropertyOwnershipDesk';
 import PropertyPolicyRecords from './PropertyPolicyRecords';
 import PropertyBoardFollowthrough from './PropertyBoardFollowthrough';
@@ -411,11 +412,12 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
+  const [preventiveOrder,setPreventiveOrder]=useState<PreventiveNativeOrder|null>(null);
   const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
 
   useEffect(()=>{
     const controller=new AbortController();
-    setAccess(null);setError('');setDirectoryError('');setChoices(null);setView('operations');
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setView('operations');
     void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setAccess(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
@@ -438,7 +440,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   if(access.portalOnly)return <PropertyResidentPortal tenantId={tenantId}/>;
   return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
     {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
-      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>setView('operations')}>Property operations</button>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setView('operations');}}>Property operations</button>
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
@@ -457,14 +459,14 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
     {access.canRoute&&canWrite&&<PropertyVendorHistoricalReferenceEntry key={'vendor-ref:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyArcConditionEntry key={'arc-conditions:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyMaintenanceHandoffEntry key={'maintenance-handoff:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
-    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
+    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite} preventiveOrder={preventiveOrder}/>{renderLegacy?.()}</>}
     {view==='routing'&&access.canRoute&&<>
       {directoryError&&<p role="alert">{directoryError}</p>}
       {!choices&&!directoryError&&<p role="status">Loading authorized routing choices…</p>}
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
-    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId}/>}
+    {view==='preventive'&&access.canRoute&&canWrite&&<PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={order=>{setPreventiveOrder(order);setView('operations');}}/>}
     {view==='ownership'&&access.canRoute&&canWrite&&<PropertyOwnershipDesk tenantId={tenantId}/>}
     {view==='assessment'&&access.canRoute&&canWrite&&<PropertyAssessmentReviewDesk tenantId={tenantId}/>}
     {view==='board-minutes'&&access.canRoute&&canWrite&&<PropertyBoardMinutes tenantId={tenantId}/>}

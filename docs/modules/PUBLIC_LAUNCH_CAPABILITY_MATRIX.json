@@ -23687,14 +23687,6 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 581,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/pet.ts",
       "line": 583,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
@@ -23703,7 +23695,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 586,
+      "line": 585,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23711,7 +23703,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 589,
+      "line": 588,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23719,7 +23711,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 596,
+      "line": 591,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23727,7 +23719,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 606,
+      "line": 593,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23735,7 +23727,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 609,
+      "line": 601,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23743,7 +23735,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 617,
+      "line": 611,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23751,7 +23743,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 639,
+      "line": 614,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/pet.ts",
+      "line": 622,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23767,7 +23767,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 657,
+      "line": 649,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23775,7 +23775,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 668,
+      "line": 662,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23783,7 +23783,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 677,
+      "line": 673,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23791,15 +23791,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 687,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 690,
+      "line": 682,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23815,6 +23807,14 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
+      "line": 695,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/pet.ts",
       "line": 697,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
@@ -23823,7 +23823,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 710,
+      "line": 702,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23839,7 +23839,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 723,
+      "line": 720,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23847,7 +23847,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 735,
+      "line": 728,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23855,7 +23855,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 743,
+      "line": 740,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23863,7 +23863,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 745,
+      "line": 748,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23871,7 +23871,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 751,
+      "line": 750,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23879,7 +23879,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 759,
+      "line": 756,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23887,7 +23887,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 765,
+      "line": 764,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23895,7 +23895,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 775,
+      "line": 770,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23903,7 +23903,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 784,
+      "line": 780,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23911,7 +23911,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 788,
+      "line": 789,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23927,7 +23927,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 800,
+      "line": 798,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23935,7 +23935,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 801,
+      "line": 805,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23943,7 +23943,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 802,
+      "line": 806,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23951,15 +23951,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 803,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 804,
+      "line": 807,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23975,7 +23967,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 822,
+      "line": 809,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23983,7 +23975,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 826,
+      "line": 813,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23991,7 +23983,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 828,
+      "line": 827,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -23999,7 +23991,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 835,
+      "line": 831,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -24007,7 +23999,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 838,
+      "line": 833,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -24015,7 +24007,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 839,
+      "line": 840,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/pet.ts",
+      "line": 843,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -24039,7 +24039,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 853,
+      "line": 854,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -24047,7 +24047,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/pet.ts",
-      "line": 859,
+      "line": 858,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/pet.ts",
+      "line": 864,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41727,7 +41735,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassSeries.tsx",
-      "line": 52,
+      "line": 60,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41735,7 +41743,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassSeries.tsx",
-      "line": 67,
+      "line": 75,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -41743,7 +41751,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassSeries.tsx",
-      "line": 69,
+      "line": 77,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41751,7 +41759,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassSeries.tsx",
-      "line": 86,
+      "line": 104,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41759,7 +41767,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PetClassSeries.tsx",
-      "line": 88,
+      "line": 108,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetClassSeries.tsx",
+      "line": 110,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44903,7 +44919,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 73,
+      "line": 89,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44911,7 +44927,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 106,
+      "line": 123,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44919,7 +44935,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 110,
+      "line": 127,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44927,7 +44943,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 121,
+      "line": 138,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44935,7 +44951,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 126,
+      "line": 143,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44943,7 +44959,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 132,
+      "line": 149,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44951,7 +44967,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 139,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44959,7 +44975,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 139,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44967,7 +44983,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 157,
+      "line": 174,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44975,7 +44991,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 192,
+      "line": 209,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45295,7 +45311,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 132,
+      "line": 133,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45303,15 +45319,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 134,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 139,
+      "line": 135,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45321,17 +45329,17 @@
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
       "line": 140,
       "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 143,
-      "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
+      "line": 141,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
@@ -45367,7 +45375,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 154,
+      "line": 148,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45375,7 +45383,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 172,
+      "line": 155,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45383,7 +45391,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
-      "line": 174,
+      "line": 173,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveMaintenance.tsx",
+      "line": 175,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45391,7 +45407,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrderDesk.tsx",
-      "line": 46,
+      "line": 63,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45399,7 +45415,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrderDesk.tsx",
-      "line": 51,
+      "line": 68,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrderDesk.tsx",
+      "line": 71,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrderDesk.tsx",
+      "line": 75,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45407,15 +45439,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 241,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 250,
+      "line": 242,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45425,17 +45449,17 @@
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
       "line": 251,
       "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 254,
-      "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
+      "line": 252,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
@@ -45455,7 +45479,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 265,
+      "line": 257,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45463,7 +45487,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 270,
+      "line": 266,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45471,7 +45495,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 272,
+      "line": 271,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45479,7 +45503,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 274,
+      "line": 273,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45487,7 +45511,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 285,
+      "line": 275,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45497,29 +45521,37 @@
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
       "line": 286,
       "term": "disabled",
-      "classification": "reviewed-runtime-language",
-      "status": "APPROVED_PRODUCT_BOUNDARY",
-      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 288,
-      "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
+      "line": 287,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
       "line": 289,
       "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
+      "line": 290,
+      "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 291,
+      "line": 292,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45527,15 +45559,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 295,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 300,
+      "line": 296,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45545,13 +45569,21 @@
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
       "line": 301,
       "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
+      "line": 302,
+      "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 303,
+      "line": 304,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45559,7 +45591,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 305,
+      "line": 306,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45567,7 +45599,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 313,
+      "line": 314,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45575,7 +45607,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 318,
+      "line": 319,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45583,7 +45615,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 324,
+      "line": 325,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45591,7 +45623,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 334,
+      "line": 335,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45599,15 +45631,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 338,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
-      "line": 340,
+      "line": 339,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45616,6 +45640,14 @@
     {
       "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
       "line": 341,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPrivateCases.tsx",
+      "line": 342,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

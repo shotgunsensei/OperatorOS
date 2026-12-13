@@ -1,3 +1,4 @@
+import {verifyWholePetSeriesTrainer,writeInitialPetSeriesClaims} from './pet-staffed-class-series.js';
 import {and,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -13,6 +14,9 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
 }) {
   const data=next.data;
   if(data.preview!==current?.data.preview)throw badState('The schedule preview is produced by the server.');
+  const chooseTrainer=data.trainerQualificationId!==undefined||data.trainerQualificationVersion!==undefined;
+  if(chooseTrainer&&(!current||current.status!=='draft'||next.status!=='published'))
+    throw badState('Confirm trainer staffing only while publishing the exact reviewed draft.');
   if(current&&next.status==='cancelled')return;
   const scope=(kind:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+kind));
@@ -38,6 +42,7 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
     sql`${items.data}->>'startTime'=${data.startTime}`));
   if(conflicts.some(row=>preview.some(occurrence=>occurrence.date===row.data.date)))
     throw badState('A class with this name is already scheduled at one of the preview times. No sessions were created.');
+  const staffing=chooseTrainer?await verifyWholePetSeriesTrainer({tx,tenantId,seriesId:current.id,data,preview,badState}):null;
   // Existing tenant/module advisory lock serializes authoring. All child
   // sessions, their audits and the parent transition share one transaction.
   const copies=await tx.insert(items).values(preview.map(({date,startsAtUtc})=>({
@@ -45,7 +50,11 @@ export async function enforcePetClassSeries({tx,tenantId,next,current,actorId,ba
     title:String(data.classLabel),createdByUserId:actorId,
     data:{classLabel:data.classLabel,date,startTime:data.startTime,duration:data.duration,capacity:data.capacity,
       seriesId:current.id,timeZone:zone,startsAtUtc,...(data.prerequisiteId?{prerequisiteId:data.prerequisiteId}:{})},
-  }))).returning({id:items.id});
+  }))).returning({id:items.id,version:items.version});
+  if(staffing){
+    await writeInitialPetSeriesClaims(tx,tenantId,actorId,current.id,copies,staffing);
+    Object.assign(data,{initialStaffingCount:copies.length,initialStaffingAt:staffing.recordedAt});
+  }
   await tx.insert(activityFeed).values(copies.map(({id})=>({tenantId,userId:actorId,action:slug+'_industry_created',
     entityType:'industry_v1:group_class',entityId:id,metadata:{moduleSlug:slug,status:'open',source:'series'}})));
 }

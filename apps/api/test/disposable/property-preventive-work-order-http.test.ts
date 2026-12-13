@@ -146,6 +146,12 @@ test('signed preventive action creates one ordinary internal work order with exa
       {reviewDue:days(5),reason:'Manager preserved separate future review.'});
     assert.equal(held.statusCode,201,held.body);
     assert.equal((await api.inject({method:'GET',url:path.replace(id,delayedId),headers:signed(manager)})).json().status,'internal-review-hold');
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE id=$1 AND tenant_id=$2',[unit.id,tenant]);
+    const unlinked=await compare('GET',manager);
+    assert.equal(unlinked.json().workState,'work-order-unavailable');
+    assert.deepEqual(unlinked.json().receipt,receipt);
+    const retiredHistory=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});
+    assert.deepEqual(retiredHistory.json().receipts,[{...receipt,workState:'work-order-unavailable'}]);
   } finally {
     await app?.close();
     if(tenants.length){

@@ -27,8 +27,10 @@ function preview(raw:unknown):Occurrence[] {
 export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
+  const [trainer,setTrainer]=useState('');
   const [zone,setZone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   if(!store.canManage)return null;
+  const qualifications=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
   const series=store.records.filter(row=>row.kind==='class_series');
   const prerequisites=store.records.filter(row=>row.kind==='group_class'&&row.status==='completed');
   async function draft(event:FormEvent<HTMLFormElement>){
@@ -43,8 +45,14 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
       setSelected(saved.id);setAdding(false);
     } catch { /* Keep a failed draft entry editable. */ }
   }
-  async function publish(row:Row){
-    try { await store.update(row,{status:'published'});store.reload(); }
+  async function publish(row:Row,staffed=false){
+    const selectedTrainer=staffed?qualifications.find(item=>item.id===trainer&&item.tenantId===row.tenantId):undefined;
+    if(staffed&&!selectedTrainer)return;
+    try {
+      await store.update(row,{status:'published',...(selectedTrainer?{data:{trainerQualificationId:selectedTrainer.id,
+        trainerQualificationVersion:selectedTrainer.version}}:{})});
+      setTrainer('');store.reload();
+    }
     catch { /* The server left the draft untouched or refresh is required. */ }
   }
   return <section aria-label="Weekly class series" style={css.panel}>
@@ -52,7 +60,7 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
       {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding}
         onClick={()=>setAdding(!adding)}>Preview a series</button>}
     </div>
-    <p style={css.quiet}>Preview 2–12 dates in one business time zone. Publishing creates all rosters together. It doesn’t copy reservations or book a room or instructor.</p>
+    <p style={css.quiet}>Preview 2–12 dates in one business time zone. Publish with a trainer to verify coverage for every occurrence and open all rosters together. No seats or rooms are booked by publishing.</p>
     {canWrite&&adding&&<form aria-label="Preview weekly class series" onSubmit={event=>void draft(event)} style={css.panel}>
       <div style={css.fields}>
         <label style={css.field}>Series name<input name="classLabel" minLength={2} maxLength={100} required style={css.input}/></label>
@@ -75,15 +83,29 @@ export function PetClassSeries({store,canWrite,ready}:{store:Store;canWrite:bool
       return <article key={row.id} aria-label={String(row.data.classLabel)+' series'} style={css.panel}>
         <div style={css.row}><strong>{row.data.classLabel}</strong><span>{row.status==='draft'?'Draft':row.status==='published'?'Published':'Cancelled'}</span></div>
         <p style={css.quiet}>{row.data.startTime} · {row.data.timeZone} · {row.data.sessions} session(s)</p>
+        {row.status==='published'&&<p style={css.quiet}>{row.data.initialStaffingCount===row.data.sessions&&Number(row.data.sessions)>0
+          ?'All '+row.data.sessions+' sessions had a trainer confirmed at publication. Check individual rosters for later staffing changes.'
+          :'Published without whole-series trainer confirmation.'}</p>}
         {row.data.prerequisiteId&&<p style={css.quiet}>All sessions require attendance in {prior?.data.classLabel??'the selected earlier class'}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===row.id}
-          onClick={()=>setSelected(selected===row.id?'':row.id)}>{selected===row.id?'Hide schedule':'Review schedule'}</button></div>
+          onClick={()=>{setSelected(selected===row.id?'':row.id);setTrainer('');}}>{selected===row.id?'Hide schedule':'Review schedule'}</button></div>
         {selected===row.id&&<>
           {plan.length>0?<ol style={{margin:0}}>{plan.map(entry=><li key={entry.date}>
             <time dateTime={entry.startsAtUtc}>{entry.date} at {row.data.startTime}</time>
           </li>)}</ol>:<p style={css.quiet}>No verified schedule preview available.</p>}
+          {canWrite&&row.status==='draft'&&qualifications.length>0&&<form aria-label="Publish staffed class series"
+            onSubmit={event=>{event.preventDefault();void publish(row,true);}} style={css.fields}>
+            <label style={css.field}>Trainer for all occurrences<select style={css.input} value={trainer} required
+              onChange={event=>setTrainer(event.target.value)}>
+              <option value="">Choose one dated qualification</option>
+              {qualifications.map(item=><option key={item.id} value={item.id}>{item.title} · {item.data.effectiveFrom} through {item.data.validThrough}</option>)}
+            </select></label>
+            <button type="submit" style={buttonStyles.primary}
+              disabled={!ready||store.refreshRequired||!trainer||plan.length!==row.data.sessions}>Publish with trainer</button>
+          </form>}
           {canWrite&&row.status==='draft'&&<div style={css.row}>
-            <button type="button" style={buttonStyles.primary} disabled={!ready||plan.length!==row.data.sessions}
+            <p style={css.quiet}>Publishing without a trainer keeps this series unconfirmed until individual sessions are staffed.</p>
+            <button type="button" style={buttonStyles.primary} disabled={!ready||!!trainer||plan.length!==row.data.sessions}
               onClick={()=>void publish(row)}>Publish all sessions</button>
             <button type="button" style={buttonStyles.secondary} disabled={!ready} onClick={()=>{
               if(window.confirm('Cancel this draft? No class rosters have been created.'))void store.update(row,{status:'cancelled'}).catch(()=>{});
