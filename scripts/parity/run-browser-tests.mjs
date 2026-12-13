@@ -17,6 +17,9 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || suite !== 'polish')) {
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
 if (!['e2e', 'visual', 'polish', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, or all');
+const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
+const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
+if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
 const browserEnv = {
   ...stripExternalProviderEnvironment(process.env),
   CI: 'true',
@@ -27,6 +30,7 @@ const browserEnv = {
   E2E_API_URL: 'http://127.0.0.1:5001',
   E2E_WEB_URL: 'http://127.0.0.1:5000',
   E2E_PROXY_HOST: '127.0.0.1',
+  E2E_PROXY_PORT: String(proxyPort),
   E2E_PROXY_TARGET: 'http://127.0.0.1:5000',
   INTERNAL_API_URL: 'http://127.0.0.1:5001',
   APP_BASE_URL: 'https://app.operatoros.net',
@@ -89,11 +93,11 @@ try {
   await waitForHttp('http://127.0.0.1:5000/api/health', runtime, 180_000);
   proxy = spawnLogged(process.execPath, ['apps/web/e2e/production-host-proxy.mjs'], {
     cwd: REPOSITORY_ROOT,
-    env: { ...runtimeEnv, E2E_PROXY_PORT: '443' },
+    env: runtimeEnv,
     logPath: join(BUILD_ROOT, 'exact-host-proxy.log'),
     mirrorToParent: false,
   });
-  await waitForPort(443, '127.0.0.1', 30_000, proxy);
+  await waitForPort(proxyPort, '127.0.0.1', 30_000, proxy);
   if (suite === 'polish') {
     const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', 'e2e/module-clarity-polish.spec.ts', 'e2e/help-center.spec.ts', 'e2e/sso-v1.spec.ts', ...(grep ? ['--grep', grep] : [])], { cwd: webRoot, env: runtimeEnv });
     exitCode = result.status;

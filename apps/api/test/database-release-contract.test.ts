@@ -12,11 +12,11 @@ process.env.SESSION_SECRET ||= 'database-release-contract-test-secret-32-plus';
 test('database release plan is explicit, ordered, additive, and reusable by startup', async () => {
   const release = await import('../src/lib/database-release.js');
   assert.equal(release.DATABASE_RELEASE_CONTRACT.contractVersion, 1);
-  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 85);
+  assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, 87);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.releaseVersion, release.DATABASE_RELEASE_STEPS.length);
   assert.equal(release.DATABASE_RELEASE_CONTRACT.destructive, false);
-  assert.equal(release.DATABASE_RELEASE_STEPS.length, 85);
-  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 85);
+  assert.equal(release.DATABASE_RELEASE_STEPS.length, 87);
+  assert.equal(new Set(release.DATABASE_RELEASE_STEPS.map((step: { id: string }) => step.id)).size, 87);
   assert.equal(release.DATABASE_RELEASE_STEPS[0].id, 'base_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[58].id, 'core_suite_trial_tables');
   assert.equal(release.DATABASE_RELEASE_STEPS[59].id, 'forward_commerce_contract');
@@ -27,6 +27,12 @@ test('database release plan is explicit, ordered, additive, and reusable by star
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[70], { id: 'food_register_stations', kind: 'ddl' });
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[71], { id: 'food_register_menus', kind: 'ddl' });
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[72], { id: 'food_register_order_scope', kind: 'ddl' });
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[86], { id: 'hoa_private_vendor_work', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,86))).digest('hex'),
+    'f068ce1304b036a63ed5b74c2550487fa7353dd33825cf93f1acd6c593d6c058', 'v87 preserves every v86 step');
+  assert.deepEqual(release.DATABASE_RELEASE_STEPS[85], { id: 'food_register_cash_refunds', kind: 'ddl' });
+  assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,85))).digest('hex'),
+    '26d4fa922a5f65fef65abf17190c1e62c4799f4fb06ac84775b428d5c471324e', 'v86 preserves every v85 step');
   assert.deepEqual(release.DATABASE_RELEASE_STEPS[84], { id: 'food_register_offline_kitchen_recovery', kind: 'ddl' });
   assert.equal(createHash('sha256').update(JSON.stringify(release.DATABASE_RELEASE_STEPS.slice(0,84))).digest('hex'),
     'e4bc330b96442c5bae6b70289cd69a55420b050ead3c24edba5172c45d377464', 'v85 preserves every v84 step');

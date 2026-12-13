@@ -29,6 +29,10 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
   await ensureFoodRegisterMenus();
   await ensureFoodRegisterOrders();
   await ensureFoodRegisterCloses();
+  const { ensureFoodRegisterCashRefunds, verifyFoodRegisterCashRefunds } = await import('../src/lib/industry/food-register-refunds-db-init.js');
+  await ensureFoodRegisterCashRefunds();
+  await ensureFoodRegisterCashRefunds();
+  await verifyFoodRegisterCashRefunds();
   await ensureFoodRegisterMovements();
   await ensureFoodRegisterKitchenTickets();
   await ensureFoodRegisterKitchenTickets();
@@ -438,13 +442,47 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(listed.movements.length,3);
     assert.equal('expectedCents' in listed,false);
     check(await call('GET',movements,coworker),404);
+    const refundPath=receiptPath+'/cash-refunds', refundId=randomUUID(), refundUrl=refundPath+'/'+refundId;
+    const refundInput={amountCents:200,reason:'Duplicate side was not served'};
+    check(await call('PUT',refundUrl,cashier,refundInput),403);
+    check(await call('PUT',refundUrl,coworker,refundInput),403);
+    check(await call('PUT',refundUrl,manager,{...refundInput,amountCents:0}),400);
+    check(await call('PUT',refundUrl,manager,{...refundInput,amountCents:568}),409);
+    check(await call('PUT',refundUrl.replace(receipt.id,randomUUID()),manager,refundInput),404);
+    check(await call('GET',refundPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('PUT',movements+'/'+randomUUID(),cashier,{...drop,amountCents:3900}),201);
+    assert.equal(check(await call('PUT',refundUrl,manager,refundInput),409).code,'REGISTER_REFUND_EXCEEDS_DRAWER_CASH');
+    check(await call('PUT',movements+'/'+randomUUID(),cashier,{...payIn,amountCents:3900}),201);
+    const refundRace=await Promise.all([call('PUT',refundUrl,manager,refundInput),call('PUT',refundUrl,manager,refundInput)]);
+    assert.deepEqual(refundRace.map(r=>r.statusCode).sort(),[200,201]);
+    const refund=refundRace[0].json();
+    assert.deepEqual(refundRace[1].json(),refund);
+    assert.equal(refund.receiptId,receipt.id);
+    assert.equal(refund.recordedBy,manager.id);
+    assert.equal(refund.amountCents,200);
+    assert.equal(refund.reason,refundInput.reason);
+    check(await call('PUT',refundUrl,manager,{...refundInput,reason:'Changed reason'}),409);
+    assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,{...refundInput,amountCents:368}),409).code,
+      'REGISTER_REFUND_EXCEEDS_RECEIPT');
+    assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,{...drop,amountCents:3818}),409).code,
+      'REGISTER_MOVEMENT_EXCEEDS_CASH');
+    const refunds=check(await call('GET',refundPath,cashier),200);
+    assert.deepEqual(refunds,{refunds:[refund],totalRefundedCents:200,remainingRefundableCents:367,canRecord:false,nextCursor:null});
+    assert.deepEqual(check(await call('GET',refundPath,manager),200),{...refunds,canRecord:true});
+    check(await call('GET',refundPath+'?after='+randomUUID(),manager),404);
+    check(await call('GET',refundPath,coworker),404);
+    assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+    check(await call('PUT',orderPath+'/void',manager,reason),409);
     const closeRace = await Promise.all([call('PUT',closePath,cashier,countInput),call('PUT',closePath,cashier,countInput)]);
     assert.deepEqual(closeRace.map(r=>r.statusCode).sort(),[200,201]);
     const closed = closeRace[0].json();
     assert.deepEqual(closeRace[1].json(),closed);
     assert.deepEqual(closed,{ drawerId:d, cashierId:cashier.id, closedAt:closed.closedAt,
-      openingFloatCents:5000, appliedCashCents:567, movementNetCents:-1550, expectedCents:4017, countedCents:5550, varianceCents:1533 });
+      openingFloatCents:5000, appliedCashCents:567, movementNetCents:-1550, refundedCashCents:200, expectedCents:3817, countedCents:5550, varianceCents:1733 });
     assert.match(closed.closedAt,/Z$/);
+    assert.deepEqual(check(await call('PUT',refundUrl,manager,refundInput),200),refund);
+    assert.equal(check(await call('PUT',refundPath+'/'+randomUUID(),manager,refundInput),409).code,'REGISTER_DRAWER_CLOSED');
+    assert.deepEqual(check(await call('GET',refundPath,manager),200),refunds);
     assert.deepEqual(check(await call('PUT',payInPath,cashier,payIn),200),sameMove);
     assert.equal(check(await call('PUT',movements+'/'+randomUUID(),cashier,payIn),409).code,'REGISTER_DRAWER_CLOSED');
     check(await call('PUT',closePath,cashier,{countedCents:5551}),409);
@@ -479,7 +517,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const audit = auditPath(spot,d);
     const auditItems = check(await call('GET',audit,manager),200);
     assert.equal(auditItems.nextCursor,null);
-    assert.deepEqual(auditItems.movements.map((movement: {kind:string})=>movement.kind),['pay-in','drop','pay-out']);
+    assert.deepEqual(auditItems.movements.map((movement: {kind:string})=>movement.kind),['pay-in','drop','pay-out','drop','pay-in']);
     assert.ok(auditItems.movements.every((movement: {actorName:string;actorId:string;movedAt:string})=>
       movement.actorId===cashier.id && movement.actorName.length>0 && /Z$/.test(movement.movedAt)));
     assert.ok(auditItems.movements.every((movement:Record<string,unknown>)=>!('expectedCents' in movement) && !('email' in movement)));

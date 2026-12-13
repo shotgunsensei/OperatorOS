@@ -10,6 +10,7 @@ import { registerCashInDatabase } from '../lib/industry/food-register-postgres.j
 import { RegisterSettlementError } from '../lib/industry/food-register-settlement.js';
 import { disposablePilotDatabase, enrollOfflineDrawer, readOfflineDrawerSetup, RegisterOfflineError } from '../lib/industry/food-register-offline.js';
 import { reconcileOfflineCash } from '../lib/industry/food-register-offline-cash.js';
+import { listRegisterCashRefunds, recordRegisterCashRefund, registerCashRefundInput, RegisterRefundError } from '../lib/industry/food-register-refunds.js';
 import {
   requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess,
   type TenantContext,
@@ -214,6 +215,42 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     if (!path.success || !querySchema.safeParse(request.query).success) return invalidReceipt(reply);
     try { return await readRegisterReceipt(registerReadScope(request,path.data.drawerId),path.data.receiptId); }
     catch (error) { return receiptFailure(request,reply,error); }
+  });
+  const refundPath=receiptListPath+'/:receiptId/cash-refunds';
+  const refundRefusals = {
+    REGISTER_REFUND_NOT_FOUND: [404,'The receipt is not available on this drawer.'],
+    REGISTER_REFUND_MANAGER_REQUIRED: [403,'Only an authorized manager can record a cash refund.'],
+    REGISTER_REFUND_CONFLICT: [409,'This refund reference already has different details.'],
+    REGISTER_REFUND_EXCEEDS_RECEIPT: [409,'This exceeds the remaining refundable amount on the receipt.'],
+    REGISTER_REFUND_EXCEEDS_DRAWER_CASH: [409,'This drawer does not have enough cash for this refund.'],
+    REGISTER_DRAWER_CLOSED: [409,'The original drawer is closed. No refund was recorded.'],
+    REGISTER_DRAWER_OFFLINE_PENDING: [409,'Reconcile offline cash before recording a refund.'],
+  } as const satisfies Record<RegisterRefundError['code'],readonly [number,string]>;
+  function refundFailure(request:FastifyRequest,reply:FastifyReply,error:unknown) {
+    if(error instanceof RegisterRefundError) {
+      const [status,message]=refundRefusals[error.code];
+      return reply.code(status).send({code:error.code,error:message});
+    }
+    request.log.error('Food Truck cash refund could not be confirmed');
+    return reply.code(503).send({code:'REGISTER_REFUND_RETRY',error:'Keep the refund reference and retry it. Do not pay twice.'});
+  }
+  const invalidRefund=(reply:FastifyReply)=>reply.code(400).send({
+    code:'REGISTER_INVALID_REFUND',error:'Check the receipt, amount and reason.',
+  });
+  app.get(refundPath,read,async(request,reply)=>{
+    const path=receiptPath.safeParse(request.params),query=listQuery.safeParse(request.query);
+    if(!path.success||!query.success)return invalidRefund(reply);
+    try{return await listRegisterCashRefunds(registerReadScope(request,path.data.drawerId),path.data.receiptId,query.data.after);}
+    catch(error){return refundFailure(request,reply,error);}
+  });
+  const refundIdPath=receiptPath.extend({refundId:id});
+  app.put(refundPath+'/:refundId',{...write,bodyLimit:2048},async(request,reply)=>{
+    const path=refundIdPath.safeParse(request.params),body=registerCashRefundInput.safeParse(request.body);
+    if(!path.success||!body.success||!querySchema.safeParse(request.query).success)return invalidRefund(reply);
+    try {
+      const result=await recordRegisterCashRefund(registerReadScope(request,path.data.drawerId),path.data.receiptId,path.data.refundId,body.data);
+      return reply.code(result.created?201:200).send(result.value);
+    }catch(error){return refundFailure(request,reply,error);}
   });
   const closeBody = z.object({ countedCents: z.number().int().min(0).max(999_999_999) }).strict();
   const invalidCount = (reply: FastifyReply) => reply.code(400).send({ code: 'REGISTER_INVALID_CLOSE', error: 'Enter counted cash as whole cents.' });

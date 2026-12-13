@@ -2,11 +2,12 @@ import { sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
 import { registerMovementNet } from './food-register-movements.js';
+import { registerRefundTotal } from './food-register-refund-totals.js';
 
 type Scope = { tenant: string; actor: string; drawer: string };
 type Closure = {
   drawerId: string; cashierId: string | null; closedAt: string | Date; openingFloatCents: number;
-  appliedCashCents: string | number; movementNetCents: string | number; expectedCents: string | number; countedCents: number; varianceCents: string | number;
+  appliedCashCents: string | number; movementNetCents: string | number; refundedCashCents: string | number; expectedCents: string | number; countedCents: number; varianceCents: string | number;
 };
 type Refusal = 'REGISTER_DRAWER_OFFLINE_PENDING' | 'REGISTER_DRAWER_NOT_FOUND' | 'REGISTER_DRAWER_ORDERS_PENDING' |
   'REGISTER_DRAWER_CLOSE_CONFLICT' | 'REGISTER_DRAWER_CLOSE_NOT_FOUND';
@@ -16,10 +17,13 @@ export class RegisterCloseError extends Error {
 }
 const columns = sql`c.drawer_id AS "drawerId",c.cashier_id AS "cashierId",c.closed_at AS "closedAt",
   c.opening_float_cents AS "openingFloatCents",c.applied_cash_cents AS "appliedCashCents",
-  c.movement_net_cents AS "movementNetCents",c.expected_cents+c.movement_net_cents AS "expectedCents",c.counted_cents AS "countedCents",c.variance_cents-c.movement_net_cents AS "varianceCents"`;
+  c.movement_net_cents AS "movementNetCents",c.refunded_cash_cents AS "refundedCashCents",
+  c.expected_cents+c.movement_net_cents-c.refunded_cash_cents AS "expectedCents",
+  c.counted_cents AS "countedCents",
+  c.variance_cents-c.movement_net_cents+c.refunded_cash_cents AS "varianceCents"`;
 const serialize = (c: Closure) => ({
   ...c, closedAt: new Date(c.closedAt).toISOString(), appliedCashCents: Number(c.appliedCashCents),
-  movementNetCents: Number(c.movementNetCents), expectedCents: Number(c.expectedCents), varianceCents: Number(c.varianceCents),
+  movementNetCents: Number(c.movementNetCents), refundedCashCents: Number(c.refundedCashCents), expectedCents: Number(c.expectedCents), varianceCents: Number(c.varianceCents),
 });
 
 export async function closeRegisterDrawer(s: Scope, countedCents: number) {
@@ -48,10 +52,10 @@ export async function closeRegisterDrawer(s: Scope, countedCents: number) {
       SELECT coalesce(sum(applied_cents),0)::bigint AS cash FROM food_register_cash_postings
       WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}
     ) INSERT INTO food_register_closes AS c (tenant_id,drawer_id,cashier_id,opening_float_cents,
-      applied_cash_cents,expected_cents,counted_cents,variance_cents,movement_net_cents)
+      applied_cash_cents,expected_cents,counted_cents,variance_cents,movement_net_cents,refunded_cash_cents)
       SELECT ${s.tenant},${s.drawer},${s.actor},${drawer.floatCents}::integer,cash,${drawer.floatCents}::integer+cash,
         ${countedCents}::integer,${countedCents}::integer-(${drawer.floatCents}::integer+cash),
-        ${registerMovementNet(s.tenant,s.drawer)}
+        ${registerMovementNet(s.tenant,s.drawer)}, ${registerRefundTotal(s.tenant,s.drawer)}
       FROM tally RETURNING ${columns}`);
     const updated = await tx.execute(sql`UPDATE food_register_drawers d SET closed_at=c.closed_at
       FROM food_register_closes c WHERE d.tenant_id=${s.tenant} AND d.id=${s.drawer} AND d.closed_at IS NULL

@@ -227,6 +227,8 @@ test('hard-delete: v82 removes only the authorized tenant’s Food Truck registe
   await ensureFoodRegisterOrders();
   const { ensureFoodRegisterCloses } = await import('../src/lib/industry/food-register-close-db-init.js');
   await ensureFoodRegisterCloses();
+  const { ensureFoodRegisterCashRefunds } = await import('../src/lib/industry/food-register-refunds-db-init.js');
+  await ensureFoodRegisterCashRefunds();
   const { ensureFoodRegisterMovements } = await import('../src/lib/industry/food-register-movement-db-init.js');
   await ensureFoodRegisterMovements();
   const { ensureFoodRegisterKitchenTickets } = await import('../src/lib/industry/food-register-kitchen-db-init.js');

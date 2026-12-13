@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../src/lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../src/lib/industry/consignment.js';
 import { propertyContract } from '../src/lib/industry/property.js';
 
 const stock = consignmentContract.stock_item;
@@ -9,7 +9,7 @@ const sale = {...intake,saleCents:9501,saleDate:'2026-12-04'};
 
 test('consignment links inventory to consignor and records a sale and external settlement with immutable facts', () => {
   assert.equal(stock.parent.kind,'consignor');
-  assert.deepEqual(stock.transitions.on_floor,['sold','returned','held']);
+  assert.deepEqual(stock.transitions.on_floor,['sold','returned','held','withdrawn']);
   assert.deepEqual(stock.transitions.sold,['settled','sale_returned']);
   stock.validateState({ status:'received',data:stock.parse(intake) });
   stock.validateState({ status:'sold',data:stock.parse(sale) },{status:'on_floor',data:intake});
@@ -83,12 +83,48 @@ test('closed period separates opening, period sale/pay/refund, and preserves his
   ];
   const closed=snapshotConsignmentPeriod('2026-11',facts);
   assert.deepEqual(closed.totals,{periodStart:'2026-11-01',periodThrough:'2026-11-30',openingCents:600,salePayableCents:3000,
-    recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1});
+    recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,adjustmentCents:0,adjustmentCount:0});
   const later=[...facts.slice(0,2),{...facts[2],status:'settled',data:{...facts[2].data,settledDate:'2026-12-03'}}];
   assert.deepEqual(snapshotConsignmentPeriod('2026-11',later),closed);
   assert.equal(snapshotConsignmentPeriod('2026-12',later).totals.closingCents,0);
   assert.equal(consignmentPeriod('2024-02').through,'2024-02-29');
   assert.throws(()=>consignmentPeriod('2026-13'),/DATE_INVALID/);
+});
+
+test('later signed correction does not affect source close and can carry a credit forward',()=>{
+  const source={consignorId:'consignor-1',periodStart:'2026-12-01',periodThrough:'2026-12-31'};
+  const original={...sale,saleDate:'2026-12-04',settledDate:'2026-12-05',consignorShareBps:6000,saleCents:1000};
+  const signed={adjustmentCents:-123,externalDate:'2026-12-10',effectiveOn:'2027-01-01'};
+  assert.equal(validateClosedSaleAdjustment(signed,source,original,'2027-01-15'),600);
+  assert.throws(()=>validateClosedSaleAdjustment({...signed,adjustmentCents:601},source,original,'2027-01-15'),/cannot exceed/);
+  assert.throws(()=>validateClosedSaleAdjustment({...signed,externalDate:'2026-12-03'},source,original,'2027-01-15'),/evidence date/);
+  assert.throws(()=>validateClosedSaleAdjustment(signed,{...source,consignorId:'other'},original,'2027-01-15'),/closed statement/);
+  const facts=[{id:'sale-1',status:'settled',data:original}];
+  const corrections=[{id:'adj-1',data:signed}];
+  assert.deepEqual(snapshotConsignmentPeriod('2026-12',facts,corrections),snapshotConsignmentPeriod('2026-12',facts));
+  assert.equal(snapshotConsignmentPeriod('2027-01',facts,corrections).totals.adjustmentCents,-123);
+  assert.equal(snapshotConsignmentPeriod('2027-01',facts,corrections).totals.closingCents,-123);
+  assert.equal(snapshotConsignmentPeriod('2027-02',facts,corrections).totals.openingCents,-123);
+});
+
+test('withdrawal never auto-donates; witnessed pickup and authorized donation need distinct evidence',()=>{
+  const after={...intake,custodyCause:'expiry_reviewed',noticeSentOn:'2026-12-01',noticeReference:'N-10',pickupDueOn:'2026-12-05'};
+  const withdrawn={status:'withdrawn',data:stock.parse(after)};
+  stock.validateState(withdrawn,{status:'on_floor',data:intake});
+  assert.deepEqual(stock.transitions.withdrawn,['picked_up','donated']);
+  assert.throws(()=>validateConsignmentCustodyDates(withdrawn,'2026-11-30'),/notice already sent/);
+  const transfer={...after,handoffOn:'2026-12-03',handoffReference:'H-11',handoffRecipient:'Custody receipt party'};
+  stock.validateState({status:'picked_up',data:stock.parse(transfer)},withdrawn);
+  const consent={...transfer,donationAuthorization:'A-12'};
+  assert.throws(()=>stock.validateState({status:'donated',data:stock.parse(consent)},withdrawn),/after the deadline/);
+  const late={...consent,handoffOn:'2026-12-06'};
+  const donated={status:'donated',data:stock.parse(late)};
+  stock.validateState(donated,withdrawn);
+  assert.throws(()=>validateConsignmentCustodyDates(donated,'2026-12-05'),/handoff already completed/);
+  assert.throws(()=>stock.validateState({status:'donated',data:stock.parse({...late,donationAuthorization:'H-11'})},withdrawn),/distinct/);
+  assert.throws(()=>stock.validateState({status:'donated',data:stock.parse({...late,custodyCause:'recall'})},
+    {status:'withdrawn',data:stock.parse({...after,custodyCause:'recall'})}),/Recalled stock/);
+  assert.throws(()=>stock.validateState(donated,donated),/cannot be rewritten/);
 });
 
 const jobs=propertyContract.maintenance;

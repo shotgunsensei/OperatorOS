@@ -7,6 +7,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
   type FoodRegisterReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation } from '@/lib/auth';
 
 import FoodTruckAvailability from './FoodTruckAvailability';
+import FoodTruckCashRefunds from './FoodTruckCashRefunds';
 import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
@@ -98,7 +99,7 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
         updated={()=>setMenuEpoch(n=>n+1)}/>}
       {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage}/>
+      <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
       {station.assignedToYou&&canWrite
         ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch}/>
         :<p role="status">Only the assigned cashier can take orders on this register.</p>}
@@ -152,6 +153,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       {original&&<article style={{overflowWrap:'anywhere'}}>
         <p>Original receipt {original.id}</p><p>Total {usd(original.totalCents)}</p>
         <button style={button} onClick={()=>downloadReceipt(original)}>Download original receipt</button>
+        <FoodTruckCashRefunds key={original.id} tenant={tenant} drawer={original.drawerId} receipt={original.id} manager={canManage}/>
       </article>}
       <button style={button} disabled={busy} onClick={()=>load()}>Load closed shifts</button>
       {history?.shifts.length===0&&<p>No closed shifts found.</p>}
@@ -159,6 +161,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         <p>Closed {new Date(shift.closedAt).toLocaleString()}</p>
         <p>Counted {usd(shift.countedCents)} · Expected {usd(shift.expectedCents)} · {shift.varianceCents===0?'Balanced':
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
+        {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
         {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
           onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>
           {audit?.drawer===shift.drawerId?'Hide cash movement audit':'View cash movement audit'}
@@ -450,6 +453,7 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <div style={row}><button style={button} onClick={()=>downloadReceipt(receipt)}>Download original receipt</button>
         <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button></div>
+      <FoodTruckCashRefunds key={receipt.id} tenant={tenant} drawer={drawer.id} receipt={receipt.id} manager={false}/>
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
@@ -519,6 +523,7 @@ function Shift({tenant,drawer,menu,refreshMenu}:{tenant:string;drawer:FoodRegist
     {closing&&<section aria-label="Drawer reconciliation" style={section}>
       <h3 style={{margin:0}}>Drawer closed</h3>
       <div>Counted {usd(closing.countedCents)}</div><div>Expected {usd(closing.expectedCents)}</div>
+      {(closing.refundedCashCents??0)>0&&<div>Cash refunds {usd(closing.refundedCashCents)}</div>}
       <div>{closing.varianceCents===0?'Balanced':(closing.varianceCents<0?'Short ':'Over ')+usd(Math.abs(closing.varianceCents))}</div>
     </section>}
     <details><summary>Original receipts</summary>

@@ -49,7 +49,14 @@ async function start(page:Page,path:string,rows:Row[]){
     const closed=d.kind==='period_statement';
     const data=closed?{...d.data,consignorTitle:'Pinned shop owner',consignorReference:'PIN-007',
       periodStart:d.data.month+'-01',periodThrough:d.data.month+'-28',openingCents:600,salePayableCents:3000,
-      recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,sourceDigest:'c'.repeat(64)}:d.data;
+      recordedPaidCents:600,recordedReturnCents:1800,closingCents:1200,saleCount:2,paidCount:1,refundCount:1,sourceDigest:'c'.repeat(64)}:
+      d.kind==='period_adjustment'?{...d.data,originalShareCents:1200,effectiveOn:'2020-02-01'}:d.data;
+    if(d.kind==='period_adjustment'){
+      expect(d.data.adjustmentCents).toBe(-245);
+      expect(d.data.effectiveOn).toBeUndefined();
+      expect(d.data.statementId).toBe('correction-close');
+      expect(d.data.saleId).toBe('correction-sale');
+    }
     if(closed)expect(Object.keys(d.data).sort()).toEqual(['consignorId','month']);
     const saved=row('new-'+rows.length,d.kind,d.title,d.status,data);rows.push(saved);return r.fulfill({status:201,json:saved});
   }
@@ -57,6 +64,34 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager records signed correction without changing its original closed statement',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[
+  row('correction-party','consignor','Correction consignor','active',{reference:'CC-4'}),
+  row('correction-close','period_statement','Original statement','closed',{consignorId:'correction-party',month:'2020-01',
+    periodStart:'2020-01-01',periodThrough:'2020-01-31',openingCents:0,salePayableCents:1200,recordedPaidCents:0,recordedReturnCents:0,closingCents:1200}),
+  row('correction-sale','stock_item','Walnut side table','sold',{consignorId:'correction-party',sku:'WST-1',
+    saleDate:'2020-01-04',saleCents:2000,askingPriceCents:2500,consignorShareBps:6000}),
+ ];
+ await start(page,'pos',rows);
+ await page.getByRole('button',{name:'Settlements',exact:true}).click();
+ await page.getByRole('combobox',{name:'Show settlements for'}).selectOption('correction-party');
+ const period=page.getByRole('region',{name:'Period close'});
+ await period.getByText('Record a next-period correction',{exact:true}).click();
+ await period.getByRole('combobox',{name:'Original closed statement'}).selectOption('correction-close');
+ await period.getByRole('combobox',{name:'Original sale',exact:true}).selectOption('correction-sale');
+ await period.getByRole('combobox',{name:'Correction direction'}).selectOption('decrease');
+ await period.getByRole('textbox',{name:'Correction amount (USD)'}).fill('2.45');
+ await period.getByLabel('Original evidence date (UTC)').fill('2020-01-11');
+ await period.getByRole('textbox',{name:'External evidence reference'}).fill('SYNTH-CORR-1');
+ await period.getByRole('textbox',{name:'Correction reason'}).fill('External payable correction');
+ await period.getByRole('checkbox',{name:/confirmed the original sale/}).check();
+ await period.getByRole('button',{name:'Save correction'}).click();
+ await expect(period.getByText('-$2.45 · posted to 2020-02',{exact:true})).toBeVisible();
+ await expect(period.getByText('Closing payable: $12.00',{exact:true})).toBeVisible();
+ expect(rows[1].data.closingCents).toBe(1200);
+});
 
 test('manager closes a past month and downloads its fixed statement, not the current payable',async({page})=>{
  await page.setViewportSize({width:390,height:844});

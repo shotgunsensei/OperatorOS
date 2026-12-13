@@ -1,0 +1,133 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+
+type Work={id:string;unitId?:string;vendorId?:string;revokedAt?:string|null;instructions:string;proof:string|null;
+  state:'dispatched'|'proof_submitted'|'accepted'};
+type Choice={id:string;name:string};
+type Directory={units:Choice[];vendors:Choice[]};
+type Mode='manager'|'vendor';
+const root='/api/modules/hoa-property-management/vendor-work';
+const card={...cardStyle,display:'grid',gap:space.sm,minWidth:0,padding:space.md} as const;
+const field={display:'grid',gap:4} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const statuses={dispatched:'Dispatched',proof_submitted:'Proof submitted',accepted:'Accepted'};
+class WorkError extends Error {constructor(readonly status:number,message:string){super(message);}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new WorkError(403,'Select the correct organization.');
+  const response=await fetch(root+path,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',
+    method:body===undefined?'GET':'PUT',headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new WorkError(403,'Organization changed.');
+  if(!response.ok)throw new WorkError(response.status,({400:'Check the work fields.',401:'Sign in again.',
+    403:'You no longer have access to this action.',404:'This assignment is no longer available.',
+    409:'The work changed. Refresh and check its status.'} as Record<number,string>)[response.status]??'Could not confirm the operation.');
+  return await response.json() as T;
+}
+
+export default function PropertyVendorWork(props:{tenantId:string;mode:Mode}){
+  return <Workspace key={props.tenantId+':'+props.mode} {...props}/>;
+}
+function Workspace({tenantId,mode}:{tenantId:string;mode:Mode}){
+  const [rows,setRows]=useState<Work[]>([]);
+  const [directory,setDirectory]=useState<Directory|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [retry,setRetry]=useState(false);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<{id:string;body:{unitId:string;vendorId:string;instructions:string}}|null>(null);
+  const form=useRef<HTMLFormElement|null>(null);
+  const update=(next:Work)=>setRows(current=>current.some(row=>row.id===next.id)?current.map(row=>row.id===next.id?next:row):[next,...current].slice(0,100));
+  const responseMessage='Could not confirm the operation. Check the current work before retrying.';
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
+    try{await fn(controller.signal);}catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof WorkError&&[401,403,404].includes(cause.status)){setRows([]);setDirectory(null);}
+        setError(cause instanceof WorkError?cause.message:responseMessage);
+      }
+    }finally{
+      if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}
+    }
+  },[responseMessage]);
+  const refresh=useCallback(()=>{
+    void run(async signal=>{
+      const overview=await request<{work:Work[]}>(tenantId,mode==='manager'?'/routing':'/mine',signal);
+      const choices=mode==='manager'?await request<Directory>(tenantId,'/routing-options',signal):null;
+      if(!signal.aborted){setRows(overview.work);setDirectory(choices);}
+    });
+  },[mode,run,tenantId]);
+  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  function dispatch(event?:FormEvent<HTMLFormElement>){
+    event?.preventDefault();
+    if(event&&!pending.current){
+      const data=new FormData(event.currentTarget);
+      pending.current={id:crypto.randomUUID(),body:{unitId:String(data.get('unit')??''),vendorId:String(data.get('vendor')??''),
+        instructions:String(data.get('instructions')??'').trim()}};
+    }
+    const draft=pending.current;if(!draft)return;
+    void run(async signal=>{
+      try{
+        const row=await request<Work>(tenantId,'/'+draft.id,signal,draft.body);
+        if(!signal.aborted){pending.current=null;setRetry(false);form.current?.reset();update(row);setNotice('Work dispatched privately.');}
+      }catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof WorkError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(false);}
+          else setRetry(true);
+        }
+        throw cause;
+      }
+    });
+  }
+  function action(id:string,kind:'proof'|'accept'|'revoke',body:Record<string,string>={}){
+    void run(async signal=>{
+      const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/'+kind,signal,body);
+      if(!signal.aborted){
+        update(next);setNotice(kind==='proof'?'Completion proof saved.':kind==='accept'?'Work accepted.':'Vendor access revoked; work history retained.');
+      }
+    });
+  }
+  return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
+    <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
+    <button disabled={busy||retry} type="button" style={buttonStyles.secondary} onClick={refresh}>Refresh work</button>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {mode==='manager'&&directory&&<form ref={form} style={card} onSubmit={dispatch}>
+      <label style={field}>Property unit<select name="unit" required defaultValue="" disabled={busy||retry}>
+        <option value="" disabled>Select a unit</option>
+        {directory.units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+      </select></label>
+      <label style={field}>Authorized vendor account<select name="vendor" required defaultValue="" disabled={busy||retry}>
+        <option value="" disabled>Select a vendor</option>
+        {directory.vendors.map(vendor=><option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+      </select></label>
+      <label style={field}>Vendor instructions<textarea name="instructions" minLength={10} maxLength={1500} required rows={4} disabled={busy||retry}/></label>
+      <small>The vendor sees these instructions. Do not include door codes, resident contact details, or private case notes.</small>
+      {retry?<button type="button" disabled={busy} onClick={()=>dispatch()} style={buttonStyles.primary}>Retry the same dispatch</button>:
+        <button disabled={busy||!directory.vendors.length||!directory.units.length} style={buttonStyles.primary}>Dispatch privately</button>}
+    </form>}
+    {!rows.length&&!busy&&<p>No work assignments to show.</p>}
+    {rows.map(row=><article key={row.id} aria-label={'Work '+row.id} style={card}>
+      <strong>{row.revokedAt?'Vendor access revoked':statuses[row.state]}</strong>
+      <small style={wrap}>Reference {row.id}</small>
+      {mode==='manager'&&row.unitId&&<small style={wrap}>Unit: {directory?.units.find(choice=>choice.id===row.unitId)?.name??row.unitId}</small>}
+      <p style={wrap}>{row.instructions}</p>
+      {row.proof&&<p style={wrap}><strong>Completion proof:</strong> {row.proof}</p>}
+      {mode==='vendor'&&row.state==='dispatched'&&<form style={field} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);action(row.id,'proof',{proof:String(data.get('proof')??'').trim()});
+      }}>
+        <label style={field}>Completion proof<textarea name="proof" required minLength={10} maxLength={1500} rows={4} disabled={busy}/></label>
+        <small>Proof cannot be edited after submission. If a response is lost, refresh or repeat the same text.</small>
+        <button disabled={busy} style={buttonStyles.primary}>Submit completion proof</button>
+      </form>}
+      {mode==='manager'&&!row.revokedAt&&<>
+        {row.state==='proof_submitted'&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>action(row.id,'accept')}>Accept completed work</button>}
+        <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
+          <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>action(row.id,'revoke')}>Confirm revocation</button>
+        </details>
+      </>}
+    </article>)}
+  </section>;
+}

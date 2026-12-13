@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import PropertyOperations from './PropertyOperations';
+import PropertyVendorWork from './PropertyVendorWork';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
@@ -14,7 +15,7 @@ type Choice={id:string;name:string};
 type Mode='resident'|'reviewer'|'manager';
 type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
 type Followup={id:string;note:string;receivedAt:string};
-type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean};
+type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean;canVendorWork?:boolean;canDispatchVendorWork?:boolean};
 type Props={tenantId:string;mode:Mode;followups?:boolean;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
 class CaseError extends Error {
   constructor(readonly status:number,message:string){super(message);}
@@ -340,7 +341,7 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
   const [ready,setReady]=useState<CaseAccess|null>(null);
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
-  const [mode,setMode]=useState<'resident'|'reviewer'>('resident');
+  const [mode,setMode]=useState<'resident'|'reviewer'|'vendor'>('resident');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -357,13 +358,16 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
     {ready&&!ready.portalOnly&&<p>This login is not scoped to the resident portal.</p>}
     <div><button type="button" style={buttonStyles.secondary} onClick={()=>setRevision(n=>n+1)}>Recheck portal access</button></div>
     {ready?.portalOnly&&<>
-      {ready.canReview&&<nav aria-label="Portal workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+      {(ready.canReview||ready.canVendorWork)&&<nav aria-label="Portal workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
         <button type="button" style={mode==='resident'?buttonStyles.primary:buttonStyles.secondary}
           aria-pressed={mode==='resident'} onClick={()=>setMode('resident')}>My private reports</button>
-        <button type="button" style={mode==='reviewer'?buttonStyles.primary:buttonStyles.secondary}
-          aria-pressed={mode==='reviewer'} onClick={()=>setMode('reviewer')}>Assigned reviews</button>
+        {ready.canReview&&<button type="button" style={mode==='reviewer'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='reviewer'} onClick={()=>setMode('reviewer')}>Assigned reviews</button>}
+        {ready.canVendorWork&&<button type="button" style={mode==='vendor'?buttonStyles.primary:buttonStyles.secondary}
+          aria-pressed={mode==='vendor'} onClick={()=>setMode('vendor')}>Assigned vendor work</button>}
       </nav>}
-      <PropertyPrivateCases tenantId={tenantId} mode={ready.canReview?mode:'resident'} followups={ready.followups}/>
+      {mode==='vendor'&&ready.canVendorWork?<PropertyVendorWork tenantId={tenantId} mode="vendor"/>:
+        <PropertyPrivateCases tenantId={tenantId} mode={mode==='reviewer'&&ready.canReview?'reviewer':'resident'} followups={ready.followups}/>}
     </>}
   </section>;
 }
@@ -381,7 +385,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [error,setError]=useState('');
   const [directoryError,setDirectoryError]=useState('');
   const [reload,setReload]=useState(0);
-  const [view,setView]=useState<'operations'|'routing'|'review'>('operations');
+  const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'>('operations');
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -407,9 +411,10 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   </section>;
   if(access.portalOnly)return <PropertyResidentPortal tenantId={tenantId}/>;
   return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
-    {(access.canRoute||access.canReview)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+    {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
       <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>setView('operations')}>Property operations</button>
       {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
+      {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
       {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
     </nav>}
     {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
@@ -419,6 +424,7 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
       <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
         unitChoices={choices?.units} residentChoices={choices?.residents}/>
     </>}
+    {view==='dispatch'&&access.canDispatchVendorWork&&<PropertyVendorWork tenantId={tenantId} mode="manager"/>}
     {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer" followups={access.followups}/>}
   </section>;
 }

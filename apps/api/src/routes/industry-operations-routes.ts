@@ -7,9 +7,10 @@ import { db } from '../db.js';
 import { activityFeed, moduleWorkflowItems as items } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
+import { enforceChurchSubstitution } from '../lib/industry/church-substitution-review.js';
 import { constructionContract } from '../lib/industry/construction.js';
 import { checkConstructionChangeOrderBaseline } from '../lib/industry/construction-change-order.js';
-import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, snapshotConsignmentPeriod } from '../lib/industry/consignment.js';
+import { applyConsignmentSaleReturn, applyConsignmentStockHold, consignmentContract, consignmentPeriod, isConsignmentCustodyStage, snapshotConsignmentPeriod, validateClosedSaleAdjustment, validateConsignmentCustodyDates } from '../lib/industry/consignment.js';
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
@@ -74,6 +75,7 @@ class IndustryError extends Error {
 const invalid = (error: string) => new IndustryError(400, 'INDUSTRY_RECORD_INVALID', error);
 const notFound = () => new IndustryError(404, 'INDUSTRY_RECORD_NOT_FOUND', 'Record not found.');
 const badState = (error: string) => new IndustryError(409, 'INDUSTRY_STATE_CONFLICT', error);
+const managerRequired = () => new IndustryError(403, 'INDUSTRY_MANAGER_REQUIRED', 'Only a manager can review a substitution.');
 
 function respond(reply: FastifyReply, error: unknown) {
   if (error instanceof IndustryError) return reply.code(error.status).send({ code: error.code, error: error.message });
@@ -260,6 +262,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         const row = await db.transaction(async tx => {
           await lockScope(tx, tenantId, slug);
           await enforce(tx, tenantId, slug, input.kind, contract, { status: contract.initial, data }, userId, undefined, hasManagerAccess(request));
+          await enforceChurchSubstitution({tx,tenantId,slug,kind:input.kind,actorId:userId,canManage:hasManagerAccess(request),next:{status:contract.initial,data},badState,notFound,managerRequired});
           if (slug === 'consignment' && (input.kind==='consignor_agreement'||input.kind==='stock_item')) {
             // Uses the same per-tenant/module transaction lock as intake and
             // updates, so agreement activation and intake cannot race.
@@ -284,6 +287,32 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               }
             }
           }
+          if (slug==='consignment'&&input.kind==='period_adjustment') {
+            if(!validId(data.statementId)||!validId(data.saleId))throw invalid('Choose a closed statement and an original sale.');
+            const [statement]=await tx.select({data:items.data}).from(items).where(and(
+              ...statementScope(tenantId,data.consignorId),eq(items.id,data.statementId),
+            )).limit(1);
+            const [sale]=await tx.select({data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.id,data.saleId),eq(items.itemType,typeName('stock_item')),
+              inArray(items.status,['sold','settled','sale_returned']),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+            )).limit(1);
+            if(!statement||!sale)throw notFound();
+            let originalShare:number;
+            try {originalShare=validateClosedSaleAdjustment(data,statement.data,sale.data,new Date().toISOString().slice(0,10));}
+            catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            const [prior]=await tx.select().from(items).where(and(...scope(tenantId,'consignment'),
+              eq(items.itemType,typeName('period_adjustment')),
+              sql`(${items.data} ->> 'saleId' = ${data.saleId} OR lower(${items.data} ->> 'reference') = lower(${data.reference}))`,
+            )).limit(1);
+            if(prior){
+              if(Object.keys(data).every(key=>prior.data[key]===data[key]))return {record:prior,replay:true};
+              throw badState('This sale or evidence reference already has a correction. Keep the original and refer any change to finance.');
+            }
+            const latest=await latestConsignmentStatement(tx,tenantId,data.consignorId);
+            if(!latest)throw badState('A closed statement is required before posting a correction.');
+            Object.assign(data,{originalShareCents:originalShare,effectiveOn:consignmentPeriod(String(latest.month)).nextStart});
+          }
           if (slug==='consignment'&&input.kind==='period_statement') {
             const month=String(data.month);
             const period=consignmentPeriod(month);
@@ -300,14 +329,19 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
               sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
               inArray(items.status,['sold','settled','sale_returned']),sql`${items.data} ->> 'saleDate' <= ${period.through}`,
             )).limit(10001);
-            if(ledger.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
+            const adjustments=await tx.select({id:items.id,data:items.data}).from(items).where(and(
+              ...scope(tenantId,'consignment'),eq(items.itemType,typeName('period_adjustment')),
+              sql`${items.data} ->> 'consignorId' = ${data.consignorId}`,
+              sql`${items.data} ->> 'effectiveOn' <= ${period.through}`,
+            )).limit(10001);
+            if(ledger.length+adjustments.length>10000)throw badState('This ledger exceeds the supported close size. Keep the period open for review.');
             const [party]=await tx.select({title:items.title,data:items.data}).from(items).where(and(
               ...scope(tenantId,'consignment'),eq(items.itemType,typeName('consignor')),
               sql`${items.id} = ${data.consignorId}`,
             )).limit(1);
             if(!party)throw notFound();
             try {
-              const {totals,events}=snapshotConsignmentPeriod(month,ledger);
+              const {totals,events}=snapshotConsignmentPeriod(month,ledger,adjustments);
               if(latest&&latest.closingCents!==totals.openingCents)
                 throw new Error('Opening payable does not match the previous statement. Keep the period open for review.');
               const sourceDigest=createHash('sha256').update(JSON.stringify({tenantId,consignorId:data.consignorId,month,events})).digest('hex');
@@ -357,6 +391,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           const conflict = () => new IndustryError(409, 'INDUSTRY_VERSION_CONFLICT', 'Someone changed this record. Reload before retrying.');
           if (current.version !== input.expectedVersion) throw conflict();
           if(slug==='consignment'&&kind==='period_statement')throw badState('Closed periods cannot be rewritten.');
+          if(slug==='consignment'&&kind==='period_adjustment')throw badState('Recorded adjustments cannot be rewritten.');
           const status = input.status ?? current.status;
           if (status !== current.status && !contract.transitions[current.status]?.includes(status)) {
             throw badState('This record cannot move directly to that stage.');
@@ -369,8 +404,16 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             throw invalid('The workspace calculates the accounting reversal.');
           if(slug==='consignment'&&kind==='stock_item'&&status==='sale_returned'&&!hasManagerAccess(request))
             throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record sale returns.');
+          if(slug==='consignment'&&kind==='stock_item'&&(isConsignmentCustodyStage(status)||isConsignmentCustodyStage(current.status))
+            &&!hasManagerAccess(request))throw new IndustryError(403,'INDUSTRY_MANAGER_REQUIRED','Only a manager can record or complete a stock withdrawal.');
           const data = parseRecordData(contract, { ...current.data, ...input.data });
           if(slug==='consignment'&&kind==='stock_item'){
+            if(isConsignmentCustodyStage(status)){
+              if(input.title&&input.title!==current.title)throw badState('Keep the original item title in custody records.');
+              if(['sku','askingPriceCents'].some(key=>data[key]!==current.data[key]))throw badState('Keep the original item SKU and asking price during withdrawal.');
+              try {validateConsignmentCustodyDates({status,data},new Date().toISOString().slice(0,10));}
+              catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
+            }
             if(status==='sale_returned'&&input.title&&input.title!==current.title)
               throw badState('Keep the original sold item title with its return.');
             if(status==='sale_returned'&&current.status==='sold'){
@@ -388,6 +431,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             catch(error){if(error instanceof Error)throw badState(error.message);throw error;}
           }
           await enforce(tx, tenantId, slug, kind, contract, { status, data }, userId, current, hasManagerAccess(request));
+          await enforceChurchSubstitution({tx,tenantId,slug,kind,actorId:userId,canManage:hasManagerAccess(request),next:{status,data},current,badState,notFound,managerRequired});
           if(slug==='consignment'&&kind==='stock_item'&&status!==current.status){
             const eventDate=status==='sold'?data.saleDate:status==='settled'?data.settledDate:status==='sale_returned'?data.returnDate:null;
             if(typeof eventDate==='string'){

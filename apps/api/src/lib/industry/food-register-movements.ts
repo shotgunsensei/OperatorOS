@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db.js';
 import { drawerHasOfflineHold } from './food-register-offline-hold.js';
+import { registerRefundTotal } from './food-register-refund-totals.js';
 
 type Scope = { tenant: string; actor: string; drawer: string; manager: boolean };
 export const registerMovementInput = z.object({
@@ -50,7 +51,7 @@ export async function recordRegisterMovement(s: Scope, id: string, command: Inpu
     const net = await tx.execute<{ cash: string }>(sql`SELECT ${drawer.floatCents}::integer +
       (SELECT coalesce(sum(applied_cents),0)::bigint FROM food_register_cash_postings
         WHERE tenant_id=${s.tenant} AND drawer_id=${s.drawer}) +
-      ${registerMovementNet(s.tenant,s.drawer)} AS cash`);
+      ${registerMovementNet(s.tenant,s.drawer)} - ${registerRefundTotal(s.tenant,s.drawer)} AS cash`);
     const available = BigInt(net.rows[0].cash), magnitude = BigInt(command.amountCents);
     const postBalance = available + (command.kind === 'pay-in' ? magnitude : -magnitude);
     if (postBalance < 0n) throw new RegisterMovementError('REGISTER_MOVEMENT_EXCEEDS_CASH');

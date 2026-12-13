@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { Client } from 'pg';
-import { establishParitySession } from './parity-auth';
+import { establishParitySession, parityLoopbackOrigin } from './parity-auth';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
 const base = '/api/modules/techdeck/resolution-intelligence';
@@ -119,8 +119,8 @@ test('TechDeck Resolution Technician V1 imports, searches, reviews and downloads
     await page.goto('https://techdeck.operatoros.net/resolution-intelligence/ai-integration/ticket-completion-prompt'); await expect(workspace.getByRole('button', { name: 'Copy JSON Schema', exact: true })).toBeVisible();
     // Embedded routes use a platform session on the loopback host established by this same browser context.
     await establishParitySession(page.request);
-    await page.goto('https://127.0.0.1/modules/techdeck/resolution-intelligence'); await expect(workspace.getByRole('heading', { name: 'Find the evidence behind a resolution' })).toBeVisible();
-    await workspace.getByRole('link', { name: 'Prompt and templates' }).click(); await expect(page).toHaveURL('https://127.0.0.1/modules/techdeck/settings/ai-integration/ticket-completion-prompt'); await expect(workspace.getByRole('button', { name: 'Copy JSON template' })).toBeVisible();
+    await page.goto(`${parityLoopbackOrigin()}/modules/techdeck/resolution-intelligence`); await expect(workspace.getByRole('heading', { name: 'Find the evidence behind a resolution' })).toBeVisible();
+    await workspace.getByRole('link', { name: 'Prompt and templates' }).click(); await expect(page).toHaveURL(`${parityLoopbackOrigin()}/modules/techdeck/settings/ai-integration/ticket-completion-prompt`); await expect(workspace.getByRole('button', { name: 'Copy JSON template' })).toBeVisible();
     await page.goto(`https://techdeck.operatoros.net/resolution-intelligence/incidents/${incidentId}`); await expect(workspace.getByRole('heading', { name: 'Synthetic CAM WAL closeout' })).toBeVisible();
     await workspace.getByText('Review and correct native links', { exact: true }).click();
     await workspace.getByRole('checkbox', { name: 'Archive this incident and remove it from active retrieval.' }).check();

@@ -220,11 +220,61 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(replay.statusCode,200,replay.body);
     assert.deepEqual(replay.json(),statement);
     assert.equal((await call('POST',inventory,{...request,data:{...request.data,month:relative(-1,1).slice(0,7)}})).statusCode,409);
+    const correction={kind:'period_adjustment',title:'Closed sale correction',data:{
+      consignorId:cutoff.id,statementId:statement.id,saleId:carried.id,
+      adjustmentCents:-245,externalDate:k3,reference:'SYNTH-ADJ-104',reason:'Record evidenced consignor payable correction',
+    }};
+    assert.equal((await call('POST',inventory,correction,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,correction,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,saleId:left.id}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,effectiveOn:k3}})).statusCode,400);
+    const corrections=await Promise.all([call('POST',inventory,correction),call('POST',inventory,correction)]);
+    assert.deepEqual(corrections.map(r=>r.statusCode).sort(),[200,201],corrections.map(r=>r.body).join(' '));
+    const adjustment=corrections[0].json();
+    assert.equal(adjustment.id,corrections[1].json().id);
+    assert.equal(adjustment.data.adjustmentCents,-245);
+    assert.equal(adjustment.data.effectiveOn,relative(-2,1));
+    assert.equal(adjustment.data.originalShareCents,1200);
+    assert.equal((await call('POST',inventory,{...correction,data:{...correction.data,adjustmentCents:245}})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+adjustment.id,{expectedVersion:adjustment.version,title:'Rewrite correction'})).statusCode,409);
+    const originalAfter=await call('POST',inventory,request);
+    assert.deepEqual(originalAfter.json(),statement);
     const follow=await checked('POST',inventory,{...request,data:{...request.data,month:relative(-2,1).slice(0,7)}});
     assert.equal(follow.data.openingCents,1200);
-    assert.equal(follow.data.closingCents,1200);
+    assert.equal(follow.data.adjustmentCents,-245);
+    assert.equal(follow.data.adjustmentCount,1);
+    assert.equal(follow.data.closingCents,955);
     const listClerk=await call('GET',inventory,undefined,coworker,staff.currentTenantId);
     assert(!listClerk.json().records.some((record:IndustryRow)=>record.id===statement.id));
+
+    const prepareCustody=async(title:string)=>stage(inventory,await checked('POST',inventory,{
+      kind:'stock_item',title,data:{...stockData,consignorId:cutoff.id,sku:title,consignorShareBps:6000},
+    }),'on_floor');
+    const departure=await prepareCustody('Awaiting pickup chair');
+    const stockPath=inventory+'/'+departure.id;
+    const notice={custodyCause:'expiry_reviewed',noticeSentOn:relative(-1,20),noticeReference:'SYNTH-NOTICE-1',pickupDueOn:relative(-1,25)};
+    const withdraw={expectedVersion:departure.version,status:'withdrawn',data:notice};
+    assert.equal((await call('PATCH',stockPath,withdraw,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',stockPath,withdraw,outsider)).statusCode,404);
+    const frozenCustody=await stage(inventory,departure,'withdrawn',notice);
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:frozenCustody.version,status:'sold',data:{saleDate:today,saleCents:1000}})).statusCode,409);
+    const currentCustody=await checked('GET',inventory);
+    assert.equal(currentCustody.records.find((r:IndustryRow)=>r.id===departure.id).status,'withdrawn');
+    const handoff={handoffOn:today,handoffReference:'SYNTH-HANDOFF-2',handoffRecipient:'Charity desk receipt'};
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:frozenCustody.version,status:'donated',data:handoff})).statusCode,409);
+    const authorized={expectedVersion:frozenCustody.version,status:'donated',data:{...handoff,donationAuthorization:'SYNTH-CONSENT-17'}};
+    const duplicateDonation=await Promise.all([call('PATCH',stockPath,authorized),call('PATCH',stockPath,authorized)]);
+    assert.deepEqual(duplicateDonation.map(r=>r.statusCode).sort(),[200,409],duplicateDonation.map(r=>r.body).join(' '));
+    const donated=duplicateDonation.find(r=>r.statusCode===200)!.json();
+    assert.equal(donated.data.donationAuthorization,'SYNTH-CONSENT-17');
+    assert.equal(donated.data.consignorShareBps,6000);
+    assert.equal((await call('PATCH',stockPath,{expectedVersion:donated.version,data:{handoffReference:'REWRITE'}})).statusCode,409);
+    const recall=await prepareCustody('Recalled stock pickup');
+    const recalled=await stage(inventory,recall,'withdrawn',{...notice,custodyCause:'recall',noticeReference:'SYNTH-RECALL-110'});
+    assert.equal((await call('PATCH',inventory+'/'+recall.id,{...authorized,expectedVersion:recalled.version})).statusCode,409);
+    const collected=await stage(inventory,recalled,'picked_up',{...handoff,handoffReference:'SYNTH-PICKUP-110',handoffRecipient:'Owner handoff receipt'});
+    assert.equal(collected.status,'picked_up');
+    assert.equal(collected.data.donationAuthorization,undefined);
 
     const rec={kind:'pos_review',title:'POS review / synthetic',data:{sourceSha256:'a'.repeat(64),totalRows:2,reviewed:2,duplicates:0,conflicts:0,invalid:0,unresolved:0,saleBasisCents:10001,refundBasisCents:2000}};
     const concurrent=await Promise.all([call('POST',inventory,rec),call('POST',inventory,rec)]);

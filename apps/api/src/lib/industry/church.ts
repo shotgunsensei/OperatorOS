@@ -58,6 +58,20 @@ const serviceTemplate=(input:unknown) => {
 };
 
 export const churchContract = {
+  coverage_substitution: {
+    parse:record({coverageId:id,replacementVolunteerId:id,coverageVersion:{
+      max:10,required:true,check:value=>/^[1-9]\d*$/.test(value)&&Number(value)<=2_147_483_647,
+    }}),
+    initial:'pending',parent:{kind:'coverage',field:'coverageId'},
+    transitions:{pending:['approved','rejected'],approved:[],rejected:[]},
+    validateState(next,current) {
+      if(!current)return;
+      if(current.status!=='pending')throw new Error('This substitution has already been reviewed.');
+      if(Object.keys(next.data).some(key=>next.data[key]!==current.data[key]))
+        throw new Error('The requested replacement and coverage version cannot be changed.');
+      if(next.status==='pending')throw new Error('Approve or reject the pending request.');
+    },
+  },
   volunteer_blackout: {
     parse: record({ volunteerId:id, from:day, through:day }),
     initial:'blocked', managerWriteOnly:true, parent:{kind:'volunteer',field:'volunteerId'},

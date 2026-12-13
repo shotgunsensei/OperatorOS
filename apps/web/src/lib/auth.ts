@@ -3331,9 +3331,17 @@ export interface FoodRegisterCashCommand { operationId: string; expectedVersion:
 export interface FoodRegisterCashResult { receiptId: string | null; version: number; remainingCents: number; changeCents: number }
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
+  drawerId:string;
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
-export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number }
+export interface FoodRegisterClose { countedCents: number; expectedCents: number; varianceCents: number; movementNetCents: number; refundedCashCents:number }
+export interface FoodRegisterRefundInput { amountCents:number; reason:string }
+export interface FoodRegisterRefund extends FoodRegisterRefundInput {
+  id:string; receiptId:string; recordedAt:string; recordedBy:string|null;
+}
+export interface FoodRegisterRefundPage {
+  refunds:FoodRegisterRefund[]; totalRefundedCents:number; remainingRefundableCents:number; canRecord:boolean; nextCursor:string|null;
+}
 export interface FoodRegisterShift extends FoodRegisterClose { drawerId:string; openedAt:string; closedAt:string }
 export interface FoodRegisterMovementInput { kind: 'pay-in'|'pay-out'|'drop'; amountCents: number; reason: string }
 export interface FoodRegisterMovementAudit extends FoodRegisterMovementInput {
@@ -3401,6 +3409,10 @@ export const foodRegisterApi = {
     foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
   receipt: (tenant: string, drawer: string, id: string) =>
     foodRegisterFetch<FoodRegisterReceipt>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
+  receiptRefunds:(tenant:string,drawer:string,receipt:string,after?:string)=>
+    foodRegisterFetch<FoodRegisterRefundPage>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds'+registerParams(after)),
+  recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>
+    foodRegisterFetch<FoodRegisterRefund>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds/'+encodeURIComponent(id),'PUT',command),
   receipts: (tenant: string, drawer: string, after?: string) =>
     foodRegisterFetch<{receipts:FoodRegisterReceiptSummary[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/receipts'+registerParams(after)),
   closedShifts:(tenant:string,station:string,after?:string)=>

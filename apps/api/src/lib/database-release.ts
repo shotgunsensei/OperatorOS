@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { seedNativeV2Catalog, verifyNativeV2Catalog } from './native-v2-catalog-db-init.js';
 import { databasePool, db } from '../db.js';
+import { applyPropertyVendorWorkSchema, verifyPropertyVendorWorkSchema } from './industry/property-vendor-work.js';
 import { applyPropertyCasesSchema, verifyPropertyCasesSchema, applyPropertyCaseFollowupSchema, verifyPropertyCaseFollowupSchema } from './industry/property-cases-db.js';
 import { ensureBaseTables, ensureExtendedTables } from './db-init.js';
 import {
@@ -76,6 +77,7 @@ import { ensureOutCallResourceTables, verifyOutCallResourceTables } from './outc
 import { ensureFoodRegisterOfflineCash, verifyFoodRegisterOfflineCash } from './industry/food-register-offline-cash.js';
 import { ensureFoodRegisterOffline, verifyFoodRegisterOffline } from './industry/food-register-offline.js';
 import { ensureFoodRegisterAvailability, verifyFoodRegisterAvailability } from './industry/food-register-availability.js';
+import { ensureFoodRegisterCashRefunds, verifyFoodRegisterCashRefunds } from './industry/food-register-refunds-db-init.js';
 import { ensureFoodRegisterKitchenRecovery, verifyFoodRegisterKitchenRecovery } from './industry/food-register-kitchen-recovery-db-init.js';
 import { ensureFoodRegisterKitchenActions, verifyFoodRegisterKitchenActions } from './industry/food-register-kitchen-actions.js';
 import { ensureFoodRegisterKitchenStaff, verifyFoodRegisterKitchenStaff } from './industry/food-register-kitchen-access.js';
@@ -178,6 +180,8 @@ const OPERATIONS: Readonly<Record<DatabaseReleaseStep['id'], () => Promise<unkno
   hoa_private_case_portal: () => applyPropertyCasesSchema(databasePool),
   hoa_private_case_followups: () => applyPropertyCaseFollowupSchema(databasePool),
   food_register_offline_kitchen_recovery: ensureFoodRegisterKitchenRecovery,
+  food_register_cash_refunds: ensureFoodRegisterCashRefunds,
+  hoa_private_vendor_work: () => applyPropertyVendorWorkSchema(databasePool),
   core_suite_trial_tables: ensureCoreSuiteTrialTables,
   forward_commerce_contract: ensureForwardCommerceContract,
 };
@@ -777,6 +781,8 @@ export async function verifyOperatorOSDatabaseRelease(): Promise<void> {
   await verifyPropertyCasesSchema(databasePool);
   await verifyPropertyCaseFollowupSchema(databasePool);
   await verifyFoodRegisterKitchenRecovery();
+  await verifyFoodRegisterCashRefunds();
+  await verifyPropertyVendorWorkSchema(databasePool);
 }
 
 export async function applyOperatorOSDatabaseRelease(report: StepReporter = () => {}): Promise<void> {
