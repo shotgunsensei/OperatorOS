@@ -243,9 +243,9 @@ export const petContract = {
         r.targetPercentSnapshot<1||r.targetPercentSnapshot>100||typeof r.minimumTrialsSnapshot!=='number'||
         !Number.isInteger(r.minimumTrialsSnapshot)||r.minimumTrialsSnapshot<1||r.minimumTrialsSnapshot>100))
         throw new Error('PET_PROGRESS_TARGET_INVALID');
-      const progress=hasMeasure?{trainingGoalId:id(r.trainingGoalId),observedAttempts:r.observedAttempts as number,
+      const progress:Data=hasMeasure?{trainingGoalId:id(r.trainingGoalId),observedAttempts:r.observedAttempts as number,
         observedSuccesses:r.observedSuccesses as number,shareProgress:r.shareProgress as boolean}:{};
-      const goal=hasSnapshot?{goalLabelSnapshot:string(r.goalLabelSnapshot,100),targetPercentSnapshot:r.targetPercentSnapshot as number,
+      const goal:Data=hasSnapshot?{goalLabelSnapshot:string(r.goalLabelSnapshot,100),targetPercentSnapshot:r.targetPercentSnapshot as number,
         minimumTrialsSnapshot:r.minimumTrialsSnapshot as number}:{};
       return { ...progress, ...goal, ...(hasRoom ? {roomId: r.roomId === null ? null : id(r.roomId)} : {}), ...(hasWorker ? {workerQualificationId: r.workerQualificationId === null ? null : id(r.workerQualificationId)} : {}), ...(hasPackage ? {packageId: r.packageId === null ? null : id(r.packageId)} : {}), petId: id(r.petId), date: date(r.date), startTime: time(r.startTime), duration: duration(r.duration), staff: string(r.staff, 100), location: string(r.location, 140), instruction: string(r.instruction, 600, false), followUp: string(r.followUp, 600, false), ...(hasHomework ? {ownerHomework: string(r.ownerHomework, 1200, false)} : {}), ...(hasReport ? { careOutcome: string(r.careOutcome, 20), ownerSummary: string(r.ownerSummary, 1000) } : {}) };
     },
