@@ -1,0 +1,7 @@
+# Dated stop finite-stock acceptance: disposable proof only
+
+The fixture reuses real signed private pickup operations. Both requests belong to the currently assigned station cashier and are attached to different reviewed pickup slots, with authentic held ticket, exact stop/date/menu/plan/order/allocation version and actual manager count evidence. Both contend for the same single-item cap. This does not relax the one assigned cashier rule or claim a shared customer portal. Changes to the exact stop/review/count fail closed; replay of a previously recorded test claim never adds capacity.
+
+Lock ordering matches private pickup allocation: tenant advisory lock → current station/stop share → exact order lock; never acquire the drawer lock behind station. Test scope selected exact disposable loopback DB only, and its route is installed by the test fixture only. No production mounting, stock journal writes, card/cash posting, tender or payment; the ordinary order remains a real preexisting held ticket, unchanged.
+
+Do not interpret this as available stock or checkout settlement. Manual observations are not automatic remaining quantities; production will require actual stop-scoped allocation authority, cross-stop counted supply controls, immutable cancellation/consumption of reservation quantities, tender and offline integration, and review of paid/recovered evidence. This fixture never reclaims, fulfills or decrements stock.

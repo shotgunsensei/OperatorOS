@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createCareInvitationRehearsal,CareRehearsalRefusal } from './fixtures/church-care-invitation-rehearsal.js';
+
+const config={tenantId:'test',coordinators:['coord'],reviewers:['review','other-review'],adults:['adult','other-adult']};
+const who=(userId:string,tenantId='test')=>({userId,tenantId});
+const blocked=(fn:()=>unknown,status=404)=>assert.throws(fn,e=>e instanceof CareRehearsalRefusal&&e.status===status);
+test('Only the expressly invited adult can consent; reviewer gets finite codes with no participants',()=>{
+  let clock=1_000;
+  const lab=createCareInvitationRehearsal(config,()=>clock,()=> 'OPAQUE');
+  const invite=lab.invite(who('coord'),{adultId:'adult',reviewerId:'review',reviewEndsAt:2_000,eraseAt:3_000});
+  blocked(()=>lab.readReviewer(who('review'),invite.id));
+  blocked(()=>lab.consent(who('other-adult'),invite.id,1,'grant'));
+  blocked(()=>lab.consent(who('coord'),invite.id,1,'grant'));
+  blocked(()=>lab.readAdult(who('adult','other-tenant'),invite.id));
+  assert.equal(lab.consent(who('adult'),invite.id,1,'grant').consent,'granted');
+  blocked(()=>lab.readReviewer(who('other-review'),invite.id));
+  assert.equal(lab.recordReview(who('review'),invite.id,2,'staff-reviewed').receipt?.code,'staff-reviewed');
+  blocked(()=>lab.recordReview(who('review'),invite.id,2,'staff-reviewed'),409);
+  assert.deepEqual(Object.keys(lab.readReviewer(who('review'),invite.id)).sort(),['id','receipt','reviewEndsAt','version']);
+  clock=2_000;
+  blocked(()=>lab.readReviewer(who('review'),invite.id));
+  assert.equal(lab.consent(who('adult'),invite.id,3,'withdraw').consent,'withdrawn');
+  blocked(()=>lab.consent(who('adult'),invite.id,4,'grant'),409);
+  clock=3_000;
+  assert.equal(lab.sweep(),1);
+  assert.equal(lab.count(),0);
+  blocked(()=>lab.readAdult(who('adult'),invite.id));
+});
+test('Decline never exposes reviewer details, and expired records erase on access without revival',()=>{
+  let clock=1_000;
+  const lab=createCareInvitationRehearsal(config,()=>clock,()=> 'OPAQUE');
+  blocked(()=>lab.invite(who('coord'),{adultId:'adult',reviewerId:'review',reviewEndsAt:2_000,eraseAt:2_000}),409);
+  const invite=lab.invite(who('coord'),{adultId:'adult',reviewerId:'review',reviewEndsAt:2_000,eraseAt:3_000});
+  assert.equal(lab.consent(who('adult'),invite.id,1,'decline').consent,'declined');
+  blocked(()=>lab.readReviewer(who('review'),invite.id));
+  blocked(()=>lab.consent(who('adult'),invite.id,2,'grant'),409);
+  clock=3_000;
+  blocked(()=>lab.readAdult(who('adult'),invite.id));
+  assert.equal(lab.count(),0);
+  assert.throws(()=>createCareInvitationRehearsal({...config,reviewers:['adult']},()=>clock,()=> 'OPAQUE'));
+});
