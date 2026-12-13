@@ -21,7 +21,7 @@ const review = z.object({expectedVersion:version,status:z.enum(['under_review','
 function actor(request: FastifyRequest): PropertyActor {
   const auth = request as FastifyRequest & { tenantContext: TenantContext; user:{id:string}; tenantModuleAccessLevel:string; hoaPortalOnly?:boolean };
   const manager = !auth.hoaPortalOnly && (auth.tenantModuleAccessLevel==='manager' || (auth.tenantModuleAccessLevel==='user' &&
-    ['owner','admin'].includes(auth.tenantContext.role)));
+    auth.tenantContext.membershipRole!==null && ['owner','admin'].includes(auth.tenantContext.membershipRole)));
   return { tenantId:auth.tenantContext.tenantId, userId:auth.user.id, manager };
 }
 function respond(reply: FastifyReply, request: FastifyRequest, error:unknown) {
@@ -76,6 +76,10 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       if(level!=='user' && level!=='manager') throw new PropertyCaseError('HOA_CASE_NOT_FOUND');
       return await service.reviewerWorkspace(actor(request));
     } catch(error){return respond(reply,request,error);}
+  });
+  app.get(base+'/routing-options',read,async(request,reply)=>{
+    try {empty.parse(request.query);return await service.routingOptions(actor(request));}
+    catch(error){return respond(reply,request,error);}
   });
   app.get(base+'/routing',read,async(request,reply)=>{
     try {empty.parse(request.query);return await service.listRoutingQueue(actor(request));}

@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
+import PropertyOperations from './PropertyOperations';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
@@ -133,6 +134,16 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
       if(!signal.aborted)setAnnouncement(enabled?'Private report access granted for this unit.':'Private report access removed for this unit.');
     });
   }
+  function limitToPortal(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data=new FormData(event.currentTarget);
+    if(data.get('confirm')!=='on')return;
+    const userId=text(data,'limitedPerson');
+    void run(async signal=>{
+      await request<{portalOnly:boolean}>(tenantId,'/portal-only'+reference(userId),signal,'PUT',{});
+      if(!signal.aborted)setAnnouncement('This account is restricted to the private property portal.');
+    });
+  }
   function route(event:FormEvent<HTMLFormElement>,item:RouteItem) {
     event.preventDefault();const user=text(new FormData(event.currentTarget),'reviewer')||null;
     void run(async signal=>{
@@ -207,8 +218,20 @@ function Cases({tenantId,mode,reviewerChoices=[],unitChoices=[],residentChoices=
             <label style={label}>Private reporting access<select name="access" defaultValue="grant" disabled={busy}>
               <option value="grant">Grant access</option><option value="revoke">Remove access</option>
             </select></label>
+            <small>Granting resident reporting also limits this account to the private portal. Removing residency does not restore operations access.</small>
             <button style={buttonStyles.primary} disabled={busy}>Save resident access</button>
           </form>}
+        {!!residentChoices.length&&<details>
+          <summary>Restrict a vendor or reviewer to the portal</summary>
+          <form style={label} onSubmit={limitToPortal}>
+            <label style={label}>Account<select name="limitedPerson" defaultValue="" required disabled={busy}>
+              <option value="" disabled>Select an account</option>{residentChoices.map(choice=><option value={choice.id} key={choice.id}>{choice.name}</option>)}
+            </select></label>
+            <label><input name="confirm" type="checkbox" required disabled={busy}/> Keep this account out of the general HOA workspace.</label>
+            <small>This does not grant access to reports. A reviewer still needs an explicit case assignment.</small>
+            <button style={buttonStyles.secondary} disabled={busy}>Restrict account</button>
+          </form>
+        </details>}
       </section>
       <section style={card} aria-label="Case routing queue">
       {!overview.routing?.length&&<p>No open cases need routing.</p>}
@@ -284,5 +307,60 @@ function ResidentPortal({tenantId}:{tenantId:string}) {
       </nav>}
       <PropertyPrivateCases tenantId={tenantId} mode={ready.canReview?mode:'resident'}/>
     </>}
+  </section>;
+}
+
+/** Intended integration entry. Do not construct the ordinary board before
+ * the server resolves whether the active subject is portal-only. */
+type EntryProps={tenantId:string;canWrite:boolean;renderLegacy?:()=>ReactNode};
+export function PropertyWorkspaceEntry(props:EntryProps) {
+  return <WorkspaceEntry key={props.tenantId} {...props}/>;
+}
+
+function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
+  const [access,setAccess]=useState<{portalOnly:boolean;canRoute:boolean;canReview:boolean}|null>(null);
+  const [choices,setChoices]=useState<{units:Choice[];residents:Choice[];reviewers:Choice[]}|null>(null);
+  const [error,setError]=useState('');
+  const [directoryError,setDirectoryError]=useState('');
+  const [reload,setReload]=useState(0);
+  const [view,setView]=useState<'operations'|'routing'|'review'>('operations');
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setView('operations');
+    void request<{portalOnly:boolean;canRoute:boolean;canReview:boolean}>(tenantId,'/access',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setAccess(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[tenantId,reload]);
+
+  useEffect(()=>{
+    if(!access?.canRoute||access.portalOnly||view!=='routing')return;
+    const controller=new AbortController();
+    void request<{units:Choice[];residents:Choice[];reviewers:Choice[]}>(tenantId,'/routing-options',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setChoices(data);})
+      .catch(reason=>{if(!controller.signal.aborted)setDirectoryError(reason instanceof CaseError?reason.message:fallback);});
+    return ()=>controller.abort();
+  },[access,tenantId,view]);
+
+  if(!access)return <section style={card} aria-label="Property workspace access">
+    {error?<><p role="alert">{error}</p><button type="button" style={buttonStyles.secondary} onClick={()=>setReload(n=>n+1)}>Check access again</button></>:
+      <p role="status">Checking property workspace access…</p>}
+  </section>;
+  if(access.portalOnly)return <PropertyResidentPortal tenantId={tenantId}/>;
+  return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
+    {(access.canRoute||access.canReview)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>setView('operations')}>Property operations</button>
+      {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
+      {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
+    </nav>}
+    {view==='operations'&&<><PropertyOperations tenantId={tenantId} canWrite={canWrite}/>{renderLegacy?.()}</>}
+    {view==='routing'&&access.canRoute&&<>
+      {directoryError&&<p role="alert">{directoryError}</p>}
+      {!choices&&!directoryError&&<p role="status">Loading authorized routing choices…</p>}
+      <PropertyPrivateCases tenantId={tenantId} mode="manager" reviewerChoices={choices?.reviewers}
+        unitChoices={choices?.units} residentChoices={choices?.residents}/>
+    </>}
+    {view==='review'&&access.canReview&&<PropertyPrivateCases tenantId={tenantId} mode="reviewer"/>}
   </section>;
 }

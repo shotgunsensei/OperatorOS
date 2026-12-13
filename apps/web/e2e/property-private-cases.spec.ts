@@ -11,12 +11,14 @@ const description='A synthetic concern that must not enter the general HOA work 
 
 async function installBundle(context:BrowserContext, fixture:(request:{
   path:string;method:string;headers:Record<string,string>;body:unknown;
-})=>{status:number;body?:unknown;abort?:boolean}) {
+})=>{status:number;body?:unknown;abort?:boolean}, target:'portal'|'entry'='portal') {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
-      import { PropertyResidentPortal } from './PropertyPrivateCases';
-      createRoot(document.getElementById('root')!).render(<PropertyResidentPortal tenantId={${JSON.stringify(tenantId)}} />);`,
+      import { PropertyResidentPortal, PropertyWorkspaceEntry } from './PropertyPrivateCases';
+      createRoot(document.getElementById('root')!).render(${target==='entry'
+        ? '<PropertyWorkspaceEntry tenantId='+JSON.stringify(tenantId)+' canWrite={true} renderLegacy={()=> <p>Legacy records fixture</p>}/>'
+        : '<PropertyResidentPortal tenantId='+JSON.stringify(tenantId)+'/>'});`,
     loader:'tsx',
   },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
     bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
@@ -61,6 +63,19 @@ test('resident portal refuses unscoped users before requesting private workspace
   expect(paths).toEqual(['/access']);
 });
 
+test('workspace admission fails closed rather than rendering operational or legacy content',async({page,context})=>{
+  const paths:string[]=[];
+  await installBundle(context,({path})=>{
+    paths.push(path);
+    return {status:503};
+  },'entry');
+  await openFixture(page);
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await expect(page.getByText('Property work orders')).toHaveCount(0);
+  await expect(page.getByText('Legacy records fixture')).toHaveCount(0);
+  expect(paths).toEqual(['/access']);
+});
+
 test('a lost submit response retries the same resident report reference and recovers one receipt',async({page,context})=>{
   let first:{path:string;body:unknown}|null=null;
   let captured=0;
@@ -72,7 +87,7 @@ test('a lost submit response retries the same resident report reference and reco
     if(!first){first={path,body};captured++;return {status:200,abort:true};}
     expect({path,body}).toEqual(first);
     return {status:200,body:{id:path.slice(1),status:'received',version:1,update:null}};
-  });
+  },'entry');
   await openFixture(page);
   await expect(page.getByLabel('Unit')).toBeVisible();
   await page.getByLabel('Unit').selectOption(unit.id);

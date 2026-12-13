@@ -349,12 +349,13 @@ export function requireTenantModuleAccess(moduleSlug: string, scope?: 'hoa-priva
     }
 
     try {
-      const decision = await requireTenantModuleAccessDecision(request, ctx.tenantId, moduleSlug);
+      const portal=moduleSlug===propertyModuleSlug && scope==='hoa-private-portal';
+      // A private property session must use the real membership and module
+      // grants even for support/admin identities. Generic defaults stay intact.
+      if(portal && !ctx.membershipRole) return denyTenantNotFound(reply);
+      const decision = await requireTenantModuleAccessDecision(request, ctx.tenantId, moduleSlug,
+        portal?{requireTenantGrants:true}:undefined);
       if(decision.moduleSlug===propertyModuleSlug) {
-        const portal=scope==='hoa-private-portal';
-        // Platform authority is not a substitute for actual membership in a
-        // resident/board case. Generic platform administration is unchanged.
-        if(portal && !ctx.membershipRole) return denyTenantNotFound(reply);
         let limited:boolean;
         try { limited=await readPropertyPortalBoundary(databasePool,ctx.tenantId,user.id,portal); }
         catch { return reply.code(503).send({code:'HOA_CASE_ACCESS_UNAVAILABLE',error:'Property access could not be confirmed.'}); }

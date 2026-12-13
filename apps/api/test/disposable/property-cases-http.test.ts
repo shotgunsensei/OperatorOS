@@ -98,6 +98,17 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal((await readGeneric(resident,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await readGeneric(resident,'work-items')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await readGeneric(manager,'industry-operations')).statusCode,200);
+    assert.equal((await call('GET','/routing-options',resident)).statusCode,403);
+    assert.equal((await call('GET','/routing-options',vendor)).statusCode,403);
+    const options=await call('GET','/routing-options',manager);
+    assert.equal(options.statusCode,200,options.body);
+    assert.deepEqual(options.json().units,[{id:unit.id,name:'Synthetic property · TEST-1'}]);
+    for(const key of ['residents','reviewers']){
+      const picks=options.json()[key] as Array<{id:string;name:string}>;
+      assert.ok(picks.some(person=>person.id===resident.id));
+      assert.ok(picks.every(person=>person.id!==outsider.id&&person.id!==manager.id));
+      assert.ok(picks.every(person=>Object.keys(person).sort().join(',')==='id,name'));
+    }
     assert.equal((await readGeneric(resident,'industry-operations','consignment')).statusCode,200);
     const filtered=await search();
     assert.equal(filtered.statusCode,200,filtered.body);
@@ -159,6 +170,11 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal((await call('GET','/'+id,resident)).statusCode,404);
     await db.update(accounts).set({platformRole:'super_admin'}).where(eq(accounts.id,outsider.id));
     assert.equal((await call('GET','/access',outsider,undefined,tenant)).statusCode,404);
+    await db.insert(tenantUsers).values({tenantId:tenant,userId:outsider.id,role:'member'});
+    const boundSupport=await call('GET','/access',outsider,undefined,tenant);
+    assert.equal(boundSupport.statusCode,200,boundSupport.body);
+    assert.deepEqual(boundSupport.json(),{portalOnly:false,canRoute:false,canReview:false});
+    assert.equal((await call('GET','/routing',outsider,undefined,tenant)).statusCode,403);
     await db.update(accounts).set({platformRole:'user'}).where(eq(accounts.id,outsider.id));
     assert.equal((await readGeneric(resident,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
     assert.equal((await readGeneric(resident,'work-items')).json().code,'HOA_PORTAL_ONLY');

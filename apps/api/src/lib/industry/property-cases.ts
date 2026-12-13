@@ -209,6 +209,30 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
+    async routingOptions(actor:PropertyActor) {
+      if(!actor.manager)throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
+      return transaction(actor,async client=>{
+        await assertRouting(client,actor);
+        const units=await client.query<{id:string;name:string}>(`
+          SELECT id, concat_ws(' · ',data->>'propertyName',data->>'unitCode') AS name
+          FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='hoa-property-management'
+            AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL
+          ORDER BY name,id LIMIT 250
+        `,[actor.tenantId]);
+        const people=await client.query<{id:string;name:string;role:Role}>(`
+          SELECT u.id,u.name,m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.user_id<>$2 AND u.status='active' AND u.deleted_at IS NULL
+          ORDER BY u.name,u.id LIMIT 250
+        `,[actor.tenantId,actor.userId]);
+        const option=({id,name}:{id:string;name:string})=>({id,name});
+        return {
+          units:units.rows,
+          residents:people.rows.filter(p=>p.role==='member'||p.role==='viewer').map(option),
+          reviewers:people.rows.filter(p=>p.role!=='viewer').map(option),
+        };
+      });
+    },
+
     async listRoutingQueue(actor: PropertyActor) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
