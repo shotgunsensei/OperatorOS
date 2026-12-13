@@ -55,6 +55,21 @@ async function start(page:Page,path:string,rows:Row[]){
   if(r.request().method()==='GET')return r.fulfill({json:{records:rows,capabilities:{manager:true},nextCursor:null}});
   if(r.request().method()==='POST'){
     const d=r.request().postDataJSON();
+    if(d.kind==='markdown_plan'){
+      expect(d.data).toMatchObject({stockId:'fixture-markdown-1',expectedVersion:1,oldCents:9500,newCents:8201,
+        reference:'MD-NEW-071',reviewed:true});
+      const saved=row('fixture-plan-new','markdown_plan','New proposed markdown','scheduled',
+        {...d.data,sku:'MD-PLATE',stockTitle:'Plate'});
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
+    if(d.kind==='markdown_application'){
+      expect(d.data).toEqual({planId:'fixture-plan-due',reviewed:true});
+      const stock=rows.find(item=>item.id==='fixture-markdown-1')!;
+      rows[rows.indexOf(stock)]={...stock,version:stock.version+1,data:{...stock.data,askingPriceCents:7901}};
+      const saved=row('fixture-apply-1','markdown_application','Applied markdown','applied',
+        {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
+      rows.push(saved);return r.fulfill({status:201,json:saved});
+    }
     if(d.kind==='cycle_count'){
       expect(d.data.reviewed).toBe(true);
       expect(d.data.reference).toBe('COUNT-ISSUE-071');
@@ -119,6 +134,48 @@ async function start(page:Page,path:string,rows:Row[]){
  });
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
+
+test('manager schedules a future markdown then independently applies a previously due price',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const soon=new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
+ const old=new Date(Date.now()-2*86_400_000).toISOString().slice(0,10);
+ const rows=[
+  row('fixture-markdown-1','stock_item','Plate','on_floor',{sku:'MD-PLATE',askingPriceCents:9500,consignorShareBps:6000}),
+  row('fixture-plan-due','markdown_plan','Previous approved markdown','scheduled',{
+    stockId:'fixture-markdown-1',sku:'MD-PLATE',stockTitle:'Plate',expectedVersion:1,oldCents:9500,newCents:7901,
+    effectiveOn:old,reference:'MD-DUE-071',reason:'Older markdown ready to apply.',
+  }),
+ ];
+ await start(page,'markdowns',rows);
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ const region=page.getByRole('region',{name:'Inventory markdowns'});
+ const form=region.getByRole('form',{name:'Schedule markdown'});
+ await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
+ await expect(form.getByText('Current asking price: $95.00')).toBeVisible();
+ await form.getByLabel('New lower price (USD)').fill('82.01');
+ await form.getByLabel('Effective date (UTC)').fill(soon);
+ await form.getByLabel('Markdown reference').fill('MD-NEW-071');
+ await form.getByLabel('Why mark this item down?').fill('Wait until next advertised promotion.');
+ await form.getByRole('checkbox',{name:/reviewed the original price/}).check();
+ await form.getByRole('button',{name:'Schedule reviewed markdown'}).click();
+ await expect(region.getByText('Markdown scheduled. No stock price changed.')).toBeVisible();
+ await region.getByText(/MD-NEW-071 · MD-PLATE/).click();
+ await expect(region.getByText('Not due yet. No price has changed.')).toBeVisible();
+ expect(rows.find(item=>item.id==='fixture-markdown-1')!.data.askingPriceCents).toBe(9500);
+ await region.getByText(/MD-DUE-071 · MD-PLATE/).click();
+ const apply=region.getByRole('form',{name:'Apply markdown MD-DUE-071'});
+ await apply.getByRole('checkbox',{name:/apply the reviewed price/i}).check();
+ await apply.getByRole('button',{name:'Apply due markdown'}).click();
+ await expect(region.getByText('Markdown applied to the current asking price. No payment or previous sale changed.')).toBeVisible();
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ await region.getByText(/MD-DUE-071 · MD-PLATE/).click();
+ await expect(region.getByText(/Applied .* UTC · Audit fixture-apply-1/)).toBeVisible();
+ await region.getByText(/MD-NEW-071 · MD-PLATE/).click();
+ await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
+ await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
+ await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
 
 test('manager seals a phone spot count with exact scan and a missing-item correction reference',async({page})=>{
  await page.setViewportSize({width:390,height:844});

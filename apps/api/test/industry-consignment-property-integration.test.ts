@@ -149,6 +149,73 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const now=new Date(), today=now.toISOString().slice(0,10);
     const tomorrow=new Date(now.getTime()+86_400_000).toISOString().slice(0,10);
     const yesterday=new Date(now.getTime()-86_400_000).toISOString().slice(0,10);
+    const markdownFixture=await createCycleItem('Markdown fixture current','MARKDOWN-LIVE');
+    const markdownBody={kind:'markdown_plan',title:'Markdown schedule fixture',data:{
+      stockId:markdownFixture.id,expectedVersion:markdownFixture.version,oldCents:9500,newCents:7901,
+      effectiveOn:tomorrow,reference:'MARKDOWN-001',reason:'Scheduled seasonal clearance.',reviewed:true,
+    }};
+    const action=(planId:string)=>({kind:'markdown_application',title:'Apply fixture markdown',data:{planId,reviewed:true}});
+    const unauthorized=await call('POST',inventory,markdownBody,coworker,staff.currentTenantId);
+    assert.equal(unauthorized.statusCode,403,unauthorized.body);
+    assert.equal((await call('POST',inventory,markdownBody,outsider)).statusCode,404);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,effectiveOn:today}})).statusCode,409);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,expectedVersion:1}})).statusCode,409);
+    const intent=await checked('POST',inventory,markdownBody);
+    const replayedIntent=await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,reference:'markdown-001'}});
+    assert.equal(replayedIntent.statusCode,200,replayedIntent.body);
+    assert.equal(replayedIntent.json().id,intent.id);
+    assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,newCents:7801}})).statusCode,409);
+    assert.equal((await call('POST',inventory,action(intent.id))).statusCode,409);
+    assert.equal((await call('POST',inventory,action(intent.id),coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('PATCH',inventory+'/'+intent.id,{expectedVersion:intent.version,title:'Rewrite plan'})).statusCode,409);
+    assert.equal((await call('PATCH',inventory+'/'+markdownFixture.id,{
+      expectedVersion:markdownFixture.version,data:{askingPriceCents:8900},
+    })).statusCode,409);
+    // Seed a synthetic previously-scheduled plan as if UTC advanced. Never
+    // mutate the API-created intent's audited date or the machine clock.
+    const seedDue=async(stock:IndustryRow,reference:string,price:number)=>{
+      const [row]=await db.insert(moduleWorkflowItems).values({
+        tenantId:staff.currentTenantId,createdByUserId:staff.id,moduleSlug:'consignment',
+        itemType:'industry_v1:markdown_plan',status:'scheduled',title:'Previously scheduled fixture',
+        data:{...intent.data,stockId:stock.id,expectedVersion:stock.version,oldCents:stock.data.askingPriceCents as number,
+          newCents:price,effectiveOn:yesterday,reference,sku:String(stock.data.sku),stockTitle:'Previously scheduled fixture'},
+      }).returning({id:moduleWorkflowItems.id});
+      return row.id;
+    };
+    const dueId=await seedDue(markdownFixture,'MARKDOWN-DUE',7901);
+    assert.equal((await call('POST',inventory,action(dueId),outsider)).statusCode,404);
+    const reserved=await createCycleItem('Markdown fixture held','MARKDOWN-HELD');
+    const oldId=await seedDue(reserved,'MARKDOWN-STALE',7101);
+    const reservedResult=await stage(inventory,reserved,'held');
+    assert.equal((await call('POST',inventory,action(oldId))).statusCode,409);
+    const releasedResult=await stage(inventory,reservedResult,'on_floor');
+    assert.equal((await call('POST',inventory,action(oldId))).statusCode,409);
+    const settledPrice=await createCycleItem('Markdown fixture sold','MARKDOWN-SOLD');
+    const oldSoldId=await seedDue(settledPrice,'MARKDOWN-STALE-SALE',7101);
+    const recordedOriginalSale=await stage(inventory,settledPrice,'sold',{saleCents:9300,saleDate:today});
+    assert.equal((await call('POST',inventory,action(oldSoldId))).statusCode,409);
+    const applied=await Promise.all([call('POST',inventory,action(dueId)),call('POST',inventory,action(dueId))]);
+    assert.deepEqual(applied.map(r=>r.statusCode).sort(),[200,201],applied.map(r=>r.body).join(' '));
+    const auditEvent=applied[0].json();
+    assert.equal(applied[1].json().id,auditEvent.id);
+    assert.equal(auditEvent.data.appliedOn,today);
+    assert.equal(auditEvent.data.oldCents,9500);
+    assert.equal(auditEvent.data.newCents,7901);
+    assert.equal((await call('PATCH',inventory+'/'+auditEvent.id,{expectedVersion:auditEvent.version,title:'Rewrite event'})).statusCode,409);
+    const markdownRows=(await checked('GET',inventory)).records as Array<IndustryRow & {kind:string}>;
+    assert.equal(markdownRows.filter(row=>row.kind==='markdown_application').length,1);
+    assert.deepEqual(markdownRows.find(row=>row.id===intent.id),intent);
+    assert.deepEqual(markdownRows.find(row=>row.id===releasedResult.id),releasedResult);
+    assert.deepEqual(markdownRows.find(row=>row.id===recordedOriginalSale.id),recordedOriginalSale);
+    const markdownAlteredStock=markdownRows.find(row=>row.id===markdownFixture.id)!;
+    assert.equal(markdownAlteredStock.status,'on_floor');
+    assert.equal(markdownAlteredStock.version,markdownFixture.version+1);
+    assert.deepEqual(markdownAlteredStock.data,{...markdownFixture.data,askingPriceCents:7901});
+    const markdownAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
+      eq(activityFeed.entityId,auditEvent.id),eq(activityFeed.action,'consignment_markdown_applied')));
+    assert.equal(markdownAudit.length,1);
+    assert.equal(markdownAudit[0].userId,staff.id);
+
     const revision={kind:'consignor_agreement',title:'Shop agreement',data:{
       consignorId:consignor.id,effectiveOn:today,consignorShareBps:6_500,
     }};

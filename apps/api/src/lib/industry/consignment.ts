@@ -1,3 +1,4 @@
+import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan } from './consignment-markdowns.js';
 import { parseConsignmentCycleCount } from './consignment-cycle-count.js';
 import { CONSIGNMENT_POS_CHUNKS, decodeConsignmentPosEvidence } from '@operatoros/sdk/consignment-pos-evidence';
 
@@ -304,6 +305,8 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
     throw new Error('The external payout must match the full worksheet amount exactly.');
 }
 export const consignmentContract = {
+  markdown_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownPlan},
+  markdown_application:{initial:'applied',managerOnly:true,transitions:{applied:[]},parse:parseConsignmentMarkdownApply},
   cycle_count:{
     initial:'recorded',managerOnly:true,transitions:{recorded:[]},
     parse:parseConsignmentCycleCount,
