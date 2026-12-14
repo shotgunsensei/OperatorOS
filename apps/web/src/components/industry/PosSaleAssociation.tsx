@@ -1,4 +1,5 @@
 'use client';
+import PosNativeReceiptLine from './PosNativeReceiptLine';
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
@@ -12,9 +13,9 @@ export default function PosSaleAssociation({ops,source,row,basis,canEdit}:{
   const saved=ops.records.find(r=>r.kind==='pos_sale_association'&&r.data.sourceId===source.id&&r.data.rowNumber===row);
   if(saved)return <details style={panel}>
     <summary>Recorded sale associated · {usd.format(Number(saved.data.basisCents)/100)}</summary>
-    <p>Stock {String(saved.data.sourceSku)} · {String(saved.data.sourceSaleOn)} UTC · External reference {String(saved.data.externalReference)}</p>
-    <p>Original receipt {String(saved.data.checkoutId)} · Association {saved.id}</p>
-    <p>{String(saved.data.reason)} · Manager {String(saved.data.managerId)}</p>
+    <p>Source row {row}. Reopen the matched native checkout line without entering its tender reference.</p>
+    <PosNativeReceiptLine key={JSON.stringify([source.tenantId,source.id,source.version,source.data.sourceSha256,saved.id,saved.version,row])}
+      source={source} association={saved} row={row}/>
     <p>Manager-attested source row. No inventory, sale, or balance changed.</p>
   </details>;
   const alreadyAssociated=new Set(ops.records.filter(r=>r.kind==='pos_sale_association').map(r=>r.data.stockId));

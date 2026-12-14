@@ -8571,7 +8571,7 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 397,
+      "line": 399,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8606,35 +8606,35 @@
       "type": "apiRoute",
       "key": "GET path + '/care-recovery-scope'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 320,
+      "line": 322,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 360,
+      "line": 362,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 378,
+      "line": 380,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 340,
+      "line": 342,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/worker-coverage'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 303,
+      "line": 305,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -10055,7 +10055,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 600,
+      "line": 602,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14150,7 +14150,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 422,
+      "line": 424,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14199,7 +14199,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 387,
+      "line": 389,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -27455,7 +27455,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 574,
+      "line": 576,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44110,6 +44110,14 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
+      "source": "apps/web/src/components/industry/PosNativeReceiptLine.tsx",
+      "line": 32,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/industry/PosReviewDesk.tsx",
       "line": 46,
       "term": "disabled",
@@ -44175,7 +44183,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PosSaleAssociation.tsx",
-      "line": 50,
+      "line": 51,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -56183,7 +56191,7 @@
     },
     {
       "source": "apps/web/src/components/pages/V2SandboxCheckoutPanel.tsx",
-      "line": 55,
+      "line": 92,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -56191,7 +56199,7 @@
     },
     {
       "source": "apps/web/src/components/pages/V2SandboxCheckoutPanel.tsx",
-      "line": 71,
+      "line": 112,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -56199,7 +56207,7 @@
     },
     {
       "source": "apps/web/src/components/pages/V2SandboxCheckoutPanel.tsx",
-      "line": 87,
+      "line": 129,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -56207,7 +56215,7 @@
     },
     {
       "source": "apps/web/src/components/pages/V2SandboxCheckoutPanel.tsx",
-      "line": 91,
+      "line": 133,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
