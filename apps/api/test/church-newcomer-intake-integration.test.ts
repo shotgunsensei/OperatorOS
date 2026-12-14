@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -82,6 +83,35 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     assert.equal(complete.alias,null);
     assert.ok(complete.acknowledgedAt);
     assert.ok(complete.completedAt);
+    const anonymous=check(await intake({...details,reference:'VC-G7H8J9',alias:'',contact:'opted-out'}),201);
+    const route='/'+anonymous.id+'/reassign';
+    const transfer={expectedVersion:anonymous.version,expectedOwnerUserId:assignee.id,nextOwnerUserId:other.id,
+      requestId:randomUUID(),reason:'owner-unavailable',confirmed:true};
+    check(await api(assignee,route,transfer),403);
+    check(await api(owner,route,{...transfer,expectedOwnerUserId:other.id}),409);
+    check(await api(owner,route,{...transfer,nextOwnerUserId:assignee.id}),409);
+    check(await api(owner,route,{...transfer,nextOwnerUserId:inactive.id}),404);
+    check(await api(owner,route,{...transfer,nextOwnerUserId:outsider.id}),404);
+    check(await api(owner,'/'+second.id+'/reassign',{...transfer,expectedVersion:second.version,expectedOwnerUserId:other.id,
+      nextOwnerUserId:assignee.id}),409);
+    check(await api(owner,'/'+stored.id+'/reassign',{...transfer,expectedVersion:complete.version}),409);
+    const commands=[transfer,{...transfer,requestId:randomUUID()}];
+    const attempts=await Promise.all(commands.map(command=>api(owner,route,command)));
+    assert.deepEqual(attempts.map(result=>result.statusCode).sort(),[201,409]);
+    const index=attempts.findIndex(result=>result.statusCode===201);
+    const moved=check(attempts[index],201).receipt;
+    assert.deepEqual(check(await api(owner,route,commands[index]),200).receipt,moved);
+    assert.equal(check(await api(assignee),200).tasks.some((r:{id:string})=>r.id===anonymous.id),false);
+    check(await api(assignee,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:moved.resultVersion}),404);
+    const nowOwned=check(await api(other),200).tasks.find((r:{id:string})=>r.id===anonymous.id);
+    assert.equal(nowOwned.status,'assigned');
+    assert.equal(nowOwned.reference,anonymous.data.reference);
+    assert.equal(nowOwned.due,anonymous.data.due);
+    assert.equal(nowOwned.contact,'opted-out');
+    assert.equal(nowOwned.alias,null);
+    assert.equal(nowOwned.acknowledgedAt,null);
+    check(await api(other,'/'+anonymous.id+'/action',{action:'acknowledge',expectedVersion:moved.resultVersion}),200);
+    assert.equal(check(await list(),200).records.some((r:{id:string})=>r.id===moved.id),false);
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

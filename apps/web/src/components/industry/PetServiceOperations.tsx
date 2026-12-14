@@ -11,7 +11,7 @@ import { buildPetAgendaStaff } from './pet-agenda-staff';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
-import { PetVisitDispatch } from './PetVisitDispatch';
+import { PetDispatchFromVisit, PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
 import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
 import { PetClassSeries } from './PetClassSeries';
@@ -458,6 +458,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
               {row.data.visitSeriesId&&<p style={css.quiet}>Weekly series occurrence · originally {row.data.seriesOriginalDate}</p>}
               {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}
+              {canWrite&&store.canManage&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
+                <PetDispatchFromVisit key={tenantId+':'+row.id+':'+row.version} row={row} store={store} ready={ready}/>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}

@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {boardAcknowledgmentDigest,boardCompletionKey,boardCompletionKind,boardCompletionRows,boardCompletionState,boardEvidenceDigest,
+ type BoardCompletionInput} from './property-board-action-evidence.js';
 
 type Query=Pick<PoolClient,'query'>;
 type BoardItem={id:string;topic:string;decision:string;action:{ownerId:string;description:string;dueOn:string}|null};
@@ -117,6 +119,14 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return found.rows[0]??null;
   }
+  async function currentSource(db:Query,tenantId:string,r:Row){
+    const current=await latest(db,tenantId,r.meeting_id);
+    const selected=current?.items.find(item=>item.id===r.item_id);
+    return Boolean(current&&selected&&current.revision===r.source_revision&&origin(current,selected)?.sourceDigest===r.source_digest);
+  }
+  const privateReceipt=(proof:{status:string;evidenceDigest:string;reviewedAt?:string})=>({
+    status:proof.status,evidenceDigest:proof.evidenceDigest,reviewedAt:proof.reviewedAt??null,
+  });
   return{
     queue(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -148,14 +158,37 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
             AND (f.meeting_id,f.source_revision) NOT IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
           ORDER BY f.created_at DESC LIMIT 100
         `,[actor.tenantId,meetings,revisions]);
-        const superseded=history.rows.map(view);
+        const snapshots=await boardCompletionRows(db,actor.tenantId,[...unique.rows,...history.rows].map(row=>row.follow_id));
+        const superseded=history.rows.map(row=>{
+          const proof=boardCompletionState(actor.tenantId,row,snapshots);
+          return {...view(row),...(proof.stored?{completionStatus:proof.proof?.status??'unavailable'}:{})};
+        });
         const owners=await db.query<{id:string;name:string}>(`
           SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
           WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
             AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId]);
-        return {current:current.slice(0,150).map(row=>({...row,canAcknowledge:row.canAcknowledge&&owners.rows.some(o=>o.id===actor.userId)})),superseded,officers:owners.rows};
+        const byId=new Map(unique.rows.map(row=>[row.follow_id,row]));
+        const roles=new Set(owners.rows.map(row=>row.id));
+        return {current:current.slice(0,150).map(row=>{
+          const action={...row,canAcknowledge:row.canAcknowledge&&roles.has(actor.userId)};
+          const follow=row.followthrough?byId.get(row.followthrough.id):undefined;
+          if(!follow||follow.source_digest!==row.sourceDigest)return action;
+          const acknowledgmentDigest=boardAcknowledgmentDigest(follow);
+          if(!acknowledgmentDigest)return action;
+          const {stored,proof}=boardCompletionState(actor.tenantId,follow,snapshots);
+          const reviewerChoices=owners.rows.filter(person=>person.id!==actor.userId);
+          const canSubmit=!stored&&follow.officer_id===actor.userId&&roles.has(actor.userId)&&reviewerChoices.length>0;
+          const canVerify=Boolean(proof?.status==='submitted'&&proof.reviewerId===actor.userId&&roles.has(actor.userId)&&
+            follow.officer_id&&roles.has(follow.officer_id));
+          const maySeeProof=proof&&roles.has(actor.userId)&&(proof.recorderId===actor.userId||proof.reviewerId===actor.userId);
+          return {...action,completion:{status:proof?.status??(stored?'unavailable':'none'),canSubmit,canVerify,
+            ...(canSubmit?{acknowledgmentDigest,reviewerChoices}:{}),
+            ...(maySeeProof&&proof?{evidenceReference:proof.evidenceReference,completionSummary:proof.completionSummary,
+              evidenceDigest:proof.evidenceDigest}:{}),
+          }};
+        }),superseded,officers:owners.rows};
       });
     },
     assign(actor:PropertyActor,id:string,input:New){
@@ -177,6 +210,52 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         const winner=await row(db,actor.tenantId,id);
         if(!winner||!matches(winner))throw conflict();
         return {created:false,entry:view(winner)};
+      });
+    },
+    recordCompletion(actor:PropertyActor,id:string,input:BoardCompletionInput){
+      return managed(actor,async db=>{
+        const follow=await row(db,actor.tenantId,id,true);
+        if(!follow||follow.officer_id!==actor.userId)throw missing();
+        if(!await currentSource(db,actor.tenantId,follow)||follow.source_digest!==input.sourceDigest||
+          boardAcknowledgmentDigest(follow)!==input.acknowledgmentDigest||input.reviewerId===actor.userId||
+          !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,input.reviewerId))throw conflict();
+        const known=await boardCompletionRows(db,actor.tenantId,[id]);
+        const prior=boardCompletionState(actor.tenantId,follow,known);
+        const {sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary}=input;
+        const snapshot={followId:id,recorderId:actor.userId,sourceDigest,acknowledgmentDigest,reviewerId,evidenceReference,completionSummary};
+        const evidenceDigest=boardEvidenceDigest(actor.tenantId,snapshot);
+        if(prior.stored){
+          if(prior.proof?.evidenceDigest!==evidenceDigest)throw conflict();
+          return {created:false,receipt:privateReceipt(prior.proof)};
+        }
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES ($1,$2,$3,'hoa-property-management',$4,'Private board action completion evidence','submitted',$5::jsonb)`,
+          [boardCompletionKey(actor.tenantId,id),actor.tenantId,actor.userId,boardCompletionKind,JSON.stringify({...snapshot,evidenceDigest})]);
+        return {created:true,receipt:privateReceipt({status:'submitted',evidenceDigest})};
+      });
+    },
+    verifyCompletion(actor:PropertyActor,id:string,sourceDigest:string,evidenceDigest:string){
+      return managed(actor,async db=>{
+        const follow=await row(db,actor.tenantId,id,true);
+        if(!follow)throw missing();
+        const known=await boardCompletionRows(db,actor.tenantId,[id]);
+        const {stored,proof}=boardCompletionState(actor.tenantId,follow,known);
+        if(!stored)throw missing();
+        if(!proof)throw conflict();
+        if(proof.reviewerId!==actor.userId)throw missing();
+        if(follow.source_digest!==sourceDigest||proof.evidenceDigest!==evidenceDigest||
+          !await currentSource(db,actor.tenantId,follow)||!follow.officer_id||
+          !await officer(db,actor.tenantId,actor.userId)||!await officer(db,actor.tenantId,follow.officer_id))throw conflict();
+        if(proof.status==='internally-reviewed')return {created:false,receipt:privateReceipt(proof)};
+        const saved=await db.query<{reviewed_at:string}>(`
+          UPDATE module_workflow_items SET status='internally-reviewed',data=data||jsonb_build_object('reviewedAt',now()),
+            updated_at=now(),version=version+1
+          WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management' AND item_type=$3 AND deleted_at IS NULL
+            AND status='submitted' AND data->>'evidenceDigest'=$4
+          RETURNING data->>'reviewedAt' AS reviewed_at
+        `,[boardCompletionKey(actor.tenantId,id),actor.tenantId,boardCompletionKind,evidenceDigest]);
+        if(!saved.rows[0])throw conflict();
+        return {created:true,receipt:privateReceipt({status:'internally-reviewed',evidenceDigest,reviewedAt:saved.rows[0].reviewed_at})};
       });
     },
     acknowledge(actor:PropertyActor,id:string,sourceDigest:string,notes:string){

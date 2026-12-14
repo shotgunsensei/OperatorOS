@@ -1,6 +1,7 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -40,6 +41,48 @@ function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident
     <div><button style={buttonStyles.primary} disabled={!ready||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
     {decision==='reassigned'&&!candidates.length&&<p style={css.quiet}>No other worker has a qualification covering this visit date.</p>}
   </form>;
+}
+
+export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;ready:boolean}){
+  const [expanded,setExpanded]=useState(false),[result,setResult]=useState<'recorded'|'unconfirmed'|null>(null);
+  const pending=useRef(false);
+  const open=store.records.some(incident=>incident.tenantId===row.tenantId&&incident.kind==='visit_dispatch'&&
+    incident.status==='open'&&incident.data.visitId===row.id);
+  async function report(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!ready||store.refreshRequired||!store.canManage||open||pending.current||result||getActiveTenantId()!==row.tenantId)return;
+    const matches=store.records.filter(visit=>visit.id===row.id&&visit.tenantId===row.tenantId&&visit.kind==='service_booking');
+    if(matches.length!==1||matches[0].version!==row.version||matches[0].status!=='booked'||
+      matches[0].data.workerQualificationId!==row.data.workerQualificationId)return;
+    const f=new FormData(event.currentTarget),incident=text(f,'incident'),note=text(f,'note');
+    if(!['late','missed'].includes(incident)||!note||note.length>300)return;
+    pending.current=true;
+    try{
+      const saved=await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
+        data:{visitId:row.id,expectedVisitVersion:row.version,incident,incidentNote:note}});
+      if(saved.tenantId!==row.tenantId||saved.kind!=='visit_dispatch'||saved.status!=='open'||
+        saved.data.visitId!==row.id||saved.data.originalBookingVersion!==row.version||saved.data.incident!==incident)throw new Error();
+      if(getActiveTenantId()===row.tenantId)setResult('recorded');
+    }catch{
+      if(getActiveTenantId()===row.tenantId)setResult('unconfirmed');
+    }finally{pending.current=false;setExpanded(false);}
+  }
+  if(!store.canManage)return null;
+  return <div>
+    {result==='recorded'?<p role="status">Dispatch incident recorded for this visit. Appointment unchanged.</p>:
+     result==='unconfirmed'?<p role="alert">Could not confirm this dispatch report. Refresh and review Visit dispatch before reporting again.</p>:
+     open?<p>Open dispatch incident · review in Visit dispatch.</p>:<>
+      <button type="button" aria-expanded={expanded} style={buttonStyles.secondary} disabled={!ready||store.refreshRequired}
+        onClick={()=>setExpanded(!expanded)}>Report late or missed visit</button>
+      {expanded&&<form aria-label="Report dispatch for this exact visit" style={css.fields} onSubmit={event=>void report(event)}>
+        <label style={css.field}>Coverage issue<select name="incident" style={css.input}>
+          <option value="late">Late</option><option value="missed">Missed</option>
+        </select></label>
+        <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
+        <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Open dispatch incident</button></div>
+      </form>}
+    </>}
+  </div>;
 }
 
 export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){

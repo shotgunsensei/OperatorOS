@@ -4,6 +4,7 @@ import { useRef,useState,type CSSProperties,type FormEvent } from 'react';
 import { foodRegisterApi as api,type FoodRegisterMenu,type FoodStockIngredient,type FoodStockIngredientInput,
   type FoodStockMovementInput,type FoodRecipeLine,type FoodRecipeInput,type FoodStockUnit,type FoodSaleUsageStatus } from '@/lib/auth';
 import FoodTruckReorderWorksheet from './FoodTruckReorderWorksheet';
+import FoodTruckStockCountRun,{type FoodCountRunBasis} from './FoodTruckStockCountRun';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:10,padding:'clamp(10px, 3vw, 18px)'} satisfies CSSProperties;
@@ -135,6 +136,25 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
       return names[result.kind]+': '+result.onHand+' '+current.unit+' on hand.';
     });
   }
+  function countRunMovement(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void){
+    const active=ingredientIndex.get(basis.id);
+    if(disabled||lock.current||!active||active.name!==basis.name||active.unit!==basis.unit||active.revision!==basis.revision)return;
+    if(!Number.isSafeInteger(quantity)||quantity<0||quantity>999_999_999||!reason||reason.length>200)return;
+    const id=crypto.randomUUID();
+    const command={kind:'count',quantity,reason,revision:basis.revision} satisfies FoodStockMovementInput;
+    attempt(async()=>{
+      try{
+        const result=await api.saveStockMovement(tenant,station,basis.id,id,command);
+        if(result.id!==id||result.kind!=='count'||result.revision!==basis.revision+1||result.onHand!==quantity||
+          result.quantity!==quantity||result.reason!==reason)throw new Error('Could not verify the exact count receipt.');
+        patchStock(basis.id,result);setHistory(null);accepted();
+        return names.count+': '+result.onHand+' '+basis.unit+' on hand.';
+      }catch(error){
+        if(error&&typeof error==='object'&&'code' in error&&error.code==='REGISTER_STOCK_CHANGED')stale();
+        throw error;
+      }
+    });
+  }
   const refreshMenu=()=>void run(async()=>{
     setPair('');setDraft([]);setBatchYield('1');setPublished(null);
     setMenu(await api.menu(tenant,station));
@@ -215,6 +235,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <label>Low-stock threshold (optional)<input style={field} inputMode="numeric" name="low" maxLength={9} disabled={disabled}/></label>
           <button style={button} disabled={disabled}>Add ingredient</button>
         </form>
+        <FoodTruckStockCountRun key={tenant+':'+station} ingredients={stock.ingredients} disabled={disabled}
+          refresh={()=>loadStock()} record={countRunMovement}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{
           setSelected(event.currentTarget.value);setKind('count');setHistory(null);
         }}><option value="">Choose an ingredient</option>{stock.ingredients.map(i=><option key={i.id} value={i.id}>{i.name} · {i.unit}</option>)}</select></label>

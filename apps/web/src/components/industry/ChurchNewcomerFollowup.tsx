@@ -16,10 +16,12 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
-export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,update,run}:{
+export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,update,run,receiptId,onReassigned}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+  receiptId?:string;onReassigned:(id:string)=>void;
 }){
   const [confirm,setConfirm]=useState('');
+  const [transfer,setTransfer]=useState<{id:string;version:number;prior:string;next:string;name:string;requestId:string}|null>(null);
   const [email,setEmail]=useState('');
   const [owner,setOwner]=useState<{id:string;name:string}|null>(null);
   const [checking,setChecking]=useState(false),[ownerError,setOwnerError]=useState('');
@@ -47,12 +49,13 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,upda
   }
   return <details>
     <summary>Newcomer internal intake</summary>
+    {receiptId&&<p role="status">Internal owner reassigned. Receipt {receiptId}. Nothing was sent.</p>}
     <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
     <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
     <form aria-label="Verify internal follow-up owner" onSubmit={event=>void checkOwner(event)} style={{display:'grid',gap:8}}>
       <label>Known staff account email <input type="email" value={email} autoComplete="off" required maxLength={254}
-        disabled={disabled||checking} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>
-      <button type="submit" disabled={disabled||checking}>Check staff account</button>
+        disabled={disabled||checking||!!transfer} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>
+      <button type="submit" disabled={disabled||checking||!!transfer}>Check staff account</button>
       {ownerError&&<p role="alert">{ownerError}</p>}
     </form>
     <form aria-label="Record newcomer intake" onSubmit={intake}>
@@ -65,11 +68,36 @@ export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,upda
         <option value="not-recorded">Not recorded; do not contact</option>
         <option value="opted-out">Explicit opt-out</option>
       </select></label>
-      <button type="submit" disabled={disabled||!owner||checking}>Record private intake</button>
+      <button type="submit" disabled={disabled||!owner||checking||!!transfer}>Record private intake</button>
     </form>
     {rows.map(row=><article key={row.id} aria-label={String(row.data.reference)}>
       <h4>{String(row.data.reference)}</h4>
       <p>Due {String(row.data.due)} · {row.status} · {row.data.contact==='opted-out'?'Explicit opt-out':'No outreach permission recorded'}</p>
+      {row.status==='assigned'&&!row.data.alias&&typeof row.data.ownerUserId==='string'&&owner&&owner.id!==row.data.ownerUserId&&
+        <button type="button" disabled={disabled||checking||!!transfer} onClick={()=>setTransfer({id:row.id,version:row.version,
+          prior:String(row.data.ownerUserId),next:owner.id,name:owner.name,requestId:crypto.randomUUID()})}>Review reassigning this unopened task</button>}
+      {transfer?.id===row.id&&<form aria-label="Review exact internal owner transfer" onSubmit={event=>{
+        event.preventDefault();
+        if(disabled||!owner||owner.id!==transfer.next||row.version!==transfer.version||row.data.ownerUserId!==transfer.prior)return;
+        const values=new FormData(event.currentTarget);
+        if(values.get('confirmed')!=='on')return;
+        void run(async()=>{
+          const result=await api<{receipt:{id:string;fromVersion:number;resultVersion:number}}>(tenantId,'/'+row.id+'/reassign',{
+            expectedVersion:transfer.version,expectedOwnerUserId:transfer.prior,nextOwnerUserId:transfer.next,
+            requestId:transfer.requestId,reason:String(values.get('reason')),confirmed:true,
+          });
+          if(!result.receipt?.id||result.receipt.fromVersion!==transfer.version||result.receipt.resultVersion!==transfer.version+1)
+            throw new Error('Transfer receipt was not verified. Retry the same review.');
+          setTransfer(null);setOwner(null);setEmail('');onReassigned(result.receipt.id);
+        });
+      }}>
+        <p>Assign the same internal due date and contact preference to {transfer.name}. The former owner loses access. Nothing is sent.</p>
+        <label>Reason <select name="reason" required defaultValue=""><option value="">Select a reason</option>
+          <option value="owner-unavailable">Owner unavailable</option><option value="staffing-change">Staffing changed</option></select></label>
+        <label><input type="checkbox" name="confirmed" required/> I verified this exact task and replacement account.</label>
+        <button type="submit" disabled={disabled||checking||owner?.id!==transfer.next||row.version!==transfer.version}>Confirm internal owner transfer</button>
+        <button type="button" disabled={disabled} onClick={()=>setTransfer(null)}>Keep existing owner</button>
+      </form>}
       {row.data.contact!=='opted-out'&&<button type="button" disabled={disabled} onClick={()=>setConfirm(row.id)}>Review explicit opt-out</button>}
       {confirm===row.id&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{data:{contact:'opted-out'}}),()=>setConfirm(''))}>Record permanent opt-out</button>}
     </article>)}

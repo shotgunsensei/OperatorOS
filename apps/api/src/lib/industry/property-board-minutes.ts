@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {boardCompletionRows,boardCompletionState} from './property-board-action-evidence.js';
 
 type Query=Pick<PoolClient,'query'>;
 type AgendaItem={id:string;topic:string;minutes:string|null;decision:'none'|'recorded'|'deferred';action:{ownerId:string;description:string;dueOn:string}|null};
@@ -194,12 +195,13 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
           SELECT revision FROM hoa_board_minute_revisions WHERE tenant_id=$1 AND meeting_id=$2 AND signed_at IS NOT NULL
           ORDER BY revision DESC LIMIT 1`,[actor.tenantId,id])).rows[0];
         // A single SELECT provides one consistent point-in-time reading of the follow-through projection.
-        const follow=(await db.query<{follow_id:string;item_id:string;source_digest:string;due_on:string;ack_at:Date|null}>(`
-          SELECT follow_id,item_id,source_digest,due_on::text,ack_at
+        const follow=(await db.query<{follow_id:string;item_id:string;source_digest:string;due_on:string;officer_id:string|null;ack:string|null;ack_at:Date|null}>(`
+          SELECT follow_id,item_id,source_digest,due_on::text,officer_id,ack,ack_at
           FROM hoa_board_followthrough WHERE tenant_id=$1 AND meeting_id=$2 AND source_revision=$3
           ORDER BY item_id LIMIT 21
         `,[actor.tenantId,id,revision])).rows;
         if(follow.length>20||follow.some(f=>!row.items.some(i=>i.id===f.item_id&&i.action)))throw conflict();
+        const completion=await boardCompletionRows(db,actor.tenantId,follow.map(item=>item.follow_id));
         const items=row.items.map((item,index)=>{
           const basic={ordinal:index+1,decision:item.decision};
           if(!item.action)return {...basic,followthrough:'no-signed-action' as const};
@@ -208,8 +210,12 @@ export function propertyBoardMinutesService(pool:Pick<Pool,'connect'>){
           const pinned=createHash('sha256').update(JSON.stringify([m.meeting_id,revision,row.signed_at!.toISOString(),
             item.id,item.topic,item.decision,item.action.ownerId,item.action.description,item.action.dueOn])).digest('hex');
           if(pinned!==actual.source_digest)return {...basic,followthrough:'source-unverified' as const,dueOn:item.action.dueOn};
-          return {...basic,followthrough:actual.ack_at?'acknowledged-not-verified-complete' as const:'routed-unacknowledged' as const,
-            dueOn:actual.due_on,receiptId:actual.follow_id,acknowledgedAt:actual.ack_at};
+          const evidence=boardCompletionState(actor.tenantId,actual,completion);
+          const followthrough=evidence.proof?.status==='internally-reviewed'?'internally-reviewed-completion' as const:
+            evidence.proof?.status==='submitted'?'internal-completion-review-pending' as const:
+            evidence.stored?'source-unverified' as const:
+            actual.ack_at?'acknowledged-not-verified-complete' as const:'routed-unacknowledged' as const;
+          return {...basic,followthrough,dueOn:actual.due_on,receiptId:actual.follow_id,acknowledgedAt:actual.ack_at};
         });
         const signedStatus=latestSigned?.revision===revision?'current-signed-version':'historical-signed-version';
         const fingerprint=createHash('sha256').update(JSON.stringify(['hoa-board-close-bundle-v1',seal,signedStatus,items])).digest('hex');

@@ -141,6 +141,14 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       id:item.id,version:item.version,sku:item.data.sku,title:['Count missing fixture','Count observed fixture'][index],
       askingCents:item.data.askingPriceCents,
     })));
+    const pricedLabels={...selectedLabels,selection:[missing,observed].map(item=>({...labelRef(item),askingCents:item.data.askingPriceCents}))};
+    const exactPriced=await call('POST',floorLabelPath,pricedLabels);
+    assert.equal(exactPriced.statusCode,200,exactPriced.body);
+    assert.deepEqual(exactPriced.json().lines,preparedLabels.json().lines);
+    const priceDisagrees=await call('POST',floorLabelPath,{...pricedLabels,selection:[pricedLabels.selection[0],
+      {...pricedLabels.selection[1],askingCents:Number(observed.data.askingPriceCents)-1}]});
+    assert.equal(priceDisagrees.statusCode,409);
+    assert.equal(priceDisagrees.json().lines,undefined);
     const afterPrint=(await checked('GET',inventory)).records as IndustryRow[];
     for(const item of [observed,missing])assert.deepEqual(afterPrint.find(r=>r.id===item.id),item);
 

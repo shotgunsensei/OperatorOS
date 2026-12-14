@@ -5,6 +5,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
 import {propertyBoardFollowthroughService} from '../lib/industry/property-board-followthrough.js';
+import {boardCompletionInput} from '../lib/industry/property-board-action-evidence.js';
 
 const base='/v1/modules/'+slug+'/board-followthrough';
 const uuid=z.string().uuid().transform(id=>id.toLowerCase());
@@ -54,6 +55,21 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);
       const result=await service.assign(actor(request),followId,assignment.parse(request.body));
       return reply.code(result.created?201:200).send(result.entry);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/completion',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const result=await service.recordCompletion(actor(request),followId,boardCompletionInput.parse(request.body));
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:followId/completion/verify',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {followId}=trackPath.parse(request.params);
+      const input=z.object({sourceDigest:digest,evidenceDigest:digest,evidenceReviewedConfirmed:z.literal(true)}).strict().parse(request.body);
+      const result=await service.verifyCompletion(actor(request),followId,input.sourceDigest,input.evidenceDigest);
+      return reply.code(result.created?201:200).send(result.receipt);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:followId/acknowledge',write,async(request,reply)=>{

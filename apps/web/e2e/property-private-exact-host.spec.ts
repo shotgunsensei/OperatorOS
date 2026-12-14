@@ -34,7 +34,7 @@ test('HOA exact-host resident uses private receipts without opening the general 
   }
   const pg=new Client({connectionString:database.url});
   const residentContext=await browser.newContext({viewport:{width:390,height:844}});
-  let bodyFailed=false;
+  let cleanupFailure:AggregateError|undefined;
   let promoted=false;
   let moduleId:string|undefined;
   const permitted=new Set([rootUrl,app,'https://auth.operatoros.net']);
@@ -120,9 +120,6 @@ test('HOA exact-host resident uses private receipts without opening the general 
       await expect(residentPage.getByText('Managed unit scheduling time zone',{exact:true})).toHaveCount(0);
     }
     expect(await residentPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
-  } catch(problem) {
-    bodyFailed=true;
-    throw problem;
   } finally {
     const [databaseCleanup,browserCleanup]=await Promise.allSettled([
       (async()=>{
@@ -135,7 +132,9 @@ test('HOA exact-host resident uses private receipts without opening the general 
     if(failures.length){
       if(databaseCleanup.status==='rejected')testInfo.annotations.push({type:'cleanup',description:'Disposable HOA database cleanup failed.'});
       if(browserCleanup.status==='rejected')testInfo.annotations.push({type:'cleanup',description:'Synthetic HOA resident browser cleanup failed.'});
-      if(!bodyFailed&&testInfo.status!=='timedOut')throw new AggregateError(failures.map(result=>result.reason),'HOA fixture cleanup failed');
+      if(testInfo.status!=='timedOut')cleanupFailure=new AggregateError(failures.map(result=>result.reason),'HOA fixture cleanup failed');
     }
   }
+  // If the test body threw, its original error has already propagated through cleanup.
+  if(cleanupFailure)throw cleanupFailure;
 });

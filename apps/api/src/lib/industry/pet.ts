@@ -503,7 +503,8 @@ export const petContract = {
       const resolution=['resolutionNote','replacementQualificationId'];
       const present=(fields:string[])=>raw!==null&&typeof raw==='object'&&fields.some(key=>Object.hasOwn(raw,key));
       const r=exact(raw,['visitId','incident','incidentNote',...(present(original)?original:[]),
-        ...(present(assigned)?assigned:[]),...(present(resolution)?resolution:[]),...(present(['coverageProof'])?['coverageProof']:[])]);
+        ...(present(assigned)?assigned:[]),...(present(resolution)?resolution:[]),...(present(['coverageProof'])?['coverageProof']:[]),
+        ...(present(['expectedVisitVersion'])?['expectedVisitVersion']:[])]);
       if(r.incident!=='late'&&r.incident!=='missed'&&r.incident!=='coverage_gap')throw new Error('PET_DISPATCH_INCIDENT_INVALID');
       const data:Data={visitId:id(r.visitId),incident:r.incident,incidentNote:string(r.incidentNote,300)};
       if(present(['coverageProof'])){
@@ -514,6 +515,10 @@ export const petContract = {
       function version(v:unknown){
         if(typeof v!=='number'||!Number.isSafeInteger(v)||v<1)throw new Error('PET_DISPATCH_VERSION_INVALID');
         return v;
+      }
+      if(present(['expectedVisitVersion'])){
+        if(r.incident==='coverage_gap')throw new Error('PET_DISPATCH_VERSION_INVALID');
+        data.expectedVisitVersion=version(r.expectedVisitVersion);
       }
       if(present(original))Object.assign(data,{originalQualificationId:id(r.originalQualificationId),
         originalWorkerId:id(r.originalWorkerId),originalStaff:string(r.originalStaff,100),

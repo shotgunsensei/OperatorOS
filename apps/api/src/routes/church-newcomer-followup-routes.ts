@@ -1,5 +1,5 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { and,desc,eq,sql } from 'drizzle-orm';
+import { and,desc,eq,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
@@ -13,6 +13,8 @@ type Actor={tenantId:string;userId:string};
 const id=z.string().uuid();
 const keys=z.object({id});
 const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
+const reassign=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),expectedOwnerUserId:id,nextOwnerUserId:id,
+  requestId:id,reason:z.enum(['owner-unavailable','staffing-change']),confirmed:z.literal(true)}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -71,6 +73,43 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,h
         return {tasks:rows.map(task)};
       });
     } catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/:id/reassign',{...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]},async(request,reply)=>{
+    try{
+      const context=(request as {tenantContext?:{viaPlatformRole?:boolean}}).tenantContext;
+      if(!context||context.viaPlatformRole||!hasManagerAccess(request))throw new Refusal(403,'A Church Ops manager must review an internal reassignment.');
+      const actor=auth(request),{id}=keys.parse(request.params),input=reassign.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const namespace=[eq(items.tenantId,actor.tenantId),eq(items.moduleSlug,slug),
+          eq(items.itemType,'industry_v1:church_newcomer_reassignment'),isNull(items.deletedAt)];
+        const [prior]=await tx.select().from(items).where(and(...namespace,eq(items.createdByUserId,actor.userId),
+          sql`(${items.data} ->> 'requestId') = ${input.requestId}`)).limit(1);
+        const receipt=(row:typeof items.$inferSelect)=>({id:row.id,fromVersion:row.data.expectedVersion,resultVersion:row.data.resultVersion,
+          recordedAt:row.createdAt.toISOString()});
+        if(prior){
+          if(prior.data.intakeId!==id||Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw stale();
+          return {created:false,receipt:receipt(prior)};
+        }
+        const [row]=await tx.select().from(items).where(and(...newcomerScope(actor.tenantId),eq(items.id,id))).limit(1);
+        if(!row)throw missing();
+        if(row.version!==input.expectedVersion||row.data.ownerUserId!==input.expectedOwnerUserId)throw stale();
+        if(row.status!=='assigned'||row.data.alias||row.data.acknowledgedAt||row.data.completedAt)
+          throw new Refusal(409,'Only an unopened intake with no alias can be reassigned here.');
+        if(input.expectedOwnerUserId===input.nextOwnerUserId)
+          throw new Refusal(409,'Choose a different verified internal account.');
+        if(!await activeChurchNewcomerOwner(tx,actor.tenantId,{id:input.nextOwnerUserId}))throw missing();
+        const [next]=await tx.update(items).set({version:row.version+1,updatedAt:new Date(),data:{...row.data,ownerUserId:input.nextOwnerUserId}})
+          .where(and(...newcomerScope(actor.tenantId),eq(items.id,id),eq(items.version,row.version),eq(items.status,'assigned'))).returning();
+        if(!next)throw stale();
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:church_newcomer_reassignment',title:'Private internal owner transfer',status:'recorded',
+          data:{intakeId:id,...input,resultVersion:next.version}}).returning();
+        return {created:true,receipt:receipt(saved)};
+      });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
+    }catch(e){return fail(reply,e);}
   });
 
   app.post(base+'/:id/action',opts,async(request,reply)=>{

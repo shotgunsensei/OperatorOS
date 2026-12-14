@@ -1570,8 +1570,29 @@ test('manager scans two current floor tags and downloads one 4×2 batch on a pho
  await page.getByText('Print a reviewed floor tag batch',{exact:true}).click();
  const scanner=page.getByRole('textbox',{name:'Scan next original floor tag'});
  for(const sku of ['stool-02','lamp-01']){await scanner.fill(sku);await scanner.press('Enter');}
- await expect(page.getByRole('list',{name:'Floor tag print order'}).locator('li')).toHaveCount(2);
+ const order=page.getByRole('list',{name:'Floor tag print order'});
+ await expect(order.locator('li')).toHaveCount(2);
+ await expect(order.getByText('$23.01 asking',{exact:false})).toBeVisible();
+ await expect(order.getByText('$19.03 asking',{exact:false})).toBeVisible();
  await page.getByRole('checkbox',{name:/original floor tags and their print order/}).check();
+ const intercept='**/industry-operations/tag-print-batch';
+ await page.route(intercept,async route=>{
+   const request=route.request().postDataJSON();
+   expect(request.selection).toEqual([
+     {id:'print-stool',version:1,sku:'STOOL-02',askingCents:2301},{id:'print-lamp',version:1,sku:'LAMP-01',askingCents:1903},
+   ]);
+   await route.fulfill({json:{lines:[
+     {...request.selection[0],title:'Second stool',askingCents:2302},{...request.selection[1],title:'First <Lamp>'},
+   ]}});
+ });
+ let wrongPriceDownloaded=false;
+ const priceTracker=()=>{wrongPriceDownloaded=true;};
+ page.on('download',priceTracker);
+ await page.getByRole('button',{name:'Verify and download 4 × 2-inch batch',exact:true}).click();
+ await expect(page.getByRole('alert')).toHaveText('The server snapshot did not match all reviewed tags and prices. Nothing was downloaded.');
+ page.off('download',priceTracker);
+ expect(wrongPriceDownloaded).toBe(false);
+ await page.unroute(intercept);
  const result=page.waitForEvent('download');
  await page.getByRole('button',{name:'Verify and download 4 × 2-inch batch',exact:true}).click();
  const html=await result;

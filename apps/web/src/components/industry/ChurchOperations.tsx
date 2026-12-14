@@ -44,6 +44,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const { records, loading, error, working, canManage, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
   const [capacityReceipt,setCapacityReceipt]=useState<(ChurchCapacityReceipt&{tenantId:string})|null>(null);
   const confirmedCapacity=canManage&&canWrite&&capacityReceipt?.tenantId===tenantId?capacityReceipt:null;
+  const [newcomerReceipt,setNewcomerReceipt]=useState<{tenantId:string;id:string}|null>(null);
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
@@ -191,7 +192,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle}/>}
+          create={create} update={update} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
+          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}

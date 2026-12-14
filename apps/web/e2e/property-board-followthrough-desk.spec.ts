@@ -107,3 +107,65 @@ test('390px follow-through desk records a separately assigned action and keeps s
   await expect(page.getByRole('region',{name:'Superseded follow-through history'})).toContainText('Logged the fictional follow-through.');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px board action records actual completion privately and an independent assigned manager verifies it',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const performer={id:randomUUID(),name:'Synthetic Performer'},reviewer={id:randomUUID(),name:'Independent Officer'};
+ const followId=randomUUID(),sourceDigest='a'.repeat(64),acknowledgmentDigest='b'.repeat(64),evidenceDigest='c'.repeat(64);
+ const reference='OPS-PRIVATE-248',summary='The actual internal gate checklist was recorded.';
+ const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Shared gate follow-through',
+  decision:'recorded',sourceOwnerId:performer.id,sourceDueOn:'2026-12-10',sourceAction:'Arrange a fictional gate inspection.',
+  signedAt:'2026-12-11T00:00:00.000Z',sourceDigest,canAcknowledge:false,timing:'acknowledged',dueTiming:'overdue'};
+ const followthrough={id:followId,officerId:performer.id,dueOn:'2026-12-12',directive:'Complete the assigned internal work.',
+  acknowledgment:'Work accepted for tracking.',acknowledgedAt:'2026-12-13T04:00:00.000Z'};
+ let currentRole:'performer'|'reviewer'|'other'='performer',state:'none'|'submitted'|'internally-reviewed'='none',writes=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(!path&&method==='GET')return {status:200,body:{officers:[performer,reviewer],superseded:[],current:[{...source,followthrough,completion:{
+   status:state,canSubmit:currentRole==='performer'&&state==='none',canVerify:currentRole==='reviewer'&&state==='submitted',
+   ...(currentRole==='performer'?{acknowledgmentDigest,reviewerChoices:[reviewer]}:{}),
+   ...(state!=='none'&&currentRole!=='other'?{evidenceReference:reference,completionSummary:summary,evidenceDigest}:{}),
+  }}]}};
+  if(path==='/'+followId+'/completion'&&method==='PUT'){
+   writes++;expect(currentRole).toBe('performer');
+   expect(body).toEqual({sourceDigest,acknowledgmentDigest,reviewerId:reviewer.id,evidenceReference:reference,completionSummary:summary,workPerformedConfirmed:true});
+   state='submitted';return {status:201,body:{status:state,evidenceDigest}};
+  }
+  if(path==='/'+followId+'/completion/verify'&&method==='PUT'){
+   writes++;expect(currentRole).toBe('reviewer');
+   expect(body).toEqual({sourceDigest,evidenceDigest,evidenceReviewedConfirmed:true});
+   state='internally-reviewed';return {status:201,body:{status:state,evidenceDigest}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const action=page.getByRole('article',{name:'Shared gate follow-through'});
+ const submit=action.getByRole('button',{name:'Record completion for review'});
+ await expect(submit).toBeDisabled();
+ await action.getByLabel('Independent reviewing officer').selectOption(reviewer.id);
+ await action.getByLabel('Internal evidence reference').fill(reference);
+ await action.getByLabel('Actual work recorded').fill(summary);
+ await action.getByRole('checkbox',{name:'I performed the signed follow-through and recorded the evidence above.'}).check();
+ await submit.click();
+ await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
+ await expect(action.getByRole('button',{name:'Verify internal completion evidence'})).toHaveCount(0);
+ currentRole='other';
+ await page.getByRole('button',{name:'Reload current signed actions'}).click();
+ await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
+ await expect(action.getByText(reference,{exact:false})).toHaveCount(0);
+ currentRole='reviewer';
+ await page.getByRole('button',{name:'Reload current signed actions'}).click();
+ await expect(action.getByText(reference,{exact:false})).toBeVisible();
+ const verify=action.getByRole('button',{name:'Verify internal completion evidence'});
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ await verify.click();
+ await expect(action.getByText('Completion evidence independently reviewed for internal tracking.')).toBeVisible();
+ await expect(action.getByText(/Officer acknowledgment: Work accepted/)).toBeVisible();
+ await page.getByRole('combobox',{name:'Action timing'}).selectOption('overdue');
+ await expect(action).toHaveCount(0);
+ await page.getByRole('combobox',{name:'Action timing'}).selectOption('internally-reviewed');
+ await expect(action).toBeVisible();
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

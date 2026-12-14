@@ -406,7 +406,12 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
       data:{visitId,incident,incidentNote:'Assigned worker reported delayed.'}});
     check(await post(pet,reportDispatch(atRisk.id),staff),403);
     check(await post(pet,reportDispatch(atRisk.id),other),404);
-    const dispatch=check(await post(pet,reportDispatch(atRisk.id)),201);
+    const fromAgenda=reportDispatch(atRisk.id);
+    assert.match(check(await post(pet,{...fromAgenda,data:{...fromAgenda.data,expectedVisitVersion:atRisk.version+1}}),409).error,
+      /exact appointment changed/);
+    const dispatch=check(await post(pet,{...fromAgenda,data:{...fromAgenda.data,expectedVisitVersion:atRisk.version}}),201);
+    assert.equal(dispatch.data.originalBookingVersion,atRisk.version);
+    assert.equal(dispatch.data.expectedVisitVersion,undefined);
     check(await post(pet,reportDispatch(atRisk.id)),409);
     assert.equal(dispatch.data.originalWorkerId,staff.id);
     assert.equal(dispatch.data.originalQualificationId,replacement.id);

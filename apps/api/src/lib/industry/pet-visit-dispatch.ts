@@ -27,7 +27,7 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
     return;
   }
   if(kind!=='visit_dispatch')return;
-  if(current&&Object.hasOwn(next.data,'coverageProof'))throw badState('Dispatch evidence is recorded only when opening an incident.');
+  if(current&&(Object.hasOwn(next.data,'coverageProof')||Object.hasOwn(next.data,'expectedVisitVersion')))throw badState('Dispatch evidence is recorded only when opening an incident.');
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
     isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
   const serverOwned=['originalQualificationId','originalWorkerId','originalStaff','originalBookingVersion',
@@ -45,6 +45,9 @@ export async function enforcePetVisitDispatch({tx,tenantId,kind,next,current,act
   if(booking.status!=='booked'||typeof booking.data.workerQualificationId!=='string')
     throw badState('Dispatch requires an assigned visit that has not checked in.');
   if(!current){
+    if(next.data.expectedVisitVersion!==undefined&&next.data.expectedVisitVersion!==booking.version)
+      throw badState('This exact appointment changed. Reopen it from the agenda before reporting dispatch.');
+    delete next.data.expectedVisitVersion;
     if(next.data.incident==='coverage_gap'){
       const proof=next.data.coverageProof;
       delete next.data.coverageProof;

@@ -540,6 +540,63 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await page.getByText('Stock and recipes',{exact:true}).click();
   const stockDesk=page.getByRole('region',{name:'Stock and recipes',exact:true});
   await stockDesk.getByRole('button',{name:'Load ingredients'}).click();
+  await test.step('A phone count run records two individual counts and exactly replays one lost response',async()=>{
+    const gel=randomUUID(),cups=randomUUID(),reason='Synthetic physical end-of-shift count';
+    const stockBase=station+'/stock/ingredients/';
+    await write(stockBase+gel,{name:'Fixture measured gel',unit:'mL',lowStockAt:null});
+    await write(stockBase+cups,{name:'Fixture measured cups',unit:'each',lowStockAt:null});
+    await stockDesk.getByRole('button',{name:'Refresh ingredients',exact:true}).click();
+    await stockDesk.getByText('Physical count run',{exact:true}).click();
+    const run=stockDesk.getByRole('region',{name:'Physical count run',exact:true});
+    await run.getByLabel('Private count reason').fill(reason);
+    await run.getByRole('checkbox',{name:'Count Fixture measured gel · mL'}).check();
+    await run.getByRole('checkbox',{name:'Count Fixture measured cups · each'}).check();
+    await run.getByRole('button',{name:'Start count run'}).click();
+    await expect(run.getByRole('heading',{name:'Fixture measured gel'})).toBeFocused();
+    const exactGel=(url:URL)=>url.pathname.startsWith(stockBase+gel+'/movements/');
+    const writes:{pathname:string;body:unknown}[]=[],statuses:number[]=[];
+    page.on('request',req=>{if(req.method()==='PUT'&&exactGel(new URL(req.url())))
+      writes.push({pathname:new URL(req.url()).pathname,body:req.postDataJSON()});});
+    page.on('response',res=>{if(res.request().method()==='PUT'&&exactGel(new URL(res.url())))statuses.push(res.status());});
+    // Let Chromium's guarded exact-host connection perform the first write. Lose only the
+    // API result after the signed local server responds, without a second DNS/network path.
+    await page.evaluate(path=>{
+      const native=window.fetch;
+      window.fetch=async(input,init)=>{
+        const target=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin);
+        if(target.origin!==location.origin||!target.pathname.startsWith(path)||init?.method!=='PUT')return native(input,init);
+        window.fetch=native;
+        const saved=await native(input,init);
+        if(saved.status!==201)return saved;
+        throw new TypeError('Synthetic count response lost after the local signed server applied it');
+      };
+    },stockBase+gel+'/movements/');
+    await run.getByLabel('Measured quantity (mL)').fill('0');
+    await run.getByRole('button',{name:'Record count and next'}).click();
+    await expect(stockDesk.getByText('This change is unconfirmed. Retry the original action before submitting another.')).toBeVisible();
+    await expect(run.getByRole('heading',{name:'Fixture measured gel'})).toBeVisible();
+    await stockDesk.getByRole('button',{name:'Retry original stock action',exact:true}).click();
+    await expect(run.getByRole('heading',{name:'Fixture measured cups'})).toBeFocused();
+    expect(writes).toHaveLength(2);expect(writes[0]).toEqual(writes[1]);
+    expect(statuses).toEqual([201,200]);
+    expect(writes[0].body).toEqual({kind:'count',quantity:0,revision:0,reason});
+    await run.getByLabel('Measured quantity (each)').fill('8');
+    await run.getByRole('button',{name:'Record count and next'}).click();
+    await expect(run.getByRole('status')).toHaveText('2 physical counts recorded.');
+    const verified=await page.evaluate(async({stockBase,gel,cups,tenant})=>{
+      const output=[];
+      for(const id of [gel,cups]){
+        const response=await fetch(stockBase+id+'/movements',{credentials:'include',cache:'no-store',headers:{'X-Tenant-Id':tenant}});
+        if(!response.ok)throw Error('Could not read exact movement history: '+response.status);
+        output.push(await response.json());
+      }
+      return output;
+    },{stockBase,gel,cups,tenant:actor.tenant_id});
+    for(const [i,qty] of [0,8].entries()){
+      expect(verified[i].movements).toHaveLength(1);
+      expect(verified[i].movements[0]).toMatchObject({kind:'count',quantity:qty,onHand:qty,revision:1,reason});
+    }
+  });
   const newIngredient=stockDesk.getByRole('form',{name:'New ingredient'});
   await newIngredient.getByLabel('Ingredient name').fill('Brewed tea');
   await newIngredient.getByLabel('Stock unit').selectOption('mL');

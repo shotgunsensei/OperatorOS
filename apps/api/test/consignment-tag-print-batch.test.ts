@@ -15,3 +15,14 @@ test('only one exact duplicate-free floor snapshot prints, in requested order',(
  assert.equal(parseFloorPrintBatch({...request,selection:[...request.selection,{...request.selection[0],id:id(5)}]}),null);
  assert.equal(parseFloorPrintBatch({...request,selection:request.selection.map(r=>({...r,sku:'_'}))}),null);
 });
+test('a price-reviewed batch cannot silently print different server cents even at the same versions',()=>{
+ const reviewed={...request,selection:request.selection.map((line,i)=>({...line,askingCents:i?1903:2301}))};
+ const pinned=parseFloorPrintBatch(reviewed);
+ assert.ok(pinned);
+ assert.deepEqual(floorPrintBatch(pinned,stock)?.map(row=>row.askingCents),[2301,1903]);
+ assert.equal(floorPrintBatch(pinned,[stock[0],{...stock[1],data:{...stock[1].data,askingPriceCents:2302}}]),null);
+ assert.equal(parseFloorPrintBatch({...reviewed,selection:[reviewed.selection[0],request.selection[1]]}),null);
+ for(const askingCents of [0,2301.01,100_000_000,'2301'])assert.equal(parseFloorPrintBatch({
+   ...reviewed,selection:[{...reviewed.selection[0],askingCents},reviewed.selection[1]],
+ }),null);
+});

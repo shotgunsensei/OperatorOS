@@ -1,0 +1,82 @@
+'use client';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import type {FoodStockIngredient} from '@/lib/auth';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+
+const limit=12;
+const panel={...cardStyle,color:semantic.text,minWidth:0,display:'grid',gap:8,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
+const field={boxSizing:'border-box',width:'100%',minHeight:44,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+export type FoodCountRunBasis=Pick<FoodStockIngredient,'id'|'name'|'unit'|'revision'>;
+type CountRun={items:FoodCountRunBasis[];index:number;reason:string;stale:boolean};
+type Props={ingredients:FoodStockIngredient[];disabled:boolean;refresh:()=>void;
+  record:(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void)=>void};
+const exactBasis=({id,name,unit,revision}:FoodStockIngredient):FoodCountRunBasis=>({id,name,unit,revision});
+
+export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record}:Props){
+  const [chosen,setChosen]=useState<string[]>([]);
+  const [reason,setReason]=useState('');
+  const [measured,setMeasured]=useState('');
+  const [run,setRun]=useState<CountRun|null>(null);
+  const heading=useRef<HTMLHeadingElement|null>(null);
+  const focus=useRef(false);
+  const current=run?.items[run.index];
+  const latest=current?ingredients.find(row=>row.id===current.id&&row.name===current.name&&row.unit===current.unit):undefined;
+  const changed=Boolean(run?.stale||!latest||latest.revision!==current?.revision);
+  const canAcceptBasis=Boolean(current&&latest&&latest.revision>current.revision);
+  useEffect(()=>{
+    if(!focus.current||disabled)return;
+    focus.current=false;heading.current?.focus();
+  },[disabled,current?.id,run?.index]);
+  function start(){
+    if(disabled||!reason.trim()||!chosen.length||chosen.length>limit)return;
+    const items=chosen.flatMap(id=>ingredients.filter(row=>row.id===id).map(exactBasis));
+    if(items.length!==chosen.length||new Set(items.map(row=>row.id)).size!==chosen.length)return;
+    focus.current=true;setMeasured('');setRun({items,index:0,reason:reason.trim(),stale:false});
+  }
+  function useFresh(){
+    if(!run||!current||!latest||disabled||!canAcceptBasis)return;
+    setMeasured('');setRun({...run,stale:false,items:run.items.map((item,index)=>index===run.index?exactBasis(latest):item)});
+  }
+  function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!run||!current||changed||disabled||!/^\d{1,9}$/.test(measured))return;
+    record(current,Number(measured),run.reason,()=>{
+      focus.current=true;setMeasured('');
+      setRun(previous=>previous===run?{...previous,index:previous.index+1,stale:false}:previous);
+    },()=>{
+      setRun(previous=>previous===run?{...previous,stale:true}:previous);
+    });
+  }
+  return <details><summary>Physical count run</summary><section aria-label="Physical count run" style={panel}>
+    <p>Count up to {limit} loaded ingredients in sequence. Enter a real measurement for each item. Every confirmation records one count, never a purchase or delivery.</p>
+    {!run?<div style={panel}>
+      <label>Private count reason<input style={field} maxLength={200} value={reason} disabled={disabled}
+        onChange={event=>setReason(event.currentTarget.value)} /></label>
+      <fieldset style={{minWidth:0,margin:0}}><legend>Ingredients to count ({chosen.length}/{limit})</legend>
+        {ingredients.map(item=><label key={item.id} style={{display:'flex',alignItems:'center',minHeight:44,gap:8}}>
+          <input type="checkbox" checked={chosen.includes(item.id)}
+            disabled={disabled||(!chosen.includes(item.id)&&chosen.length>=limit)}
+            onChange={()=>setChosen(previous=>previous.includes(item.id)?previous.filter(id=>id!==item.id):[...previous,item.id])}/>
+          Count {item.name} · {item.unit}
+        </label>)}
+      </fieldset>
+      <button type="button" style={button} disabled={disabled||!reason.trim()||!chosen.length} onClick={start}>Start count run</button>
+    </div>:current?<form aria-label="Record physical count" style={panel} onSubmit={submit}>
+      <h4 ref={heading} tabIndex={-1}>{current.name}</h4>
+      <p>Item {run.index+1} of {run.items.length} · {run.index} recorded · {current.unit}</p>
+      <p>Reason: {run.reason}</p>
+      {changed&&<div style={panel}>
+        <p role="alert">Recheck this item before recording a new count.</p>
+        <button type="button" style={button} disabled={disabled} onClick={refresh}>Refresh ingredient basis</button>
+        {canAcceptBasis&&<button type="button" style={button} disabled={disabled} onClick={useFresh}>Use refreshed basis</button>}
+      </div>}
+      <label>Measured quantity ({current.unit})<input style={field} value={measured} onChange={event=>setMeasured(event.currentTarget.value)}
+        required inputMode="numeric" maxLength={9} disabled={disabled||changed}/></label>
+      <button type="submit" style={button} disabled={disabled||changed||!/^\d{1,9}$/.test(measured)}>Record count and next</button>
+    </form>:<h4 ref={heading} tabIndex={-1} role="status">{run.index} physical counts recorded.</h4>}
+    {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);setMeasured('');setChosen([]);setReason('');}}>
+      {current?'End run without recording remaining items':'Start another count run'}
+    </button>}
+  </section></details>;
+}

@@ -5,7 +5,9 @@ type Bundle={signedStatus:'current-signed-version'|'historical-signed-version';r
  items:Array<{ordinal:number;decision:string;followthrough:string;dueOn?:string}>};
 const state:Record<string,string>={'no-signed-action':'No action in signed minutes','not-routed':'Not routed',
  'source-unverified':'Related evidence could not be verified','routed-unacknowledged':'Routed, not acknowledged',
- 'acknowledged-not-verified-complete':'Acknowledged; completion not verified'};
+ 'acknowledged-not-verified-complete':'Acknowledged; completion not verified',
+ 'internal-completion-review-pending':'Internal completion evidence awaiting review',
+ 'internally-reviewed-completion':'Completion evidence reviewed for internal tracking'};
 const decisions:Record<string,string>={none:'No recorded decision',recorded:'Decision recorded',deferred:'Deferred'};
 type Props={tenantId:string;meetingId:string;revision:number;digest:string};
 export default function PropertyBoardCloseBundle({tenantId,meetingId,revision,digest}:Props){
@@ -31,7 +33,7 @@ export default function PropertyBoardCloseBundle({tenantId,meetingId,revision,di
   {error&&<p role="alert">{error}</p>}
   {bundle&&<>
    <p>Version {bundle.revision} · {bundle.signedStatus==='current-signed-version'?'Current signed version':'Historical signed version'}</p>
-   <p>Internal evidence only. No legal certification or proof of completion.</p>
+   <p>Internal evidence only. No legal certification or external proof of completion.</p>
    <ol>{bundle.items.map(item=><li key={item.ordinal}>Agenda item {item.ordinal}: {decisions[item.decision]??'Unknown outcome'}.
     {' '}{state[item.followthrough]??'Unresolved'}{item.dueOn?' · Due '+item.dueOn:''}</li>)}</ol>
    <p>Audit reference: {bundle.bundleFingerprint}</p>

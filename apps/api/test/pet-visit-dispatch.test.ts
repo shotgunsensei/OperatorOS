@@ -8,6 +8,9 @@ test('late/missed dispatch records are manager private and retain original incid
   assert.equal(spec.managerOnly,true);
   const incident={visitId:id,incident:'late',incidentNote:'First worker has not arrived.'};
   const data=spec.parse(incident);
+  assert.deepEqual(spec.parse({...incident,expectedVisitVersion:7}),{...data,expectedVisitVersion:7});
+  for(const value of [0,1.5,'7',Infinity])assert.throws(()=>spec.parse({...incident,expectedVisitVersion:value}),/PET_DISPATCH_VERSION_INVALID/);
+  assert.throws(()=>spec.parse({...incident,incident:'coverage_gap',expectedVisitVersion:7}),/PET_DISPATCH_VERSION_INVALID/);
   assert.throws(()=>spec.parse({...incident,incident:'not-supported'}),/PET_DISPATCH_INCIDENT_INVALID/);
   assert.throws(()=>spec.parse({...incident,resolutionNote:'Missing replacement field'}),/PET_RECORD_INVALID/);
   assert.throws(()=>spec.validateState({status:'reassigned',data},{status:'open',data}),/Document the decision/);

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {activityFeed,moduleWorkflowItems as items,tenantUsers} from '../../schema.js';
+import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 const slug='permit-warranty';
@@ -364,5 +364,120 @@ export async function recordCrewDependency(s:Scope,input:DependencyCommand){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:dependencyType,entityId:saved.id,
       action:'permit_crew_predecessor_'+input.action,metadata:{projectId:s.projectId,milestoneId:target.id}});
     return {link:depView(saved),replayed:false};
+  });
+}
+
+const crewHandoffType='construction_crew_completion_handoff_v1';
+type HandoffBasis={requestId:string;expectedVersion:number;expectedMilestoneVersion:number};
+type CrewHandoffCommand=HandoffBasis&({action:'offer';previousReceiptId:string|null;workOn:string;reference:string}|
+  {action:'review';offerId:string;offerSha256:string;decision:'ready_for_manager_completion'|'return_for_new_reference'});
+type HandoffFact={projectId:string;appointmentId:string;milestoneId:string;appointmentVersion:number;milestoneVersion:number;
+  actorId:string;requestId:string;inputSha256:string;status:'submitted'|'returned'|'ready';
+  workOn:string|null;reference:string|null;offerId:string|null;offerSha256:string|null;previousReceiptId:string|null};
+const handoffScope=(s:Scope,id:string)=>and(matchTenant(s),eq(items.itemType,crewHandoffType),sql`${items.data}->>'projectId'=${s.projectId}`,
+  sql`${items.data}->>'appointmentId'=${id}`);
+async function handoffRows(tx:Tx,s:Scope,row:Row,m:Row){
+  const rows=await tx.select().from(items).where(handoffScope(s,row.id))
+    .orderBy(sql`${items.createdAt} ASC`,items.id).limit(26);
+  if(rows.length>25)throw blocked('The internal completion review has reached its history limit.');
+  return rows.map(saved=>{
+    const {payload,sha256}=saved.data;
+    if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==sha256)
+      throw blocked('The internal completion receipt could not be verified.');
+    let fact:HandoffFact;
+    try{fact=JSON.parse(payload) as HandoffFact;}catch{throw blocked('The internal completion receipt could not be verified.');}
+    if(!fact||fact.actorId!==saved.createdByUserId||fact.projectId!==s.projectId||fact.appointmentId!==row.id||
+      fact.milestoneId!==m.id||fact.status!==saved.status||!['submitted','returned','ready'].includes(fact.status)||
+      !Number.isSafeInteger(fact.appointmentVersion)||!Number.isSafeInteger(fact.milestoneVersion)||
+      typeof fact.inputSha256!=='string'||!/^[a-f0-9]{64}$/.test(fact.inputSha256)||
+      (fact.status==='submitted'?(!calendar(fact.workOn)||typeof fact.reference!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/.test(fact.reference)):
+        (typeof fact.offerId!=='string'||typeof fact.offerSha256!=='string'||!/^[a-f0-9]{64}$/.test(fact.offerSha256))))
+      throw blocked('The internal completion receipt could not be verified.');
+    return {id:saved.id,sha256,recordedAt:saved.createdAt.toISOString(),fact};
+  });
+}
+type VerifiedHandoff=Awaited<ReturnType<typeof handoffRows>>[number];
+const handoffReceipt=(row:VerifiedHandoff)=>({id:row.id,sha256:row.sha256,recordedAt:row.recordedAt,status:row.fact.status,
+  appointmentVersion:row.fact.appointmentVersion,milestoneVersion:row.fact.milestoneVersion});
+async function handoffContext(tx:Tx,s:Scope,id:string){
+  await lock(tx,s);
+  const row=await getAppointment(tx,s,id);
+  const m=await nativeMilestone(tx,s,String(row.data.milestoneId));
+  const [project]=await tx.select({status:items.status}).from(items).where(and(matchTenant(s),eq(items.id,s.projectId),
+    eq(items.itemType,'industry_v1:project'))).limit(1);
+  if(!m||!project)throw missing();
+  const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+    .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,String(row.data.assigneeId)),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+  const signed=typeof row.data.assigneeId==='string'&&row.data.assigneeId===row.data.acknowledgedBy&&actualInstant(row.data.acknowledgedAt);
+  const dependency=await configuredReadiness(tx,s,m.id,await dependencyGraph(tx,s));
+  const first=dependency.completion[0];
+  const bound=dependency.ready&&(first?first.linkId===row.data.dependencyLinkId&&first.predecessorId===row.data.predecessorId&&
+    first.predecessorVersion===row.data.predecessorVersion&&first.completionSha256===row.data.predecessorCompletionSha256&&
+    proofDigest(dependency.completion)===row.data.predecessorChainSha256:
+    row.data.dependencyLinkId==null&&row.data.predecessorChainSha256==null);
+  const current=project.status==='active'&&row.status==='acknowledged'&&m.status==='in_progress'&&signed&&!!member&&member.role!=='viewer'&&bound;
+  const rows=await handoffRows(tx,s,row,m);
+  const basis=rows.filter(r=>r.fact.appointmentVersion===row.version&&r.fact.milestoneVersion===m.version);
+  const offers=basis.filter(r=>r.fact.status==='submitted'),reviews=basis.filter(r=>r.fact.status!=='submitted');
+  if(new Set(reviews.map(r=>r.fact.offerId)).size!==reviews.length||reviews.some(r=>
+    !offers.some(o=>o.id===r.fact.offerId&&o.sha256===r.fact.offerSha256&&o.fact.actorId!==r.fact.actorId)))
+    throw blocked('The internal completion receipt chain could not be verified.');
+  const supersededOffers=new Set(reviews.filter(r=>r.fact.status==='returned').map(r=>r.fact.offerId));
+  const live=offers.filter(r=>!supersededOffers.has(r.id));
+  if(live.length>1)throw blocked('The internal completion receipt chain could not be verified.');
+  const offer=live[0]??null;
+  const review=offer?reviews.find(r=>r.fact.offerId===offer.id)??null:reviews.filter(r=>r.fact.status==='returned').at(-1)??null;
+  return {m,row,current,rows,offer,review,canOffer:current&&row.data.assigneeId===s.actorId&&!offer,
+    canReview:current&&s.manager&&row.data.assigneeId!==s.actorId&&!!offer&&!review};
+}
+export async function readCrewCompletionHandoff(s:Scope,id:string){
+  return db.transaction(async tx=>{
+    const b=await handoffContext(tx,s,id);
+    return {appointmentId:id,appointmentVersion:b.row.version,milestoneVersion:b.m.version,current:b.current,
+      canOffer:b.canOffer,canReview:b.canReview,history:b.rows.map(handoffReceipt),
+      offer:b.current&&b.offer?{...handoffReceipt(b.offer),reference:b.offer.fact.reference,workOn:b.offer.fact.workOn}:null,
+      review:b.current&&b.review?handoffReceipt(b.review):null};
+  });
+}
+export async function writeCrewCompletionHandoff(s:Scope,id:string,c:CrewHandoffCommand){
+  return db.transaction(async tx=>{
+    const b=await handoffContext(tx,s,id);
+    const worker=b.row.data.assigneeId===s.actorId;
+    if((c.action==='offer'&&!worker)||(c.action==='review'&&(!s.manager||worker)))throw new DispatchError(403,
+      'Only the assigned worker may offer field work, and a different current manager may review it.');
+    const inputSha256=proofDigest(c);
+    const retry=b.rows.find(x=>x.fact.requestId===c.requestId);
+    if(retry){
+      if(retry.fact.actorId!==s.actorId||retry.fact.inputSha256!==inputSha256)throw blocked('This handoff request already exists with different details.');
+      return {receipt:handoffReceipt(retry),replayed:true};
+    }
+    if(!b.current||b.row.version!==c.expectedVersion||b.m.version!==c.expectedMilestoneVersion||b.rows.length>=25)
+      throw blocked('The active appointment or milestone changed. Load the exact current handoff again.');
+    const {today}=((await tx.execute<{today:string}>(sql`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0]??{});
+    if(!calendar(today))throw blocked('The server work date could not be verified.');
+    let fact:HandoffFact={projectId:s.projectId,appointmentId:id,milestoneId:b.m.id,appointmentVersion:b.row.version,
+      milestoneVersion:b.m.version,actorId:s.actorId,requestId:c.requestId,inputSha256,status:'submitted',
+      workOn:null,reference:null,offerId:null,offerSha256:null,previousReceiptId:null};
+    if(c.action==='offer'){
+      const prior=b.review?.fact.status==='returned'?b.review:null;
+      const returned=prior?b.rows.find(r=>r.id===prior.fact.offerId&&r.sha256===prior.fact.offerSha256):null;
+      if(!b.canOffer||c.previousReceiptId!==(prior?.id??null)||c.reference===returned?.fact.reference||
+        !calendar(c.workOn)||c.workOn>today||c.workOn<String(b.row.data.acknowledgedAt).slice(0,10)||
+        c.workOn<String(b.row.data.startsAt).slice(0,10)||c.workOn<String(b.m.data.start))
+        throw blocked('Review the current assignment, real work date and a new reference if the previous offer was returned.');
+      fact={...fact,workOn:c.workOn,reference:c.reference,previousReceiptId:c.previousReceiptId};
+    }else{
+      if(!b.canReview||!b.offer||b.offer.id!==c.offerId||b.offer.sha256!==c.offerSha256)
+        throw blocked('Review the exact pending field-work reference before recording a disposition.');
+      fact={...fact,status:c.decision==='ready_for_manager_completion'?'ready':'returned',offerId:c.offerId,offerSha256:c.offerSha256};
+    }
+    const payload=JSON.stringify(fact),sha256=proofDigest(fact);
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:crewHandoffType,
+      title:'Private crew completion handoff',status:fact.status,createdByUserId:s.actorId,
+      data:{projectId:s.projectId,appointmentId:id,payload,sha256}}).returning();
+    if(!saved)throw blocked('The field-work handoff was not confirmed.');
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:crewHandoffType,entityId:saved.id,
+      action:'permit_crew_completion_handoff_'+fact.status,metadata:{projectId:s.projectId,appointmentVersion:b.row.version,milestoneVersion:b.m.version}});
+    return {receipt:handoffReceipt({id:saved.id,recordedAt:saved.createdAt.toISOString(),sha256,fact}),replayed:false};
   });
 }

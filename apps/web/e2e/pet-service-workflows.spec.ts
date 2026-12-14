@@ -94,6 +94,12 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
    if(r.request().method()==='POST'){
      const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',visit_invoice_evidence:'recorded',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
+     if(body.kind==='visit_dispatch'&&typeof body.data.expectedVisitVersion==='number'){
+       const visit=rows.find(row=>row.kind==='service_booking'&&row.id===body.data.visitId);
+       expect(visit).toMatchObject({status:'booked',version:body.data.expectedVisitVersion});
+       saved.data.originalBookingVersion=body.data.expectedVisitVersion;
+       delete saved.data.expectedVisitVersion;
+     }
      if(body.kind==='class_makeup_cancel'){
        const original=rows.find(item=>item.id===body.data.enrollmentId)!;
        expect(original.version).toBe(body.data.enrollmentVersion);
@@ -2019,6 +2025,32 @@ test('Pet manager closes reviewed timing without touching the original appointme
   expect(records.find(item=>item.id==='booking')).toMatchObject({status:'booked',version:1,data:{date:'2027-06-10',startTime:'09:00'}});
   await expect(review.getByRole('button',{name:'Apply internal appointment move'})).toHaveCount(0);
   expect(await review.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
+test('Pet manager opens an exact agenda dispatch incident without changing the visit on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10';
+  const records=[row('q1','worker_qualification','Synthetic named technician','qualified',{workerId:'worker-q1',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+    row('target','service_booking','Exact dispatch visit','booked',{date,startTime:'10:00',duration:30,staff:'Synthetic named technician',workerQualificationId:'q1'}),
+    row('decoy','service_booking','Unassigned decoy','booked',{date,startTime:'10:00',duration:30})];
+  const writes:unknown[]=[];
+  page.on('request',request=>{if(request.method()==='POST')writes.push(request.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  await page.getByLabel('Agenda date').fill(date);
+  const target=page.getByRole('article',{name:'Exact dispatch visit'});
+  const button=target.getByRole('button',{name:'Report late or missed visit'});
+  await button.click();
+  const report=target.getByRole('form',{name:'Report dispatch for this exact visit'});
+  await report.getByLabel('Coverage issue').selectOption('missed');
+  await report.getByLabel('Private incident note').fill('Synthetic worker did not arrive.');
+  expect(writes).toEqual([]);
+  await report.getByRole('button',{name:'Open dispatch incident'}).click();
+  await expect(target.getByRole('status')).toHaveText('Dispatch incident recorded for this visit. Appointment unchanged.');
+  expect(writes).toEqual([expect.objectContaining({kind:'visit_dispatch',data:{visitId:'target',expectedVisitVersion:1,
+    incident:'missed',incidentNote:'Synthetic worker did not arrive.'}})]);
+  expect(records.find(row=>row.id==='target')).toMatchObject({status:'booked',version:1});
+  expect(await target.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  await expect(page.getByRole('article',{name:'Unassigned decoy'}).getByRole('button',{name:'Report late or missed visit'})).toHaveCount(0);
 });
 
 test('Pet manager saves and downloads minimal verified-time evidence on a phone',async({page})=>{

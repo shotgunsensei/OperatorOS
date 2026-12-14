@@ -1,3 +1,27 @@
+## 2026-12-14 - Permit records completed field work for independent internal review
+
+An assigned worker can hand off an actual work date and internal evidence reference against an acknowledged appointment and current in-progress milestone. A different manager can review the exact receipt or return it for a different reference. No milestone, dependent work, closeout, authority record or outside party is updated. Signed disposable PostgreSQL and two 390px browser cases passed.
+
+## 2026-12-14 - Food Truck records a guided physical stock count
+
+A manager selects up to twelve loaded ingredients and enters a reason once. Only individually entered physical measurements are saved; a stale count must be reviewed and remeasured, and a lost response retries the same signed command. The 390px routed scenario passed with measured zero, stale version and lost result. No order, delivery or batch write.
+
+## 2026-12-14 - HOA closes board action follow-through with independent evidence review
+
+An assigned officer records actual work against an acknowledged signed action. A different named current officer reviews the exact evidence. The overdue list clears only after that review; signed minutes and superseded history remain intact. Signed disposable PostgreSQL and 390px behavior passed. No legal certification, notifications, roles or finance changes.
+
+## 2026-12-14 - Consignment verifies asking prices before a floor-label batch
+
+Each exact current tag includes the price the manager reviewed. A stale line or a changed price in the server response blocks the whole download instead of silently printing a different price. Signed and 390px checks passed. No inventory, settlement or physical printer action.
+
+## 2026-12-14 - Church can recover a stalled unopened internal follow-up
+
+A manager can reassign one exact unopened alias-free task to another verified active staff account. It preserves due date and opt-out, detaches the old account and records a metadata-only receipt. Signed testing passed. It sends nothing and does not widen care access.
+
+## 2026-12-14 - Pet staff can open a late or missed dispatch report from the agenda
+
+The manager starts an incident on the exact booked visit, without selecting it again from the dispatch desk. The original visit version is rechecked and the appointment remains unchanged. If a response is lost, the card will not resubmit automatically. Signed and 390px checks passed. No client notification or billing change.
+
 ## 2026-12-14 - Permit replaces an unstarted warranty visit without rewriting history
 
 A manager can assign a different active technician to the still-current open callback before arrival. The original assignment and window stay visible as replaced, not handed back. Exact same-command retries return one successor; if the technician’s arrival wins the native lock, no replacement is written. The signed disposable service suite and five 390px browser cases passed. No claim, coverage, external schedule, notice or live change.
