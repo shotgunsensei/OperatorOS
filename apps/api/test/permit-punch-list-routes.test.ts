@@ -125,8 +125,37 @@ test('signed field punch list preserves before and after references with indepen
     assert.equal(archived.reviewHistory[0].reviewedBy,owner.id);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+archived.reviewHistory[0].id,{title:'Rewrite rejected proof',expectedVersion:1}),404);
 
-    const replaced=expectStatus(await evidence(staff,inspectionId,'SYN-REWORK-AFTER','2026-12-05'),201);
-    const newReady=expectStatus(await call(staff,'PATCH',rowPath,submit(replaced.id,rework.version)),200).record;
+    const oldNewWorkerProof=expectStatus(await evidence(unassigned,inspectionId,'SYN-BEFORE-HANDOFF','2026-12-05'),201);
+    const reassign={action:'reassign',expectedVersion:rework.version,expectedAssigneeId:staff.id,assigneeId:unassigned.id,
+      reason:'The available tech will finish the outstanding bracket.'};
+    expectStatus(await call(staff,'PATCH',rowPath,reassign),403);
+    expectStatus(await call(other,'PATCH',rowPath,reassign),404);
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,assigneeId:other.id}),409);
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,expectedVersion:ready.version}),409);
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,expectedAssigneeId:unassigned.id}),409);
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,assigneeId:staff.id}),409);
+    const handoffRace=await Promise.all([call(owner,'PATCH',rowPath,reassign),call(owner,'PATCH',rowPath,reassign)]);
+    assert.deepEqual(handoffRace.map(r=>r.statusCode).sort(),[200,409],handoffRace.map(r=>r.body).join(' / '));
+    const handed=handoffRace.find(r=>r.statusCode===200)!.json().record;
+    assert.equal(handed.status,'rework');
+    assert.equal(handed.data.beforeEvidenceId,before.id);
+    assert.equal(handed.data.lastReturnedEvidenceId,after.id);
+    const archivedHandoff=expectStatus(await call(owner,'GET',punch),200).records[0].handoffs;
+    assert.equal(archivedHandoff.length,1);
+    assert.equal(archivedHandoff[0].reason,reassign.reason);
+    expectStatus(await call(owner,'PATCH','/industry-operations/'+archivedHandoff[0].id,{title:'Try altering custody',expectedVersion:1}),404);
+    assert.deepEqual(expectStatus(await call(staff,'GET',punch),200).records,[]);
+    expectStatus(await call(staff,'PATCH',rowPath,submit(after.id,handed.version)),404);
+    const newWorker=expectStatus(await call(unassigned,'GET',punch),200).records[0];
+    assert.equal(newWorker.canSubmit,true);
+    assert.equal(newWorker.needsFreshProof,true);
+    assert.deepEqual(newWorker.reviewHistory,[]);
+    assert.equal(newWorker.handoffs,undefined);
+    expectStatus(await call(unassigned,'PATCH',rowPath,submit(oldNewWorkerProof.id,handed.version)),409);
+
+    const replaced=expectStatus(await evidence(unassigned,inspectionId,'SYN-REWORK-AFTER','2026-12-05'),201);
+    const newReady=expectStatus(await call(unassigned,'PATCH',rowPath,submit(replaced.id,handed.version)),200).record;
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,expectedAssigneeId:unassigned.id,assigneeId:staff.id,expectedVersion:newReady.version}),409);
     assert.equal(newReady.data.attempt,2);
     const accept={action:'accept',expectedVersion:newReady.version,acceptance:'Reviewed both work references.'};
     expectStatus(await call(staff,'PATCH',rowPath,accept),403);
@@ -134,6 +163,7 @@ test('signed field punch list preserves before and after references with indepen
     const accepted=expectStatus(await call(owner,'PATCH',rowPath,accept),200).record;
     assert.equal(accepted.data.acceptedBy,owner.id);
     assert.equal(accepted.status,'accepted');
+    expectStatus(await call(owner,'PATCH',rowPath,{...reassign,expectedAssigneeId:unassigned.id,assigneeId:staff.id,expectedVersion:accepted.version}),409);
     expectStatus(await call(owner,'PATCH',rowPath,{...accept,expectedVersion:accepted.version}),409);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+opened.id,{title:'Try rewriting immutable proof',expectedVersion:accepted.version}),404);
     const review=expectStatus(await call(owner,'GET',reviewPath),200);
