@@ -1589,6 +1589,59 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await page.getByRole('button',{name:'Close drawer',exact:true}).click();
     await expect(page.getByText('Expected $15.40',{exact:true})).toBeVisible();
   });
+  await test.step('A paid required modifier survives the blind close and original receipt lookup',async()=>{
+    const path='/api/modules/food-truck-ops/register/stations/'+randomUUID();
+    await write(path,{label:'Phone modifier window',cashierId:actor.id});
+    await write(path+'/menus/'+randomUUID(),{
+      label:'Phone modifier menu',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['pita'],
+      items:[{id:'pita',name:'Fixture pita',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:250}],
+        modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
+          options:[{id:'pickles',name:'Pickles',cents:25}]}]}],
+    });
+    await page.reload();
+    await page.getByRole('button',{name:'Open register',exact:true}).click();
+    await page.getByLabel('Register station').selectOption({label:'Phone modifier window'});
+    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('button',{name:'Open drawer',exact:true}).click();
+    await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Fixture pita.*2[.]50/}).click();
+    const add=page.getByRole('button',{name:'Add to ticket',exact:true});
+    await expect(add).toBeDisabled();
+    await page.getByRole('checkbox',{name:/^Pickles/}).check();
+    await add.click();
+    await page.getByRole('button',{name:'Hold ticket',exact:true}).click();
+    await page.getByRole('button',{name:/Resume Fixture pita.*2[.]75/}).click();
+    await page.getByLabel('Cash received').fill('3.00');
+    await page.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(page.getByText('Change due $0.25',{exact:true})).toBeVisible();
+    const paid=page.getByRole('article',{name:'Receipt',exact:true});
+    const id=(await paid.getByText(/^Receipt [a-f0-9-]{36}$/i).innerText()).slice(8);
+    const blind=page.getByRole('form',{name:'Blind cash count'});
+    await blind.getByLabel('Counted cash').fill('12.75');
+    await expect(page.getByText('Expected $12.75',{exact:true})).toHaveCount(0);
+    await blind.getByRole('button',{name:'Close drawer',exact:true}).click();
+    await expect(page.getByText('Expected $12.75',{exact:true})).toBeVisible();
+    await page.reload();
+    await page.getByRole('button',{name:'Open register',exact:true}).click();
+    await page.getByLabel('Register station').selectOption({label:'Phone modifier window'});
+    await page.getByText('Shift history and receipt lookup',{exact:true}).click();
+    const history=page.getByRole('region',{name:'Shift history and receipt lookup'});
+    await history.getByRole('button',{name:'Load closed shifts'}).click();
+    await expect(history.getByText('Counted $12.75 · Expected $12.75 · Balanced')).toBeVisible();
+    await history.getByRole('button',{name:'View original receipts',exact:true}).click();
+    await history.getByRole('button',{name:'Receipt '+id.slice(-6).toUpperCase()+' · $2.75',exact:false}).click();
+    const original=history.getByRole('article',{name:'Original receipt details'});
+    await expect(original.getByRole('heading',{name:'Original receipt '+id})).toBeFocused();
+    await original.getByRole('button',{name:'Preview paid receipt'}).click();
+    await expect(original.frameLocator('iframe').getByText('↳ Pickles',{exact:true})).toBeVisible();
+    const download=page.waitForEvent('download');
+    await original.getByRole('button',{name:'Download original receipt'}).click();
+    const saved=await download;
+    const {readFile}=await import('node:fs/promises');
+    const receiptText=await readFile((await saved.path())!,'utf8');
+    expect(saved.suggestedFilename()).toBe('receipt-'+id+'.txt');
+    expect(receiptText).toContain('Pickles $0.25');
+    expect(receiptText).toContain('Cash $3.00 | Applied $2.75 | Change $0.25');
+  });
   expect(logins).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
