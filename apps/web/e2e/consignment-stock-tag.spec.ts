@@ -509,6 +509,44 @@ test('manager sees archived payable cents, opens signed source lines, and never 
  await expect(sources).toHaveCount(0);
 });
 
+test('manager verifies multiple immutable closes and withholds amounts when one source changes',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const first={id:'e0a0d265-bb95-423f-8ec4-5376a9ba2fd7',consignorId:'f76fca05-a446-42b6-a274-04ccc7fa0ec7',month:'2026-11',sourceDigest:'1'.repeat(64),closingCents:955};
+ const second={id:'926b9473-110e-4b75-b6b5-acee219a98d6',consignorId:'9b80c309-e627-4de5-a0fd-913f77fc2a44',month:'2026-11',sourceDigest:'2'.repeat(64),closingCents:-125};
+ await start(page,'close-coverage-phone',[
+   row(first.id,'period_statement','Original close','closed',{...first,consignorTitle:'North shelf'}),
+   row(second.id,'period_statement','Other close','closed',{...second,consignorTitle:'South shelf'}),
+ ]);
+ let corrupt=false;
+ const calls:string[]=[];
+ await page.route('**/industry-operations/payable-proof/*',async route=>{
+   const url=new URL(route.request().url());
+   const id=url.pathname.split('/').at(-1);
+   calls.push(route.request().method());
+   const pin=id===first.id?first:id===second.id?second:null;
+   if(!pin){await route.fulfill({status:404,json:{error:'Not found'}});return;}
+   await route.fulfill({json:{archive:{...pin,sourceDigest:corrupt&&id===second.id?'3'.repeat(64):pin.sourceDigest},proof:{verified:true}}});
+ });
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Compare archived closes across consignors',{exact:true}).click();
+ const coverage=page.getByRole('region',{name:'Selected archived close coverage'});
+ await coverage.getByLabel('Month for close coverage').selectOption('2026-11');
+ await coverage.getByRole('checkbox',{name:'North shelf'}).check();
+ await coverage.getByRole('checkbox',{name:'South shelf'}).check();
+ const verify=coverage.getByRole('button',{name:'Verify selected archived closes (2/8)'});
+ await verify.click();
+ await expect(coverage.getByText('2 verified · 0 unknown of 2 selected closes')).toBeVisible();
+ await expect(coverage.getByText('Verified positive archived closes: $9.55')).toBeVisible();
+ await expect(coverage.getByText('Verified negative archived closes: -$1.25')).toBeVisible();
+ corrupt=true;
+ await verify.click();
+ await expect(coverage.getByText('1 verified · 1 unknown of 2 selected closes')).toBeVisible();
+ await expect(coverage.getByText('South shelf: Unknown evidence')).toBeVisible();
+ await expect(coverage.getByText('Combined amounts withheld:',{exact:false})).toBeVisible();
+ await expect(coverage.getByText('Verified positive archived closes:',{exact:false})).toHaveCount(0);
+ expect(calls).toEqual(['GET','GET','GET','GET']);
+});
+
 test('manager filters consignor stock and downloads the exact local CSV with a phone viewport',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  await start(page,'stock-export-phone',[row('csv-phone-consignor','consignor','CSV synthetic consignor','active',{reference:'CSV-PHONE'})]);

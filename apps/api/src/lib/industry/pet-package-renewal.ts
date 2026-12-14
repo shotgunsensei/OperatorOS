@@ -16,7 +16,7 @@ export async function enforcePetPackageRenewal({tx,tenantId,next,current,actorId
   const data=next.data;
   if(['petId','serviceType','noShowPolicy','previousValidThrough','successorPackageId'].some(field=>data[field]!==current?.data[field]))
     throw badState('Inherited package terms and the issued successor are assigned by the server.');
-  if(current&&next.status==='voided')return;
+  if(current&&['paused','voided'].includes(next.status))return;
   const [prior]=await tx.select().from(items).where(and(stamp(tenantId,'visit_package'),eq(items.id,String(data.packageId)))).limit(1);
   if(!prior)throw notFound();
   if(!prior.data.serviceType||typeof prior.data.validThrough!=='string')throw badState('Only a dated service-specific package can be renewed.');
@@ -28,8 +28,8 @@ export async function enforcePetPackageRenewal({tx,tenantId,next,current,actorId
   const noShowPolicy=String(prior.data.noShowPolicy);
   const [existing]=await tx.select({id:items.id}).from(items)
     .where(and(stamp(tenantId,'package_renewal'),sql`${items.data}->>'packageId'=${prior.id}
-      and ${items.status} in ('draft','approved') and ${items.id}::text<> ${current?.id??''}`)).limit(1);
-  if(existing)throw badState('This package already has a renewal draft or an issued successor.');
+      and ${items.status} in ('draft','paused','approved') and ${items.id}::text<> ${current?.id??''}`)).limit(1);
+  if(existing)throw badState('This package already has a renewal under review or paused, or an issued successor.');
   const [overlap]=await tx.select({id:items.id}).from(items)
     .where(and(stamp(tenantId,'visit_package'),eq(items.status,'issued'),sql`${items.data}->>'petId'=${petId}
       and ${items.data}->>'serviceType'=${serviceType} and ${items.data}->>'validFrom'<=${data.validThrough}

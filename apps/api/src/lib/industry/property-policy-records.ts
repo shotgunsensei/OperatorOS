@@ -159,7 +159,12 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
     if(!original||digest(d,original)!==r.requested_digest)throw conflict();
     return {d,original};
   }
-  function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){return r.requester_id===actor.userId||r.officer_id===actor.userId&&isOfficer;}
+  function canWithdraw(r:Req,actor:PropertyActor){
+    return r.requester_id===actor.userId&&(r.state==='open'||r.state==='working');
+  }
+  function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){
+    return r.requester_id===actor.userId||(r.state!=='withdrawn'&&r.officer_id===actor.userId&&isOfficer);
+  }
   return{
     overview(actor:PropertyActor){
       return managed(actor,async db=>{
@@ -172,7 +177,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         `,[actor.tenantId]);
         const requests=await db.query<Req>(`
           SELECT ${reqFields} FROM hoa_internal_record_requests WHERE tenant_id=$1
-            AND (requester_id=$2 OR ($3::boolean AND officer_id=$2))
+            AND (requester_id=$2 OR ($3::boolean AND officer_id=$2 AND state<>'withdrawn'))
           ORDER BY opened_at DESC,request_id LIMIT 100
         `,[actor.tenantId,actor.userId,isOfficer]);
         const assigned=isOfficer?(await db.query<Req & Doc & Version & {latest_revision:number}>(`
@@ -198,7 +203,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId,actor.userId]);
         return {documents:index.rows.map(d=>({...documentView(d,d),canSupersede:d.created_by===actor.userId})),
-          requests:requests.rows.map(requestView),officers:officers.rows,preparationQueue,
+          requests:requests.rows.map(r=>({...requestView(r),canWithdraw:canWithdraw(r,actor)})),officers:officers.rows,preparationQueue,
           queueWithheld:bounded.length-preparationQueue.length>0,moreAssigned:assigned.length>100};
       });
     },
@@ -267,7 +272,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         return {request:requestView(r),document:documentView(d,original),events:events.rows.map(eventView),
           requestedVersionSuperseded:Boolean(latest&&latest.revision>original.revision),
           canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
-          canWithdraw:r.requester_id===actor.userId&&(r.state==='open'||r.state==='working')};
+          canWithdraw:canWithdraw(r,actor)};
       });
     },
     preparationReceipt(actor:PropertyActor,id:string,expectedVersion:number){
@@ -294,7 +299,12 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const r=await getReq(db,actor.tenantId,id,'write');
         const isOfficer=Boolean(r?.officer_id===actor.userId&&await officer(db,actor.tenantId,actor.userId));
         if(!r||!allowed(r,actor,isOfficer))throw missing();
-        await verifiedRequestSource(db,actor.tenantId,r);
+        // Withdrawal reduces access to the exact request, not its document.
+        // Missing or mismatched evidence cannot strand the requester's ability
+        // to revoke; all preparation, closure and their replays still recheck it.
+        if(input.state==='withdrawn'){
+          if(r.requester_id!==actor.userId)throw conflict();
+        }else await verifiedRequestSource(db,actor.tenantId,r);
         const existing=await db.query<Event>(`
           SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3
         `,[actor.tenantId,id,key]);
@@ -305,7 +315,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           return {created:false,request:requestView(r),event:eventView(old)};
         }
         if(r.version!==input.expectedVersion)throw conflict();
-        const valid=input.state==='withdrawn'?r.requester_id===actor.userId&&(r.state==='open'||r.state==='working'):
+        const valid=input.state==='withdrawn'?canWithdraw(r,actor):
           isOfficer&&(input.state==='working'?r.state==='open':r.state==='working');
         if(!valid||(input.state==='closed')!==(input.responseRef!==null))throw conflict();
         const event=await db.query<Event>(`

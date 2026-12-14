@@ -51,6 +51,29 @@ export function churchReadiness(service: Row, records: Row[], instant: string): 
   ].join('\n');
 }
 
+export function churchAfterActionHandoff(service: Row, afterAction: Row, records: readonly Row[]): string | null {
+  if (service.kind !== 'service' || service.status !== 'completed' || afterAction.kind !== 'service_after_action' ||
+      afterAction.status !== 'recorded' || afterAction.tenantId !== service.tenantId || afterAction.data.serviceId !== service.id) return null;
+  const source = records.filter(r => r.tenantId === service.tenantId && r.kind === 'service_blocker' && r.data.serviceId === service.id);
+  const distinct = new Set<string>();
+  const metadata = [...source].sort((a,b) => val(a,'due').localeCompare(val(b,'due')) || a.id.localeCompare(b.id)).map(row => {
+    const due = val(row,'due'), parsed = new Date(due + 'T00:00:00.000Z');
+    if (!/^[a-z0-9-]{1,80}$/i.test(row.id) || distinct.has(row.id) || !Number.isSafeInteger(row.version) || row.version < 1 ||
+        !['open','exception','resolved'].includes(row.status) || !/^\d{4}-\d{2}-\d{2}$/.test(due) ||
+        !Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0,10) !== due) return null;
+    distinct.add(row.id);
+    const label = row.status === 'exception' ? 'Manager exception (not resolved)' :
+      row.status === 'resolved' ? 'Resolved' : 'Open (review needed; not clearance)';
+    return 'Blocker ' + row.id + ' v' + row.version + ' | Due: ' + due + ' | ' + label;
+  });
+  return ['INTERNAL CHURCH WORKSPACE • AFTER-ACTION RECORD',afterAction.title,'Record: '+afterAction.id+' v'+afterAction.version,
+    'Service reference: '+service.id+' v'+service.version,'',val(afterAction,'summary'),'','Follow-up: '+val(afterAction,'followUp'),'',
+    'READINESS REFERENCES (from loaded service records; not clearance)',
+    ...(metadata.some(line=>line===null)?['Exact readiness references unavailable; review this service in the workspace.']:
+        metadata.length?metadata:['No blocker references in this copy; this does not establish readiness.']),
+  ].join('\n');
+}
+
 const byAttempt = (a: Row,b: Row) => val(a,'occurred').localeCompare(val(b,'occurred')) ||
   a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id);
 

@@ -10,12 +10,12 @@ const stack:CSSProperties={display:'grid',gap:8};
 const input:CSSProperties={minHeight:40,width:'100%',boxSizing:'border-box',padding:8,color:semantic.text,background:semantic.bg,
   border:'1px solid '+semantic.border,borderRadius:7};
 const get=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const labels:Record<string,string>={draft:'Ready for manager review',approved:'First successor issued',voided:'Voided draft'};
+const labels:Record<string,string>={draft:'Ready for manager review',paused:'Renewal paused · no credits issued',approved:'First successor issued',voided:'Voided draft'};
 
 export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;canWrite:boolean}){
   if(!store.canManage||!pack.data.serviceType||!pack.data.validThrough)return null;
   const history=store.records.filter(row=>row.kind==='package_renewal'&&row.data.packageId===pack.id);
-  const canDraft=canWrite&&!history.some(row=>row.status==='draft'||row.status==='approved');
+  const canDraft=canWrite&&!history.some(row=>['draft','paused','approved'].includes(row.status));
   const disabled=store.working||store.refreshRequired;
   const earliest=new Date(Date.parse(String(pack.data.validThrough))+86400000).toISOString().slice(0,10);
   async function preview(event:FormEvent<HTMLFormElement>){
@@ -39,11 +39,16 @@ export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;ca
       <strong>{row.data.successorLabel} · {labels[row.status]}</strong>
       <span>{row.data.validFrom} through {row.data.validThrough} · {row.data.credits} new credits</span>
       <span>Previous package ends {row.data.previousValidThrough}. No-show credit: {row.data.noShowPolicy==='consume'?'consumed':'returned'}.</span>
-      {canWrite&&row.status==='draft'&&<div>
+      {canWrite&&['draft','paused'].includes(row.status)&&<div>
+        {row.status==='paused'?<button type="button" style={buttonStyles.secondary} disabled={disabled}
+          onClick={()=>void store.update(row,{status:'draft'}).catch(()=>{})}>Resume renewal review</button>:<>
         <button type="button" style={buttonStyles.primary} disabled={disabled} onClick={()=>{
           if(window.confirm('Issue this exact successor package? It will not carry existing credits or charge the customer.'))
             void store.update(row,{status:'approved'}).then(()=>store.reload()).catch(()=>{});
         }}>Approve and issue successor</button>{' '}
+        <button type="button" style={buttonStyles.secondary} disabled={disabled}
+          onClick={()=>void store.update(row,{status:'paused'}).catch(()=>{})}>Pause renewal</button>
+        </>}{' '}
         <button type="button" style={buttonStyles.secondary} disabled={disabled}
           onClick={()=>void store.update(row,{status:'voided'}).catch(()=>{})}>Void renewal draft</button>
       </div>}

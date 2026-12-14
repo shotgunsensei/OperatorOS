@@ -140,6 +140,50 @@ test('390px policy index preserves old version during private request and scoped
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('390px requester withdrawal stops assigned preparation even when the original source cannot open',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),documentId=randomUUID(),digest='7'.repeat(64);
+  let applicant=true,version=2,state='working',attempts=0,accepted=false;
+  let requestPath='';
+  await installBundle(context,({path,method,body})=>{
+    const item={id,documentId,requestedRevision:1,requestedDigest:digest,purpose:'Private draft purpose',state,version};
+    if(path===''&&method==='GET')return {status:200,body:{
+      documents:[{id:documentId,title:'Synthetic missing source'}],officers:[],
+      requests:applicant?[{...item,canWithdraw:state==='working'}]:state==='working'?[item]:[],
+      preparationQueue:!applicant&&state==='working'?[{...item,title:'Synthetic missing source',superseded:false}]:[],
+    }};
+    if(path==='/requests/'+id&&method==='GET')return {status:state==='withdrawn'&&!applicant?404:409};
+    if(path.startsWith('/requests/'+id+'/events/')&&method==='PUT'){
+      expect(applicant).toBe(true);
+      expect(body).toEqual({expectedVersion:2,state:'withdrawn',note:'Withdraw this unavailable original request.',responseRef:null});
+      attempts++;
+      if(!accepted){accepted=true;requestPath=path;version=3;state='withdrawn';return {status:0,abort:true};}
+      expect(path).toBe(requestPath);
+      return {status:200,body:{request:{...item,state,version},event:{state:'withdrawn'}}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const picker=page.getByRole('combobox',{name:'Open my internal request',exact:true});
+  await picker.selectOption(id);
+  await expect(page.getByRole('alert')).toContainText('This version or status changed');
+  const withdrawal=page.getByRole('region',{name:'Withdraw my pending requests'});
+  await withdrawal.getByText('Synthetic missing source · v1 · In preparation',{exact:true}).click();
+  await withdrawal.getByLabel('Withdrawal reason').fill('Withdraw this unavailable original request.');
+  await withdrawal.getByRole('button',{name:'Withdraw and end request access'}).click();
+  await expect(page.getByRole('button',{name:'Retry the same operation'})).toBeVisible();
+  await page.getByRole('button',{name:'Retry the same operation'}).click();
+  await expect(page.getByText('Request withdrawn. The assigned officer can no longer open this request.')).toBeVisible();
+  await expect(withdrawal).toHaveCount(0);
+  expect(attempts).toBe(2);
+  applicant=false;
+  await page.reload();
+  await expect(page.getByText('No currently actionable records requests are assigned to you.')).toBeVisible();
+  await expect(picker.locator('option')).toHaveCount(1);
+  await expect(page.getByText('Private draft purpose')).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('390px HOA close receipt is exact, redacted, and not a document release',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   const requestId=randomUUID(),documentId=randomUUID(),closedEventId=randomUUID(),documentDigest='1'.repeat(64),

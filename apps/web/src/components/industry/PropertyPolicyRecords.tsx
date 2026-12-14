@@ -9,7 +9,7 @@ const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Doc={id:string;title:string;revision:number;sourceRef:string;note:string;digest:string;canSupersede?:boolean};
 type State='open'|'working'|'closed'|'withdrawn';
-type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number};
+type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number;canWithdraw?:boolean};
 type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean};
 type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
@@ -17,7 +17,8 @@ type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:s
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
 type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';requestId:string;requestVersion:number;
   documentId:string;documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string};
-type Draft={path:string;body:unknown;type:'save'|'request'|'status';id:string;target:'document'|'request'};
+type Draft={path:string;body:unknown;type:'save'|'request'|'status';id:string;target:'document'|'request'}|
+ {path:string;body:unknown;type:'withdrawal';id:string;target:'request';expectedVersion:number;reopenTimeline:boolean};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
   401:'Sign in again.',403:'Current HOA manager access is required.',404:'The document or request is not available.',
@@ -69,7 +70,10 @@ function Desk({tenantId}:{tenantId:string}){
   },[]);
   const load=useCallback(async(signal:AbortSignal)=>{
     const next=await request<Overview>(tenantId,'',signal);
-    if(!signal.aborted)setOverview(next);
+    if(!signal.aborted){
+      setOverview(next);
+      setDetail(prior=>prior&&next.requests.some(row=>row.id===prior.request.id&&row.version===prior.request.version)?prior:null);
+    }
   },[tenantId]);
   const refresh=useCallback(()=>void run(load),[load,run]);
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
@@ -136,8 +140,13 @@ function Desk({tenantId}:{tenantId:string}){
   function save(draft:Draft){
     pending.current=draft;
     void run(async signal=>{
-      try{await request(tenantId,draft.path,signal,draft.body);}
-      catch(cause){
+      try{
+        const result=await request<{request?:Entry}>(tenantId,draft.path,signal,draft.body);
+        if(draft.type==='withdrawal'&&(!result?.request||result.request.id!==draft.id||
+          result.request.state!=='withdrawn'||result.request.version!==draft.expectedVersion+1)){
+          throw new Error('Could not confirm the exact withdrawal receipt.');
+        }
+      }catch(cause){
         if(!signal.aborted){
           if(cause instanceof RecordError&&[400,401,403,404,409].includes(cause.status)){
             pending.current=null;setRetry(null);
@@ -148,6 +157,18 @@ function Desk({tenantId}:{tenantId:string}){
       }
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setDrafting(null);setDoc(null);setDetail(null);
+      if(draft.type==='withdrawal'){
+        setNote('Request withdrawn. The assigned officer can no longer open this request.');
+        await load(signal);
+        if(draft.reopenTimeline){
+          try{await readRequest(draft.id,signal);}
+          catch(cause){
+            // The action already succeeded. Do not reopen unverifiable evidence.
+            if(!(cause instanceof RecordError&&[404,409].includes(cause.status)))throw cause;
+          }
+        }
+        return;
+      }
       setNote(draft.type==='save'?'Internal document version indexed.':draft.type==='request'?'Private internal request opened.':'Request status recorded.');
       if(draft.target==='document')await readDoc(draft.id,signal);else await readRequest(draft.id,signal);
       await load(signal);
@@ -170,8 +191,20 @@ function Desk({tenantId}:{tenantId:string}){
     save({id,path:'/requests'+ref(id),type:'request',target:'request',body:{documentId:version.id,revision:version.revision,digest:version.digest,
       officerId:String(fields.get('officer')??''),purpose:String(fields.get('purpose')??'').trim()}});
   }
+  function withdraw(event:FormEvent<HTMLFormElement>,entry:Entry,reopenTimeline=false){
+    event.preventDefault();
+    if(pending.current||active.current||(entry.state!=='open'&&entry.state!=='working'))return;
+    const fields=new FormData(event.currentTarget),id=entry.id;
+    save({id,path:'/requests'+ref(id)+'/events'+ref(crypto.randomUUID()),type:'withdrawal',target:'request',
+      expectedVersion:entry.version,reopenTimeline,body:{expectedVersion:entry.version,state:'withdrawn',
+        note:String(fields.get('note')??'').trim(),responseRef:null}});
+  }
   function move(event:FormEvent<HTMLFormElement>,state:Exclude<State,'open'>){
     event.preventDefault();if(!detail||pending.current)return;
+    if(state==='withdrawn'){
+      if(detail.canWithdraw)withdraw(event,detail.request,true);
+      return;
+    }
     const fields=new FormData(event.currentTarget),id=detail.request.id;
     save({id,path:'/requests'+ref(id)+'/events'+ref(crypto.randomUUID()),type:'status',target:'request',body:{
       expectedVersion:detail.request.version,state,note:String(fields.get('note')??'').trim(),responseRef:state==='closed'?String(fields.get('response')??'').trim():null,
@@ -182,6 +215,7 @@ function Desk({tenantId}:{tenantId:string}){
     {state==='closed'&&<label style={field}>Prepared internal reference<input name="response" minLength={4} maxLength={100} required disabled={locked}/></label>}
     <button style={buttonStyles.secondary} disabled={locked}>{label}</button>
   </form>;
+  const withdrawable=overview?.requests.filter(row=>row.canWithdraw&&(row.state==='open'||row.state==='working'))??[];
   return <section aria-label="Private HOA document index and records requests" style={card}>
     <h2 style={{margin:0}}>Policy index and private records requests</h2>
     <p>Internal references only. No uploads, links, records delivery, notices, or legal determination.</p>
@@ -208,6 +242,17 @@ function Desk({tenantId}:{tenantId:string}){
       })}
       {overview.queueWithheld&&<p>At least one assigned request was withheld because its exact indexed source could not be verified.</p>}
       {overview.moreAssigned&&<p>Showing at most 100 assigned requests.</p>}
+    </section>}
+    {!!withdrawable.length&&<section aria-label="Withdraw my pending requests" style={card}>
+      <h3>Withdraw my pending requests</h3>
+      <p>Withdrawal ends the assigned officer’s access to the request. It preserves the history and leaves the indexed record unchanged.</p>
+      {withdrawable.map(row=><details key={row.id+':'+row.version}>
+        <summary style={wrap}>{overview?.documents.find(doc=>doc.id===row.documentId)?.title??'Request '+row.id.slice(-6)} · v{row.requestedRevision} · {statuses[row.state]}</summary>
+        <form style={field} onSubmit={event=>withdraw(event,row)}>
+          <label style={field}>Withdrawal reason<textarea name="note" rows={3} minLength={5} maxLength={600} required disabled={locked}/></label>
+          <button type="submit" style={buttonStyles.secondary} disabled={locked}>Withdraw and end request access</button>
+        </form>
+      </details>)}
     </section>}
     <label style={field}>Open my internal request<select style={{width:'100%',minWidth:0}} value={detail?.request.id??''} disabled={locked}
       onChange={e=>chooseRequest(e.target.value)}>

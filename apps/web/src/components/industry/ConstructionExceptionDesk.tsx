@@ -4,14 +4,14 @@ import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
-type Kind='correction'|'warranty'|'crew';
+type Kind='correction'|'warranty'|'crew'|'permit';
 type Urgency='overdue'|'due_today'|'due_soon';
 type Row={id:string;jobId:string;jobTitle:string;title:string;kind:Kind;status:string;due:string;sourceReference:string|null;
-  urgency:Urgency};
+  urgency:Urgency;version?:number};
 type Cursor={due:string;rank:number;id:string};
 type Report={asOf:string;through:string;rows:Row[];next:Cursor|null;manager:boolean};
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
-const categories={correction:'Inspection correction',warranty:'Warranty follow-up',crew:'Crew milestone'};
+const categories={correction:'Inspection correction',warranty:'Warranty follow-up',crew:'Crew milestone',permit:'Permit follow-up'};
 const urgency={overdue:'Overdue',due_today:'Due today',due_soon:'Due in the next 7 days'};
 function plainDate(){
   const now=new Date();
@@ -20,6 +20,8 @@ function plainDate(){
 function stage(r:Row){
   if(r.kind==='correction')return r.status==='submitted'?'Proof submitted · awaiting independent manager verification':'Assigned repair · proof not yet submitted';
   if(r.kind==='warranty')return r.status==='scheduled'?'Follow-up scheduled · still open':'Reported · follow-up needed';
+  if(r.kind==='permit')return r.status==='denied'?'Internal follow-up needed after recorded denial':
+    r.status==='submitted'?'Submission recorded · internal follow-up only':'Pending permit · internal follow-up only';
   if(r.status==='blocked')return 'Crew work on hold';
   if(r.status==='in_progress')return 'Crew work in progress';
   return 'Crew milestone scheduled';
@@ -40,7 +42,7 @@ async function load(tenant:string,asOf:string,kind:''|Kind,deadline:''|Urgency,s
 }
 
 export function ConstructionExceptionDesk({tenantId,canManage,open}:{
-  tenantId:string;canManage:boolean;open:(row:{id:string;jobId:string;kind:Kind})=>void;
+  tenantId:string;canManage:boolean;open:(row:{id:string;jobId:string;kind:Kind;version?:number;due?:string})=>void;
 }){
   const [kind,setKind]=useState<''|Kind>('');
   const [deadline,setDeadline]=useState<''|Urgency>('');
@@ -75,10 +77,31 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
     }
     finally{if(!signal.aborted){busy.current=false;setLoading(false);}}
   }
+  async function openRow(row:Row){
+    if(busy.current||!report||!request.current)return;
+    if(row.kind!=='permit'){open(row);return;}
+    const {signal}=request.current;
+    busy.current=true;setLoading(true);setError('');
+    try{
+      if(!report.manager||getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version))throw new Error('Refresh before opening this permit.');
+      const params=new URLSearchParams({asOf:report.asOf,due:row.due,version:String(row.version)});
+      const response=await fetch('/api/modules/permit-warranty/exception-desk/permit/'+encodeURIComponent(row.jobId)+'/'+encodeURIComponent(row.id)+'?'+params,
+        {signal,cache:'no-store',credentials:'same-origin',headers:{'X-Tenant-Id':tenantId}});
+      const value=await response.json();
+      if(signal.aborted)return;
+      if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen exceptions.');
+      if(!response.ok)throw new Error(typeof value.error==='string'?value.error:'Could not verify this permit follow-up.');
+      if(value.id!==row.id||value.jobId!==row.jobId||value.kind!=='permit'||value.version!==row.version||value.due!==row.due)
+        throw new Error('The permit follow-up changed. Refresh the exception desk.');
+      open(row);
+    }catch(e){
+      if(!signal.aborted){setReport(undefined);setError(e instanceof Error?e.message:'Could not verify this permit follow-up.');}
+    }finally{if(!signal.aborted){busy.current=false;setLoading(false);}}
+  }
   const manager=report?.manager??canManage;
   return <section aria-label="Cross-job exception desk" style={panel}>
     <h3>Cross-job exception desk</h3>
-    <p>{manager?'Manager view of real correction deadlines, warranty follow-ups and crew milestones.':'Your assigned inspection corrections across jobs.'}
+    <p>{manager?'Manager view of real correction, warranty, crew and permit follow-up dates.':'Your assigned inspection corrections across jobs.'}
       {' '}An internal due date is not an authority decision or booking.</p>
     <button type="button" style={buttonStyles.secondary} disabled={loading} onClick={()=>setRevision(n=>n+1)}>Refresh exceptions</button>
     <label>Deadline window <select value={deadline} disabled={loading} onChange={e=>{setReport(undefined);setDeadline(e.target.value as ''|Urgency);}}>
@@ -87,7 +110,7 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
     </select></label>
     {manager&&<label>Show exceptions <select value={kind} disabled={loading} onChange={e=>{setReport(undefined);setKind(e.target.value as ''|Kind);}}>
       <option value="">All scheduled categories</option><option value="correction">Inspection corrections</option>
-      <option value="warranty">Warranty follow-ups</option><option value="crew">Crew milestones</option>
+      <option value="warranty">Warranty follow-ups</option><option value="crew">Crew milestones</option><option value="permit">Permit follow-ups</option>
     </select></label>}
     {error&&<p role="alert">{error}</p>}
     {loading&&<p role="status">Loading open deadlines…</p>}
@@ -100,7 +123,7 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
         <p>{row.jobTitle} · {categories[row.kind]} · {stage(row)}</p>
         {row.sourceReference&&<p>Recorded inspection reference: {row.sourceReference}</p>}
         <button type="button" style={buttonStyles.secondary} aria-label={'Open '+row.title+' in '+row.jobTitle} disabled={loading}
-          onClick={()=>open(row)}>Open in job</button>
+          onClick={()=>void openRow(row)}>Open in job</button>
       </li>)}
     </ol>:null}
     {!!report?.next&&<button type="button" style={buttonStyles.secondary} disabled={loading} onClick={()=>void more()}>Load more exceptions</button>}

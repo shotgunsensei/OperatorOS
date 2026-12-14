@@ -294,7 +294,7 @@ export const petContract = {
     },
   },
   package_renewal: {
-    managerOnly:true,initial:'draft',transitions:{draft:['approved','voided'],approved:[],voided:[]},
+    managerOnly:true,initial:'draft',transitions:{draft:['paused','approved','voided'],paused:['draft','voided'],approved:[],voided:[]},
     parent:{kind:'visit_package',field:'packageId'},
     parse(raw:unknown):Data{
       const copied=['petId','serviceType','noShowPolicy','previousValidThrough'];
@@ -316,7 +316,8 @@ export const petContract = {
       return data;
     },
     validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
-      if(current&&(current.status!=='draft'||next.status==='draft'||Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
+      if(current&&(current.status===next.status||!['draft','paused'].includes(current.status)||
+        Object.keys(current.data).some(k=>current.data[k]!==next.data[k])))
         throw new Error('Renewal terms are immutable. Void and replace a draft to revise them.');
     },
   },

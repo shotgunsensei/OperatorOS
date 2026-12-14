@@ -1277,6 +1277,17 @@ test('pet manager explicitly issues one next package cycle with no credit rollov
   await expect(summary.getByText(/2 new credits/)).toBeVisible();
   await expect(summary.getByText(/No-show credit: consumed/)).toBeVisible();
   expect(records.filter(item=>item.kind==='visit_package')).toHaveLength(1);
+  const original=structuredClone(records.find(item=>item.kind==='package_renewal')!.data);
+  await summary.getByRole('button',{name:'Pause renewal',exact:true}).click();
+  await expect(summary.getByRole('button',{name:'Resume renewal review'})).toBeVisible();
+  await expect(summary.getByRole('button',{name:'Approve and issue successor'})).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+  expect(records.filter(item=>item.kind==='visit_package')).toHaveLength(1);
+  expect(records.find(item=>item.kind==='package_renewal')?.data).toEqual(original);
+  await summary.getByRole('button',{name:'Resume renewal review'}).click();
+  await expect(summary.getByRole('button',{name:'Approve and issue successor'})).toBeVisible();
+  expect(records.filter(item=>item.kind==='visit_package')).toHaveLength(1);
+  expect(records.find(item=>item.kind==='package_renewal')?.data).toEqual(original);
   page.once('dialog',dialog=>void dialog.accept());
   await summary.getByRole('button',{name:'Approve and issue successor'}).click();
   await expect(wallet.getByRole('article').getByText('August cycle',{exact:true})).toBeVisible();

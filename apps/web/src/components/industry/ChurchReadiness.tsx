@@ -1,7 +1,7 @@
 'use client';
 
 import type { FormEvent } from 'react';
-import { downloadFieldReport } from './field-service-reports';
+import { downloadFieldReport, churchAfterActionHandoff } from './field-service-reports';
 import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
 
 type Workflow=ReturnType<typeof useIndustryRecords>;
@@ -46,14 +46,17 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
       <label>Details <textarea name="detail" required maxLength={450}/></label>
       <button type="submit" disabled={disabled}>Record blocker</button>
     </form>}
-    {packets.map(row=><article key={row.id} aria-label={row.title}>
+    {packets.map(row=>{
+      const handoff=churchAfterActionHandoff(service,row,records);
+      return <article key={row.id} aria-label={row.title}>
       <h4>{row.title} · version {row.version}</h4>
       <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.summary)}</p>
       {row.data.followUp&&<p style={{whiteSpace:'pre-wrap'}}>Follow-up: {String(row.data.followUp)}</p>}
-      <button type="button" disabled={disabled} onClick={()=>downloadFieldReport('church-after-action',row.id,
-        ['INTERNAL CHURCH WORKSPACE • AFTER-ACTION RECORD',row.title,'Record: '+row.id+' v'+row.version,
-          'Service reference: '+String(row.data.serviceId),'',String(row.data.summary),'','Follow-up: '+String(row.data.followUp)].join('\n'))}>Download locked record</button>
-    </article>)}
+      <button type="button" disabled={disabled||handoff===null} onClick={()=>{
+        if(handoff!==null)downloadFieldReport('church-after-action',row.id,handoff);
+      }}>Download locked record</button>
+    </article>;
+    })}
     {canWrite&&canManage&&service.status==='completed'&&<form aria-label="Record after-action" onSubmit={e=>onAdd(e,'service_after_action')}>
       <p>Saved records are locked and visible to members with Church Ops access. Add a separate follow-up instead of editing a saved record.</p>
       <label>Record title <input name="title" required maxLength={160}/></label>

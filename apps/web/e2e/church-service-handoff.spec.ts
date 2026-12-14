@@ -55,3 +55,39 @@ test('Phone task owner opens original cue archive then acknowledges and complete
   await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toContainText('Archive archive-v1');
   expect(actions).toEqual([{action:'acknowledge',expectedVersion:1},{action:'complete',expectedVersion:2}]);
 });
+
+test('Phone locked after-action download includes exact blockers, not private details or clearance',async({page})=>{
+  const origin='http://127.0.0.1:41998';
+  const tenant='synthetic-church-after-action', stamp='2027-12-05T12:00:00Z';
+  const service={id:'service-a',tenantId:tenant,kind:'service',status:'completed',version:6,title:'Held service',data:{},updatedAt:stamp};
+  const packet={id:'packet-a',tenantId:tenant,kind:'service_after_action',status:'recorded',version:3,title:'Held review',
+    data:{serviceId:service.id,summary:'Documented handoff',followUp:'Review staffing'},updatedAt:stamp};
+  const blocker={id:'blocker-a',tenantId:tenant,kind:'service_blocker',status:'exception',version:4,title:'PRIVATE TITLE',
+    data:{serviceId:service.id,due:'2027-12-04',owner:'PRIVATE OWNER',detail:'PRIVATE DETAIL',decision:'PRIVATE DECISION'},updatedAt:stamp};
+  const records=[packet,blocker,{...blocker,id:'other-tenant',tenantId:'other'}];
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import Readiness from './src/components/industry/ChurchReadiness';
+    const deny=async()=>{throw Error('This preview cannot write')};
+    createRoot(document.getElementById('root')).render(<Readiness service={${JSON.stringify(service)}}
+      records={${JSON.stringify(records)}} disabled={false} canManage={true} canWrite={false} create={deny} update={deny} run={deny}/>);
+  `},bundle:true,write:false,outfile:'church-after-action-fixture.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>route.request().url()===origin+'/'
+    ?route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'})
+    :route.abort());
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByText('Readiness and after-action (0 open blockers)',{exact:true}).click();
+  const next=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download locked record',exact:true}).click();
+  const file=await next;
+  const filePath=await file.path();
+  if(!filePath)throw new Error('Missing after-action download');
+  const text=await import('node:fs/promises').then(fs=>fs.readFile(filePath,'utf8'));
+  expect(text).toContain('Service reference: service-a v6');
+  expect(text).toContain('blocker-a v4 | Due: 2027-12-04 | Manager exception (not resolved)');
+  expect(text).not.toMatch(/PRIVATE|other-tenant/);
+});

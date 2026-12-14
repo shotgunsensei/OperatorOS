@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 import type {IndustryRecord} from './useIndustryRecords';
+import ConsignmentCloseCoverage from './ConsignmentCloseCoverage';
 import ConsignmentPayoutException from './ConsignmentPayoutException';
 import ConsignmentPayoutSubset from './ConsignmentPayoutSubset';
 import ConsignmentDocumentPreview from './ConsignmentDocumentPreview';
@@ -53,10 +54,12 @@ export default function ConsignmentPayableProof({tenantId,statements,onOpenWorks
       <button disabled={!selected||working} style={buttonStyles.primary}>Verify archived sources</button>
     </form>
     {!statements.length&&<p>No archived statements yet.</p>}
-    {!!statements.length&&<ConsignmentPayoutSubset key={tenantId} tenantId={tenantId} statements={statements}/>}
-    {!!statements.length&&<ConsignmentPayoutException key={tenantId} tenantId={tenantId} statements={statements}/>}
-    {!!statements.length&&<ConsignmentDocumentPreview key={tenantId} tenantId={tenantId} statements={statements}/>}
-    {!!statements.length&&<ConsignmentSettlementWitnesses key={tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet}/>}
+    {!!statements.length&&<ConsignmentCloseCoverage key={'coverage:'+tenantId} tenantId={tenantId} statements={statements}
+      onInspect={id=>{setSelected(id);void check(id,0);}}/>}
+    {!!statements.length&&<ConsignmentPayoutSubset key={'subset:'+tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentPayoutException key={'exception:'+tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentDocumentPreview key={'document:'+tenantId} tenantId={tenantId} statements={statements}/>}
+    {!!statements.length&&<ConsignmentSettlementWitnesses key={'receipts:'+tenantId} tenantId={tenantId} statements={statements} onOpenWorksheet={onOpenWorksheet}/>}
     {working&&<p role="status">Rechecking archived source evidence.</p>}
     {error&&<p role="alert">{error}</p>}
     {result&&<>

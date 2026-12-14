@@ -61,6 +61,20 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [commitmentScope, setCommitmentScope] = useState('all');
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
+  const [permitFocus,setPermitFocus]=useState<{tenantId:string;jobId:string;id:string;version:number;due:string}>();
+  useEffect(()=>{
+    if(!permitFocus||loading)return;
+    setPermitFocus(undefined);
+    const current=records.find(record=>record.id===permitFocus.id&&record.tenantId===tenantId&&record.kind==='permit'&&
+      record.data.projectId===permitFocus.jobId&&record.version===permitFocus.version&&record.data.nextDate===permitFocus.due&&
+      ['pending','submitted','denied'].includes(record.status));
+    if(permitFocus.tenantId!==tenantId||!canManage||!current){
+      setLocalError('The permit follow-up changed or is no longer accessible. Refresh the exception desk.');
+      return;
+    }
+    setProjectId(permitFocus.jobId);setSelectedPermit(permitFocus.id);setPacketPermit('');setTab('field');
+    setShowExceptions(false);setJump({id:permitFocus.id});
+  },[permitFocus,loading,records,tenantId,canManage]);
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
   const [recordedVisit,setRecordedVisit]=useState<{tenantId:string;projectId:string;inspectionId:string;attemptId:string;version:number}>();
   const recordedVisitTarget=useRef<HTMLLIElement>(null);
@@ -149,7 +163,12 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
     {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage}
-      open={row=>{setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
+      open={row=>{
+        if(row.kind==='permit'){
+          if(disabled||!canManage||row.version===undefined||!row.due)return;
+          setLocalError('');setPermitFocus({tenantId,jobId:row.jobId,id:row.id,version:row.version,due:row.due});reload();return;
+        }
+        setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
         setShowExceptions(false);setJump({id:row.id});}}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}

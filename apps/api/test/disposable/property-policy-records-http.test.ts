@@ -115,9 +115,23 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue.map((row:{state:string;version:number})=>[row.state,row.version]),[['working',2]]);
     const withdraw={expectedVersion:2,state:'withdrawn',note:'Internal follow-up is no longer needed.',responseRef:null};
     assert.equal((await state(firstRequest,randomUUID(),reviewer,withdraw)).statusCode,409);
-    const withdrawn=await state(firstRequest,randomUUID(),manager,withdraw);
+    assert.equal((await state(firstRequest,randomUUID(),manager,{...withdraw,expectedVersion:1})).statusCode,409);
+    const withdrawKey=randomUUID();
+    const withdrawn=await state(firstRequest,withdrawKey,manager,withdraw);
     assert.equal(withdrawn.statusCode,201,withdrawn.body);
-    assert.equal((await call('GET',req(firstRequest),reviewer)).json().request.state,'withdrawn');
+    const replay=await state(firstRequest,withdrawKey,manager,withdraw);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),withdrawn.json());
+    const ownerHistory=await call('GET',req(firstRequest),manager);
+    assert.equal(ownerHistory.statusCode,200,ownerHistory.body);
+    assert.deepEqual(ownerHistory.json().events.map((event:{state:string})=>event.state),['working','withdrawn']);
+    assert.equal(ownerHistory.json().canWithdraw,false);
+    const revoked=await call('GET',req(firstRequest),reviewer);
+    assert.equal(revoked.statusCode,404,revoked.body);
+    assert.doesNotMatch(revoked.body,/historical synthetic reference|Began internal preparation|Internal follow-up/);
+    assert.equal((await state(firstRequest,startKey,reviewer,start)).statusCode,404);
+    assert.deepEqual((await call('GET','',reviewer)).json().requests,[]);
+    assert.equal((await call('GET','',manager)).json().requests[0].canWithdraw,false);
     assert.equal((await call('PUT',req(secondRequest),manager,{...open,revision:2,digest:v2.json().digest})).statusCode,201);
     assert.equal((await state(secondRequest,randomUUID(),reviewer,start)).statusCode,201);
     const close={expectedVersion:2,state:'closed',note:'Prepared an internal reference for this exact version.',responseRef:'PREPARED-RECORD-2'};
@@ -165,6 +179,15 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.deepEqual(noActions.map(reply=>reply.statusCode),[409,409]);
     const count=await databasePool.query<{count:number}>('SELECT count(*)::int FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2',[tenant,corrupt]);
     assert.equal(count.rows[0].count,0);
+    const requesterQueue=(await call('GET','',manager)).json().requests;
+    assert.equal(requesterQueue.find((row:{id:string})=>row.id===corrupt).canWithdraw,true);
+    assert.equal((await call('GET',req(corrupt),manager)).statusCode,409);
+    const revokedBadSource=await state(corrupt,randomUUID(),manager,{...withdraw,expectedVersion:1});
+    assert.equal(revokedBadSource.statusCode,201,revokedBadSource.body);
+    assert.equal(revokedBadSource.json().request.state,'withdrawn');
+    assert.equal(revokedBadSource.json().request.requestedDigest,'f'.repeat(64));
+    assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,404);
+    assert.ok(!(await call('GET','',reviewer)).json().requests.some((row:{id:string})=>row.id===corrupt));
   } finally {
     await app?.close();
     if(tenants.length){

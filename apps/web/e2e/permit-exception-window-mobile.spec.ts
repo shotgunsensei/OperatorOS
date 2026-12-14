@@ -16,11 +16,18 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
     alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
   const script=built.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
-  let manager=true,all=0,paged=0,today=0;
+  let manager=true,all=0,paged=0,today=0,permitChecks=0;
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname===endpoint+'/permit/job/permit-a'){
+      expect(request.method()).toBe('GET');
+      expect(url.searchParams.get('version')).toBe('7');
+      expect(url.searchParams.get('due')).toBe(url.searchParams.get('asOf'));
+      if(++permitChecks===1)return route.fulfill({status:409,json:{error:'The permit follow-up changed. Refresh the exception desk.'}});
+      return route.fulfill({json:{id:'permit-a',jobId:'job',kind:'permit',version:7,due:url.searchParams.get('due')}});
+    }
     if(url.pathname!==endpoint)return route.abort();
     expect(request.method()).toBe('GET');
     expect(request.headers()['x-tenant-id']).toBe(tenant);
@@ -36,6 +43,9 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
       paged++;manager=false;
       return route.fulfill({json:{asOf,through,manager,rows:[repair],next:null}});
     }
+    if(params.get('kind')==='permit')return route.fulfill({json:{asOf,through,manager,rows:[{
+      ...counts,id:'permit-a',title:'Exact permit',kind:'permit',due:asOf,urgency:'due_today',status:'denied',version:7,
+    }],next:null}});
     if(params.get('urgency')==='due_today'){
       today++;expect(params.has('afterId')).toBe(false);
       return route.fulfill({json:{asOf,through,manager,rows:[manager?claim:repair],next:null}});
@@ -48,6 +58,18 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await page.addScriptTag({content:script});
   const desk=page.getByRole('region',{name:'Cross-job exception desk'});
   const window=desk.getByLabel('Deadline window');
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
+  await desk.getByLabel('Show exceptions').selectOption('permit');
+  await expect(desk.getByText(/Internal follow-up needed after recorded denial/)).toBeVisible();
+  await desk.getByRole('button',{name:'Open Exact permit in Synthetic job'}).click();
+  await expect(desk.getByRole('alert')).toContainText('The permit follow-up changed.');
+  await expect(desk.getByRole('button',{name:'Open Exact permit in Synthetic job'})).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveAttribute('data-opened','permit-a');
+  await desk.getByRole('button',{name:'Refresh exceptions'}).click();
+  await desk.getByRole('button',{name:'Open Exact permit in Synthetic job'}).click();
+  await expect(page.locator('body')).toHaveAttribute('data-opened','permit-a');
+  expect(permitChecks).toBe(2);
+  await desk.getByLabel('Show exceptions').selectOption('');
   await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
   await window.selectOption('due_today');
   await expect.poll(()=>today).toBe(1);
@@ -64,6 +86,6 @@ test('Permit staff triage deadline windows on a phone without mixing access acro
   await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
   await desk.getByRole('button',{name:'Open My assigned repair in Synthetic job'}).click();
   await expect(page.locator('body')).toHaveAttribute('data-opened','repair');
-  expect({all,today,paged}).toEqual({all:3,today:1,paged:1});
+  expect({all,today,paged}).toEqual({all:4,today:1,paged:1});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

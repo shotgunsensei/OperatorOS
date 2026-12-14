@@ -63,7 +63,7 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
       call(u,'PATCH','/industry-operations/'+row.id,{expectedVersion:row.version,status,data});
     async function correction(u:Actor,jobId:string,worker:string,due:string,reference:string){
       const permit=expectStatus(await add(u,'permit','Synthetic permit',{projectId:jobId,authority:'Synthetic County',
-        number:'',nextDate:'2026-12-10',note:''}),201);
+        number:'',nextDate:'2026-12-31',note:''}),201);
       const check=expectStatus(await add(u,'inspection','Synthetic inspection',{permitId:permit.id,date:'2026-12-09',inspector:'',result:''}),201);
       const failure=expectStatus(await add(u,'inspection_attempt','Failure '+reference,{inspectionId:check.id,occurred:'2026-12-09',inspector:'Synthetic',
         outcome:'corrections_required',findings:'Default note not shown',correctionDue:due,reference}),201);
@@ -153,6 +153,34 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     const tail=await byUrgency(owner,'overdue','&kind=crew&afterDate='+overdue.next.due+'&afterRank='+overdue.next.rank+'&afterId='+overdue.next.id);
     assert.equal(tail.length,2);
     assert.deepEqual(await byUrgency(owner,'due_today'),[claim.id]);
+    const scopedPermit=(user:Actor,jobId:string,date:string,title:string)=>add(user,'permit',title,{
+      projectId:jobId,authority:'Synthetic authority',number:'',nextDate:date,note:'PRIVATE-DESK-NOTE',
+    });
+    const duePermit=expectStatus(await scopedPermit(owner,b.id,'2026-12-10','Open permit follow-up'),201);
+    const foreignPermit=expectStatus(await scopedPermit(other,outside.id,'2026-12-10','Foreign follow-up'),201);
+    const issue=expectStatus(await scopedPermit(owner,a.id,'2026-12-10','Issued permit omitted'),201);
+    const filed=expectStatus(await patch(owner,issue,'submitted'),200);
+    expectStatus(await patch(owner,filed,'issued',{number:'SYN-ISSUED'}),200);
+    await db.insert(moduleWorkflowItems).values({tenantId:owner.currentTenantId,createdByUserId:owner.id,
+      moduleSlug:'permit-warranty',itemType:'industry_v1:permit',title:'Impossible calendar date',status:'pending',
+      data:{projectId:a.id,nextDate:'2026-02-30'}});
+    const permitRows=expectStatus(await call(owner,'GET',endpoint+'&kind=permit&urgency=overdue'),200).rows;
+    assert.equal(permitRows.length,1);
+    assert.deepEqual(permitRows[0],{id:duePermit.id,jobId:b.id,jobTitle:'Synthetic job B',title:'Open permit follow-up',
+      kind:'permit',status:'pending',due:'2026-12-10',sourceReference:null,version:duePermit.version,urgency:'overdue'});
+    assert.doesNotMatch(JSON.stringify(permitRows),/PRIVATE-DESK-NOTE|Synthetic authority/);
+    assert.deepEqual(expectStatus(await call(staff,'GET',endpoint+'&kind=permit'),200).rows,[]);
+    const open=(jobId:string,id:string,version:number,due='2026-12-10')=>
+      '/exception-desk/permit/'+jobId+'/'+id+'?version='+version+'&due='+due+'&asOf='+asOf;
+    const openPath=open(b.id,duePermit.id,duePermit.version);
+    assert.deepEqual(expectStatus(await call(owner,'GET',openPath),200),{id:duePermit.id,jobId:b.id,kind:'permit',version:duePermit.version,due:'2026-12-10'});
+    expectStatus(await call(staff,'GET',openPath),404);
+    expectStatus(await call(other,'GET',openPath),404);
+    expectStatus(await call(owner,'GET',open(a.id,duePermit.id,duePermit.version)),404);
+    expectStatus(await call(owner,'GET',open(outside.id,foreignPermit.id,foreignPermit.version)),404);
+    expectStatus(await patch(owner,duePermit,'submitted',{nextDate:'2026-12-14'}),200);
+    expectStatus(await call(owner,'GET',openPath),409);
+
   }finally{
     await app.close();
     for(const membership of memberships){
