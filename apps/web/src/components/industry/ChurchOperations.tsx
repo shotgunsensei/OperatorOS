@@ -151,21 +151,21 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     {view === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
-        {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
-        {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId+':communication-drafts'} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {confirmedCapacity&&<p role="status">Registration limit increased to {confirmedCapacity.capacity} ·
           {' '}{confirmedCapacity.promotedCount} promoted from the waitlist · Receipt {confirmedCapacity.receiptId}.</p>}
-        {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId+':free-events'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle} reload={reload}
           onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
-        {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
-        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
-        {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
-        <ChurchRosterImport key={tenantId} tenantId={tenantId} canManage={canWrite && canManage}
+        {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
           disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
           {volunteers.map(person => <li key={person.id}>

@@ -188,6 +188,7 @@ try {
       'e2e/consignment-checkout-exact-host.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
       'e2e/church-free-event-capacity-exact-host.spec.ts',
+      'e2e/church-roster-capability-refresh.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',
       'e2e/property-vendor-exact-host.spec.ts',
