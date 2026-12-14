@@ -6,14 +6,14 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const stamp=(v:unknown)=>new Date(String(v)).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const reasons={access_unavailable:'Access unavailable',parts_required:'Parts needed',unsafe_to_continue:'Unsafe to continue',
-  outside_assigned_scope:'Outside assigned scope'};
+  outside_assigned_scope:'Outside assigned scope',scheduled_window_missed:'Scheduled visit window missed'};
 const statuses:Record<string,string>={assigned:'Assigned',arrived:'Arrival recorded',proof_submitted:'Repair proof submitted',accepted:'Service acceptance recorded',handed_back:'Handed back for manager review',reopened:'Reopened for follow-up'};
 function timestamp(value:string){
   const d=new Date(value), pad=(x:number)=>String(x).padStart(2,'0');
@@ -163,7 +163,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {canWrite&&visit.canHandBack&&<details><summary>Hand back this visit</summary>
           <form style={formStyle} onSubmit={e=>handBack(e,visit)}>
             <label>Handback reason <select name="reasonCode" defaultValue="" required><option value="" disabled>Choose a reason</option>
-              {Object.entries(reasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+              {Object.entries(reasons).filter(([value])=>value!=='scheduled_window_missed'||visit.canReportMissedWindow===true).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
             <label>Internal detail <textarea name="detail" minLength={6} maxLength={300} required/></label>
             <button type="submit" style={buttonStyles.secondary} disabled={working}>Send to internal review</button>
           </form></details>}
