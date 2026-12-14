@@ -1,3 +1,11 @@
+## 2026-12-14 - HOA opens older preventive orders by exact date
+
+A manager can find an original UTC due date outside the 100 most recent work receipts. The existing guarded read verifies the selected date and current native record; a revoked, unavailable or mismatched record does not open. Changing the date cancels the pending lookup, and the current-occurrence write cannot compete with it. Two isolated 390px browser cases passed, including the original create/open and new archive use. Signed disposable PostgreSQL confirmed the original receipt survives cadence advance, rejects vendor and foreign-tenant reads, and creates no extra activity. No custody, schedule, renewal, dispatch or notice change; no production acceptance.
+
+## 2026-12-14 - Food Truck held ticket opens at the verified balance
+
+The phone register puts keyboard focus on the balance heading after rechecking an unchanged payable ticket. The next Tab reaches the cash input, without forcing the mobile keyboard open. A stale read leaves cash input closed, and an updated balance does not jump focus. Routed 390px coverage retains the exact held-ticket request and original cash recovery assertions. No price, drawer, tender, authorization or deployment change.
+
 ## 2026-12-14 - Permit exceptions and lead intake refresh as separate desks
 
 A 390px routed browser regression reproduced duplicate job-exception actions when manager lead intake opened. Separate tenant-scoped component keys preserve one current exceptions desk after access is reduced and leave no stale manager intake or jurisdiction controls. The worker sees only the assigned fixture correction; restoring manager access brings each manager tool back once. No write, notification, authority filing, or server permission change occurs. The regression is registered in the ordinary browser release suite.

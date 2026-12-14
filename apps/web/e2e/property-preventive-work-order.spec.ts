@@ -119,3 +119,48 @@ test('390px verifies due source and records one unassigned work order',async({pa
  expect(originReads).toBe(2);
 
 });
+
+test('390px opens an archived occurrence outside the capped list and refuses a mismatched returned date',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const digest='e'.repeat(64),date='2025-09-12',pendingDate='2025-10-01',receipt={dueOn:date,workOrderId:randomUUID(),unitId,sourceDigest:digest};
+ let reads=0;
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path==='/native')return {status:200,body:{capabilities:{manager:true},records:[{id:receipt.workOrderId,tenantId,kind:'maintenance',
+    status:'reported',version:1,title:'Archived exact work order',data:{unitId,category:'other',dueDate:date},updatedAt:date+'T00:00:00.000Z'}]}};
+  if(path==='/history')return {status:200,body:{receipts:Array.from({length:100},(_,index)=>({...receipt,workOrderId:randomUUID(),dueOn:new Date(Date.UTC(2026,1,9-index)).toISOString().slice(0,10),workState:'reported'})),more:true}};
+  if(path==='/occurrences/2026-02-10')return {status:200,body:{status:'eligible',sourceDigest:digest,receipt:null,workState:null,canCreate:true}};
+  if(path==='/occurrences/'+date){reads++;return {status:200,body:{status:'occurrence-changed',sourceDigest:null,canCreate:false,workState:'reported',
+   receipt:reads===1?receipt:{...receipt,dueOn:'2025-12-13'}}};}
+  return {status:200,body:{status:'occurrence-changed',sourceDigest:null,receipt:null,workState:null,canCreate:false}};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByText('Work order receipt history',{exact:true}).click();
+ await expect(page.getByText('Showing the most recent 100 receipts.')).toBeVisible();
+ const form=page.getByRole('form',{name:'Find archived preventive work order'});
+ let releasePending!:()=>void;
+ const pending=new Promise<void>(resolve=>{releasePending=resolve;});
+ await page.route(origin+root+'/occurrences/'+pendingDate,async route=>{
+  expect(route.request().method()).toBe('GET');
+  await pending;
+  await route.fulfill({json:{status:'occurrence-changed',sourceDigest:null,canCreate:false,workState:'reported',
+   receipt:{...receipt,dueOn:pendingDate}}}).catch(()=>{});
+ });
+ await form.getByLabel('Original due date (UTC)').fill(pendingDate);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ try{
+  await expect(form.getByRole('status')).toContainText('Checking the original due date');
+  await expect(page.getByRole('button',{name:'Record one internal work order'})).toBeDisabled();
+  await form.getByLabel('Original due date (UTC)').fill(date);
+ }finally{releasePending();}
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record one internal work order'})).toBeEnabled();
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(page.getByRole('heading',{name:'Archived exact work order'})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.reload();await page.getByText('Work order receipt history',{exact:true}).click();
+ await form.getByLabel('Original due date (UTC)').fill(date);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(form.getByRole('alert')).toContainText('No verified native work order');
+ expect(reads).toBe(2);
+});

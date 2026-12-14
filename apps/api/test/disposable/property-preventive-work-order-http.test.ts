@@ -147,7 +147,14 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(invalidAssignment.statusCode,409,invalidAssignment.body);
     const completed=await call('PUT','/'+id+'/completions/'+due,manager,{observation:'Observed normal fixture gate operation.'});
     assert.equal(completed.statusCode,201,completed.body);
-    assert.equal((await compare('GET',manager)).json().status,'occurrence-changed');
+    const archived=await compare('GET',manager);
+    assert.equal(archived.statusCode,200,archived.body);
+    assert.equal(archived.headers['cache-control'],'no-store');
+    assert.deepEqual(archived.json(),{status:'occurrence-changed',sourceDigest:null,receipt,workState:'reported',canCreate:false});
+    assert.equal((await compare('GET',reviewer)).body,archived.body);
+    assert.equal((await compare('GET',vendor)).statusCode,403);
+    assert.equal((await compare('GET',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await databasePool.query('SELECT 1 FROM activity_feed WHERE tenant_id=$1 AND entity_id=$2 AND action=$3',[tenant,receipt.workOrderId,slug+'_industry_created'])).rowCount,1);
     assert.equal((await origin(manager)).body,verifiedOrigin.body);
     assert.deepEqual((await compare('PUT',manager,args)).json(),receipt);
     const history=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});

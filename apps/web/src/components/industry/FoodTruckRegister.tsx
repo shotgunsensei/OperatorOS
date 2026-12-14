@@ -423,6 +423,17 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
   const resumeRequest=useRef<AbortController|null>(null);
+  const resumeFocus=useRef<{controller:AbortController;ticket:FoodRegisterOrder;trigger:HTMLButtonElement}|null>(null);
+  const paymentHeading=useRef<HTMLHeadingElement|null>(null);
+  useEffect(()=>{
+    const target=resumeFocus.current;
+    if(!target||busy)return;
+    resumeFocus.current=null;
+    if(target.controller.signal.aborted||resumeRequest.current!==target.controller||ticket!==target.ticket||
+      closing||closePending!==null||recovery.command||recovery.unreadable)return;
+    // A disabled Resume button may blur to body while the exact read runs. Do not override another active control.
+    if(document.activeElement===target.trigger||document.activeElement===document.body)paymentHeading.current?.focus();
+  },[ticket,busy,closing,closePending,recovery.command,recovery.unreadable]);
   useEffect(()=>()=>{resumeRequest.current?.abort();resumeRequest.current=null;},[tenant,stationId,drawer.id]);
   useEffect(()=>{
     const controller=new AbortController();
@@ -480,11 +491,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     setTicket(current=>current?update(current):current);
     setCashValue('');
   }
-  function resumeHeldOrder(selection:FoodRegisterOrder){
+  function resumeHeldOrder(selection:FoodRegisterOrder,trigger:HTMLButtonElement){
     if(operation.current||closing||closePending!==null||recovery.command||recovery.unreadable)return;
     setTicket(null);setCashValue('');setChange(null);setReceipt(null);setNotice('');
     const controller=new AbortController();
     resumeRequest.current?.abort();
+    resumeFocus.current=null;
     resumeRequest.current=controller;
     const currentRequest=()=>!controller.signal.aborted&&resumeRequest.current===controller;
     void run(async()=>{
@@ -509,6 +521,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
         return;
       }
       setOrders(value=>value.map(item=>item.id===selection.id?current:item));
+      if(current.version===selection.version&&current.remainingCents===selection.remainingCents)resumeFocus.current={controller,ticket:current,trigger};
       setTicket(current);
       if(current.version!==selection.version||current.remainingCents!==selection.remainingCents)
         setNotice('This ticket changed. Check the current balance before taking cash.');
@@ -679,16 +692,16 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
     {!closing&&closePending===null&&ticket&&!recovery.command&&!recovery.unreadable&&<section style={section} aria-label="Open ticket">
-      <h3 style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
+      <h3 ref={paymentHeading} tabIndex={-1} style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
       {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
       {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
-      <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} onChange={e=>setCashValue(e.target.value)} required/></label>
         <div style={row}><button style={primary} disabled={busy}>Record cash</button>
           <button type="button" style={button} disabled={busy} onClick={()=>{setTicket(null);setCashValue('');}}>Return to held tickets</button></div>
       </form>
+      <button type="button" style={button} disabled={busy} onClick={()=>void run(()=>refreshHeldOrder(ticket.id))}>Refresh ticket price</button>
       {ticket.remainingCents===ticket.quote.totalCents&&<details><summary>Void unpaid ticket</summary>
         <form onSubmit={e=>void voidTicket(e)} style={{display:'grid',gap:8}}>
           <label>Void reason<input name="voidReason" style={input} required maxLength={240}/></label>
@@ -737,7 +750,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
       <h3 style={{margin:0}}>Held tickets</h3>
       {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
       {orders.map(order=><button key={order.id} style={button} disabled={busy||!!recovery.command||recovery.unreadable}
-        onClick={()=>resumeHeldOrder(order)}>
+        onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
         Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}
       </button>)}
     </section>}
