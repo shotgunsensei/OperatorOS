@@ -8,6 +8,9 @@ import { clamAvConfiguration, createClamAvScanner } from './clamav-scanner.js';
 
 type Executor = Pick<typeof db, 'execute'>;
 export const ATTACHMENT_SCAN_JOB = 'shared.attachment.scan.v1';
+// Reserved for exact correction-bound private custody. A future dedicated
+// workflow must supply its own current project/version and clean-scan checks.
+export const PERMIT_CORRECTION_FILE_KIND = 'permit_correction_file_v1';
 const ABSOLUTE_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 export type AttachmentScanStatus = 'pending' | 'clean' | 'unavailable' | 'infected' | 'error';
@@ -253,6 +256,7 @@ export async function listAttachments(input: {
     FROM shared_attachments
     WHERE tenant_id = ${input.tenantId} AND module_id = ${input.moduleId}
       AND object_type = ${input.objectType} AND object_id = ${input.objectId}
+      AND object_type <> ${PERMIT_CORRECTION_FILE_KIND}
       AND (${input.includeDeleted === true} OR deleted_at IS NULL)
     ORDER BY created_at DESC, id DESC
     LIMIT ${limit}
@@ -272,6 +276,7 @@ export async function getAttachmentContent(input: {
     FROM shared_attachments
     WHERE tenant_id = ${input.tenantId} AND module_id = ${input.moduleId}
       AND id = ${input.attachmentId} AND deleted_at IS NULL
+      AND object_type <> ${PERMIT_CORRECTION_FILE_KIND}
       AND (${input.objectType ?? null}::text IS NULL OR object_type = ${input.objectType ?? null})
       AND (${input.objectId ?? null}::text IS NULL OR object_id = ${input.objectId ?? null})
     LIMIT 1
@@ -308,6 +313,7 @@ export async function softDeleteAttachment(input: {
       version = version + 1, updated_at = NOW()
     WHERE id = ${input.attachmentId} AND tenant_id = ${input.tenantId}
       AND module_id = ${input.moduleId} AND version = ${input.version} AND deleted_at IS NULL
+      AND object_type <> ${PERMIT_CORRECTION_FILE_KIND}
       AND (${input.objectType ?? null}::text IS NULL OR object_type = ${input.objectType ?? null})
       AND (${input.objectId ?? null}::text IS NULL OR object_id = ${input.objectId ?? null})
     RETURNING id, version, deleted_at, retention_until
