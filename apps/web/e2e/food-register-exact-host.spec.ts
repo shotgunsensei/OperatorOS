@@ -1645,3 +1645,112 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   expect(logins).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('Food Truck exact-host paid modifier prompts a blank physical stock count',async({page,request,context,foodRegisterCatalog})=>{
+  void foodRegisterCatalog;
+  test.setTimeout(115_000);
+  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const email='food-spot-count-'+randomUUID()+'@example.test', password='Disposable-Spot-Count-Only-53!';
+  const registered=await request.post(apiUrl+'/v1/auth/register',{
+    headers:{host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net',
+      'x-forwarded-proto':'https','x-forwarded-for':'10.78.92.'+randomInt(10,230)},
+    data:{email,password,name:'Synthetic Food Truck stock supervisor'},
+  });
+  expect(registered.status(),await registered.text()).toBe(202);
+  const pg=new Client({connectionString:database.url});
+  await pg.connect();
+  let actor:{id:string;tenant_id:string};
+  try{
+    const user=await pg.query<{id:string;tenant_id:string}>('SELECT id,current_tenant_id AS tenant_id FROM users WHERE email=$1',[email]);
+    expect(user.rows).toHaveLength(1);actor=user.rows[0];
+    const grant=await pg.query(`INSERT INTO tenant_modules(tenant_id,module_id,status,source,allow_all_members)
+      SELECT $1,id,'enabled','admin',true FROM modules WHERE slug='food-truck-ops' AND status IN ('beta','live','active')
+      ON CONFLICT (tenant_id,module_id) DO UPDATE SET status='enabled',source='admin',allow_all_members=true`,[actor.tenant_id]);
+    expect(grant.rowCount).toBe(1);
+  }finally{await pg.end();}
+  const appOrigin='https://app.operatoros.net';
+  const origins=new Set([rootUrl,appOrigin,'https://auth.operatoros.net']);
+  await context.route('**/*',route=>origins.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(appOrigin+'/app/apps/food-truck-ops');
+  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+  await page.getByTestId('input-email').fill(email);
+  await page.getByTestId('input-password').fill(password);
+  await page.getByTestId('button-login').click();
+  await expect(page).toHaveURL(appOrigin+'/app/apps/food-truck-ops');
+  await expect.poll(async()=>(await context.cookies(appOrigin)).some(cookie=>cookie.name==='operatoros_session'&&cookie.httpOnly&&cookie.secure)).toBe(true);
+  const write = async (path: string, data: object) => {
+    const result = await page.evaluate(async ({ path, data, tenant }) => {
+      const response = await fetch(path, {
+        method:'PUT', headers:{ 'Content-Type':'application/json', 'X-Tenant-Id':tenant },
+        credentials:'same-origin', body:JSON.stringify(data),
+      });
+      return { status:response.status, body:await response.text() };
+    }, { path, data, tenant:actor.tenant_id });
+    expect(result.status, result.body).toBe(201);
+  };
+  await test.step('A paid required modifier survives the blind close and original receipt lookup',async()=>{
+    const path='/api/modules/food-truck-ops/register/stations/'+randomUUID();
+    await write(path,{label:'Phone modifier window',cashierId:actor.id});
+    await write(path+'/menus/'+randomUUID(),{
+      label:'Phone modifier menu',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['pita'],
+      items:[{id:'pita',name:'Fixture pita',allergyNotes:'',variants:[{id:'standard',name:'Standard',priceCents:250}],
+        modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
+          options:[{id:'pickles',name:'Pickles',cents:25}]}]}],
+    });
+    await page.reload();
+    await page.getByRole('button',{name:'Open register',exact:true}).click();
+    await page.getByLabel('Register station').selectOption({label:'Phone modifier window'});
+    await page.getByLabel('Opening cash').fill('10.00');
+    await page.getByRole('button',{name:'Open drawer',exact:true}).click();
+    await page.getByRole('group',{name:'Menu tiles'}).getByRole('button',{name:/Fixture pita.*2[.]50/}).click();
+    const add=page.getByRole('button',{name:'Add to ticket',exact:true});
+    await expect(add).toBeDisabled();
+    await page.getByRole('checkbox',{name:/^Pickles/}).check();
+    await add.click();
+    await page.getByRole('button',{name:'Hold ticket',exact:true}).click();
+    await page.getByRole('button',{name:/Resume Fixture pita.*2[.]75/}).click();
+    const tender=page.getByRole('region',{name:'Open ticket',exact:true});
+    await expect(tender.getByText('1 × Fixture pita · Standard · $2.75',{exact:true})).toBeVisible();
+    await expect(tender.getByText('Pickles $0.25',{exact:true})).toBeVisible();
+    await page.getByLabel('Cash received').fill('3.00');
+    await page.getByRole('button',{name:'Record cash',exact:true}).click();
+    await expect(page.getByText('Change due $0.25',{exact:true})).toBeVisible();
+    const paid=page.getByRole('article',{name:'Receipt',exact:true});
+    const id=(await paid.getByText(/^Receipt [a-f0-9-]{36}$/i).innerText()).slice(8);
+    const blind=page.getByRole('form',{name:'Blind cash count'});
+    await blind.getByLabel('Counted cash').fill('12.75');
+    await expect(page.getByText('Expected $12.75',{exact:true})).toHaveCount(0);
+    await blind.getByRole('button',{name:'Close drawer',exact:true}).click();
+    await expect(page.getByText('Expected $12.75',{exact:true})).toBeVisible();
+    const stockBase=path+'/stock/ingredients';
+    await write(stockBase+'/'+randomUUID(),{name:'Fixture independently countable wraps',unit:'each',lowStockAt:null});
+    await page.getByText('Stock and recipes',{exact:true}).click();
+    const stock=page.getByRole('region',{name:'Stock and recipes',exact:true});
+    const usage=stock.getByRole('region',{name:'Cash sale ingredient usage',exact:true});
+    await usage.getByRole('button',{name:'Ingredient exceptions',exact:true}).click();
+    const exactException=usage.getByRole('listitem').filter({hasText:id});
+    await expect(exactException).toHaveCount(1);
+    const writeAttempts:string[]=[];
+    const observe=(request:import('@playwright/test').Request)=>{
+      const pathname=new URL(request.url()).pathname;
+      if(pathname.startsWith(path+'/')&&request.method()!=='GET')writeAttempts.push(pathname);
+    };
+    page.on('request',observe);
+    try{
+      const [read]=await Promise.all([
+        page.waitForResponse(response=>new URL(response.url()).pathname===stockBase&&response.request().method()==='GET'),
+        exactException.getByRole('button',{name:'Review a physical spot count',exact:true}).click(),
+      ]);
+      expect(read.status()).toBe(200);
+      const run=stock.getByRole('region',{name:'Physical count run',exact:true});
+      await expect(stock.getByText('Physical count run',{exact:true})).toBeFocused();
+      await expect(run.getByRole('status')).toContainText('No ingredients are preselected');
+      await expect(run.getByRole('checkbox',{name:'Count Fixture independently countable wraps · each',exact:true})).not.toBeChecked();
+      await expect(run.getByLabel('Private count reason')).toHaveValue('');
+      await expect(run.getByRole('button',{name:'Start count run',exact:true})).toBeDisabled();
+      expect(writeAttempts).toEqual([]);
+    }finally{page.off('request',observe);}
+  });
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
