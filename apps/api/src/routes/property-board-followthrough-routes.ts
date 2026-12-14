@@ -50,6 +50,10 @@ export function registerPropertyBoardFollowthroughRoutes(app:FastifyInstance,ser
     try{empty.parse(request.query);return await service.queue(actor(request));}
     catch(error){return sendError(reply,request,error);}
   });
+  app.get(base+'/my-completion-reviews',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.myCompletionReviews(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
   app.put(base+'/:followId',write,async(request,reply)=>{
     try{
       empty.parse(request.query);const {followId}=trackPath.parse(request.params);

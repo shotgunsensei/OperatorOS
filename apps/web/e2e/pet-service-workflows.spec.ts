@@ -2087,6 +2087,37 @@ test('Pet manager closes reviewed timing without touching the original appointme
   expect(await review.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
+test('Pet worker acknowledges the exact booked handoff on a phone without advancing the appointment',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10';
+  const records=[row('target','service_booking','Worker handoff visit','booked',{date,startTime:'10:00',
+    duration:30,workerQualificationId:'q1',instruction:'Private synthetic handoff'})];
+  await openFixture(page,'pet',records,{userId:'worker-a',manager:false});
+  const posts:unknown[]=[];
+  const read={visitId:'target',version:1,state:'not_acknowledged',acknowledgedAt:null,canAcknowledge:true};
+  await page.route('**/booked-handoff?*',async r=>{
+    expect(new URL(r.request().url()).searchParams.get('visitId')).toBe('target');
+    expect(new URL(r.request().url()).searchParams.get('expectedVersion')).toBe('1');
+    await r.fulfill({json:read});
+  });
+  await page.route('**/booked-handoff',async r=>{
+    posts.push(r.request().postDataJSON());
+    await r.fulfill({status:201,json:{...read,state:'acknowledged',acknowledgedAt:'2027-06-10T08:30:00.000Z',canAcknowledge:false}});
+  });
+  await page.getByLabel('Agenda date').fill(date);
+  const panel=page.getByRole('region',{name:'Appointment handoff acknowledgement'});
+  await panel.getByRole('button',{name:'Check appointment handoff'}).click();
+  await expect(panel.getByRole('status')).toHaveText('No acknowledgement for this exact appointment version.');
+  expect(posts).toEqual([]);
+  const form=panel.getByRole('form',{name:'Acknowledge this exact appointment handoff'});
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Record handoff acknowledgement'}).click();
+  await expect(panel.getByRole('status')).toContainText('Assigned worker read this appointment handoff.');
+  expect(posts).toEqual([{visitId:'target',expectedVersion:1,reviewed:true}]);
+  expect(records[0]).toMatchObject({status:'booked',version:1});
+  expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('Pet manager opens an exact agenda dispatch incident without changing the visit on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-06-10';

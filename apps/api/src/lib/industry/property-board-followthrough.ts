@@ -191,6 +191,48 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
         }),superseded,officers:owners.rows};
       });
     },
+    myCompletionReviews(actor:PropertyActor){
+      return managed(actor,async db=>{
+        if(!await officer(db,actor.tenantId,actor.userId))return {current:[],more:false};
+        const limit=50;
+        // Query the assigned pending proofs directly: the general meeting/action history limits cannot hide this work.
+        const assigned=await db.query<Row&Signed&{
+          proof_id:string;proof_data:unknown;proof_recorded_at:Date;today:string;
+        }>(`
+          SELECT f.follow_id,f.meeting_id,f.source_revision,f.item_id,f.source_digest,f.officer_id,f.due_on::text,
+            f.directive,f.assigned_by,f.created_at,f.ack,f.ack_at,m.title,m.meeting_on::text,r.revision,r.signed_at,r.items,
+            p.id AS proof_id,p.data AS proof_data,p.created_at AS proof_recorded_at,
+            ((now() AT TIME ZONE 'UTC')::date)::text AS today
+          FROM module_workflow_items p
+          JOIN hoa_board_followthrough f ON f.tenant_id=p.tenant_id AND f.follow_id::text=p.data->>'followId'
+          JOIN tenant_users worker ON worker.tenant_id=f.tenant_id AND worker.user_id=f.officer_id AND worker.role IN ('owner','admin')
+          JOIN users u ON u.id=worker.user_id AND u.status='active' AND u.deleted_at IS NULL
+          JOIN hoa_board_meetings m ON m.tenant_id=f.tenant_id AND m.meeting_id=f.meeting_id
+          JOIN LATERAL (
+            SELECT revision,signed_at,items FROM hoa_board_minute_revisions
+            WHERE tenant_id=m.tenant_id AND meeting_id=m.meeting_id AND signed_at IS NOT NULL
+            ORDER BY revision DESC LIMIT 1
+          ) r ON r.revision=f.source_revision
+          WHERE p.tenant_id=$1 AND p.module_slug='hoa-property-management' AND p.item_type=$2 AND p.status='submitted'
+            AND p.deleted_at IS NULL AND p.data->>'reviewerId'=$3 AND f.officer_id<>$3 AND f.ack_at IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals s WHERE s.tenant_id=f.tenant_id AND s.user_id=f.officer_id)
+          ORDER BY f.due_on,p.created_at,f.follow_id,p.id LIMIT $4
+        `,[actor.tenantId,boardCompletionKind,actor.userId,limit+1]);
+        const current=assigned.rows.slice(0,limit).flatMap(row=>{
+          const item=row.items.find(candidate=>candidate.id===row.item_id);
+          const source=item?origin(row,item):null;
+          if(!source||source.sourceDigest!==row.source_digest)return [];
+          const stored=new Map([[row.proof_id,{id:row.proof_id,data:row.proof_data,status:'submitted',created_at:row.proof_recorded_at}]]);
+          const {proof}=boardCompletionState(actor.tenantId,row,stored);
+          if(!proof||proof.status!=='submitted'||proof.reviewerId!==actor.userId)return [];
+          const dueTiming=row.due_on<row.today?'overdue':row.due_on===row.today?'due':'upcoming';
+          return [{...source,followthrough:view(row),canAcknowledge:false,timing:'acknowledged',dueTiming,
+            completion:{status:'submitted',canSubmit:false,canVerify:true,evidenceReference:proof.evidenceReference,
+              completionSummary:proof.completionSummary,evidenceDigest:proof.evidenceDigest}}];
+        });
+        return {current,more:assigned.rows.length>limit};
+      });
+    },
     assign(actor:PropertyActor,id:string,input:New){
       return managed(actor,async db=>{
         const matches=(r:Row)=>r.meeting_id===input.meetingId&&r.source_revision===input.revision&&r.item_id===input.itemId

@@ -12,6 +12,15 @@ type Scope={tenantId:string;actorId:string};
 const moduleSlug='consignment';
 const stockType='industry_v1:stock_item', receiptType='industry_v1:recorded_cart', closedType='industry_v1:period_statement';
 
+type ReceiptRecoveryRow={id:string;status:string;createdByUserId:string;data:Data};
+function sameRecordedCheckout(prior:Pick<ReceiptRecoveryRow,'createdByUserId'|'data'>,actorId:string,data:Data){
+  return prior.createdByUserId===actorId&&(prior.data.drawerShiftId??null)===(data.drawerShiftId??null)&&
+    Object.keys(data).every(key=>prior.data[key]===data[key]);
+}
+export function consignmentCheckoutRecoveryReceipt(rows:readonly ReceiptRecoveryRow[],actorId:string,data:Data){
+  if(rows.length!==1||rows[0].status!=='recorded'||!sameRecordedCheckout(rows[0],actorId,data))return null;
+  return {id:rows[0].id,tenderReference:String(rows[0].data.tenderReference)};
+}
 /** Called inside the already-held industry tenant+module transaction lock. No network, charge or payout. */
 export async function recordConsignmentCheckout(
   tx:Transaction,{tenantId,actorId}:Scope,data:Data,badState:Failure,notFound:()=>Error,
@@ -20,8 +29,7 @@ export async function recordConsignmentCheckout(
   const [prior]=await tx.select().from(items).where(and(...lane,eq(items.itemType,receiptType),
     sql`lower(${items.data} ->> 'tenderReference') = lower(${data.tenderReference})`)).limit(1);
   if(prior){
-    if(prior.createdByUserId===actorId&&(prior.data.drawerShiftId??null)===(data.drawerShiftId??null)&&
-      Object.keys(data).every(key=>prior.data[key]===data[key]))
+    if(sameRecordedCheckout(prior,actorId,data))
       return {record:prior,replay:true};
     throw badState('This external tender reference is already recorded. Refresh receipts and do not record it again.');
   }

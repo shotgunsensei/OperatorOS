@@ -60,7 +60,7 @@ test('signed internal readiness distinguishes supervisor review from actual insp
       call(owner,'PATCH','/industry-operations/'+id,{expectedVersion:version,status,data:changes});
     const permit=expectStatus(await add('permit','Synthetic permit',{projectId:project.id,authority:'Synthetic jurisdiction',number:'',nextDate:'2026-12-01',note:''}),201);
     const sent=expectStatus(await step(permit.id,permit.version,'submitted'),200);
-    expectStatus(await step(permit.id,sent.version,'issued',{number:'PERMIT-23'}),200);
+    const issued=expectStatus(await step(permit.id,sent.version,'issued',{number:'PERMIT-23'}),200);
     const inspection=expectStatus(await add('inspection','Synthetic inspection',{permitId:permit.id,date:'2026-12-01',inspector:'',result:''}),201);
     const failData={inspectionId:inspection.id,occurred:'2026-12-01',inspector:'Synthetic inspector',outcome:'corrections_required',
       findings:'Repair the equipment bracket',correctionDue:'2026-12-05',reference:'SYN-FAILED'};
@@ -95,6 +95,31 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(expectStatus(await call(owner,'POST',readiness,confirm),200).receipt.id,receipt.id);
     expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).current.id,receipt.id);
+    const withdrawPath=readiness+'/'+receipt.id+'/withdraw';
+    const withdrawalInput={requestId:randomUUID(),expectedSha256:preview.sha256,reasonCode:'wrong_repair_reference'};
+    expectStatus(await call(staff,'POST',withdrawPath,withdrawalInput),403);
+    expectStatus(await call(other,'POST',withdrawPath,withdrawalInput),404);
+    expectStatus(await call(owner,'POST',withdrawPath,{...withdrawalInput,expectedSha256:'0'.repeat(64)}),409);
+    const revoked=await Promise.all([call(owner,'POST',withdrawPath,withdrawalInput),call(owner,'POST',withdrawPath,withdrawalInput)]);
+    assert.deepEqual(revoked.map(r=>r.statusCode).sort(),[200,201]);
+    const withdrawn=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(withdrawn.current,null);
+    assert.equal(withdrawn.sha256,preview.sha256);
+    assert.equal(withdrawn.withdrawal.originalReceiptId,receipt.id);
+    assert.equal(withdrawn.history[0].id,receipt.id);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
+    const unchangedCorrection=expectStatus(await call(staff,'GET',correctionPath),200).records[0];
+    assert.equal(unchangedCorrection.version,submitted.version);
+    assert.equal(unchangedCorrection.status,'submitted');
+    expectStatus(await step(issued.id,issued.version,'issued',{note:'Synthetic Permit administrative note only'}),200);
+    const metadataRefresh=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(metadataRefresh.state,'reviewable');
+    assert.notEqual(metadataRefresh.sha256,preview.sha256);
+    assert.equal(metadataRefresh.proof.reference,preview.proof.reference);
+    assert.equal(metadataRefresh.current,null);
+    assert.equal(metadataRefresh.withdrawal.originalReceiptId,receipt.id);
+    expectStatus(await call(owner,'POST',readiness,{...confirm,expectedSha256:metadataRefresh.sha256,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'POST',withdrawPath,withdrawalInput),200).withdrawal.id,metadataRefresh.withdrawal.id);
     const unchanged=expectStatus(await call(owner,'GET','/industry-operations'),200);
     assert.ok(JSON.stringify(unchanged).includes('SYN-FAILED'));
     const earlierAlternative=expectStatus(await call(staff,'POST','/industry-operations',{kind:'inspection_evidence',title:'Earlier worker alternative',
@@ -126,6 +151,12 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     const reconsider=expectStatus(await call(staff,'PATCH',correction,{action:'submit',expectedVersion:current.version,evidenceId:replacement.id}),200).record;
     assert.equal(reconsider.data.evidenceId,replacement.id);
     assert.equal(expectStatus(await call(owner,'GET',readiness),200).proof.reference,'SYN-REVISED-PROOF');
+    const readyAgain=expectStatus(await call(owner,'GET',readiness),200);
+    const reverified=expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID(),expectedSha256:readyAgain.sha256}),201).receipt;
+    assert.equal(reverified.proofId,replacement.id);
+    const reviewedAgain=expectStatus(await call(owner,'GET',readiness),200);
+    assert.equal(reviewedAgain.current.id,reverified.id);
+    assert.ok(reviewedAgain.history.some((entry:{id:string})=>entry.id===receipt.id));
     const originals=expectStatus(await call(owner,'GET','/industry-operations'),200).records;
     assert.deepEqual(originals.find((r:{id:string})=>r.id===proof.id),proof);
     assert.deepEqual(originals.find((r:{id:string})=>r.id===failed.id),failed);
@@ -134,7 +165,8 @@ test('signed internal readiness distinguishes supervisor review from actual insp
     assert.equal(later.state,'assignment_required');
     assert.equal(later.failure.id,newFailure.id);
     assert.equal(later.current,null);
-    assert.equal(later.history[0].id,receipt.id);
+    assert.equal(later.history[0].id,reverified.id);
+    assert.ok(later.history.some((entry:{id:string})=>entry.id===receipt.id));
     expectStatus(await call(owner,'POST',readiness,{...confirm,requestId:randomUUID()}),409);
     const nextAccount=await createTestUser();actors.push(nextAccount);
     const nextWorker={...nextAccount,currentTenantId:owner.currentTenantId};

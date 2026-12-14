@@ -26,6 +26,17 @@ export async function enforceChurchNoShow({tx,tenantId,slug,kind,actorId,next,cu
   if(String(coverage.version)!==data.coverageVersion||String(service.version)!==data.serviceVersion||
     !coverage.data.volunteerId||coverage.data.volunteerId!==data.absentVolunteerId)
     throw badState('The original service or staffed assignment changed. Dismiss this report and review the current assignment.');
+  if(data.reason==='not-arrived'){
+    // Before recording or progressing a no-arrival case, honor native signed arrival for this exact role.
+    const [observed]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,'volunteer_attendance'),
+      eq(items.status,'checked_in'),sql`(${items.data} ->> 'serviceId')=${service.id}`,
+      sql`(${items.data} ->> 'serviceDate')=${String(service.data.date)}`,
+      sql`(${items.data} ->> 'serviceVersion')=${String(service.version)}`,
+      sql`(${items.data} ->> 'coverageId')=${coverage.id}`,sql`(${items.data} ->> 'coverageVersion')=${String(coverage.version)}`,
+      sql`(${items.data} ->> 'volunteerId')=${String(coverage.data.volunteerId)}`,
+    )).limit(1);
+    if(observed)throw badState('A verified arrival exists for this exact role. Dismiss a no-arrival report; use unavailable to serve only if separately observed.');
+  }
   if(!current) {
     const [duplicate]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,kindName),eq(items.status,'reported'),
       sql`(${items.data} ->> 'coverageId')=${coverage.id}`,sql`(${items.data} ->> 'coverageVersion')=${String(coverage.version)}`,

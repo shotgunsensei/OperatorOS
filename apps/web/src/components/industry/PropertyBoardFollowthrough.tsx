@@ -15,7 +15,8 @@ type Completion={status:CompletionStatus;canSubmit:boolean;canVerify:boolean;ack
 type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
   sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
-type Queue={current:Action[];superseded:RecordView[];officers:Array<{id:string;name:string}>};
+type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
+type DeskView='actions'|'assigned-reviews';
 type Draft={path:string;body:unknown;kind:'assign'|'acknowledge'|'complete'|'verify';expectedEvidenceDigest?:string};
 const trackedCompletion:Record<CompletionStatus,string>={
  none:'Completion not recorded',submitted:'Completion evidence submitted; independent review pending.',
@@ -48,6 +49,7 @@ export default function PropertyBoardFollowthrough({tenantId}:{tenantId:string})
 }
 function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
+  const [view,setView]=useState<DeskView>('actions');
   const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'|'internally-reviewed'>('all');
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
@@ -66,11 +68,25 @@ function Desk({tenantId}:{tenantId:string}){
       }
     }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
   },[]);
-  const refresh=useCallback(()=>void run(async signal=>{
-    const data=await request<Queue>(tenantId,'',signal);
-    if(!signal.aborted)setQueue(data);
-  }),[run,tenantId]);
-  useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  const load=useCallback(async(next:DeskView,signal:AbortSignal)=>{
+    if(next==='assigned-reviews'){
+      const result=await request<{current:Action[];more:boolean}>(tenantId,'/my-completion-reviews',signal);
+      if(!Array.isArray(result.current)||typeof result.more!=='boolean')throw Error('Unconfirmed assigned reviews');
+      if(!signal.aborted)setQueue({current:result.current,superseded:[],officers:[],more:result.more});
+    }else{
+      const data=await request<Queue>(tenantId,'',signal);
+      if(!signal.aborted)setQueue(data);
+    }
+  },[tenantId]);
+  const refresh=useCallback((next:DeskView)=>void run(async signal=>{
+    if(next==='assigned-reviews')setQueue(null);
+    await load(next,signal);
+  }),[run,load]);
+  useEffect(()=>{refresh('actions');return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
+  function changeView(next:DeskView){
+    if(view===next||active.current||pending.current)return;
+    setQueue(null);setView(next);refresh(next);
+  }
   function save(draft:Draft){
     pending.current=draft;
     void run(async signal=>{
@@ -91,8 +107,7 @@ function Desk({tenantId}:{tenantId:string}){
       if(signal.aborted)return;
       pending.current=null;setRetry(null);setQueue(null);
       setMessage(confirmations[draft.kind]);
-      const data=await request<Queue>(tenantId,'',signal);
-      if(!signal.aborted)setQueue(data);
+      await load(view,signal);
     });
   }
   function assign(event:FormEvent<HTMLFormElement>,action:Action){
@@ -113,6 +128,7 @@ function Desk({tenantId}:{tenantId:string}){
   const locked=busy||Boolean(retry);
   const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
   const visible=queue?.current.filter(action=>{
+    if(view==='assigned-reviews')return action.completion?.status==='submitted'&&action.completion.canVerify;
     if(filter==='all')return true;
     if(filter==='acknowledged')return acknowledged(action);
     if(filter==='internally-reviewed')return action.completion?.status==='internally-reviewed';
@@ -124,31 +140,40 @@ function Desk({tenantId}:{tenantId:string}){
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       Retry the same {actionLabels[retry.kind]}</button>}
-    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload current signed actions</button>
-    <label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
+    <div role="group" aria-label="Board follow-through views" style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='actions'} disabled={locked}
+        onClick={()=>changeView('actions')}>All current actions</button>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={view==='assigned-reviews'} disabled={locked}
+        onClick={()=>changeView('assigned-reviews')}>Reviews assigned to me</button>
+    </div>
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>refresh(view)}>
+      {view==='actions'?'Reload current signed actions':'Reload my assigned reviews'}</button>
+    {view==='actions'&&<label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
       <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
       <option value="internally-reviewed">Completion reviewed internally</option>
-    </select></label>
-    {queue&&!visible.length&&<p>No signed actions match this view.</p>}
+    </select></label>}
+    {queue&&!visible.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
+    {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
     {visible.map(action=><article style={card} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
       <h3 style={wrap}>{action.topic}</h3>
       <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} ·
         {action.completion?.status==='internally-reviewed'?' Internally reviewed':' '+dateLabel(action)}
         {acknowledged(action)&&(!action.completion?' · Acknowledged; completion not tracked':' · Acknowledged')}</p>
       <p style={wrap}>Signed action: {action.sourceAction}</p>
-      <p>Original owner: {name(action.sourceOwnerId)} · Original due {action.sourceDueOn}</p>
+      <p>{view==='actions'&&<>Original owner: {name(action.sourceOwnerId)} · </>}Original due {action.sourceDueOn}</p>
       <p style={wrap}>Signed action digest: {action.sourceDigest}</p>
       {action.followthrough?<>
-        <p style={wrap}>{name(action.followthrough.officerId)} · Follow-through due {action.followthrough.dueOn}: {action.followthrough.directive}</p>
+        <p style={wrap}>{view==='actions'&&<>{name(action.followthrough.officerId)} · </>}
+          Follow-through due {action.followthrough.dueOn}: {action.followthrough.directive}</p>
         {action.followthrough.acknowledgment&&<p style={wrap}>Officer acknowledgment: {action.followthrough.acknowledgment}</p>}
         {action.canAcknowledge&&<form style={field} onSubmit={event=>ack(event,action)}>
           <label style={field}>Acknowledgment notes<textarea name="ack" required minLength={5} maxLength={600} rows={3} disabled={locked}/></label>
           <button style={buttonStyles.primary} disabled={locked}>Acknowledge assigned follow-through</button>
         </form>}
-        {action.completion&&<CompletionDesk action={action} completion={action.completion} locked={locked}
+        {action.completion&&<CompletionDesk key={action.completion.evidenceDigest??action.sourceDigest} action={action} completion={action.completion} locked={locked}
           onSave={draft=>{if(!pending.current)save(draft);}}/>}
-      </>:<form style={field} onSubmit={event=>assign(event,action)}>
+      </>:view==='actions'&&<form style={field} onSubmit={event=>assign(event,action)}>
         <label style={field}>Follow-through officer<select name="officer" required defaultValue="" disabled={locked}>
           <option value="">Select an eligible officer</option>{queue?.officers.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
         </select></label>

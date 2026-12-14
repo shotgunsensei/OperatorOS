@@ -3,6 +3,7 @@
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
+import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
@@ -461,6 +462,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite&&store.canManage&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
                 <PetDispatchFromVisit key={tenantId+':'+row.id+':'+row.version} row={row} store={store} ready={ready}/>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
+              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
+                typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
+                <PetBookedHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
+                  version={row.version} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
               {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&

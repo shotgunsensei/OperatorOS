@@ -169,3 +169,58 @@ test('390px board action records actual completion privately and an independent 
  expect(writes).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px assigned board review inbox reaches an older exact action and clears private evidence on refresh denial',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const followId=randomUUID(),sourceDigest='a'.repeat(64),evidenceDigest='c'.repeat(64);
+ const source={meetingId:randomUUID(),meetingTitle:'Older synthetic minutes',revision:2,itemId:randomUUID(),topic:'Older assigned review',
+  decision:'recorded',sourceOwnerId:randomUUID(),sourceDueOn:'2026-12-01',sourceAction:'Check shared gate completion.',
+  signedAt:'2026-12-02T00:00:00.000Z',sourceDigest,canAcknowledge:false,timing:'acknowledged',dueTiming:'overdue'};
+ const reference='OPS-EXACT-HISTORY-28';
+ const followthrough={id:followId,officerId:source.sourceOwnerId,dueOn:'2026-12-03',directive:'Record observed work.',
+  acknowledgment:'Accepted by synthetic staff.',acknowledgedAt:'2026-12-04T00:00:00.000Z'};
+ let open=true,denied=false,reads=0,writes=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(!path&&method==='GET')return {status:200,body:{current:[],superseded:[],officers:[]}};
+  if(path==='/my-completion-reviews'&&method==='GET'){
+   reads++;
+   if(denied)return {status:403};
+   return {status:200,body:{current:open?[{...source,followthrough,completion:{status:'submitted',
+    canSubmit:false,canVerify:true,evidenceReference:reference,completionSummary:'The exact internal checklist was documented.',evidenceDigest}}]:[],
+    more:open}};
+  }
+  if(path==='/'+followId+'/completion/verify'&&method==='PUT'){
+   writes++;expect(body).toEqual({sourceDigest,evidenceDigest,evidenceReviewedConfirmed:true});
+   open=false;return {status:201,body:{status:'internally-reviewed',evidenceDigest}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const action=page.getByRole('article',{name:'Older assigned review'});
+ await expect(action).toHaveCount(0);
+ await page.getByRole('button',{name:'Reviews assigned to me'}).click();
+ await expect(action).toContainText(reference);
+ await expect(page.getByText('More reviews are pending.')).toBeVisible();
+ const verify=action.getByRole('button',{name:'Verify internal completion evidence'});
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ denied=true;
+ await page.getByRole('button',{name:'Reload my assigned reviews'}).click();
+ await expect(page.getByRole('alert')).toContainText('Current HOA manager access is required.');
+ await expect(action).toHaveCount(0);
+ expect(writes).toBe(0);
+ denied=false;
+ await page.getByRole('button',{name:'Reload my assigned reviews'}).click();
+ await expect(action).toContainText(reference);
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ await verify.click();
+ await expect(page.getByText('No current completion reviews are assigned to you.')).toBeVisible();
+ await expect(action).toHaveCount(0);
+ expect(reads).toBe(4);
+ expect(writes).toBe(1);
+ await page.getByRole('button',{name:'All current actions'}).click();
+ await expect(page.getByRole('combobox',{name:'Action timing'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

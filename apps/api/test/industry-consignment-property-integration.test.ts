@@ -1160,6 +1160,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(before.records.find((r:IndustryRow)=>r.id===cartA.id).status,'held');
     assert.equal(before.records.find((r:IndustryRow)=>r.id===cartB.id).status,'held');
     assert(!before.records.some((r:IndustryRow)=>r.data.tenderReference===cart.data.tenderReference));
+    const originalCheckoutRecovery=inventory+'/checkout-recovery';
+    assert.equal((await call('POST',originalCheckoutRecovery,cart.data)).statusCode,404);
     const attempts=await Promise.all([call('POST',inventory,cart),call('POST',inventory,cart)]);
     assert.deepEqual(attempts.map(r=>r.statusCode).sort(),[200,201],attempts.map(r=>r.body).join(' '));
     const checkout=attempts[0].json();
@@ -1167,6 +1169,17 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(checkout.data.proceedsCents,19_000);
     assert.equal(checkout.data.recordedTenderCents,19_123);
     assert.equal(JSON.parse(checkout.data.receiptLines).length,2);
+    const exactOriginal=await call('POST',originalCheckoutRecovery,cart.data);
+    assert.equal(exactOriginal.statusCode,200,exactOriginal.body);
+    assert.equal(exactOriginal.headers['cache-control'],'private, no-store');
+    assert.deepEqual(exactOriginal.json(),{id:checkout.id,tenderReference:cart.data.tenderReference});
+    assert.equal((await call('POST',originalCheckoutRecovery,cart.data,coworker,staff.currentTenantId)).statusCode,404);
+    assert.equal((await call('POST',originalCheckoutRecovery,cart.data,viewer,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',originalCheckoutRecovery,cart.data,outsider)).statusCode,404);
+    assert.equal((await call('POST',originalCheckoutRecovery,{...cart.data,externalTaxCents:124,recordedTenderCents:19_124})).statusCode,404);
+    assert.equal((await call('POST',originalCheckoutRecovery,{...cart.data,itemRefs:JSON.stringify([
+      entries[0],{...entries[1],version:entries[1].version+1},
+    ])})).statusCode,404);
     const altered=await call('POST',inventory,{...cart,data:{...cart.data,externalTaxCents:124,recordedTenderCents:19_124}});
     assert.equal(altered.statusCode,409,altered.body);
     assert.equal((await call('PATCH',inventory+'/'+checkout.id,{expectedVersion:checkout.version,title:'Rewrite receipt'})).statusCode,409);

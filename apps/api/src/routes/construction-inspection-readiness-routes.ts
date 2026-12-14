@@ -8,12 +8,15 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {createReadinessPreview,type ReadinessRow} from '../lib/industry/construction-inspection-readiness.js';
 
 const slug='permit-warranty',receiptType='construction_inspection_readiness_receipt_v1';
+const withdrawalType='construction_inspection_readiness_withdrawal_v1';
 const url='/v1/modules/'+slug+'/projects/:projectId/inspections/:inspectionId/internal-readiness';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
 const params=z.object({projectId:uuid,inspectionId:uuid}).strict(),empty=z.object({}).strict();
 const command=z.object({requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),
   checks:z.object({failureScope:z.literal(true),proofMatches:z.literal(true),correctionAddressed:z.literal(true)}).strict(),
   note:z.string().trim().min(4).max(750)}).strict();
+const withdrawalCommand=z.object({requestId:uuid,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),
+  reasonCode:z.enum(['site_conditions_changed','wrong_repair_reference','evidence_requires_recheck'])}).strict();
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Scope={tenantId:string;projectId:string;inspectionId:string};
 type Row=typeof items.$inferSelect;
@@ -27,6 +30,29 @@ function receipt(row:Row){
   if(data.reviewerId!==row.createdByUserId)throw new Conflict('The stored review could not be verified.');
   return {id:row.id,...data,sourceSha256:String(data.sourceSha256),reviewedAt:row.createdAt.toISOString()};
 }
+const exactRows=(s:Scope,type:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),eq(items.itemType,type),
+  isNull(items.deletedAt),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'inspectionId'=${s.inspectionId}`);
+const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+async function reviewHistory(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(exactRows(s,receiptType)).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+  const withdrawals=await tx.select().from(items).where(exactRows(s,withdrawalType)).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
+  if(rows.length>100||withdrawals.length>100)throw new Conflict('This inspection exceeds the readiness history limit.');
+  const originalWithdrawals=new Map<string,Row>(),requests=new Set<string>();
+  for(const row of withdrawals){
+    const d=row.data;
+    const original=rows.find(r=>r.id===d.originalReceiptId);
+    if(!original||typeof d.requestId!=='string'||!row.createdByUserId||d.reviewerId!==row.createdByUserId||
+      original.data.reviewerId!==original.createdByUserId||d.assignmentId!==original.data.assignmentId||
+      d.proofId!==original.data.proofId||d.proofVersion!==original.data.proofVersion||d.sourceSha256!==original.data.sourceSha256||
+      !withdrawalCommand.safeParse({requestId:d.requestId,expectedSha256:d.sourceSha256,reasonCode:d.reasonCode}).success||
+      d.inputSha256!==hash([original.id,{requestId:d.requestId,expectedSha256:d.sourceSha256,reasonCode:d.reasonCode}])||
+      originalWithdrawals.has(original.id)||requests.has(d.requestId))throw new Conflict('The stored readiness withdrawal could not be verified.');
+    originalWithdrawals.set(original.id,row);requests.add(d.requestId);
+  }
+  return {rows,withdrawals,originalWithdrawals};
+}
+const withdrawal=(row:Row)=>({id:row.id,originalReceiptId:row.data.originalReceiptId,reasonCode:row.data.reasonCode,
+  withdrawnAt:row.createdAt.toISOString()});
 async function source(tx:Tx,s:Scope,reviewerId:string){
   const heads=await tx.execute<{inspectionVersion:number;permitId:string;permitVersion:number}>(sql`
     SELECT inspection.version AS "inspectionVersion",permit.id AS "permitId",permit.version AS "permitVersion"
@@ -69,17 +95,21 @@ export function registerConstructionReadinessRoutes(app:FastifyInstance,manager:
       if(!manager(r))return method==='GET'?missing(reply):reject(reply,403,'Only a Permit manager can sign internal readiness.');
       const {tenantContext:{tenantId},user:{id:actorId}}=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
       const scope={tenantId,...p.data};
-      const same=and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),eq(items.itemType,receiptType),isNull(items.deletedAt),
-        sql`${items.data}->>'projectId'=${scope.projectId}`,sql`${items.data}->>'inspectionId'=${scope.inspectionId}`);
       try{
         const result=await db.transaction(async tx=>{
-          // The same tenant lock serializes correction mutation, authority result recording, and exact receipt insertion.
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug},0))`);
+          // The same tenant lock serializes correction mutation, authority results, and exact review or withdrawal.
+          await lock(tx,scope);
           const preview=await source(tx,scope,actorId);if(!preview)return null;
-          const rows=await tx.select().from(items).where(same).orderBy(desc(items.createdAt),desc(items.id)).limit(101);
-          if(rows.length>100)throw new Conflict('This inspection exceeds the readiness history limit.');
+          const {rows,withdrawals,originalWithdrawals}=await reviewHistory(tx,scope);
           const current=preview.sha256?rows.find(row=>row.data.sourceSha256===preview.sha256):undefined;
-          if(!b)return {...preview,current:current?receipt(current):null,history:rows.map(receipt)};
+          const withheld=preview.state==='reviewable'&&preview.assignment&&preview.proof
+            ?withdrawals.find(row=>row.data.assignmentId===preview.assignment?.id&&row.data.proofId===preview.proof?.id):undefined;
+          if(!b)return {...preview,current:current&&!withheld?receipt(current):null,
+            ...(withheld?{withdrawal:withdrawal(withheld)}:{}),
+            history:rows.map(row=>{
+              const withdrawn=withdrawals.find(entry=>entry.data.originalReceiptId===row.id);
+              return {...receipt(row),...(withdrawn?{withdrawal:withdrawal(withdrawn)}:{})};
+            })};
           const input=b.data,inputSha256=hash(input);
           const replay=rows.find(row=>row.data.requestId===input.requestId);
           if(replay){
@@ -88,6 +118,7 @@ export function registerConstructionReadinessRoutes(app:FastifyInstance,manager:
           }
           if(preview.state!=='reviewable'||!preview.assignment||!preview.failure||!preview.proof||input.expectedSha256!==preview.sha256)
             throw new Conflict('Reload the inspection. The named correction, proof or actual recorded outcome changed, or another manager must review.');
+          if(withheld)throw new Conflict('That repair reference was withdrawn. Return the submitted reference and review new evidence.');
           if(current)throw new Conflict('An independent manager already signed this exact source.');
           if(rows.length===100)throw new Conflict('This inspection reached its immutable history limit.');
           const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:receiptType,createdByUserId:actorId,
@@ -103,4 +134,39 @@ export function registerConstructionReadinessRoutes(app:FastifyInstance,manager:
         return reply.code('replayed'in result&&!result.replayed?201:200).send(result);
       }catch(e){if(e instanceof Conflict)return reject(reply,409,e.message);throw e;}
     }});
+  app.post(url+'/:reviewId/withdraw',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    if(!manager(r))return reject(reply,403,'Only a Permit manager can withdraw internal readiness.');
+    const p=params.extend({reviewId:uuid}).safeParse(r.params),b=withdrawalCommand.safeParse(r.body);
+    if(!p.success||!b.success||!empty.safeParse(r.query).success)return reject(reply,400,'Choose the exact signed review and reason.');
+    const {tenantContext:{tenantId},user:{id:actorId}}=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+    const {reviewId,...location}=p.data,scope={tenantId,...location},input=b.data,inputSha256=hash([reviewId,input]);
+    try{
+      const result=await db.transaction(async tx=>{
+        await lock(tx,scope);
+        const preview=await source(tx,scope,actorId);if(!preview)return null;
+        const {rows,withdrawals,originalWithdrawals}=await reviewHistory(tx,scope);
+        const selected=rows.find(row=>row.id===reviewId);if(!selected)return null;
+        const prior=withdrawals.find(row=>row.data.requestId===input.requestId);
+        if(prior){
+          if(prior.createdByUserId!==actorId||prior.data.inputSha256!==inputSha256)
+            throw new Conflict('This withdrawal request was already recorded with different details.');
+          return {withdrawal:withdrawal(prior),replayed:true};
+        }
+        const signed=receipt(selected),assignment=preview.assignment,proof=preview.proof;
+        if(!assignment||!proof||assignment.worker===actorId||preview.state!=='reviewable'||preview.sha256!==signed.sourceSha256||
+          signed.sourceSha256!==input.expectedSha256||selected.data.assignmentId!==assignment.id||
+          selected.data.assignmentVersion!==assignment.version||selected.data.proofId!==proof.id||selected.data.proofVersion!==proof.version||
+          originalWithdrawals.has(selected.id)||withdrawals.length>=100)
+          throw new Conflict('Reload and check the exact current signed readiness before withdrawing it.');
+        const [row]=await tx.insert(items).values({tenantId,moduleSlug:slug,itemType:withdrawalType,createdByUserId:actorId,
+          title:'Internal reinspection readiness withdrawn',status:'recorded',data:{...location,originalReceiptId:reviewId,
+            sourceSha256:signed.sourceSha256,assignmentId:assignment.id,proofId:proof.id,proofVersion:proof.version,
+            reviewerId:actorId,requestId:input.requestId,reasonCode:input.reasonCode,inputSha256}}).returning();
+        await tx.insert(activityFeed).values({tenantId,userId:actorId,entityType:withdrawalType,entityId:row.id,
+          action:'permit_internal_reinspection_readiness_withdrawn',metadata:location});
+        return {withdrawal:withdrawal(row),replayed:false};
+      });
+      return result?reply.code(result.replayed?200:201).send(result):missing(reply);
+    }catch(e){if(e instanceof Conflict)return reject(reply,409,e.message);throw e;}
+  });
 }

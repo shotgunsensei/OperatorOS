@@ -14,6 +14,9 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
   const exists=cases.some(row=>row.status==='reported'&&val(row,'coverageVersion')===String(coverage.version));
   const roster=records.filter(row=>row.kind==='volunteer');
   const ready=service.status==='planned'&&['assigned','confirmed'].includes(coverage.status)&&!!coverage.data.volunteerId;
+  const arrived=records.some(row=>row.tenantId===coverage.tenantId&&row.kind==='volunteer_attendance'&&row.status==='checked_in'&&
+    row.data.serviceId===service.id&&row.data.serviceDate===service.data.date&&val(row,'serviceVersion')===String(service.version)&&
+    row.data.coverageId===coverage.id&&val(row,'coverageVersion')===String(coverage.version)&&row.data.volunteerId===coverage.data.volunteerId);
   function report(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(disabled||!ready||exists)return;
@@ -27,20 +30,24 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
   return <details>
     <summary>Private no-show and backup review</summary>
     <p>Coordinator-only. Report an adult volunteer’s availability issue without changing their assignment or notifying anyone.</p>
-    {ready&&!exists&&<form aria-label="Report exact no-show" onSubmit={report}>
-      <label>Observed category <select name="reason" required><option value="not-arrived">Has not arrived</option>
+    {arrived&&<p role="status">A verified arrival exists for this exact role. Dismiss any no-arrival case; use unavailable to serve only if separately observed.</p>}
+    {ready&&!exists&&<form key={String(arrived)} aria-label="Report exact no-show" onSubmit={report}>
+      <label>Observed category <select name="reason" required defaultValue={arrived?'unable-to-serve':'not-arrived'}>
+        {!arrived&&<option value="not-arrived">Has not arrived</option>}
         <option value="unable-to-serve">Unavailable to serve</option></select></label>
       <button type="submit" disabled={disabled}>Record no-show case</button>
     </form>}
     {cases.map(row=>{
       const matching=ready&&val(row,'serviceVersion')===String(service.version)&&val(row,'coverageVersion')===String(coverage.version)&&
         row.data.absentVolunteerId===coverage.data.volunteerId;
+      const contradictsArrival=arrived&&matching&&row.data.reason==='not-arrived';
       const candidate=roster.find(person=>person.id===row.data.backupVolunteerId);
       return <article key={row.id} aria-label={'No-show case '+row.id}>
         <p>{statusLabels[row.status]??row.status} · source service v{val(row,'serviceVersion')} · assignment v{val(row,'coverageVersion')} · case v{row.version}</p>
         <p>{row.data.reason==='not-arrived'?'Has not arrived':'Unavailable to serve'} · original roster entry {roster.find(person=>person.id===row.data.absentVolunteerId)?.title??'Unavailable'}</p>
         {row.status==='reported'&&<>
-          {!matching?<p>The original service or assignment changed. Dismiss this case before opening a new review.</p>:<>
+          {!matching?<p>The original service or assignment changed. Dismiss this case before opening a new review.</p>:
+            contradictsArrival?<p>Dismiss this no-arrival case; its exact adult role now has verified arrival evidence.</p>:<>
             <form aria-label="Review backup candidate" key={row.id+'-'+row.version} onSubmit={e=>{
               e.preventDefault();const fields=new FormData(e.currentTarget);
               void run(()=>update(row,{data:{backupVolunteerId:String(fields.get('backup'))}}));
@@ -56,7 +63,7 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
             <button type="button" disabled={disabled||!candidate||candidate.status!=='active'} onClick={()=>setConfirm({id:row.id,status:'backup-assigned'})}>Review assigning backup</button>
           </>}
           <button type="button" disabled={disabled} onClick={()=>setConfirm({id:row.id,status:'dismissed'})}>Review dismissal</button>
-          {confirm?.id===row.id&&<section aria-label="Confirm no-show decision">
+          {confirm?.id===row.id&&(!contradictsArrival||confirm.status==='dismissed')&&<section aria-label="Confirm no-show decision">
             <p>{confirm.status==='backup-assigned'?'Assign this exact backup, who must still confirm. The prior receipt and original report stay unchanged.':'Close this report without changing coverage.'}</p>
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:confirm.status}),()=>{setConfirm(null);reload();})}>
               {confirm.status==='backup-assigned'?'Confirm backup assignment':'Confirm dismissal'}</button>

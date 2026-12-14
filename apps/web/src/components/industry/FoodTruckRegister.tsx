@@ -826,11 +826,24 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         <h3 style={{margin:0}}>New ticket</h3>
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
         {unavailableInCart&&!saveAttempt&&<p role="status">Remove sold-out items before holding this ticket.</p>}
-        {cart.map((entry,i)=><div key={i} style={row}><span>{entry.label}{soldOut.has(entry.line.itemId)?' · Sold out':''}</span><button style={button} disabled={busy||!!saveAttempt}
-          aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
-            if(cart.length===1)setCashTip('');
-            setCart(items=>items.filter((_,n)=>n!==i));
-          }}>Remove</button></div>)}
+        {cart.map((entry,i)=>{
+          const {itemId,variantId,quantity,modifierIds}=entry.line;
+          const item=menu.definition.items.find(candidate=>candidate.id===itemId);
+          const repeatable=item?.quickPickBadge&&item.variants.length===1&&item.variants[0].id===variantId&&
+            item.modifierGroups.length===0&&!item.allergyNotes&&quantity===1&&modifierIds.length===0&&
+            cart.findIndex(prior=>prior.line.itemId===itemId)===i;
+          return <div key={i} style={row}>
+            <span>{entry.label}{soldOut.has(itemId)?' · Sold out':''}</span>
+            {item&&repeatable&&<button type="button" style={button}
+              disabled={busy||!!saveAttempt||!!choice||outdatedDraft||soldOut.has(itemId)||cart.length>=50}
+              aria-label={'Add one more '+item.name} onClick={()=>{if(!choice)startItem(item);}}>Add one more</button>}
+            <button style={button} disabled={busy||!!saveAttempt}
+              aria-label={'Remove '+entry.label+' '+(i+1)} onClick={()=>{
+                if(cart.length===1)setCashTip('');
+                setCart(items=>items.filter((_,n)=>n!==i));
+              }}>Remove</button>
+          </div>;
+        })}
         <label>Order type<select style={input} value={channel} disabled={busy||!!saveAttempt}
           onChange={e=>setChannel(e.target.value==='pickup'?'pickup':'walk-up')}><option value="walk-up">Walk-up</option><option value="pickup">Pickup</option></select></label>
         <label>Optional cash tip (dollars)<input style={input} inputMode="decimal" maxLength={10}

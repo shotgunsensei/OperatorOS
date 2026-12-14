@@ -15,6 +15,7 @@ import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import {nextMatchedIntakeStock} from './consignment-handoff-tag';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
 import ConsignmentSplitException from './ConsignmentSplitException';
+import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
@@ -107,6 +108,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [basketIds,setBasketIds]=useState<string[]>([]);
   const [checkoutDraft,setCheckoutDraft]=useState<{quote:string;method:string;tax:string}|null>(null);
   const [savedReceipt,setSavedReceipt]=useState('');
+  const [recovery,setRecovery]=useState<CheckoutRecoveryAttempt|null>(null);
+  const [recoveredNotice,setRecoveredNotice]=useState('');
+  const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
   const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   const [formError,setFormError]=useState('');
@@ -247,7 +251,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const cashPreviewReady=basketReady&&canEdit&&basket.every(r=>r.tenantId===tenantId&&
     typeof r.data.askingPriceCents==='number'&&Number.isInteger(r.data.askingPriceCents)&&r.data.askingPriceCents>=1&&r.data.askingPriceCents<=99_999_999);
   async function addToCheckout(record:typeof stock[number]){
-    if(!canEdit||basketIds.includes(record.id)||basketIds.length>=8)return;
+    if(!canEdit||pendingCheckout||basketIds.includes(record.id)||basketIds.length>=8)return;
     setFormError('');
     try{
       if(record.status==='on_floor')await ops.update(record,{status:'held'});
@@ -256,7 +260,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');}
   }
   async function releaseFromCheckout(record:typeof stock[number]){
-    if(!canEdit)return;
+    if(!canEdit||pendingCheckout)return;
     setFormError('');
     try {
       if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'});
@@ -349,7 +353,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {!ambiguousScan && canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
               {(record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record)))&&<button type="button"
-                style={buttonStyles.secondary} disabled={!canEdit||basketIds.length>=8||basketIds.includes(record.id)}
+                style={buttonStyles.secondary} disabled={!canEdit||Boolean(pendingCheckout)||basketIds.length>=8||basketIds.includes(record.id)}
                 onClick={()=>void addToCheckout(record)}>{basketIds.includes(record.id)?'In checkout':record.status==='held'?'Add held item to checkout':'Hold and add to checkout'}</button>}
               {record.status==='on_floor'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'held')}>Hold item for 15 minutes</button>}
               {record.status==='held'&&(record.data.heldByMe===true||holdExpired(record))&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>{holdExpired(record)?'Release expired hold':'Release hold'}</button>}
@@ -444,25 +448,30 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
           {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
             <span>{String(r.data.sku)} · {money(Number(r.data.askingPriceCents))} · {r.status==='held'&&!holdExpired(r)?'held':'not held'}</span>
-            <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
+            <button type="button" style={buttonStyles.secondary} disabled={!canEdit||Boolean(pendingCheckout)} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
           </li>)}
         </ul>
-        {basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        {!pendingCheckout&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
         {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
         {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
         {cashPreviewReady&&draft.method==='cash'&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,draft.tax])}
           proceeds={listedProceeds} tax={draft.tax} expiresAt={cashReviewExpiry(basket.map(r=>r.data.holdUntil))}/>}
-        {canWrite&&basketReady&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
+        {canWrite&&basketReady&&!pendingCheckout&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
           const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');
           if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
             throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');
-          const record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:{
+          const attempt:CheckoutRecoveryAttempt={tenantId,data:{
             tenderReference:text(form,'tenderRef'),tenderMethod,recordedOn:shopDate,
             ...(attach&&cashShift?{drawerShiftId:cashShift.id}:{}),
             externalTaxCents:checkoutMoney(text(form,'tax'),99_999_999,0),
             recordedTenderCents:checkoutMoney(text(form,'tender'),899_999_991,1),
             itemRefs:JSON.stringify(basket.map(r=>({id:r.id,version:r.version,askingCents:Number(r.data.askingPriceCents)}))),
-          }});
+          }};
+          setRecoveredNotice('');
+          let record;
+          try{record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:attempt.data});}
+          catch(error){setRecovery(attempt);throw error;}
+          setRecovery(null);
           setSavedReceipt(record.id);setReceiptLookup(String(record.data.tenderReference));setBasketIds([]);ops.reload();
         })}>
           <label style={field}>Already accepted tender<select required name="tenderMethod" value={draft.method} onChange={e=>setCheckoutDraft({...draft,method:e.target.value})}><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
@@ -473,7 +482,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <label><input type="checkbox" required/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
           <button disabled={!canEdit} style={buttonStyles.primary}>Record checkout and create receipt</button>
         </form>}
-        <small>If a response is lost, refresh and look up the original tender reference in receipts before trying again. Never collect a second tender to resolve an uncertain checkout.</small>
+        {pendingCheckout&&<ConsignmentCheckoutRecovery key={pendingCheckout.tenantId+':'+pendingCheckout.data.tenderReference}
+          attempt={pendingCheckout} onDismiss={()=>setRecovery(null)} onFound={(id,reference)=>{
+            setSavedReceipt(id);setReceiptLookup(reference);setBasketIds([]);setRecovery(null);setFormError('');
+            setRecoveredNotice('Found the original recorded receipt. No checkout or tender was repeated.');
+            ops.reload();
+          }}/>}
+        {recoveredNotice&&<p role="status">{recoveredNotice}</p>}
+        <small>If the desk was reloaded during an uncertain checkout, check the original external reference in receipts. Never collect a second tender to resolve an uncertain checkout.</small>
       </section>
       <section style={panel} aria-label="Recorded checkout receipts">
         <h2 style={{margin:0}}>Checkout receipts</h2>

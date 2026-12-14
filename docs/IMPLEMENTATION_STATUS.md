@@ -7589,3 +7589,7 @@ Pet Service keeps date, start time, duration, assigned team member, and location
 ## 2026-12-14 - Six reviewed operating workflows and workspace startup
 
 Food Truck separates gross overages and shortages and can open the exact sealed drawer's existing discrepancy review. Consignment records later physical recovery without overwriting the original count. Church Ops and Permit & Warranty support independent review of exact completed evidence. HOA reviewers can return private assignments for manager rerouting. Pet Services can replace stale intake without copying an acknowledgement. Each industry desk now loads separately; the initial shared shell does not pull in the five unselected desks. These are draft changes, not a production or provider rollout.
+
+## 2026-12-14 - Safer exceptions during active shifts and job reviews
+
+Food Truck can repeat one eligible marked cart item without bypassing product checks. Consignment can confirm the exact prior checkout without taking another tender. Verified Church service arrival blocks conflicting replacement of that staffed role. Permit managers can withdraw exact internal readiness without changing official outcomes. HOA officers can reach older completion reviews assigned to them. The exact assigned Pet worker can acknowledge a booked appointment handoff without changing the booking. These are draft workflows; they do not enable payments, messaging, posting, new roles, or production rollout.

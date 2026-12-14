@@ -414,8 +414,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
         rows[rows.indexOf(item)]=saved;
         return {id:item.id,title:item.title,sku:item.data.sku,proceedsCents:line.askingCents};
       });
-      const receipt=row('checkout-receipt','recorded_cart','Recorded checkout','recorded',{...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines)});
+      const lost=path==='checkout-recovery-phone';
+      const receipt=row(lost?'11111111-1111-4111-8111-111111111111':'checkout-receipt','recorded_cart','Recorded checkout','recorded',{
+        ...d.data,itemCount:2,proceedsCents:3101,receiptLines:JSON.stringify(lines),
+      });
       rows.push(receipt);
+      if(lost)return r.abort();
       return r.fulfill({status:201,json:receipt});
     }
     if(d.kind==='payout_worksheet'){
@@ -1473,13 +1477,26 @@ test('cashier opens counted float, explicitly links cash, then blind seals and r
  await expect(checkout.getByRole('form',{name:'Open cash shift'})).toBeVisible();
 });
 
-test('scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
+for(const lost of [false,true])test(lost?'cashier confirms the original checkout after a saved response is lost without recording twice':'scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[
   row('stock-cart-a','stock_item','Dish','on_floor',{sku:'DISH-1',askingPriceCents:1100,consignorShareBps:6025}),
   row('stock-cart-b','stock_item','Vase','on_floor',{sku:'VASE-2',askingPriceCents:2001,consignorShareBps:6000}),
  ];
- await start(page,'pos',rows);
+ await start(page,lost?'checkout-recovery-phone':'pos',rows);
+ let checks=0,originalPosts=0;
+ if(lost){
+  page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/industry-operations'))originalPosts++;});
+  await page.route('**/industry-operations/checkout-recovery',async route=>{
+   checks++;
+   expect(route.request().method()).toBe('POST');
+   const receipt=rows.find(row=>row.kind==='recorded_cart')!;
+   expect(route.request().postDataJSON()).toMatchObject({tenderReference:'OUTSIDE-070',recordedTenderCents:3226,
+     itemRefs:receipt.data.itemRefs,tenderMethod:'cash',externalTaxCents:125});
+   if(checks===1)return route.fulfill({status:404,json:{error:'Unconfirmed'}});
+   return route.fulfill({json:{id:receipt.id,tenderReference:receipt.data.tenderReference}});
+  });
+ }
  const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
  await scan.fill('DISH-1');await scan.press('Enter');
  await page.getByRole('button',{name:'Hold and add to checkout'}).click();
@@ -1497,6 +1514,19 @@ test('scan and hold two items, record outside tender once, and reopen exact rece
  await checkout.getByRole('checkbox',{name:/verified every held item/}).check();
  await checkout.getByRole('button',{name:'Record checkout and create receipt'}).click();
  const receipts=page.getByRole('region',{name:'Recorded checkout receipts'});
+ if(lost){
+  const recovery=checkout.getByRole('region',{name:'Recover unconfirmed checkout'});
+  await expect(recovery).toBeVisible();
+  await expect(checkout.getByRole('button',{name:'Record checkout and create receipt'})).toHaveCount(0);
+  await recovery.getByRole('button',{name:'Check original recorded checkout'}).click();
+  await expect(recovery.getByRole('alert')).toContainText('Do not take another tender.');
+  await expect(recovery).toBeVisible();
+  await recovery.getByRole('button',{name:'Check original recorded checkout'}).click();
+  await expect(checkout.getByText(/No checkout or tender was repeated/)).toBeVisible();
+  await expect(recovery).toHaveCount(0);
+  expect(originalPosts).toBe(1);
+  expect(checks).toBe(2);
+ }
  await expect(receipts.getByText(/OUTSIDE-070.*\$32\.26/)).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Checkout',exact:true}).click();

@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone coordinator saves, reviews and assigns an exact eligible adult backup',async({page})=>{
+for(const alreadyArrived of [false,true])test(alreadyArrived?'Phone no-show desk honors exact verified arrival after backup review':'Phone coordinator saves, reviews and assigns an exact eligible adult backup',async({page})=>{
   const tenantId='fictional-no-show',origin='http://church-no-show.invalid';
   const path='/api/modules/church-ops/industry-operations';
   const base={tenantId,version:1,updatedAt:'2026-12-12T15:00:00Z'};
@@ -60,6 +60,18 @@ test('Phone coordinator saves, reviews and assigns an exact eligible adult backu
   await page.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true}).selectOption('backup');
   await page.getByRole('button',{name:'Check and save exact backup',exact:true}).click();
   await expect(page.getByText('Reviewed candidate: Backup Operator.',{exact:false})).toBeVisible();
+  if(alreadyArrived){
+    records.push({...base,id:'arrival',kind:'volunteer_attendance',status:'checked_in',title:'Signed exact adult arrival',
+      data:{serviceId:'service',serviceDate:'2027-01-17',serviceVersion:'1',coverageId:'slot',coverageVersion:'5',volunteerId:'absent'}});
+    await page.reload();
+    await page.addScriptTag({content:js.text});
+    await page.getByText('Private no-show and backup review',{exact:true}).click();
+    await expect(page.getByText(/Dismiss this no-arrival case; its exact adult role/)).toBeVisible();
+    await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Review dismissal',exact:true})).toBeVisible();
+    expect(commands).toHaveLength(2);
+    return;
+  }
   await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
   await page.getByRole('button',{name:'Confirm backup assignment',exact:true}).click();
   await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toBeVisible();

@@ -89,6 +89,30 @@ test('One exact no-show backup wins after durable review without rewriting prior
     assert.deepEqual(sources.filter(row=>receipts.some(before=>before.id===row.id)),receipts);
     assert.equal(JSON.stringify(sources).includes('not-arrived'),false);
     assert.equal(visible.find(row=>row.id===exact.id)?.data.absentVolunteerId,absent.id);
+    // A later real arrival can invalidate a prepared backup without changing coverage.
+    const confirmedBackup=check(await patch({id:role.id,version:confirmed.version+1},'confirmed',staff),200);
+    const currentReport={...reportData,serviceVersion:String(changed.version),coverageVersion:String(confirmedBackup.version),
+      absentVolunteerId:backup.id};
+    const pendingAfter=check(await report(currentReport),201);
+    const priorReview=check(await patch(pendingAfter,'reported',owner,{backupVolunteerId:absent.id}),200);
+    const observed=check(await post('volunteer_attendance','Sound desk',{serviceId:changed.id,serviceDate:date,
+      serviceVersion:String(changed.version),coverageId:role.id,coverageVersion:String(confirmedBackup.version),volunteerId:backup.id}),201);
+    const staleApproval=check(await patch(priorReview,'backup-assigned'),409);
+    assert.match(staleApproval.error,/verified arrival exists for this exact role/i);
+    const alternate=check(await post('volunteer','Distinct eligible adult backup',{team:'Audio',roleNotes:''}),201);
+    check(await qualification(alternate.id,'QF-NOS004'),201);
+    assert.match(check(await patch(priorReview,'reported',owner,{backupVolunteerId:alternate.id}),409).error,/verified arrival/i);
+    assert.equal(check(await patch(priorReview,'dismissed'),200).status,'dismissed');
+    assert.match(check(await report(currentReport),409).error,/verified arrival/i);
+    const stillUnable=check(await report({...currentReport,reason:'unable-to-serve'}),201);
+    assert.equal(stillUnable.status,'reported');
+    const afterArrival=check(await list(),200).records as typeof prior;
+    assert.deepEqual(afterArrival.find(row=>row.id===observed.id),observed);
+    assert.equal(afterArrival.find(row=>row.id===role.id)?.data.volunteerId,backup.id);
+    assert.equal(afterArrival.find(row=>row.id===role.id)?.status,'confirmed');
+    assert.deepEqual(afterArrival.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===role.id)
+      .filter(row=>sources.some(before=>before.id===row.id)),sources);
+
   } finally {
     await app.close();
     const ids=actors.map(user=>user.currentTenantId);

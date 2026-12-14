@@ -150,10 +150,49 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     assert.equal(awaiting.completion.completionSummary,evidence.completionSummary);
     assert.equal(awaiting.followthrough.acknowledgment,acknowledgment.notes);
     assert.equal(awaiting.completion.status,'submitted');
+    const assignedPath='/my-completion-reviews';
     const notAssigned=await call('GET','',observer);
     assert.equal(notAssigned.statusCode,200,notAssigned.body);
     assert.equal(notAssigned.json().current[0].completion.canVerify,false);
     assert.ok(!notAssigned.body.includes(evidence.evidenceReference)&&!notAssigned.body.includes(evidence.completionSummary));
+    // Real signed records beyond the general desk's historical meeting cap cannot disappear from a reviewer's work.
+    const laterMeetings=Array.from({length:101},()=>randomUUID());
+    try {
+      for(const fixtureMeeting of laterMeetings){
+        const fixturePath='/v1/modules/'+slug+'/board-minutes/'+fixtureMeeting;
+        const add=await api.inject({method:'PUT',url:fixturePath+'/drafts/'+randomUUID(),headers:signed(manager),
+          payload:{...minutes,meetingOn:'2026-11-17',title:'Other synthetic meeting',items:[{...minutes.items[0],id:randomUUID()}]}});
+        assert.equal(add.statusCode,201,add.body);
+        const sign=await api.inject({method:'PUT',url:fixturePath+'/revisions/1/sign',headers:signed(reviewer),
+          payload:{digest:add.json().digest,historicalRecordConfirmed:true}});
+        assert.equal(sign.statusCode,200,sign.body);
+      }
+      const general=(await call('GET','',manager)).json();
+      assert.ok(!general.current.some((action:{meetingId:string})=>action.meetingId===meetingId));
+      const assigned=await call('GET',assignedPath,manager);
+      assert.equal(assigned.statusCode,200,assigned.body);
+      assert.equal(assigned.headers['cache-control'],'no-store');
+      const inbox=assigned.json();
+      assert.deepEqual(Object.keys(inbox).sort(),['current','more']);
+      assert.equal(inbox.more,false);
+      assert.equal(inbox.current.length,1);
+      assert.equal(inbox.current[0].followthrough.id,newId);
+      assert.equal(inbox.current[0].revision,2);
+      assert.equal(inbox.current[0].sourceDigest,tracked.sourceDigest);
+      assert.deepEqual(inbox.current[0].completion,{status:'submitted',canSubmit:false,canVerify:true,
+        evidenceReference:evidence.evidenceReference,completionSummary:evidence.completionSummary,evidenceDigest:savedDigest});
+      assert.equal((await call('GET',assignedPath+'?reviewerId='+observer.id,manager)).statusCode,400);
+      for(const [actor,selectedTenant] of [[observer,tenant],[reviewer,tenant],[outsider,outsider.currentTenantId]] as const){
+        const other=await call('GET',assignedPath,actor,undefined,selectedTenant);
+        assert.equal(other.statusCode,200,other.body);
+        assert.deepEqual(other.json(),{current:[],more:false});
+        assert.ok(!other.body.includes(evidence.evidenceReference));
+      }
+      assert.equal((await call('GET',assignedPath,vendor)).statusCode,403);
+    } finally {
+      await databasePool.query('DELETE FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=ANY($2::uuid[])',
+        [tenant,laterMeetings]);
+    }
     const proof={sourceDigest:tracked.sourceDigest,evidenceDigest:savedDigest,evidenceReviewedConfirmed:true};
     assert.equal((await call('PUT',review,reviewer,proof)).statusCode,404);
     assert.equal((await call('PUT',review,observer,proof)).statusCode,404);
@@ -163,11 +202,13 @@ test('HOA independently reviews exact board completion evidence, keeping earlier
     // Revoking the performing officer before verification prevents certification by the assigned reviewer.
     await databasePool.query("UPDATE tenant_users SET role='member' WHERE tenant_id=$1 AND user_id=$2",[tenant,formerlyAdmin]);
     assert.equal((await call('PUT',review,manager,proof)).statusCode,409);
+    assert.deepEqual((await call('GET',assignedPath,manager)).json(),{current:[],more:false});
     await databasePool.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,formerlyAdmin]);
     const verified=await Promise.all([call('PUT',review,manager,proof),call('PUT',review,manager,proof)]);
     assert.deepEqual(verified.map(r=>r.statusCode).sort(),[200,201],verified.map(r=>r.body).join('\n'));
     assert.deepEqual(verified[0].json(),verified[1].json());
     assert.equal(verified[0].json().status,'internally-reviewed');
+    assert.deepEqual((await call('GET',assignedPath,manager)).json(),{current:[],more:false});
     const privateRecords=await databasePool.query<{id:string;data:{evidenceReference:string}}>(`SELECT id,data FROM module_workflow_items
       WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_board_action_completion_v1'`,[tenant,slug]);
     assert.equal(privateRecords.rows.length,1);
