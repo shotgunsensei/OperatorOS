@@ -204,9 +204,34 @@ test('Consignment exact-host manager reviews a mapped register file, reloads its
     expect(retainedBatch.rows).toHaveLength(2);
     for(const stockRow of retainedBatch.rows)expect(stockRow).toMatchObject({status:'received',version:1,
       data:{saleCents:null,settlementReference:null}});
+    const pickupTag='PICKUP-'+suffix.toUpperCase();
+    const pickupStock=await api(managerPage,'POST',operationsPath,tenant,{kind:'stock_item',title:'Exact pickup tag fixture',
+      data:{consignorId:JSON.parse(party.body).id,sku:pickupTag,askingPriceCents:2100,consignorShareBps:6000,
+        saleCents:null,saleDate:null,settledDate:null,settlementReference:null}});
+    expect(pickupStock.status,pickupStock.body).toBe(201);
+    const picked=JSON.parse(pickupStock.body);
+    const floor=await api(managerPage,'PATCH',operationsPath+'/'+picked.id,tenant,{expectedVersion:picked.version,status:'on_floor'});
+    expect(floor.status,floor.body).toBe(200);
+    const start=new Date().toISOString().slice(0,10),deadline=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+    const withdrawn=await api(managerPage,'PATCH',operationsPath+'/'+picked.id,tenant,{expectedVersion:JSON.parse(floor.body).version,
+      status:'withdrawn',data:{custodyCause:'consignor_request',noticeSentOn:start,noticeReference:'SYN-PICKUP-NOTICE-'+suffix,pickupDueOn:deadline}});
+    expect(withdrawn.status,withdrawn.body).toBe(200);
+    const custody=JSON.parse(withdrawn.body);
+    await managerPage.reload({waitUntil:'domcontentloaded'});
+    await managerPage.getByRole('button',{name:'Pickup queue',exact:true}).click();
+    const pickup=managerPage.getByRole('region',{name:'Internal pickup queue',exact:true});
+    const scan=pickup.getByRole('textbox',{name:'Scan or enter a pickup tag',exact:true});
+    await scan.fill(pickupTag.toLowerCase());await scan.press('Enter');
+    await expect(pickup.getByRole('status').filter({hasText:'Exact tag found'})).toBeVisible();
+    await expect(pickup.getByText('Original pickup deadline: '+deadline+' UTC',{exact:true})).toBeVisible();
+    await expect(pickup.getByRole('form',{name:'Review pickup '+pickupTag,exact:true})).toBeVisible();
+    const {rows:[retainedCustody]}=await pg.query<{status:string;version:number;data:Record<string,unknown>}>(
+      'SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,picked.id]);
+    expect(retainedCustody).toMatchObject({status:'withdrawn',version:custody.version,data:custody.data});
     const cashierPage=await signIn(cashierEmail,1);
     await requireCapability(cashierPage,tenant,false);
     await expect(cashierPage.getByRole('button',{name:'POS review',exact:true})).toHaveCount(0);
+    await expect(cashierPage.getByRole('button',{name:'Pickup queue',exact:true})).toHaveCount(0);
     const denied=await api(cashierPage,'POST',operationsPath,tenant,sent);
     expect(denied.status,denied.body).toBe(403);
     const persisted=await pg.query<{id:string;data:Record<string,unknown>}>(
