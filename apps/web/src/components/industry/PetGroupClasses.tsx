@@ -24,6 +24,7 @@ const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended'
 export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
+  const [review,setReview]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number}|null>(null);
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{
     const timer=window.setInterval(()=>setNow(Date.now()),15_000);
@@ -89,6 +90,10 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     {!sessions.length&&<p style={css.help}>No group classes scheduled.</p>}
     {sessions.map(session=>{
       const roster=seats.filter(row=>row.data.classId===session.id);
+      const canReview=(id:string,version:number)=>Boolean(store.canManage&&canWrite&&tenantId&&
+        session.tenantId===tenantId&&session.status==='open'&&roster.some(row=>
+          row.tenantId===tenantId&&row.id===id&&row.version===version&&row.status==='reserved'));
+      const rosterId=(id:string)=>'pet-class-reservation-'+session.id+'-'+id;
       const used=roster.filter(row=>row.status!=='cancelled').length;
       const waiting=waitlist.filter(row=>row.data.classId===session.id)
         .sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition));
@@ -111,12 +116,17 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         <p style={css.help}>{session.data.date} at {session.data.startTime}{session.data.timeZone?' '+session.data.timeZone:''} · {session.data.duration} min · {available} seat(s) available</p>
         {session.data.prerequisiteId&&<p style={css.help}>Required attendance: {prerequisite?.data.classLabel??'Earlier class'}{prerequisite?.data.date?' · '+prerequisite.data.date:''}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
-          onClick={()=>setSelected(selected===session.id?'':session.id)}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
+          onClick={()=>{setReview(null);setSelected(selected===session.id?'':session.id);}}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
         {selected===session.id&&<>
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetClassStaffing key={tenantId+':'+session.id+':'+session.version}
             tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
           {store.canManage&&tenantId&&session.status==='open'&&<PetClassReadiness key={tenantId+session.id+session.version+roster.map(row=>row.id+':'+row.version).sort().join(',')}
-            tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}/>}
+            tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}
+            canReview={canReview} onReview={(id,version)=>{
+              if(!ready||store.refreshRequired||!canReview(id,version))return;
+              setReview({tenantId,classId:session.id,classVersion:session.version,id,version});
+              requestAnimationFrame(()=>document.getElementById(rosterId(id))?.focus());
+            }}/>}
 
           {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
           {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
@@ -171,14 +181,18 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             })}
           </section>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
-          {roster.map(row=><div style={css.row} key={row.id}>
+          {roster.map(row=><div style={css.row} key={row.id} id={rosterId(row.id)} tabIndex={-1} role="group"
+            aria-label={(pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable')+' reservation'}>
+            {review?.tenantId===tenantId&&review?.classId===session.id&&review?.classVersion===session.version&&
+              review?.id===row.id&&review?.version===row.version&&canReview(row.id,row.version)&&
+              <p role="status" style={css.help}>Selected from the readiness check. Review this reservation before making a change.</p>}
             <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
             {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
               <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
               {store.canManage&&store.records.some(item=>item.kind==='class_makeup'&&item.status==='approved'&&item.data.enrollmentId===row.id)?
                 <small>Release this issued reservation from Group class makeups.</small>:
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>}
+                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(ready&&!store.refreshRequired&&window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>}
             </>}
           </div>)}
           {store.canManage&&canWrite&&session.status==='open'&&<div style={css.row}>

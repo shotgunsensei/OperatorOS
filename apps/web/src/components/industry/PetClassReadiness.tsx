@@ -19,7 +19,8 @@ const css={
   quiet:{margin:0,color:semantic.textMuted},
 } satisfies Record<string,CSSProperties>;
 
-export function PetClassReadiness({classId,version,tenantId,ready}:{classId:string;version:number;tenantId:string;ready:boolean}){
+export function PetClassReadiness({classId,version,tenantId,ready,canReview,onReview}:{classId:string;version:number;tenantId:string;ready:boolean;
+  canReview?:(id:string,version:number)=>boolean;onReview?:(id:string,version:number)=>void}){
   const [result,setResult]=useState<Result|null>(null),[working,setWorking]=useState(false),[error,setError]=useState('');
   const operation=useRef<AbortController|null>(null);
   useEffect(()=>()=>operation.current?.abort(),[]);
@@ -55,6 +56,9 @@ export function PetClassReadiness({classId,version,tenantId,ready}:{classId:stri
         <strong>{item.pet} · {verdict[item.verdict]}</strong>
         <small>Reservation version {item.reservationVersion}</small>
         {item.reasons.length>0&&<ul style={{marginBlock:0,paddingInlineStart:20}}>{item.reasons.map(reason=><li key={reason}>{reasons[reason]}</li>)}</ul>}
+        {item.verdict==='blocked'&&canReview?.(item.reservationId,item.reservationVersion)&&
+          <button type="button" disabled={!ready||working} style={buttonStyles.secondary}
+            onClick={()=>onReview?.(item.reservationId,item.reservationVersion)}>Review blocked reservation</button>}
       </article>)}
     </>}
   </section>;
