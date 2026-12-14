@@ -1,0 +1,194 @@
+import { expect,test,type Page } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname,resolve } from 'node:path';
+import { build } from 'esbuild';
+
+// The production pickup pilot stays unmounted. Render its real component in
+// Chromium with an HTTP-shaped synthetic boundary that cannot reach any service.
+const origin='http://127.0.0.1:55787';
+const station='3b729de0-2161-4ddd-8bd2-b2caf6ceb537';
+const tenant='bbeb5ced-55f2-4059-b8b1-5ac38a422045';
+const receipt='499c4d0e-07be-41ef-b84b-6d3779a4428e';
+const privateName='Synthetic Private Order Name';
+const privateLink='https://private.example.test/not-for-pickup';
+const code='JX6G9R';
+const base='/api/modules/food-truck-ops/register/stations/'+station+'/pickup-display';
+let bundle:string;
+
+test.beforeAll(async()=>{
+  const root=resolve(import.meta.dirname,'..');
+  const require=createRequire(resolve(root,'package.json'));
+  const palette=readFileSync(resolve(root,'src/components/SaasLayout.tsx'),'utf8').match(/const colors = \{[\s\S]*?\n\};/)?.[0];
+  if(!palette)throw new Error('The canonical palette could not be read');
+  const result=await build({
+    stdin:{resolveDir:root,loader:'tsx',contents:`
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import Pickup from './src/components/industry/FoodTruckPickupDisplayPilot';
+      import Menu from './src/components/industry/FoodTruckPickupMenuPreview';
+      createRoot(document.getElementById('fixture')).render(location.search==='?menu'
+        ? <Menu tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} stop="synthetic-stop" />
+        : <Pickup tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} />);
+    `},
+    bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"'},
+    alias:{'@':resolve(root,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
+    plugins:[{name:'immutable-loopback-api-stub',setup(plugin){
+      plugin.onResolve({filter:/components[\\/]SaasLayout(?:\.tsx)?$/},()=>({path:'palette',namespace:'pickup-palette'}));
+      plugin.onLoad({filter:/.*/,namespace:'pickup-palette'},()=>({contents:'export '+palette,loader:'js'}));
+      plugin.onResolve({filter:/^@\/lib\/auth$/},()=>({path:'pickup-api',namespace:'pickup-fixture'}));
+      plugin.onLoad({filter:/.*/,namespace:'pickup-fixture'},()=>({loader:'js',contents:`
+        const path=(station)=>'/api/modules/food-truck-ops/register/stations/'+encodeURIComponent(station)+'/pickup-display';
+        async function send(tenant,route,method='GET',data,signal){
+          const response=await fetch(route,{method,signal,cache:'no-store',headers:{
+            'content-type':'application/json','x-tenant-id':tenant,
+          },body:data===undefined?undefined:JSON.stringify(data)});
+          const result=await response.json();
+          if(!response.ok)throw result;
+          return result;
+        }
+        export const foodRegisterApi={
+          pickupMenuPreview:(tenant,stop,station,signal)=>send(tenant,'/menu/'+station+'/'+stop,'GET',undefined,signal),
+          pickupBoard:(tenant,station,signal)=>send(tenant,path(station)+'/board','GET',undefined,signal),
+          admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
+          endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
+        };
+      `}));
+    }}],
+  });
+  bundle=result.outputFiles[0].text;
+});
+
+type Disposition={action:string;commandId:string};
+
+async function mount(page:Page) {
+  let mode:'good'|'malformed'|'failed'='good';
+  const dispositions:Disposition[]=[];
+  const admissions:string[]=[];
+  const denied:string[]=[];
+  let committed:Disposition|null=null;
+  await page.context().route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin){denied.push(request.url());return route.abort('blockedbyclient');}
+    if(request.method()==='GET'&&url.pathname==='/')return route.fulfill({
+      contentType:'text/html',
+      body:'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Private staff register fixture</title><link rel="icon" href="data:,"><div id="fixture"></div></html>',
+    });
+    if(!url.pathname.startsWith(base)||request.headers()['x-tenant-id']!==tenant){
+      denied.push(request.url());return route.abort('blockedbyclient');
+    }
+    if(request.method()==='GET'&&url.pathname===base+'/board'){
+      if(mode==='failed')return route.abort('failed');
+      return route.fulfill({json:mode==='malformed'?{ready:[code,privateName]}:{
+        ready:[code],receiptId:receipt,name:privateName,untrustedLink:privateLink,
+      }});
+    }
+    if(request.method()==='PUT'&&url.pathname===base+'/receipts/'+receipt){
+      admissions.push(receipt);return route.fulfill({status:201,json:{code}});
+    }
+    if(request.method()==='PUT'&&url.pathname===base+'/entries/'+code){
+      const command=request.postDataJSON() as Disposition;
+      dispositions.push(command);
+      if(committed===null){
+        committed=command;
+        // Accept once at the synthetic server, then lose the response before
+        // the browser sees it. The retry must not become another disposition.
+        return route.abort('failed');
+      }
+      if(command.action!==committed.action||command.commandId!==committed.commandId)
+        return route.fulfill({status:409,json:{code:'REGISTER_PICKUP_CONFLICT',error:'Different reference'}});
+      return route.fulfill({status:200,json:{code,action:committed.action}});
+    }
+    denied.push(request.url());return route.abort('blockedbyclient');
+  });
+  await page.goto(origin);
+  await page.addScriptTag({content:bundle});
+  return {setMode:(next:typeof mode)=>{mode=next;},dispositions,admissions,denied};
+}
+
+test('390px staff popup exposes anonymous ready codes only and clears malformed and failed polls',async({page})=>{
+  await page.clock.install();
+  const boundary=await mount(page);
+  const controls=page.getByRole('region',{name:'Pickup display controls'});
+  await controls.getByLabel('Original paid receipt ID').fill(receipt);
+  await controls.getByRole('button',{name:'Add paid pickup'}).click();
+  await expect(controls.getByRole('status')).toContainText(code);
+  expect(boundary.admissions).toEqual([receipt]);
+  const popupEvent=page.waitForEvent('popup');
+  await controls.getByRole('button',{name:'Open staff-operated display'}).click();
+  const popup=await popupEvent;
+  await expect(popup.getByRole('heading',{name:'Orders ready for pickup'})).toBeVisible();
+  await expect(popup.getByRole('listitem')).toHaveText([code]);
+  expect(await popup.evaluate(()=>window.opener===null)).toBe(true);
+  expect(await popup.locator('body').innerText()).not.toContain(receipt);
+  expect(await popup.locator('body').innerText()).not.toContain(privateName);
+  expect(await popup.locator('body').innerText()).not.toContain(privateLink);
+  await expect(popup.locator('a,script,form,iframe,link')).toHaveCount(0);
+  boundary.setMode('malformed');
+  await page.clock.runFor(4100);
+  await expect(popup.getByRole('listitem')).toHaveCount(0);
+  await expect(popup.getByText('Display paused. Please check with staff.')).toBeVisible();
+  boundary.setMode('good');
+  await page.clock.runFor(4100);
+  await expect(popup.getByRole('listitem')).toHaveText([code]);
+  boundary.setMode('failed');
+  await page.clock.runFor(4100);
+  await expect(popup.getByRole('listitem')).toHaveCount(0);
+  await expect(popup.getByText('Display paused. Please check with staff.')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(boundary.denied).toEqual([]);
+  const closed=popup.waitForEvent('close');
+  await controls.getByRole('button',{name:'Close staff-operated display'}).click();
+  await closed;
+});
+
+test('390px disposition retries the exact server-accepted reference after a lost response',async({page})=>{
+  const boundary=await mount(page);
+  const form=page.getByRole('form',{name:'Remove pickup code'});
+  await form.getByLabel('Pickup code').fill(code);
+  await form.getByLabel('Disposition').selectOption('collected');
+  await form.getByRole('button',{name:'Record disposition'}).click();
+  await expect(form.getByRole('button',{name:'Retry saved pickup action'})).toBeVisible();
+  await expect(form.getByText('Saved action: '+code+' · collected.',{exact:false})).toBeVisible();
+  await form.getByRole('button',{name:'Retry saved pickup action'}).click();
+  await expect(page.getByRole('status')).toHaveText('Pickup '+code+' collected.');
+  expect(boundary.dispositions).toHaveLength(2);
+  expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/)});
+  expect(boundary.dispositions[1]).toEqual(boundary.dispositions[0]);
+  expect(boundary.denied).toEqual([]);
+});
+
+test('390px staff menu clears immediately offline, and reconnect rechecks before exposing labels',async({page,context})=>{
+  const path='/menu/'+station+'/synthetic-stop';
+  let requested=0, restore!:()=>void;
+  const release=new Promise<void>(resolve=>{restore=resolve;});
+  await context.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort('blockedbyclient');
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="fixture"></div></html>'});
+    if(url.pathname!==path||request.method()!=='GET'||request.headers()['x-tenant-id']!==tenant)return route.abort('blockedbyclient');
+    if(++requested>1){await release;return route.fulfill({json:{status:'unavailable'}}).catch(()=>{});}
+    return route.fulfill({json:{status:'current',stopLabel:'Signed stop',menuLabel:'Signed menu',
+      start:'2090-10-19T21:15:00Z',end:'2090-10-19T21:45:00Z',
+      items:[{label:'Pickup lemonade',soldOut:true,variants:[{label:'Standard',baseCents:300}]}]}});
+  });
+  await page.goto(origin+'/?menu');
+  await page.addScriptTag({content:bundle});
+  const menu=page.getByRole('region',{name:'Private pickup menu preview'});
+  await menu.getByRole('button',{name:'Preview pickup menu for staff'}).click();
+  await expect(menu.getByText('Pickup lemonade')).toBeVisible();
+  await expect(menu.getByText('Marked sold out')).toBeVisible();
+  try{
+    await context.setOffline(true);
+    await expect(menu.getByRole('status')).toHaveText('Offline. Reconnect to verify the staff menu.',{timeout:1500});
+    await expect(menu.getByText('Pickup lemonade')).toHaveCount(0);
+    await context.setOffline(false);
+    await expect.poll(()=>requested,{timeout:1500}).toBeGreaterThan(1);
+    await expect(menu.getByRole('status')).toHaveText('Checking the current reviewed stop menu…');
+    await expect(menu.getByText('Marked sold out')).toHaveCount(0);
+  }finally{restore();}
+  await expect(menu.getByRole('status')).toContainText('No current preview');
+  await expect(menu.getByText('Pickup lemonade')).toHaveCount(0);
+});

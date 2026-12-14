@@ -1,0 +1,271 @@
+import type { FastifyInstance,FastifyReply } from 'fastify';
+import { and,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db.js';
+import { activityFeed,moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import {churchArchivedCues, churchScope,getChurchArchive } from '../lib/industry/church-service-handoff.js';
+
+import { churchFollowupDue,compareChurchFollowupDue } from '../lib/industry/church-followup-due.js';
+
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/service-followups';
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Actor={tenantId:string;userId:string};
+const id=z.string().uuid();
+const keys=z.object({id});
+const managerQueueLimit=500;
+const mutation=z.object({action:z.enum(['acknowledge','complete']),expectedVersion:z.number().int().positive().max(2_147_483_646)}).strict();
+const reassignKind='church_service_staffing_followup_reassignment';
+const reassignment=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),expectedOwnerId:id,
+  newOwnerId:id,archiveId:id,closeoutId:id,requestId:id,verifiedAdult:z.literal(true),confirmed:z.literal(true),
+  reason:z.enum(['owner-unavailable','owner-left-organization','coverage-handoff'])}).strict();
+const returnKind='church_service_staffing_followup_return';
+const returnTask=z.object({expectedVersion:z.number().int().positive().max(2_147_483_646),
+  expectedCompletedAt:z.string().datetime(),archiveId:id,closeoutId:id,requestId:id,
+  reason:z.enum(['required-step-unverified','wrong-source-reviewed','operational-clarification-needed']),confirmed:z.literal(true)}).strict();
+const auth=(request:unknown):Actor=>{
+  const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
+  return {tenantId:tenantContext.tenantId,userId:user.id};
+};
+const lock=(tx:Tx,tenantId:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+tenantId+':'+slug}, 0))`);
+class Refusal extends Error {constructor(readonly status:number,message:string){super(message);}}
+const missing=()=>new Refusal(404,'No archived service or task is available to this account.');
+const stale=()=>new Refusal(409,'This task changed. Refresh before taking another action.');
+function fail(reply:FastifyReply,e:unknown) {
+  if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});
+  if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the required task action fields.'});
+  throw e;
+}
+async function member(tx:Tx,actor:Actor) {
+  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
+  if(!row)throw missing();
+}
+const scope=(actor:Actor)=>[...churchScope(actor.tenantId,'church_service_followup'),
+  sql`(${items.data} ->> 'ownerUserId') = ${actor.userId}`];
+function task(row:typeof items.$inferSelect) {
+  return {id:row.id,title:row.title,status:row.status,version:row.version,team:row.data.team,due:row.data.due,task:row.data.task,
+    acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null,
+    ...(row.data.staffingReturnReceiptId?{returned:{receiptId:row.data.staffingReturnReceiptId,reason:row.data.staffingReturnReason,
+      priorCompletedAt:row.data.staffingPriorCompletedAt}}:{})};
+}
+function projection(row:NonNullable<Awaited<ReturnType<typeof getChurchArchive>>>) {
+  return {id:row.id,title:row.title,serviceVersion:row.data.serviceVersion,date:row.data.date,time:row.data.time,
+    closedAt:row.data.closedAt,cueArchiveTruncated:row.data.cueArchiveTruncated===true,cues:churchArchivedCues(row.data)};
+}
+export async function registerChurchServiceFollowupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  const access=async(request:unknown,reply:FastifyReply)=>{
+    const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
+    if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
+      return reply.code(403).send({error:'This session is bound to a different module.'});
+    if(!await tenantHasModuleEntitlement(auth(request).tenantId,slug))
+      return reply.code(404).send({error:'Organization follow-ups are unavailable.'});
+  };
+  const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,access],bodyLimit:4096};
+  const managers={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+
+  app.get(base,opts,async(request,reply)=>{
+    try {
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await member(tx,actor);
+        const rows=await tx.select().from(items).where(and(...scope(actor))).orderBy(desc(items.createdAt),desc(items.id)).limit(200);
+        return {tasks:rows.map(task)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/:id/archive',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{id}=keys.parse(request.params);
+      return await db.transaction(async tx=>{
+        await member(tx,actor);
+        const [row]=await tx.select().from(items).where(and(...scope(actor),eq(items.id,id))).limit(1);
+        if(!row)throw missing();
+        const archive=await getChurchArchive(tx,actor.tenantId,String(row.data.serviceId));
+        if(!archive)throw missing();
+        return {archive:projection(archive)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/manager/queue',managers,async(request,reply)=>{
+    try{
+      if(!hasManagerAccess(request))throw missing();
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const now=Date.now();
+        const rows=await tx.select().from(items).where(and(...churchScope(actor.tenantId,'church_service_followup'),
+          inArray(items.status,['assigned','acknowledged']))).limit(managerQueueLimit+1);
+        if(rows.length>managerQueueLimit)throw new Refusal(409,'Too many open handoffs to calculate a complete priority queue. Review existing service tasks.');
+        if(!rows.length)return {tasks:[],nextDueId:null};
+        const serviceIds=[...new Set(rows.map(row=>String(row.data.serviceId)))];
+        const ownerIds=[...new Set(rows.map(row=>String(row.data.ownerUserId)))];
+        const services=await tx.select({id:items.id,data:items.data,status:items.status}).from(items).where(and(
+          ...churchScope(actor.tenantId,'service'),inArray(items.id,serviceIds),
+        ));
+        const anchors=await tx.select({id:items.id,title:items.title,data:items.data}).from(items).where(and(
+          ...churchScope(actor.tenantId,'church_service_archive'),eq(items.status,'recorded'),
+          inArray(sql<string>`${items.data} ->> 'serviceId'`,serviceIds),
+        ));
+        const campusIds=[...new Set(services.flatMap(row=>typeof row.data.recurringCampusId==='string'?[row.data.recurringCampusId]:[]))];
+        const campuses=campusIds.length?await tx.select({id:items.id,timeZone:sql<string>`${items.data} ->> 'timeZone'`}).from(items)
+          .where(and(...churchScope(actor.tenantId,'church_campus'),inArray(items.id,campusIds))):[];
+        const members=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+          inArray(tenantUsers.userId,ownerIds),inArray(tenantUsers.role,['owner','admin','member'])));
+        const memberSet=new Set(members.map(row=>row.id));
+        const tasks=rows.map(row=>{
+          const serviceId=String(row.data.serviceId),ownerUserId=String(row.data.ownerUserId);
+          const service=services.find(entry=>entry.id===serviceId);
+          const originals=anchors.filter(entry=>entry.data.serviceId===serviceId);
+          const anchor=originals.length===1?originals[0]:null;
+          // Recurring campus provenance and its IANA clock are immutable in the regular write paths.
+          const clock=anchor&&service?.status==='completed'?campuses.find(entry=>entry.id===service.data.recurringCampusId)?.timeZone:null;
+          return {id:row.id,version:row.version,title:row.title,team:row.data.team,task:row.data.task,status:row.status,
+            ownerUserId,ownerCurrentMember:memberSet.has(ownerUserId),assignedAt:row.data.staffingReassignedAt||row.createdAt,
+            reassignment:anchor&&anchor.id===row.data.staffingArchiveId&&typeof row.data.staffingCloseoutId==='string'&&
+              row.data.adultStaffOwnerVerified===true&&!row.data.staffingReturnReceiptId?{archiveId:anchor.id,closeoutId:row.data.staffingCloseoutId}:null,
+            lastReassignmentReceiptId:row.data.staffingReassignmentReceiptId||null,
+            acknowledgedAt:row.data.acknowledgedAt||null,due:churchFollowupDue(row.data.due,clock,now),
+            source:anchor?{serviceId,archiveId:anchor.id,title:anchor.title,serviceVersion:anchor.data.serviceVersion,
+              date:anchor.data.date,time:anchor.data.time,closedAt:anchor.data.closedAt}:null};
+        }).sort(compareChurchFollowupDue);
+        const nextDue=tasks.find(row=>row.due.state==='due-today'||row.due.state==='upcoming');
+        return {tasks,nextDueId:nextDue?.id??null};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/manager/:id/archive',managers,async(request,reply)=>{
+    try{
+      if(!hasManagerAccess(request))throw missing();
+      const actor=auth(request),{id}=keys.parse(request.params);
+      return await db.transaction(async tx=>{
+        const archive=await getChurchArchive(tx,actor.tenantId,id);
+        if(!archive)throw missing();
+        return {archive:projection(archive)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/manager/task/:id/reassign',managers,async(request,reply)=>{
+    try{
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))
+        throw missing();
+      const who=auth(request),{id}=keys.parse(request.params),input=reassignment.parse(request.body);
+      if(input.newOwnerId===input.expectedOwnerId||input.newOwnerId===who.userId)
+        throw new Refusal(409,'Select a different owner from the current owner and reviewing manager.');
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);await member(tx,who);
+        const [existing]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id))).limit(1);
+        if(!existing||existing.data.adultStaffOwnerVerified!==true||existing.data.staffingCloseoutId!==input.closeoutId||
+          existing.data.staffingArchiveId!==input.archiveId)throw missing();
+        const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,reassignKind),
+          sql`${items.data}->>'taskId' = ${id}`,sql`${items.data}->>'requestId' = ${input.requestId}`)).limit(1);
+        if(prior){
+          if(prior.createdByUserId===who.userId&&Object.entries(input).every(([field,value])=>prior.data[field]===value))
+            return {reassignmentReceiptId:prior.id};
+          throw stale();
+        }
+        if(!['assigned','acknowledged'].includes(existing.status)||existing.version!==input.expectedVersion||
+          existing.data.ownerUserId!==input.expectedOwnerId||existing.data.completedAt||existing.data.staffingReturnReceiptId||
+          (existing.status==='acknowledged'&&typeof existing.data.acknowledgedAt!=='string'))throw stale();
+        const [closeout]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_staffing_closeout'),
+          eq(items.id,input.closeoutId),eq(items.status,'sealed'))).limit(1);
+        const archive=await getChurchArchive(tx,who.tenantId,String(existing.data.serviceId));
+        if(!closeout||closeout.data.serviceId!==existing.data.serviceId||closeout.data.snapshotDigest!==existing.data.staffingCloseoutDigest||
+          closeout.data.serviceVersion!==existing.data.staffingServiceVersion||!archive||archive.id!==input.archiveId||
+          archive.data.serviceVersion!==existing.data.staffingServiceVersion)throw stale();
+        const targets=await tx.select({id:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+          .where(and(eq(tenantUsers.tenantId,who.tenantId),eq(tenantUsers.userId,input.newOwnerId),eq(users.status,'active'),isNull(users.deletedAt),
+            inArray(tenantUsers.role,['owner','admin','member']))).limit(2).for('share');
+        if(targets.length!==1)throw missing();
+        const now=new Date();
+        const [receipt]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:slug,createdByUserId:who.userId,
+          itemType:'industry_v1:'+reassignKind,title:'Reviewed staffing handoff reassignment',status:'recorded',
+          data:{...input,taskId:id,serviceId:existing.data.serviceId,roleId:existing.data.staffingRoleId,roleVersion:existing.data.staffingRoleVersion,
+            priorStage:existing.status,priorAcknowledgedAt:existing.data.acknowledgedAt||null,
+            priorAssignedAt:existing.data.staffingReassignedAt||existing.createdAt.toISOString(),recordedAt:now.toISOString(),
+            resultingVersion:existing.version+1}}).returning({id:items.id});
+        const [saved]=await tx.update(items).set({status:'assigned',version:existing.version+1,updatedAt:now,data:{...existing.data,
+          ownerUserId:input.newOwnerId,acknowledgedAt:'',staffingReassignedAt:now.toISOString(),staffingReassignmentReceiptId:receipt.id,
+        }}).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id),eq(items.version,existing.version))).returning({id:items.id});
+        if(!saved)throw stale();
+        return {reassignmentReceiptId:receipt.id};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/manager/task/:id/return',managers,async(request,reply)=>{
+    try{
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))
+        throw missing();
+      const who=auth(request),{id}=keys.parse(request.params),input=returnTask.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);await member(tx,who);
+        const [existing]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id))).limit(1);
+        if(!existing||!existing.data.staffingCloseoutId||existing.data.staffingCloseoutId!==input.closeoutId||
+          existing.data.staffingArchiveId!==input.archiveId)throw missing();
+        const owner=existing.data.ownerUserId;
+        if(typeof owner!=='string'||owner===who.userId)throw new Refusal(409,'A different authorized manager must review this completion.');
+        await member(tx,{tenantId:who.tenantId,userId:owner});
+        const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,returnKind),
+          sql`(${items.data} ->> 'taskId')=${id}`)).limit(1);
+        if(prior){
+          if(prior.createdByUserId===who.userId&&Object.entries(input).every(([field,value])=>prior.data[field]===value)&&
+            existing.data.staffingReturnReceiptId===prior.id)
+            return {task:task(existing),returnReceiptId:prior.id};
+          throw new Refusal(409,'This staffing follow-up already used its one reviewed return.');
+        }
+        if(existing.status!=='completed'||existing.version!==input.expectedVersion||existing.data.completedAt!==input.expectedCompletedAt||
+          typeof existing.data.acknowledgedAt!=='string'||!existing.data.acknowledgedAt||existing.data.staffingReturnReceiptId)throw stale();
+        const [closeout]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'church_service_staffing_closeout'),
+          eq(items.id,input.closeoutId),eq(items.status,'sealed'))).limit(1);
+        const archive=await getChurchArchive(tx,who.tenantId,String(existing.data.serviceId));
+        if(!closeout||closeout.data.serviceId!==existing.data.serviceId||closeout.data.snapshotDigest!==existing.data.staffingCloseoutDigest||
+          closeout.data.serviceVersion!==existing.data.staffingServiceVersion||!archive||archive.id!==input.archiveId||
+          archive.data.serviceVersion!==existing.data.staffingServiceVersion)
+          throw new Refusal(409,'The sealed source or its original service archive could not be verified.');
+        const now=new Date();
+        const [receipt]=await tx.insert(items).values({tenantId:who.tenantId,createdByUserId:who.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+returnKind,title:'Reviewed staffing handoff return',status:'recorded',
+          data:{...input,taskId:id,serviceId:existing.data.serviceId,serviceVersion:archive.data.serviceVersion,
+            roleId:existing.data.staffingRoleId,roleVersion:existing.data.staffingRoleVersion,ownerUserId:owner,
+            originalAcknowledgedAt:existing.data.acknowledgedAt,originalCompletedAt:existing.data.completedAt,
+            originalVersion:existing.version,returnedVersion:existing.version+1}}).returning({id:items.id});
+        const [saved]=await tx.update(items).set({status:'assigned',version:existing.version+1,updatedAt:now,
+          data:{...existing.data,acknowledgedAt:'',completedAt:'',staffingReturnReceiptId:receipt.id,
+            staffingReturnReason:input.reason,staffingPriorCompletedAt:input.expectedCompletedAt},
+        }).where(and(...churchScope(who.tenantId,'church_service_followup'),eq(items.id,id),eq(items.version,existing.version),eq(items.status,'completed'))).returning();
+        if(!saved)throw stale();
+        return reply.code(201).send({task:task(saved),returnReceiptId:receipt.id});
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/:id/action',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{id}=keys.parse(request.params),input=mutation.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const [row]=await tx.select().from(items).where(and(...scope(actor),eq(items.id,id))).limit(1);
+        if(!row)throw missing();
+        const status=input.action==='acknowledge'?'acknowledged':'completed',from=input.action==='acknowledge'?'assigned':'acknowledged';
+        if(row.status===status&&row.version===input.expectedVersion+1)return {task:task(row)};
+        if(row.version!==input.expectedVersion||row.status!==from)throw stale();
+        const now=new Date();
+        const [saved]=await tx.update(items).set({status,version:row.version+1,updatedAt:now,data:{...row.data,
+          [input.action==='acknowledge'?'acknowledgedAt':'completedAt']:now.toISOString(),
+        }}).where(and(...scope(actor),eq(items.id,id))).returning();
+        await tx.insert(activityFeed).values({tenantId:actor.tenantId,userId:actor.userId,action:'church_followup_'+status,
+          entityType:saved.itemType,entityId:id,metadata:{moduleSlug:slug,status,version:saved.version}});
+        return {task:task(saved)};
+      });
+    } catch(e){return fail(reply,e);}
+  });
+}

@@ -1,0 +1,182 @@
+import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
+import {draftFoodReorder,readFoodReorder,reviewFoodReorder,StockReorderError} from '../lib/industry/food-stock-reorder.js';
+import {reorderDraft,reorderReview} from '../lib/industry/food-stock-reorder-shape.js';
+import {
+  createIngredient,ingredientInput,listIngredients,listStockMovements,readRegisterWasteReview,recordStockMovement,
+  listRegisterRecipes,listRegisterSaleUsage,publishRegisterRecipe,recipeInput,recipeKey,RegisterStockError,stockId,stockMovementInput,
+  readReceiptCostEstimate,recordReceiptCostEvidence,registerCostEvidenceInput,
+} from '../lib/industry/food-register-stock.js';
+
+const slug='food-truck-ops';
+const root='/v1/modules/'+slug+'/register/stations/:stationId/stock';
+const ingredientPath=root+'/ingredients';
+const recipePath=root+'/menus/:menuId/recipes';
+const station=z.object({stationId:stockId}).strict();
+const ingredient=station.extend({ingredientId:stockId});
+const movement=ingredient.extend({movementId:stockId});
+const reorder=ingredient.extend({worksheetId:stockId});
+const mark= reorder.extend({reviewId:stockId});
+const reorderPath=ingredientPath+'/:ingredientId/reorder-worksheets';
+const receiptCost=station.extend({drawerId:stockId,receiptId:stockId});
+const componentCost=receiptCost.extend({ingredientId:stockId});
+const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
+const menu=station.extend({menuId:stockId});
+const recipe=menu.extend({recipeId:stockId});
+const page=z.object({after:stockId.optional()}).strict();
+const forRecipe=page.extend({itemId:recipeKey,variantId:recipeKey});
+const empty=z.object({}).strict();
+
+const failures={
+  REGISTER_STOCK_NOT_FOUND:[404,'This stock, menu variant, or station reference is not available.'],
+  REGISTER_STOCK_MANAGER_REQUIRED:[403,'Manager access is required to handle stock and recipes.'],
+  REGISTER_INGREDIENT_CONFLICT:[409,'This ingredient name or reference is already in use.'],
+  REGISTER_STOCK_CONFLICT:[409,'This movement reference already has different details.'],
+  REGISTER_STOCK_CHANGED:[409,'Stock changed. Review the latest count before recording another movement.'],
+  REGISTER_STOCK_INITIAL_COUNT_REQUIRED:[409,'Record a physical count before a delivery or waste entry.'],
+  REGISTER_STOCK_TOO_LOW:[409,'Waste cannot exceed recorded stock. Do a physical count first if needed.'],
+  REGISTER_COST_CONFLICT:[409,'Existing purchase evidence is immutable. Reload the saved source.'],
+  REGISTER_COST_SOURCE_MISMATCH:[409,'Use the consumed ingredient unit and a purchase date no later than the paid date (UTC).'],
+  REGISTER_STOCK_LIMIT:[409,'Stock quantity exceeds the allowed limit.'],
+  REGISTER_RECIPE_MENU_CHANGED:[409,'The active menu changed. Reopen it before publishing a recipe.'],
+  REGISTER_RECIPE_CONFLICT:[409,'This published recipe reference already has different details.'],
+  REGISTER_RECIPE_CHANGED:[409,'A recipe revision changed. Review it before publishing another.'],
+} as const satisfies Record<RegisterStockError['code'],readonly [number,string]>;
+const reorderFailures={
+  STOCK_REORDER_NOT_FOUND:[404,'This private ingredient worksheet is not available.'],
+  STOCK_REORDER_CHANGED:[409,'The counted stock changed. Reload and draft a worksheet from the new balance.'],
+  STOCK_REORDER_NOT_LOW:[409,'The ingredient must have a physical count and be at or below its configured threshold.'],
+  STOCK_REORDER_CONFLICT:[409,'This review reference already belongs to another decision.'],
+  STOCK_REORDER_INVALID_TARGET:[409,'Set a whole-unit target greater than the ingredient’s low-stock threshold.'],
+} as const satisfies Record<StockReorderError['code'],readonly [number,string]>;
+const fail=(request:FastifyRequest,reply:FastifyReply,error:unknown)=>{
+  if(error instanceof StockReorderError){
+    const [status,message]=reorderFailures[error.code];return reply.code(status).send({code:error.code,error:message});
+  }
+  if(error instanceof RegisterStockError){
+    const [status,message]=failures[error.code];
+    return reply.code(status).send({code:error.code,error:message});
+  }
+  request.log.error('Food Truck stock operation could not be confirmed');
+  return reply.code(503).send({code:'REGISTER_STOCK_RETRY',error:'Could not confirm the stock operation. Retry the original reference.'});
+};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'REGISTER_INVALID_STOCK',error:'Check the stock references, quantities and reason.'});
+function scope(request:FastifyRequest,stationId:string){
+  const {user,tenantContext}=request as FastifyRequest & {user:{id:string};tenantContext:TenantContext};
+  return {tenant:tenantContext.tenantId,actor:user.id,station:stationId};
+}
+const manager=async(request:FastifyRequest,reply:FastifyReply)=>{
+  const r=request as FastifyRequest & {tenantContext:TenantContext;tenantModuleAccessLevel:string};
+  if(r.tenantModuleAccessLevel==='manager'||(r.tenantModuleAccessLevel==='user'&&['admin','owner'].includes(r.tenantContext.role)))return;
+  return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+};
+
+export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
+  const guard={onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess,manager],bodyLimit:8192};
+  app.get(ingredientPath,guard,async(request,reply)=>{
+    const path=station.safeParse(request.params),query=page.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await listIngredients(scope(request,path.data.stationId),query.data.after);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(ingredientPath+'/:ingredientId',guard,async(request,reply)=>{
+    const path=ingredient.safeParse(request.params),body=ingredientInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{
+      const out=await createIngredient(scope(request,path.data.stationId),path.data.ingredientId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(error){return fail(request,reply,error);}
+  });
+  const reorderScope=(request:FastifyRequest,stationId:string,ingredientId:string)=>{
+    if((request as FastifyRequest & {tenantContext:TenantContext}).tenantContext.viaPlatformRole)return null;
+    return {...scope(request,stationId),ingredient:ingredientId};
+  };
+  app.get(reorderPath,guard,async(request,reply)=>{
+    const p=ingredient.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{return await readFoodReorder(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId',guard,async(request,reply)=>{
+    const p=reorder.safeParse(request.params),data=reorderDraft.safeParse(request.body);
+    if(!p.success||!data.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{
+      const out=await draftFoodReorder(s,p.data.worksheetId,data.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  app.put(reorderPath+'/:worksheetId/reviews/:reviewId',guard,async(request,reply)=>{
+    const p=mark.safeParse(request.params),data=reorderReview.safeParse(request.body);
+    if(!p.success||!data.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=reorderScope(request,p.data.stationId,p.data.ingredientId);
+    if(!s)return fail(request,reply,new RegisterStockError('REGISTER_STOCK_MANAGER_REQUIRED'));
+    try{
+      const out=await reviewFoodReorder(s,p.data.worksheetId,p.data.reviewId,data.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(e){return fail(request,reply,e);}
+  });
+  app.get(ingredientPath+'/:ingredientId/movements',guard,async(request,reply)=>{
+    const path=ingredient.safeParse(request.params),query=page.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await listStockMovements(scope(request,path.data.stationId),path.data.ingredientId,query.data.after);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(ingredientPath+'/:ingredientId/movements/:movementId',guard,async(request,reply)=>{
+    const path=movement.safeParse(request.params),body=stockMovementInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{
+      const {stationId,ingredientId,movementId}=path.data;
+      const out=await recordStockMovement(scope(request,stationId),ingredientId,movementId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/waste-review',guard,async(request,reply)=>{
+    const path=station.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    try{return await readRegisterWasteReview(scope(request,path.data.stationId));}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(costRoute,guard,async(request,reply)=>{
+    const path=receiptCost.safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {stationId,drawerId,receiptId}=path.data;
+    try{return await readReceiptCostEstimate({...scope(request,stationId),drawer:drawerId,receipt:receiptId});}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(costRoute+'/:ingredientId',guard,async(request,reply)=>{
+    const path=componentCost.safeParse(request.params),body=registerCostEvidenceInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {stationId,drawerId,receiptId,ingredientId}=path.data;
+    try{
+      const out=await recordReceiptCostEvidence({...scope(request,stationId),drawer:drawerId,receipt:receiptId},ingredientId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(error){return fail(request,reply,error);}
+  });
+  app.get(root+'/sale-usage',guard,async(request,reply)=>{
+    const path=station.safeParse(request.params),query=page.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await listRegisterSaleUsage(scope(request,path.data.stationId),query.data.after);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get(recipePath,guard,async(request,reply)=>{
+    const path=menu.safeParse(request.params),query=forRecipe.safeParse(request.query);
+    if(!path.success||!query.success)return invalid(reply);
+    try{return await listRegisterRecipes(scope(request,path.data.stationId),path.data.menuId,
+      query.data.itemId,query.data.variantId,query.data.after);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.put(recipePath+'/:recipeId',guard,async(request,reply)=>{
+    const path=recipe.safeParse(request.params),body=recipeInput.safeParse(request.body);
+    if(!path.success||!body.success||!empty.safeParse(request.query).success)
+      return reply.code(400).send({code:'REGISTER_INVALID_RECIPE',error:'Use whole ingredient quantities that divide evenly by the batch yield.'});
+    try{
+      const out=await publishRegisterRecipe(scope(request,path.data.stationId),path.data.menuId,path.data.recipeId,body.data);
+      return reply.code(out.created?201:200).send(out.value);
+    }catch(error){return fail(request,reply,error);}
+  });
+}

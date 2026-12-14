@@ -1,0 +1,76 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+
+const web=resolve(import.meta.dirname,'..');
+const require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+const host='http://127.0.0.1:41987';
+const tenant='synthetic-permit-date-review';
+const base='/api/modules/permit-warranty/projects/synthetic-job';
+const digest='a'.repeat(64);
+const attestedAt='2026-12-10T16:00:00Z';
+const day=(offset:number)=>new Date(Date.UTC(2026,11,13+offset)).toISOString().slice(0,10);
+const edition={id:'asset-2',recordedAt:'2026-12-12T16:00:00Z',data:{
+  assetTag:'PUMP-7',equipment:'Synthetic water pump',startsOn:day(-300),endsOn:day(14),warrantyReference:'SYN-WRITTEN-2',
+  reviewNote:'Exact dates reviewed by synthetic manager',edition:2,sourceId:'turnover-2',sourceSerial:2,sourceAttestedAt:attestedAt,sourceSha256:digest,
+}};
+const prior={...edition,id:'asset-1',data:{...edition.data,edition:1,endsOn:day(1),warrantyReference:'SYN-OLD-1'}};
+const endpoint=base+'/equipment-warranty-register';
+const packetList=base+'/closeout-packets';
+const exactSource=packetList+'/turnover-2/handoff?digest='+digest;
+
+test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+test('equipment date review opens the exact written source and withholds stale turnover on phone',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-13T15:00:00Z'));
+  const bundle=await build({
+    stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {ConstructionEquipmentWarranty} from './src/components/industry/ConstructionEquipmentWarranty';
+      localStorage.setItem('activeTenantId','${tenant}');
+      createRoot(document.getElementById('root')).render(<ConstructionEquipmentWarranty tenantId="${tenant}" projectId="synthetic-job" canWrite />);
+    `},
+    bundle:true,write:false,outfile:'permit-date-review.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
+  });
+  const requests:string[]=[];
+  let sourceState:'current'|'superseded'='current';
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==host)return route.abort();
+    if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main id="root"></main></body></html>'});
+    expect(req.method()).toBe('GET');
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    const address=url.pathname+url.search;
+    requests.push(address);
+    if(address===endpoint)return route.fulfill({json:{editions:[edition,prior]}});
+    if(address===packetList)return route.fulfill({json:{packets:[{id:'turnover-2',digest,serial:2,attestedAt,format:'operatoros-permit-closeout-v2'}]}});
+    if(address===exactSource)return route.fulfill({json:{state:sourceState,version:2,digest,attestedAt,
+      summary:sourceState==='current'?{internalRecordCount:3,originalFilesIncluded:0}:null}});
+    return route.abort();
+  });
+  await page.goto(host+'/fixture');
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const upcoming=page.getByRole('region',{name:'Upcoming stated end dates'});
+  const review=upcoming.getByRole('button',{name:'Review PUMP-7 · '+day(14),exact:true});
+  await expect(review).toBeVisible();
+  await expect(upcoming.getByRole('button')).toHaveCount(1);
+  expect(requests.slice().sort()).toEqual([endpoint,packetList].sort());
+
+  await review.click();
+  const asset=page.getByRole('heading',{name:'PUMP-7 · Synthetic water pump'});
+  await expect(asset).toBeFocused();
+  await expect(page.getByRole('status')).toContainText('Turnover version 2 verified for asset edition 2. Written date source: SYN-WRITTEN-2.');
+  expect(requests.slice(2)).toEqual([exactSource,endpoint]);
+
+  sourceState='superseded';
+  await review.click();
+  await expect(page.getByRole('status')).toContainText('This exact asset edition or its current turnover source could not be confirmed.');
+  await expect(page.getByText(/Turnover version 2 verified for/)).toHaveCount(0);
+  await expect(page.getByText('Stated dates '+day(-300)+' to '+day(14)+' · Edition 2',{exact:true})).toBeVisible();
+  await expect(review).toBeVisible();
+  expect(requests.slice(2)).toEqual([exactSource,endpoint,exactSource,endpoint]);
+});

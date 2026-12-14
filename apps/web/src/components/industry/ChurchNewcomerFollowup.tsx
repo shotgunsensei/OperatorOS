@@ -1,0 +1,128 @@
+'use client';
+import Link from 'next/link';
+import { useEffect,useRef,useState,type FormEvent } from 'react';
+import { getActiveTenantId } from '@/lib/auth';
+import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
+
+type W=ReturnType<typeof useIndustryRecords>;
+const base='/api/modules/church-ops/industry-operations/newcomer-followups';
+type Task={id:string;reference:string;alias:string|null;version:number;status:string;visitDate:string;due:string;contact:string};
+async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
+  const response=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'X-Tenant-Id':tenant,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  if(getActiveTenantId()!==tenant)throw new Error('Organization changed. Reload before continuing.');
+  const result=await response.json();
+  if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify this action.');
+  return result as T;
+}
+export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,update,run}:{
+  tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+}){
+  const [confirm,setConfirm]=useState('');
+  const [email,setEmail]=useState('');
+  const [owner,setOwner]=useState<{id:string;name:string}|null>(null);
+  const [checking,setChecking]=useState(false),[ownerError,setOwnerError]=useState('');
+  const resolving=useRef(false);
+  async function checkOwner(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(disabled||resolving.current)return;
+    resolving.current=true;setChecking(true);setOwner(null);setOwnerError('');
+    try{
+      const verified=await api<{id:string;name:string}>(tenantId,'/owner-lookup',{email:email.trim()});
+      if(typeof verified.id!=='string'||!verified.id||typeof verified.name!=='string'||!verified.name)
+        throw new Error('The staff account could not be verified.');
+      setOwner(verified);
+    }catch(error){setOwnerError(error instanceof Error?error.message:'The staff account could not be verified.');}
+    finally{resolving.current=false;setChecking(false);}
+  }
+
+  const rows=records.filter(row=>row.kind==='church_newcomer_intake');
+  function intake(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(disabled||!owner||resolving.current||getActiveTenantId()!==tenantId)return;
+    const form=event.currentTarget,f=new FormData(form);
+    void run(()=>create({kind:'church_newcomer_intake',status:'assigned',title:'Newcomer internal intake',data:{
+      reference:String(f.get('reference')),alias:String(f.get('alias')),visitDate:String(f.get('visitDate')),
+      ownerUserId:owner.id,due:String(f.get('due')),contact:String(f.get('contact')),
+    }}),()=>{form.reset();setOwner(null);setEmail('');});
+  }
+  return <details>
+    <summary>Newcomer internal intake</summary>
+    <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
+    <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
+    <form aria-label="Verify internal follow-up owner" onSubmit={event=>void checkOwner(event)} style={{display:'grid',gap:8}}>
+      <label>Known staff account email <input type="email" value={email} autoComplete="off" required maxLength={254}
+        disabled={disabled||checking} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>
+      <button type="submit" disabled={disabled||checking}>Check staff account</button>
+      {ownerError&&<p role="alert">{ownerError}</p>}
+    </form>
+    <form aria-label="Record newcomer intake" onSubmit={intake}>
+      <label>Opaque intake reference <input name="reference" required maxLength={23} placeholder="VC-8D3PKQ"/></label>
+      <label>Optional first-name alias <input name="alias" maxLength={40}/></label>
+      <label>Intake date <input name="visitDate" type="date" required/></label>
+      <p role="status">{owner?'Assign to '+owner.name+'. Email stays out of intake.':'Verify the internal owner before recording intake.'}</p>
+      <label>Internal review due date <input name="due" type="date" required/></label>
+      <label>Contact preference <select name="contact">
+        <option value="not-recorded">Not recorded; do not contact</option>
+        <option value="opted-out">Explicit opt-out</option>
+      </select></label>
+      <button type="submit" disabled={disabled||!owner||checking}>Record private intake</button>
+    </form>
+    {rows.map(row=><article key={row.id} aria-label={String(row.data.reference)}>
+      <h4>{String(row.data.reference)}</h4>
+      <p>Due {String(row.data.due)} · {row.status} · {row.data.contact==='opted-out'?'Explicit opt-out':'No outreach permission recorded'}</p>
+      {row.data.contact!=='opted-out'&&<button type="button" disabled={disabled} onClick={()=>setConfirm(row.id)}>Review explicit opt-out</button>}
+      {confirm===row.id&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{data:{contact:'opted-out'}}),()=>setConfirm(''))}>Record permanent opt-out</button>}
+    </article>)}
+  </details>;
+}
+export default function ChurchNewcomerOwner(){
+  const [tenant,setTenant]=useState(''),[rows,setRows]=useState<Task[]|null>(null);
+  const [working,setWorking]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+  const [review,setReview]=useState<{row:Task;action:'acknowledge'|'complete'}|null>(null);
+  const busy=useRef(false);
+  useEffect(()=>{
+    const changed=(event:StorageEvent)=>{
+      if(event.key!=='activeTenantId')return;
+      setTenant('');setRows(null);setReview(null);setMessage('');setError('Organization changed. Load follow-ups again.');
+    };
+    window.addEventListener('storage',changed);
+    return ()=>window.removeEventListener('storage',changed);
+  },[]);
+  async function run(task:()=>Promise<void>){
+    if(busy.current)return;
+    busy.current=true;setWorking(true);setError('');
+    try{await task();}
+    catch(e){setError(e instanceof Error?e.message:'Could not verify this action.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  async function load(){
+    const active=getActiveTenantId();setRows(null);
+    if(!active)throw new Error('Sign in and select your organization first.');
+    const result=await api<{tasks:Task[]}>(active,'');
+    setTenant(active);setRows(result.tasks);
+  }
+  return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
+    <h1>My newcomer follow-ups</h1>
+    <p>These tasks are for internal review only. Do not contact anyone from this record.</p>
+    <button type="button" disabled={working||!!review} onClick={()=>void run(load)}>Load my newcomer tasks</button>
+    {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+    {rows?.length===0&&<p>No newcomer tasks are assigned to this account.</p>}
+    {rows?.map(row=><article key={row.id} aria-label={row.reference}>
+      <h2>{row.reference}{row.alias?' · '+row.alias:''}</h2>
+      <p>Intake {row.visitDate} · Due {row.due} · {row.status}</p>
+      <p>{row.contact==='opted-out'?'Explicit opt-out: do not contact.':'No outreach permission recorded.'}</p>
+      {row.status!=='completed'&&<button type="button" disabled={working||!!review} onClick={()=>setReview({
+        row,action:row.status==='assigned'?'acknowledge':'complete',
+      })}>{row.status==='assigned'?'Review task acknowledgement':'Review internal task completion'}</button>}
+    </article>)}
+    {review&&<section aria-label="Confirm internal follow-up action">
+      <p>This records an internal workflow step only. No message is sent.</p>
+      <button type="button" disabled={working} onClick={()=>void run(async()=>{
+        const result=await api<{task:Task}>(tenant,'/'+review.row.id+'/action',{action:review.action,expectedVersion:review.row.version});
+        setRows(previous=>previous?.map(row=>row.id===result.task.id?result.task:row)??null);
+        setMessage('Internal task '+result.task.status+'.');setReview(null);
+      })}>Confirm {review.action}</button>
+      <button type="button" disabled={working} onClick={()=>setReview(null)}>Go back</button>
+    </section>}
+  </main>;
+}

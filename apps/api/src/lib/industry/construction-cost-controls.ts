@@ -1,0 +1,460 @@
+import {DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
+import {createHash} from 'node:crypto';
+import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
+import {and,desc,eq,isNull,sql} from 'drizzle-orm';
+import {db} from '../../db.js';
+import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {checkConstructionChangeOrderBaseline} from './construction-change-order.js';
+
+const slug='permit-warranty';
+const approvalType='construction_cost_change_approval_v1';
+const commitmentType='construction_trade_commitment_v1';
+const costType='construction_actual_cost_v1';
+const maxCents=999_999_999;
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Row=typeof items.$inferSelect;
+type Scope={tenantId:string;projectId:string;estimateId:string;actorId:string};
+type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string;expectedComparisonSha256:string};
+type Commit={action:'commit_cost';trade:string;description:string;amountCents:number;sourceReference:string;occurredOn:string};
+type Incurred={action:'record_actual';commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
+type Input=(Approval|Commit|Incurred)&{requestId:string};
+export class ConstructionCostError extends Error{
+  constructor(readonly status:404|409,message:string){super(message);}
+}
+const missing=()=>new ConstructionCostError(404,'Project, estimate, or cost record not found.');
+const blocked=(message:string)=>new ConstructionCostError(409,message);
+const base=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
+const scopes=(s:Scope)=>({projectId:s.projectId,estimateId:s.estimateId});
+const privateRows=(s:Scope)=>and(base(s),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,
+  sql`${items.itemType} in (${approvalType},${commitmentType},${costType})`);
+const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+const safe=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value);
+const normalize=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+const digest=(input:unknown)=>createHash('sha256').update(JSON.stringify(input),'utf8').digest('hex');
+const field=(r:Row,k:string)=>String(r.data[k]??'');
+function render(r:Row){
+  const {requestId:_,inputDigest:__,normalizedReference:___,...data}=r.data;
+  return {id:r.id,version:r.version,title:r.title,kind:r.itemType===approvalType?'change_approval':r.itemType===commitmentType?'trade_commitment':'actual_cost',
+    data,recordedBy:r.createdByUserId,recordedAt:r.createdAt.toISOString()};
+}
+async function accepted(tx:Tx,s:Scope){
+  const [p]=await tx.select({id:items.id}).from(items).where(and(base(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  const [estimate]=await tx.select().from(items).where(and(base(s),eq(items.id,s.estimateId),eq(items.itemType,'industry_v1:job_estimate'),
+    sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
+  if(!p||!estimate)throw missing();
+  if(estimate.status!=='accepted')throw blocked('Choose an accepted estimate as the cost baseline.');
+  const parts=['laborCents','materialCents','allowanceCents'].map(key=>estimate.data[key]);
+  if(parts.some(v=>typeof v!=='string'||!/^(0|[1-9]\d{0,8})$/.test(v)))throw blocked('The accepted estimate does not have a usable saved amount.');
+  const baselineCents=parts.reduce<number>((sum,v)=>sum+Number(v),0);
+  if(baselineCents<1||baselineCents>maxCents)throw blocked('The accepted estimate does not have a usable saved amount.');
+  return {estimate,baselineCents};
+}
+async function ledgers(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(privateRows(s)).orderBy(items.createdAt,items.id).limit(301);
+  if(rows.length>300)throw blocked('This cost ledger exceeds the supported review limit.');
+  return rows;
+}
+function totals(baselineCents:number,rows:Row[]){
+  const approved=rows.filter(r=>r.itemType===approvalType);
+  const committed=rows.filter(r=>r.itemType===commitmentType);
+  const actual=rows.filter(r=>r.itemType===costType);
+  const actualFor=new Map<string,number>();
+  for(const r of actual){
+    const key=field(r,'commitmentId');
+    if(!safe(r.data.amountCents)||!committed.some(c=>c.id===key))throw blocked('A cost record could not be reconciled to its trade commitment.');
+    actualFor.set(key,(actualFor.get(key)??0)+Number(r.data.amountCents));
+  }
+  if(approved.some(r=>!safe(r.data.costDeltaCents)||!safe(r.data.scheduleDeltaDays))||committed.some(r=>!safe(r.data.amountCents)))
+    throw blocked('A cost record could not be reconciled.');
+  const changeCents=approved.reduce((sum,r)=>sum+Number(r.data.costDeltaCents),0);
+  const budgetCents=baselineCents+changeCents;
+  const committedCents=committed.reduce((sum,r)=>sum+Number(r.data.amountCents),0);
+  const actualCents=actual.reduce((sum,r)=>sum+Number(r.data.amountCents),0);
+  const exposureCents=committed.reduce((sum,r)=>sum+Math.max(Number(r.data.amountCents),actualFor.get(r.id)??0),0);
+  return {baselineCents,changeCents,budgetCents,committedCents,actualCents,exposureCents,budgetLeftCents:budgetCents-exposureCents,
+    approvals:approved.map(render),actual:actual.map(render),commitments:committed.map(r=>({...render(r),actualCents:actualFor.get(r.id)??0}))};
+}
+export async function listConstructionCosts(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const result=totals(baselineCents,await ledgers(tx,s));
+    const approvedIds=new Set(result.approvals.map(r=>r.data.planId));
+    const plans=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),
+      eq(items.status,'ready_for_review'),sql`${items.data}->>'estimateId'=${s.estimateId}`)).orderBy(items.id).limit(101);
+    if(plans.length>100)throw blocked('Too many ready change proposals for a single estimate.');
+    return {estimateTitle:estimate.title,estimateVersion:estimate.version,...result,
+      unapprovedPlans:plans.filter(p=>!approvedIds.has(p.id)).map(p=>({id:p.id,title:p.title,version:p.version,scope:field(p,'scope'),
+        costDeltaCents:Number(p.data.costDeltaCents),scheduleDeltaDays:Number(p.data.scheduleDeltaDays)}))};
+  });
+}
+export async function inspectApprovedCrewImpact(s:Scope,id:string,command:{approvalVersion:number;appointmentId:string;appointmentVersion:number}){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    const [approval]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,approvalType),eq(items.id,id))).limit(1);
+    if(!approval)throw missing();
+    const {reviewedComparison,comparisonSha256,scheduleDeltaDays,planId,planVersion}=approval.data;
+    if(approval.version!==command.approvalVersion||approval.status!=='recorded'||typeof reviewedComparison!=='string'||
+      Buffer.byteLength(reviewedComparison)>98_304||createHash('sha256').update(reviewedComparison).digest('hex')!==comparisonSha256||
+      typeof scheduleDeltaDays!=='number'||!Number.isSafeInteger(scheduleDeltaDays)||Math.abs(scheduleDeltaDays)>730||typeof planId!=='string')
+      throw blocked('The exact written approval is no longer verifiable.');
+    let facts:{projectId?:unknown;estimate?:{id?:unknown;version?:unknown};proposal?:{id?:unknown;version?:unknown;scheduleDeltaDays?:unknown}};
+    try{facts=JSON.parse(reviewedComparison);}catch{throw blocked('The exact written approval is no longer verifiable.');}
+    if(facts?.projectId!==s.projectId||facts.estimate?.id!==estimate.id||facts.estimate.version!==estimate.version||
+      facts.proposal?.id!==planId||facts.proposal.version!==planVersion||facts.proposal.scheduleDeltaDays!==scheduleDeltaDays)
+      throw blocked('The retained proposal, estimate or day delta no longer matches this approval.');
+    const plan=await findChangePlan(tx,s,planId);
+    if(plan.version!==planVersion||plan.status!=='ready_for_review'||plan.data.scheduleDeltaDays!==String(scheduleDeltaDays))
+      throw blocked('The exact approved change proposal is no longer current.');
+    try{
+      const report=await reviewWrittenCrewShiftLocked(tx,{...s,manager:true},command.appointmentId,command.appointmentVersion,scheduleDeltaDays);
+      return {approval:{id:approval.id,version:approval.version,deltaDays:scheduleDeltaDays},...report};
+    }catch(e){
+      if(e instanceof DispatchError){if(e.status===404)throw missing();throw blocked(e.message);}
+      throw e;
+    }
+  });
+}
+async function findChangePlan(tx:Tx,s:Scope,planId:string){
+  const [plan]=await tx.select().from(items).where(and(base(s),eq(items.itemType,'industry_v1:change_order_plan'),eq(items.id,planId),
+    sql`${items.data}->>'estimateId'=${s.estimateId}`)).limit(1);
+  if(!plan)throw missing();
+  return plan;
+}
+function changeComparison(s:Scope,estimate:Row,plan:Row,baselineCents:number,rows:Row[]){
+  if(plan.status!=='ready_for_review')throw blocked('Choose a ready immutable proposal for this comparison.');
+  if(estimate.data.projectId!==s.projectId||plan.data.estimateId!==estimate.id)throw missing();
+  const acceptanceRef=field(estimate,'approvalRef'),acceptanceDate=field(estimate,'decidedOn');
+  if(!acceptanceRef.trim()||!validDay(acceptanceDate))throw blocked('Review the exact acceptance record of this estimate first.');
+  try{checkConstructionChangeOrderBaseline(estimate,plan);}catch(e){throw blocked(e instanceof Error?e.message:'The proposal could not be verified.');}
+  const rawDays=field(plan,'scheduleDeltaDays'),delta=Number(plan.data.costDeltaCents);
+  if(!/^(0|-?[1-9][0-9]{0,3})$/.test(rawDays)||Math.abs(Number(rawDays))>730)
+    throw blocked('This proposal has no verified recorded planned day impact. Review the exact proposal first.');
+  const proposedDays=Number(rawDays);
+  const approvals=rows.filter(row=>row.itemType===approvalType);
+  if(approvals.some(row=>row.data.planId===plan.id))throw blocked('This proposal already has a written approval record.');
+  if(approvals.length>120)throw blocked('The comparison exceeds the supported exact approval history limit.');
+  let beforeAuthorizedCents=baselineCents,beforeRecordedDays:number|null=null;
+  const approved=approvals.map(row=>{
+    const reference=field(row,'approvalReference'),occurredOn=field(row,'occurredOn');
+    if(!reference.trim()||!validDay(occurredOn)||occurredOn<acceptanceDate||!safe(row.data.costDeltaCents)||
+      !safe(row.data.scheduleDeltaDays)||Math.abs(Number(row.data.scheduleDeltaDays))>730||!safe(row.data.planVersion)||
+      Number(row.data.planVersion)<1||!field(row,'planId')||row.status!=='recorded')
+      throw blocked('A prior authorized change is missing verified date, amount or planned day evidence.');
+    beforeAuthorizedCents=addCents(beforeAuthorizedCents,Number(row.data.costDeltaCents));
+    beforeRecordedDays=(beforeRecordedDays??0)+Number(row.data.scheduleDeltaDays);
+    return {id:row.id,version:row.version,planId:field(row,'planId'),planVersion:Number(row.data.planVersion),reference,occurredOn,
+      costDeltaCents:Number(row.data.costDeltaCents),scheduleDeltaDays:Number(row.data.scheduleDeltaDays)};
+  });
+  const projectedAuthorizedCents=addCents(beforeAuthorizedCents,delta);
+  if(beforeAuthorizedCents<1||projectedAuthorizedCents<1)throw blocked('The comparison requires positive before and projected authorized totals.');
+  const facts={projectId:s.projectId,estimate:{id:estimate.id,version:estimate.version,title:estimate.title,baselineCents,recordedAcceptanceDate:acceptanceDate,
+      recordedAcceptanceReference:acceptanceRef},
+    proposal:{id:plan.id,version:plan.version,title:plan.title,scope:field(plan,'scope'),costDeltaCents:delta,scheduleDeltaDays:proposedDays},
+    approvals:approved,beforeAuthorizedCents,projectedAuthorizedCents,beforeRecordedDays,projectedRecordedDays:(beforeRecordedDays??0)+proposedDays};
+  const canonical=JSON.stringify(facts);
+  if(Buffer.byteLength(canonical,'utf8')>98_304)throw blocked('The exact comparison is too large to seal safely.');
+  return {facts,canonical,sha256:digest(facts)};
+}
+export async function inspectConstructionChangeComparison(s:Scope,planId:string){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const plan=await findChangePlan(tx,s,planId);
+    const compared=changeComparison(s,estimate,plan,baselineCents,await ledgers(tx,s));
+    return {comparison:{...compared.facts,sha256:compared.sha256}};
+  });
+}
+export async function recordConstructionCost(s:Scope,c:Input){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const rows=await ledgers(tx,s);
+    const inputDigest=digest(c);
+    const prior=rows.find(row=>row.data.requestId===c.requestId);
+    if(prior){
+      if(prior.createdByUserId!==s.actorId||prior.data.inputDigest!==inputDigest)throw blocked('That request was already used for a different cost record.');
+      return {record:render(prior),replayed:true};
+    }
+    if(rows.length>=300)throw blocked('This cost ledger has reached the supported review limit.');
+    const current=totals(baselineCents,rows);
+    const normalizedReference=normalize(c.action==='approve_change'?c.approvalReference:c.sourceReference);
+    let data:Row['data'],type:string,title:string;
+    if(c.action==='approve_change'){
+      const plan=await findChangePlan(tx,s,c.planId);
+      if(plan.status!=='ready_for_review'||plan.version!==c.expectedPlanVersion)
+        throw blocked('The change proposal changed or is not ready for review. Reopen the exact proposal.');
+      if(c.occurredOn<field(estimate,'decidedOn'))throw blocked('The written change approval cannot precede the accepted estimate.');
+      const compared=changeComparison(s,estimate,plan,baselineCents,rows);
+      if(compared.sha256!==c.expectedComparisonSha256)
+        throw blocked('The authorized figures or reviewed proposal changed. Reload the exact comparison before recording a written approval.');
+      if(current.budgetCents!==compared.facts.beforeAuthorizedCents)
+        throw blocked('The authorized ledger could not be reconciled to this comparison.');
+      type=approvalType;title=plan.title;
+      const {proposal,beforeAuthorizedCents,projectedAuthorizedCents,beforeRecordedDays,projectedRecordedDays}=compared.facts;
+      data={planId:plan.id,planVersion:plan.version,scope:proposal.scope,costDeltaCents:proposal.costDeltaCents,scheduleDeltaDays:proposal.scheduleDeltaDays,
+        approvedBy:c.approvedBy,approvalReference:c.approvalReference,occurredOn:c.occurredOn,beforeAuthorizedCents,
+        afterAuthorizedCents:projectedAuthorizedCents,beforeRecordedDays,afterRecordedDays:projectedRecordedDays,comparisonSha256:compared.sha256,
+        reviewedComparison:compared.canonical};
+    }else if(c.action==='commit_cost'){
+      type=commitmentType;title=c.trade;
+      data={trade:c.trade,description:c.description,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
+    }else{
+      const link=rows.find(row=>row.itemType===commitmentType&&row.id===c.commitmentId);
+      if(!link)throw missing();
+      type=costType;title=link.title;
+      data={commitmentId:link.id,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
+    }
+    if(rows.some(row=>row.itemType===type&&row.data.normalizedReference===normalizedReference))
+      throw blocked('This source reference is already recorded for this estimate. Use its specific line reference.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title,status:'recorded',createdByUserId:s.actorId,
+      data:{...scopes(s),...data,requestId:c.requestId,inputDigest,normalizedReference}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:saved.id,
+      action:'permit_cost_'+c.action,metadata:{projectId:s.projectId,estimateId:s.estimateId,version:saved.version}});
+    return {record:render(saved),replayed:false};
+  });
+}
+
+const worksheetType='construction_cost_to_complete_v1';
+type WorksheetInput={requestId:string;sourceSha256:string;previousReviewId:string|null;confirmCompleteness:true;
+  note:string;uncommittedCents:number;lines:{commitmentId:string;expectedVersion:number;remainingCents:number;receiptsReviewed:true}[]};
+type VerifiedFact={id:string;version:number;reference:string;date:string;amountCents:number;recordedBy:string;recordedAt:string};
+const validDay=(v:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;const d=new Date(v+'T00:00:00Z');
+  return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;};
+const fact=(r:Row,reference:string,amountCents:number):VerifiedFact=>({id:r.id,version:r.version,reference,
+  date:field(r,'occurredOn'),amountCents,recordedBy:r.createdByUserId,recordedAt:r.createdAt.toISOString()});
+const boundedCents=(n:unknown,allowNegative=false)=>safe(n)&&Math.abs(Number(n))<=maxCents&&(allowNegative||Number(n)>0);
+const addCents=(a:number,b:number)=>{const result=a+b;if(!Number.isSafeInteger(result)||Math.abs(result)>maxCents)
+  throw blocked('The worksheet amount is outside the supported whole-cent range.');return result;};
+function worksheetSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
+  const asOf=new Date().toISOString().slice(0,10),decidedOn=field(estimate,'decidedOn');
+  const findings:string[]=[];
+  const committed=rows.filter(r=>r.itemType===commitmentType),actual=rows.filter(r=>r.itemType===costType);
+  const approved=rows.filter(r=>r.itemType===approvalType);
+  const issues=new Set<string>();
+  if(!validDay(decidedOn)||decidedOn>asOf||!field(estimate,'approvalRef').trim())issues.add('The accepted estimate is missing its recorded date or approval reference.');
+  if(!committed.length)issues.add('Record at least one dated trade commitment before reviewing a forecast.');
+  if(committed.length>60)issues.add('More than 60 trade commitments require a separate reviewed worksheet.');
+  const eligible=(r:Row,ref:string,minimumDate:string)=>r.status==='recorded'&&Number.isSafeInteger(r.version)&&r.version>0&&
+    !!r.createdByUserId&&ref.trim().length>=2&&validDay(field(r,'occurredOn'))&&field(r,'occurredOn')<=asOf&&field(r,'occurredOn')>=minimumDate;
+  if(actual.some(r=>!committed.some(c=>c.id===r.data.commitmentId)))
+    issues.add('An internally recorded actual cost has no exact same-estimate trade commitment.');
+  let budgetCents=baselineCents;
+  const approvals:(VerifiedFact&{planId:string;planVersion:number})[]=[];
+  const references=new Set<string>();
+  const distinct=(tag:string,ref:string)=>{const key=tag+':'+normalize(ref);if(references.has(key))return false;references.add(key);return true;};
+  for(const row of approved){
+    const ref=field(row,'approvalReference');
+    if(!eligible(row,ref,decidedOn)||!boundedCents(row.data.costDeltaCents,true)||!Number.isSafeInteger(row.data.planVersion)||
+      Number(row.data.planVersion)<1||!field(row,'planId')||!distinct('approval',ref)){
+      issues.add('A written change approval has an incomplete reference, date or amount.');continue;
+    }
+    budgetCents=addCents(budgetCents,Number(row.data.costDeltaCents));
+    approvals.push({...fact(row,ref,Number(row.data.costDeltaCents)),planId:field(row,'planId'),planVersion:Number(row.data.planVersion)});
+  }
+  if(budgetCents<1)issues.add('The accepted budget plus written changes is not a positive amount.');
+  const commitments=committed.map(row=>{
+    const ref=field(row,'sourceReference'),date=field(row,'occurredOn');
+    const valid=eligible(row,ref,decidedOn)&&boundedCents(row.data.amountCents)&&distinct('commitment',ref);
+    if(!valid)issues.add('A trade commitment has an incomplete reference, out-of-order date or invalid whole-cent amount.');
+    const receipts:VerifiedFact[]=[];
+    for(const r of actual.filter(r=>r.data.commitmentId===row.id)){
+      const reference=field(r,'sourceReference');
+      if(!valid||!eligible(r,reference,date)||!boundedCents(r.data.amountCents)||!distinct('actual',reference)){
+        issues.add('A recorded actual cost has an incomplete reference, out-of-order date or invalid whole-cent amount.');continue;
+      }
+      receipts.push(fact(r,reference,Number(r.data.amountCents)));
+    }
+    const actualCents=receipts.reduce((a,r)=>addCents(a,r.amountCents),0),committedCents=valid?Number(row.data.amountCents):0;
+    return {id:row.id,title:row.title,version:row.version,reference:ref,date,recordedBy:row.createdByUserId,recordedAt:row.createdAt.toISOString(),
+      committedCents,actualCents,minimumRemainingCents:Math.max(0,committedCents-actualCents),receipts};
+  });
+  findings.push(...issues);
+  const inventory={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
+    estimateDecisionReference:field(estimate,'approvalRef'),baselineCents,budgetCents,approvals,commitments,findings};
+  const state={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
+    estimateDecisionReference:field(estimate,'approvalRef'),asOf,baselineCents,budgetCents,approvals,commitments,findings};
+  return {...state,inventorySha256:digest(inventory),sha256:digest(state)};
+}
+function worksheetSnapshot(row:Row){
+  const {payload,sha256}=row.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)
+    throw blocked('A saved worksheet could not be verified.');
+  const f=JSON.parse(payload);
+  if(!f||f.projectId!==row.data.projectId||f.estimateId!==row.data.estimateId||f.reviewerId!==row.createdByUserId)
+    throw blocked('A saved worksheet could not be verified.');
+  return {id:row.id,reviewedAt:row.createdAt.toISOString(),...f};
+}
+async function worksheetRows(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,worksheetType),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`))
+    .orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+  if(rows.length>50)throw blocked('This estimate exceeds the immutable worksheet history limit.');
+  return rows;
+}
+export async function listConstructionCostToComplete(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    const history=(await worksheetRows(tx,s)).map(worksheetSnapshot);
+    const current=!source.findings.length&&history[0]?.sourceSha256===source.sha256?history[0]:null;
+    const closeHistory=(await costCloseRows(tx,s)).map(costCloseReceipt);
+    const currentClose=!source.findings.length&&closeHistory[0]?.inventorySha256===source.inventorySha256&&
+      closeHistory[0]?.worksheetId===history[0]?.id?closeHistory[0]:null;
+    return {source,current,history,closeHistory,currentClose,status:source.findings.length?'source_incomplete':current?'reviewed':'review_required'};
+  });
+}
+export async function reviewConstructionCostToComplete(s:Scope,input:WorksheetInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const records=await worksheetRows(tx,s),inputDigest=digest(input);
+    const retry=records.find(r=>r.data.requestId===input.requestId);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest)throw blocked('That worksheet request already recorded different details.');
+      return {review:worksheetSnapshot(retry),replayed:true};
+    }
+    if(records.length>=50)throw blocked('This estimate reached the immutable worksheet history limit.');
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    if(source.findings.length)throw blocked('Resolve missing or inconsistent cost facts before reviewing this worksheet.');
+    if(source.sha256!==input.sourceSha256||(records[0]?.id??null)!==input.previousReviewId)
+      throw blocked('Reload the worksheet. The exact due facts or the prior review changed.');
+    const reviewMap=new Map(input.lines.map(line=>[line.commitmentId,line]));
+    if(reviewMap.size!==source.commitments.length||input.lines.length!==source.commitments.length)
+      throw blocked('Review each exact trade commitment and its incurred references once.');
+    const lines=source.commitments.map(c=>{
+      const line=reviewMap.get(c.id);
+      if(!line||line.expectedVersion!==c.version||line.remainingCents<c.minimumRemainingCents)
+        throw blocked('Review the exact commitment version. Remaining cost cannot be below its unconsumed commitment.');
+      return {...c,remainingCents:line.remainingCents,receiptsReviewed:line.receiptsReviewed};
+    });
+    const actualCents=lines.reduce((total,row)=>addCents(total,row.actualCents),0);
+    const remainingTradeCents=lines.reduce((total,row)=>addCents(total,row.remainingCents),0);
+    const costToCompleteCents=addCents(remainingTradeCents,input.uncommittedCents);
+    const projectedFinalCents=addCents(actualCents,costToCompleteCents);
+    const forecast={actualCents,remainingTradeCents,uncommittedCents:input.uncommittedCents,costToCompleteCents,projectedFinalCents,
+      budgetCents:source.budgetCents,varianceCents:addCents(source.budgetCents,-projectedFinalCents)};
+    const prior=records[0]?worksheetSnapshot(records[0]):undefined;
+    if(prior?.sourceSha256===source.sha256&&prior?.note===input.note&&JSON.stringify(prior.forecast)===JSON.stringify(forecast)&&
+      prior.lines.every((previous:{id:string;remainingCents:number},i:number)=>previous.id===lines[i]?.id&&previous.remainingCents===lines[i]?.remainingCents))
+      throw blocked('An identical worksheet is already sealed.');
+    const item={...scopes(s),estimateVersion:source.estimateVersion,asOf:source.asOf,reviewerId:s.actorId,sourceSha256:source.sha256,
+      previousReviewId:input.previousReviewId,previousSha256:records[0]?.data.sha256??null,note:input.note,forecast,lines,
+      writtenApprovals:source.approvals,estimateDecisionReference:source.estimateDecisionReference,confirmedCompleteness:input.confirmCompleteness};
+    const payload=JSON.stringify(item);
+    if(Buffer.byteLength(payload,'utf8')>196608)throw blocked('The worksheet is too large to store a safe exact snapshot.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:worksheetType,title:'Reviewed cost-to-complete worksheet',
+      status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),requestId:input.requestId,inputDigest,payload,sha256:digest(item)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:worksheetType,entityId:saved.id,
+      action:'permit_cost_to_complete_reviewed',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:source.estimateVersion}});
+    return {review:worksheetSnapshot(saved),replayed:false};
+  });
+}
+
+const costCloseType='construction_cost_close_review_v1';
+type CloseInput={requestId:string;worksheetId:string;sourceSha256:string;previousCloseId:string|null;reason:string;confirmClosed:true};
+async function costCloseRows(tx:Tx,s:Scope){
+  const rows=await tx.select().from(items).where(and(base(s),eq(items.itemType,costCloseType),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`))
+    .orderBy(desc(items.createdAt),desc(items.id)).limit(51);
+  if(rows.length>50)throw blocked('This estimate exceeds the supported internal cost close history.');
+  return rows;
+}
+function costCloseReceipt(row:Row){
+  const {payload,sha256}=row.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload).digest('hex')!==sha256)
+    throw blocked('The saved cost close review could not be verified.');
+  const saved=JSON.parse(payload);
+  if(!saved||saved.projectId!==row.data.projectId||saved.estimateId!==row.data.estimateId||saved.actorId!==row.createdByUserId)
+    throw blocked('The saved cost close review could not be verified.');
+  return {id:row.id,closedAt:row.createdAt.toISOString(),sha256,...saved} as {id:string;closedAt:string;sha256:string;worksheetId:string;
+    inventorySha256:string;budgetCents:number;actualCents:number;varianceCents:number;estimateVersion:number;reason:string};
+}
+export async function closeConstructionCostReview(s:Scope,c:CloseInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate,baselineCents}=await accepted(tx,s);
+    const history=await costCloseRows(tx,s),inputDigest=digest(c);
+    const retry=history.find(r=>r.data.requestId===c.requestId);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest)throw blocked('This cost close request already records different evidence.');
+      return {close:costCloseReceipt(retry),replayed:true};
+    }
+    if(history.length>=50)throw blocked('This estimate reached its cost close history limit.');
+    const source=worksheetSource(s,estimate,baselineCents,await ledgers(tx,s));
+    const worksheet=(await worksheetRows(tx,s))[0],prior=history[0];
+    if(!worksheet||worksheet.id!==c.worksheetId||(prior?.id??null)!==c.previousCloseId||source.sha256!==c.sourceSha256||source.findings.length)
+      throw blocked('A current exact worksheet and prior cost close must match. Review current facts again.');
+    const reviewed=worksheetSnapshot(worksheet);
+    if(reviewed.sourceSha256!==source.sha256||reviewed.forecast?.costToCompleteCents!==0||
+      reviewed.forecast?.remainingTradeCents!==0||reviewed.forecast?.uncommittedCents!==0||
+      source.commitments.some(x=>x.minimumRemainingCents!==0||!x.receipts.length))
+      throw blocked('Every trade commitment must be reconciled and remaining work must be zero before closing this cost review.');
+    const actualCents=source.commitments.reduce((a,x)=>addCents(a,x.actualCents),0),budgetCents=source.budgetCents;
+    const varianceCents=addCents(budgetCents,-actualCents);
+    if(reviewed.forecast.actualCents!==actualCents||reviewed.forecast.budgetCents!==budgetCents||reviewed.forecast.varianceCents!==varianceCents||
+      reviewed.forecast.projectedFinalCents!==actualCents)throw blocked('The reviewed worksheet totals do not match the exact source facts.');
+    if(prior&&costCloseReceipt(prior).worksheetId===worksheet.id)throw blocked('This exact worksheet already has a sealed cost close review.');
+    const evidence={
+      ...scopes(s),actorId:s.actorId,estimateVersion:estimate.version,worksheetId:worksheet.id,worksheetVersion:worksheet.version,
+      worksheetSha256:worksheet.data.sha256,sourceSha256:source.sha256,inventorySha256:source.inventorySha256,
+      previousCloseId:prior?.id??null,previousCloseSha256:prior?.data.sha256??null,
+      budgetCents,actualCents,varianceCents,reason:c.reason,
+      commitments:source.commitments.map(x=>({id:x.id,version:x.version,receipts:x.receipts.map(r=>({id:r.id,version:r.version}))})),
+      approvals:source.approvals.map(a=>({id:a.id,version:a.version})),paymentRecorded:false,invoiceVerified:false,
+    };
+    const payload=JSON.stringify(evidence);
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:costCloseType,title:'Internal final job cost review',
+      status:'recorded',createdByUserId:s.actorId,data:{...scopes(s),requestId:c.requestId,inputDigest,payload,sha256:digest(evidence)}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:costCloseType,entityId:saved.id,
+      action:'permit_internal_final_cost_review_recorded',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version}});
+    return {close:costCloseReceipt(saved),replayed:false};
+  });
+}
+
+const bidReviewType='construction_trade_bid_review_v1';
+type BidReviewInput={requestId:string;estimateVersion:number;trade:string;note:string;bids:TradeBid[]};
+function bidReviewRows(s:Scope){
+  return and(base(s),eq(items.itemType,bidReviewType),eq(items.status,'recorded'),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`);
+}
+function bidReviewDto(row:Row){
+  const {projectId,estimateId,estimateVersion,trade,note,bidsJson,inputDigest}=row.data;
+  const facts={projectId,estimateId,estimateVersion,trade,note,bidsJson};
+  if(typeof bidsJson!=='string'||digest(facts)!==inputDigest)throw blocked('The stored quote evidence cannot be verified.');
+  try{
+    const rows=JSON.parse(bidsJson) as ReturnType<typeof compareTradeBids>;
+    if(JSON.stringify(compareTradeBids(rows))!==bidsJson)throw new Error('Quote comparison changed.');
+    return {id:row.id,recordedAt:row.createdAt.toISOString(),projectId,estimateId,estimateVersion,trade,note,bids:rows};
+  }catch{throw blocked('The stored quote comparison is inconsistent.');}
+}
+export function listConstructionBidReviews(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(21);
+    return {estimateVersion:estimate.version,reviews:history.slice(0,20).map(bidReviewDto),hasEarlier:history.length>20};
+  });
+}
+export function recordConstructionBidReview(s:Scope,input:BidReviewInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    let bids:ReturnType<typeof compareTradeBids>;
+    try{bids=compareTradeBids(input.bids);}catch(e){throw blocked(e instanceof Error?e.message:'The quote evidence could not be verified.');}
+    const facts={...scopes(s),estimateVersion:input.estimateVersion,trade:input.trade,note:input.note,bidsJson:JSON.stringify(bids)};
+    const inputDigest=digest(facts);
+    const [previous]=await tx.select().from(items).where(and(bidReviewRows(s),
+      sql`${items.data}->>'requestId'=${input.requestId}`)).limit(1);
+    if(previous){
+      if(previous.createdByUserId!==s.actorId||previous.data.inputDigest!==inputDigest)throw blocked('This review request no longer matches the sealed evidence.');
+      return {review:bidReviewDto(previous),replayed:true};
+    }
+    if(estimate.version!==input.estimateVersion)throw blocked('The accepted estimate changed. Reload the comparison.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:bidReviewType,title:'Internal trade bid comparison',
+      status:'recorded',createdByUserId:s.actorId,data:{...facts,requestId:input.requestId,inputDigest}}).returning();
+    return {review:bidReviewDto(saved),replayed:false};
+  });
+}
