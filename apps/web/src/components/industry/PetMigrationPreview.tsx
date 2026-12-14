@@ -4,7 +4,7 @@ import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react
 import {useAuth} from '@/components/AuthProvider';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
-import {PET_PREVIEW_MAX_BYTES,previewPetMigration} from './pet-migration-preview';
+import {PET_PREVIEW_MAX_BYTES,petMigrationCorrectionsCsv,previewPetMigration} from './pet-migration-preview';
 
 const style={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)'},
@@ -22,15 +22,16 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
   const [reading,setReading]=useState(false);
   const [filter,setFilter]=useState<Status|'all'>('all');
   const generation=useRef(0);
+  const previewCurrent=useRef<(()=>boolean)|null>(null);
   useEffect(()=>{
-    generation.current++;
+    generation.current++;previewCurrent.current=null;
     setPreview(null);setError('');setReading(false);setFilter('all');
     return ()=>{generation.current++;};
   },[tenantId,canManage,user]);
   const show=canManage&&!loading&&user!==null&&getActiveTenantId()===tenantId;
   if(!show)return null;
   function clear(){
-    generation.current++;setPreview(null);setError('');setReading(false);setFilter('all');
+    generation.current++;previewCurrent.current=null;setPreview(null);setError('');setReading(false);setFilter('all');
   }
   async function run(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -49,12 +50,19 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
       const source=await entry.text();
       if(!current())return;
       const result=previewPetMigration(source);
-      if(current())setPreview(result);
+      if(current()){previewCurrent.current=current;setPreview(result);}
     }catch(failure){
       if(current())setError(failure instanceof Error?failure.message:'Could not read this local file.');
     }finally{
       if(current())setReading(false);
     }
+  }
+  function downloadCorrections(){
+    if(!preview||(!preview.counts.blocked&&!preview.counts.incomplete)||!show||!previewCurrent.current?.())return;
+    const url=URL.createObjectURL(new Blob([petMigrationCorrectionsCsv(preview)],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');
+    link.href=url;link.download='pet-migration-corrections.csv';link.click();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   return <details aria-label="Private Pet migration preview" style={style.panel}>
     <summary>Migration dry run</summary>
@@ -69,7 +77,13 @@ export function PetMigrationPreview({tenantId,canManage}:{tenantId:string;canMan
     </form>
     {error&&<p role="alert">{error}</p>}
     {preview&&<section aria-label="Migration preview results" style={style.panel}>
-      <div><button type="button" style={buttonStyles.secondary} onClick={clear}>Clear preview</button></div>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button type="button" style={buttonStyles.secondary} onClick={clear}>Clear preview</button>
+        {preview.counts.blocked+preview.counts.incomplete>0&&
+          <button type="button" style={buttonStyles.secondary} onClick={downloadCorrections}>Download correction checklist</button>}
+      </div>
+      {preview.counts.blocked+preview.counts.incomplete>0&&
+        <p style={style.note}>The checklist lists blocked or incomplete source line numbers and correction reasons only. It doesn’t include names, source references, or credit amounts.</p>}
       <h3>Source rows only</h3>
       <p>{preview.counts.ready} ready to review · {preview.counts.duplicate} exact repeats · {preview.counts.blocked} blocked · {preview.counts.incomplete} incomplete</p>
       <p>{preview.totals.households} households · {preview.totals.pets} pets · {preview.totals.openingCredits} opening credits in consistent rows (not posted)</p>

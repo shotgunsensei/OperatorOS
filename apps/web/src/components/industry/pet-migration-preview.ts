@@ -140,3 +140,13 @@ export function previewPetMigration(input:string){
   }
   return {rows,counts,totals,headers:mapped.map(({header,canonical})=>({header,canonical}))};
 }
+
+
+// Use only parser-derived line numbers, status and its static diagnostic text.
+// References, filenames, display names, amounts and tenant data stay out.
+export function petMigrationCorrectionsCsv(preview:ReturnType<typeof previewPetMigration>){
+  const quote=(value:string)=>'"'+value.replaceAll('"','""')+'"';
+  const rows=preview.rows.filter(row=>row.status==='blocked'||row.status==='incomplete');
+  return ['source_line,review_status,correction',
+    ...rows.map(row=>[row.line,row.status,quote(row.detail)].join(','))].join('\r\n')+'\r\n';
+}

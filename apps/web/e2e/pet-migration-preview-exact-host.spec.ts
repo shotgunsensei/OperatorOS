@@ -108,6 +108,16 @@ test('Pet exact-host manager previews migration without sending or applying reco
     await expect(preview.getByText('3 ready to review · 1 exact repeats · 0 blocked · 1 incomplete')).toBeVisible();
     await expect(preview.getByText('1 households · 1 pets · 6 opening credits in consistent rows (not posted)')).toBeVisible();
     await expect(preview.getByText(/Pet-secret/)).toHaveCount(0);
+    const [correctionDownload]=await Promise.all([page.waitForEvent('download'),
+      preview.getByRole('button',{name:'Download correction checklist',exact:true}).click()]);
+    expect(correctionDownload.suggestedFilename()).toBe('pet-migration-corrections.csv');
+    const stream=await correctionDownload.createReadStream();
+    expect(stream).not.toBeNull();
+    const parts:Buffer[]=[];
+    for await(const part of stream!)parts.push(Buffer.isBuffer(part)?part:Buffer.from(part));
+    const correction=Buffer.concat(parts).toString('utf8');
+    expect(correction).toBe('source_line,review_status,correction\r\n6,incomplete,"No consistent household row with that exact reference."\r\n');
+    expect(correction).not.toMatch(/P-B|Pet-secret|C-A|6 opening credits|missing source/);
     expect(outbound).toEqual([]);
     page.off('request',observe);
     expect((await scopeCount()).rows[0].count).toBe(recordedBefore);

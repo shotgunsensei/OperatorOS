@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {PET_PREVIEW_MAX_BYTES,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
+import {PET_PREVIEW_MAX_BYTES,petMigrationCorrectionsCsv,previewPetMigration} from '../src/components/industry/pet-migration-preview.js';
 
 const header='type,reference,household_ref,pet_ref,name,species,opening_credits';
 const csv=(...lines:string[])=>[header,...lines].join('\n');
@@ -41,4 +41,16 @@ test('Pet migration dry run blocks shifted rows, invalid name boundaries and lar
     'pet,Pet-missing,HH,,Moss,Dog','pet,PetA,HH,,Moss,Dog,','open_credit,CR1,,PetA,,,1001','open_credit,CR2,,PetA,,,001'));
   assert.deepEqual(parsed.counts,{ready:0,duplicate:0,blocked:6,incomplete:1});
   assert.equal(parsed.totals.openingCredits,0);
+});
+
+
+test('local correction checklist omits names, identifiers, valid amounts and exact repeat rows',()=>{
+  const preview=previewPetMigration(csv('household,PRIVATE-H,,,Secret household,,',
+    'pet,P-A,PRIVATE-H,,Secret pet,Dog,','open_credit,UNIQUE-C,,P-A,,,713','open_credit,UNIQUE-C,,P-A,,,713',
+    'pet,BLOCKED-P,,,"=PotentialPrivateValue",Cat,','pet,ORPHAN-P,PRIVATE-UNKNOWN,,Name,Cat,'));
+  const output=petMigrationCorrectionsCsv(preview);
+  assert.equal(output,'source_line,review_status,correction\r\n'+
+    '6,blocked,"Supply a plain pet display name (1–100 characters)."\r\n'+
+    '7,incomplete,"No consistent household row with that exact reference."\r\n');
+  assert.doesNotMatch(output,/PRIVATE|Secret|UNIQUE|713|PotentialPrivateValue|ORPHAN|repeat/);
 });

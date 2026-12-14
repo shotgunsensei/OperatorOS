@@ -43175,7 +43175,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetMigrationPreview.tsx",
-      "line": 68,
+      "line": 76,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
