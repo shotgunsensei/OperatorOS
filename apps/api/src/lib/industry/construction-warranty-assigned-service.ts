@@ -12,7 +12,7 @@ type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;claimId:string;actorId:string;manager:boolean};
 type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string};
 type Reopen={id:string;expectedVersion:number;reason:string};
-export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope'] as const;
+export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope','scheduled_window_missed'] as const;
 type HandbackReason=typeof handbackReasons[number];
 type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
   {action:'accept';expectedVersion:number;ackReference:string;ackDate:string};
@@ -25,10 +25,16 @@ const rootScope=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug
 const visitScope=(s:Scope)=>and(rootScope(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`,
   sql`${items.data}->>'claimId'=${s.claimId}`);
 const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+function missedWindow(status:string,data:Record<string,unknown>,now:number){
+ const start=typeof data.startsAt==='string'?Date.parse(data.startsAt):NaN;
+ const end=typeof data.endsAt==='string'?Date.parse(data.endsAt):NaN;
+ return status==='assigned'&&!data.arrivedAt&&Number.isFinite(start)&&Number.isFinite(end)&&start<end&&end<=now;
+}
 function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistory:ReturnType<typeof holdView>[]=[]){
   const {requestId:_,commandDigest:__,...data}=row.data;
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
+    canReportMissedWindow:row.data.assigneeId===s.actorId&&missedWindow(row.status,row.data,Date.now()),
     canHandBack:['assigned','arrived'].includes(row.status)&&row.data.assigneeId===s.actorId,
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
     canResolve:row.status==='accepted'&&s.manager&&row.data.assigneeId!==s.actorId,
@@ -141,6 +147,8 @@ export async function updateWarrantyService(s:Scope,id:string,c:Update){
       Object.assign(data,{arrivedAt:time.toISOString(),arrivedBy:s.actorId});
     }else if(c.action==='hand_back'){
       if(!['assigned','arrived'].includes(row.status))throw blocked('Only an assigned or arrived visit can be handed back.');
+      if(c.reasonCode==='scheduled_window_missed'&&!missedWindow(row.status,data,time.getTime()))
+        throw blocked('A missed window needs an elapsed scheduled window with no recorded arrival.');
       Object.assign(data,{handbackReasonCode:c.reasonCode,handbackDetail:c.detail,handbackAt:time.toISOString(),handbackBy:s.actorId,
         handbackFromState:row.status,handbackFromVersion:row.version});
     }else if(c.action==='submit_proof'){

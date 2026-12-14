@@ -142,7 +142,10 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     expectStatus(await call(unassigned,'PATCH',scope+'/'+followUp.id,{action:'arrive',expectedVersion:1}),409);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+prior.id,{title:'Rewrite visit',expectedVersion:prior.version}),404);
     const followPath=scope+'/'+followUp.id;
-    const handback={action:'hand_back',expectedVersion:followUp.version,reasonCode:'parts_required',detail:'A synthetic replacement bracket is needed.'};
+    const handback={action:'hand_back',expectedVersion:followUp.version,reasonCode:'scheduled_window_missed',detail:'Synthetic scheduled visit did not happen.'};
+    expectStatus(await call(unassigned,'PATCH',followPath,handback),409);
+    await db.update(moduleWorkflowItems).set({data:{...followUp.data,startsAt:offset(-3*h),endsAt:offset(-h)}})
+      .where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.id,followUp.id)));
     expectStatus(await call(staff,'PATCH',followPath,handback),404);
     expectStatus(await call(owner,'PATCH',followPath,handback),403);
     expectStatus(await call(other,'PATCH',followPath,handback),404);
@@ -151,7 +154,7 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     assert.equal(handedBack.status,'handed_back');
     assert.equal(handedBack.data.handbackBy,unassigned.id);
     assert.equal(handedBack.data.handbackFromState,'assigned');
-    assert.equal(handedBack.data.handbackReasonCode,'parts_required');
+    assert.equal(handedBack.data.handbackReasonCode,'scheduled_window_missed');
     assert.deepEqual(expectStatus(await call(unassigned,'PATCH',followPath,handback),200).visit,handedBack);
     expectStatus(await call(unassigned,'PATCH',followPath,{...handback,detail:'A changed reason cannot replace the recorded one.'}),409);
     expectStatus(await call(unassigned,'PATCH',followPath,{action:'arrive',expectedVersion:handedBack.version}),409);
