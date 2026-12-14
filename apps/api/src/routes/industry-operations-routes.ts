@@ -129,6 +129,7 @@ const typeName = (kind: string) => typePrefix + kind;
 type Item = typeof items.$inferSelect;
 const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
   let visible=data;
+  if(itemType===typeName('checkout_line_return')) visible={...data,recordedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('cycle_discrepancy_review')&&data.outcome==='still_missing')
     visible={...data,reviewedByMe:Boolean(actorId&&actorId===createdByUserId)};

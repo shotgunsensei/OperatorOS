@@ -11,7 +11,7 @@ type InventoryRecord = { id: string; version: number; status: string };
 
 test('Consignment exact-host clerk sale, manager quarantine, independent custody and protected history', async ({ request, browser }) => {
   test.setTimeout(150_000);
-  const { database, apiUrl, rootUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const suffix = randomUUID().slice(0, 12);
   const ownerEmail = 'consignment-owner-' + suffix + '@example.test';
   const cashierEmail = 'consignment-cashier-' + suffix + '@example.test';
@@ -213,11 +213,47 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await form.getByLabel('Observed stock disposition').selectOption('quarantine');
     await form.getByLabel('Refund evidence note').fill('Verified synthetic external refund and physically segregated the exact tag.');
     await form.getByRole('checkbox',{name:/verified this line/}).check();
-    const [returnWrite]=await Promise.all([waitForWrite(ownerPage),form.getByRole('button',{name:'Record original item return'}).click()]);
-    expect(returnWrite.status(),await returnWrite.text()).toBe(201);
-    const originalReturn=(await returnWrite.json()).id;
-    // A lost confirmation must not reverse the consignor balance twice.
-    const originalCommand=returnWrite.request().postDataJSON();
+    let lostResult:{id:string;command:Record<string,unknown>&{data:Record<string,unknown>}}|undefined;
+    let posts=0, refuseNextRead=false;
+    const exactReturnRoute=appOrigin+operationsPath;
+    await ownerPage.route(exactReturnRoute,route=>route.request().method()==='POST'
+      ? route.fulfill({status:400,json:{error:'Synthetic validation refused before saving.'}})
+      : route.fallback());
+    await form.getByRole('button',{name:'Record original item return'}).click();
+    await expect(drawer.getByRole('alert')).toHaveText('Synthetic validation refused before saving.');
+    await expect(drawer.getByRole('button',{name:'Check original return'})).toHaveCount(0);
+    await expect(form.getByRole('button',{name:'Record original item return'})).toBeEnabled();
+    await ownerPage.unroute(exactReturnRoute);
+    await ownerPage.route(exactReturnRoute,async route=>{
+      if(route.request().method()==='GET'&&refuseNextRead){
+        refuseNextRead=false;
+        return route.fulfill({status:503,json:{error:'Synthetic fresh read unavailable.'}});
+      }
+      if(route.request().method()!=='POST')return route.fallback();
+      posts++;
+      const posted=await route.fetch({url:webUrl+operationsPath,maxRedirects:0,headers:{
+        ...await route.request().allHeaders(),host:'app.operatoros.net',
+        'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      expect(posted.status()).toBe(201);
+      lostResult={id:(await posted.json()).id,command:route.request().postDataJSON()};
+      return route.abort('failed');
+    });
+    await form.getByRole('button',{name:'Record original item return'}).click();
+    const checkReturn=drawer.getByRole('button',{name:'Check original return'});
+    await expect(checkReturn).toBeVisible();
+    const originalReturn=lostResult!.id,originalCommand=lostResult!.command;
+    await expect(form.getByRole('button',{name:'Record original item return'})).toBeDisabled();
+    refuseNextRead=true;
+    await checkReturn.click();
+    await expect(drawer.getByRole('alert')).toContainText('Could not confirm this exact return.');
+    await expect(form.getByRole('button',{name:'Record original item return'})).toBeDisabled();
+    expect(posts).toBe(1);
+    await checkReturn.click();
+    await expect(drawer.getByRole('status')).toHaveText('Saved original return '+originalReturn+
+      '. Refresh records to open its receipt. No refund was sent by this check.');
+    expect(posts).toBe(1);
+    await ownerPage.unroute(exactReturnRoute);
     const replay=await api(ownerPage,'POST',operationsPath,tenant,originalCommand);
     expect(replay.status,replay.body).toBe(200);
     expect(JSON.parse(replay.body).id).toBe(originalReturn);
@@ -229,6 +265,17 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     });
     expect(reusedEvidence.status,reusedEvidence.body).toBe(409);
     expect(reusedEvidence.body).toContain('This refund reference already identifies a different recorded return.');
+    const readReturn=async(page:Page,workspace:string)=>{
+      const result=await api(page,'GET',operationsPath,workspace);
+      expect(result.status,result.body).toBe(200);
+      const body=JSON.parse(result.body);
+      return {manager:body.capabilities.manager,record:body.records.find((record:InventoryRecord)=>record.id===originalReturn)};
+    };
+    const ownedReturn=await readReturn(ownerPage,tenant);
+    expect(ownedReturn).toMatchObject({manager:true,record:{id:originalReturn,kind:'checkout_line_return',
+      status:'recorded',data:{recordedByMe:true}}});
+    expect(JSON.stringify(ownedReturn.record)).not.toContain(owner.id);
+    expect(await readReturn(cashierPage,tenant)).toEqual({manager:false,record:undefined});
     const quarantinePath=operationsPath+'/return-quarantine/'+originalReturn;
     const ownQuarantine=await api(ownerPage,'GET',quarantinePath,tenant);
     expect(ownQuarantine.status,ownQuarantine.body).toBe(200);
@@ -244,6 +291,9 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await ownerPage.context().close();
     const witnessPage=await signIn(witnessEmail,2);
     await requireCapability(witnessPage,tenant,true);
+    const peerReturn=await readReturn(witnessPage,tenant);
+    expect(peerReturn).toMatchObject({manager:true,record:{id:originalReturn,data:{recordedByMe:false}}});
+    expect(JSON.stringify(peerReturn.record)).not.toContain(owner.id);
     const witnessReceipt=await openReceipt(witnessPage);
     const returnSummary=witnessReceipt.locator('summary').filter({hasText:refundReference});
     await returnSummary.click();
