@@ -81,7 +81,7 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
 
 test('signed Permit staff dispatch, arrive, submit repair proof, independently accept, and close the callback on a phone',async({page,context,browser,request},testInfo)=>{
   test.setTimeout(120_000);
-  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const suffix=randomUUID().slice(0,12);
   const emails=['permit-close-manager-'+suffix+'@example.test','permit-close-technician-'+suffix+'@example.test'];
   await register(request,apiUrl,emails[0]);await register(request,apiUrl,emails[1]);
@@ -159,7 +159,11 @@ test('signed Permit staff dispatch, arrive, submit repair proof, independently a
       const request=intercepted.request();
       if(request.method()!=='PATCH')return intercepted.fallback();
       patchCount++;
-      const committed=await intercepted.fetch();
+      // Playwright's API client does not inherit Chromium's DNS mapping.
+      // Forward through the guarded loopback origin with the original signed headers.
+      const committed=await intercepted.fetch({url:webUrl+path,maxRedirects:0,headers:{
+        ...await request.allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
       expect(committed.status()).toBe(200);
       await intercepted.abort('connectionreset');
     });
