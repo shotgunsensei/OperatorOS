@@ -4,6 +4,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
 import {findConfirmedCorrectionSubmission} from './construction-correction-confirmation';
+import {ConstructionCorrectionLocalFileCheck} from './ConstructionCorrectionLocalFileCheck';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Source={id:string;title:string;data:Fields;version?:number};
@@ -157,6 +158,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         {canWrite&&item.canSubmit&&typeof fail?.data.inspectionId==='string'&&openEvidence&&
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
+        {canWrite&&item.canSubmit&&<ConstructionCorrectionLocalFileCheck key={tenantId+':'+projectId+':'+item.id+':'+item.version} tenantId={tenantId}/>}
         {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item.data.assigneeId)}>
           <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>

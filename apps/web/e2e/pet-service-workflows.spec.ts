@@ -1475,6 +1475,51 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(page.getByLabel('Managed room usage report')).toHaveCount(0);
 });
 
+test('Pet manager inbox separates matching and stale practice drafts without household acknowledgement',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-12-01';
+  const snapshot={date,petId:'pet',ownerSummary:'Previously shared report',homeworkEditionId:'edition',homeworkRevisionSnapshot:1,
+    homeworkLabelSnapshot:'Quiet doorway',homeworkInstructionsSnapshot:'One calm step.',followUp:'Private staff note never shown in the inbox'};
+  const frozen={visitVersion:1,visitDate:date,petLabel:'Moss',homeworkEditionId:'edition',homeworkRevision:1,
+    homeworkLabel:'Quiet doorway',practiceInstructions:'One calm step.'};
+  const current=row('visit-current','service_booking','Completed visit','completed',snapshot);
+  const stale={...row('visit-stale','service_booking','Completed visit','completed',snapshot),version:2};
+  const records=[row('pet','pet_profile','Moss','active',{}),current,stale,
+    row('a-stale-draft','homework_handoff','Internal practice handoff review','draft',{...frozen,reviewRevision:2,visitId:stale.id}),
+    row('b-current-draft','homework_handoff','Internal practice handoff review','draft',{...frozen,reviewRevision:1,visitId:current.id}),
+    row('previous','homework_handoff','Internal practice handoff review','withdrawn',{...frozen,reviewRevision:0,visitId:stale.id})];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Internal practice handoff desk');
+  await desk.getByText('Practice handoff acknowledgement',{exact:true}).click();
+  const queue=desk.getByRole('region',{name:'Practice reviews needing action'});
+  await expect(queue.getByText(/Household acknowledgement and completion are not tracked/)).toBeVisible();
+  await expect(queue.getByText(/Private staff note|Previously shared report|review 0/)).toHaveCount(0);
+  const blocked=queue.getByText(/Do not acknowledge this draft/).locator('..');
+  const writes:string[]=[];
+  page.on('request',req=>{if(req.method()==='PATCH')writes.push(new URL(req.url()).pathname);});
+  await blocked.getByRole('button',{name:'Open exact review'}).click();
+  const staleReview=desk.getByRole('article',{name:'Quiet doorway handoff revision 2'});
+  await expect(staleReview).toBeFocused();
+  await expect(staleReview.getByRole('button',{name:'Acknowledge exact practice internally'})).toBeDisabled();
+  expect(writes).toEqual([]);
+  page.once('dialog',dialog=>void dialog.accept());
+  await staleReview.getByRole('button',{name:'Void practice review'}).click();
+  await expect(staleReview.getByText('Review voided')).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Open exact review'})).toHaveCount(1);
+  await queue.getByRole('button',{name:'Open exact review'}).click();
+  const exact=desk.getByRole('article',{name:'Quiet doorway handoff revision 1'});
+  await expect(exact).toBeFocused();
+  page.once('dialog',dialog=>void dialog.accept());
+  await exact.getByRole('button',{name:'Acknowledge exact practice internally'}).click();
+  await expect(exact.getByText('Internally acknowledged · not sent')).toBeVisible();
+  await expect(queue).toHaveCount(0);
+  expect(writes.map(path=>path.split('/').at(-1))).toEqual(['a-stale-draft','b-current-draft']);
+  expect(records.find(row=>row.id===current.id)).toEqual(current);
+  expect(records.find(row=>row.id===stale.id)).toEqual(stale);
+  await openFixture(page,'pet',records,{userId:'synthetic-staff',manager:false});
+  await expect(desk).toHaveCount(0);
+});
+
 test('pet manager retains an exact practice acknowledgement without claiming owner receipt',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{}),

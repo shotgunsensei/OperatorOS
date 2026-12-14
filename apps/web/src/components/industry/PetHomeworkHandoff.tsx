@@ -50,11 +50,12 @@ function downloadAddendum(row:Row){
 
 export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:string;store:Store;ready:boolean;canWrite:boolean}){
   const {user,captureIdentity}=useAuth();
+  const [selectedReview,setSelectedReview]=useState<string|null>(null);
   const [correcting,setCorrecting]=useState<string|null>(null);
   const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
   const exportRequest=useRef<AbortController|null>(null);
   useEffect(()=>{
-    setExporting(false);setExportError('');
+    setExporting(false);setExportError('');setSelectedReview(null);
     return ()=>{exportRequest.current?.abort();exportRequest.current=null;};
   },[tenantId,user,store.canManage]);
   if(!store.canManage)return null;
@@ -79,13 +80,28 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
     }catch(error){if(valid())setExportError(error instanceof Error?error.message:'Could not verify the practice export.');}
     finally{if(exportRequest.current===controller){exportRequest.current=null;setExporting(false);}}
   }
-  const reviews=store.records.filter(row=>row.kind==='homework_handoff');
+  const reviews=store.records.filter(row=>row.kind==='homework_handoff'&&row.tenantId===tenantId);
   const corrections=store.records.filter(row=>row.kind==='homework_correction'&&row.status==='recorded');
   const editions=store.records.filter(row=>row.kind==='homework_edition');
   const pets=store.records.filter(row=>row.kind==='pet_profile');
   const eligible=store.records.filter(row=>row.kind==='service_booking'&&row.status==='completed'&&row.data.ownerSummary&&
     row.data.homeworkEditionId&&row.data.homeworkInstructionsSnapshot&&!corrections.some(item=>item.data.visitId===row.id)&&!reviews.some(review=>review.data.visitId===row.id&&
       ['draft','acknowledged'].includes(review.status)));
+  function currentDraftEvidence(review:Row){
+    const visits=store.records.filter(row=>row.tenantId===tenantId&&row.kind==='service_booking'&&row.id===review.data.visitId);
+    const visit=visits[0];
+    if(visits.length!==1||visit.status!=='completed'||!visit.data.ownerSummary||!visit.data.homeworkEditionId||
+      !visit.data.homeworkInstructionsSnapshot||visit.version!==review.data.visitVersion)return false;
+    const pet=pets.find(row=>row.tenantId===tenantId&&row.id===visit.data.petId);
+    const petLabel=pet&&(pet.title.replace(/[\x00-\x1f\x7f]+/g,' ').trim()||'Pet');
+    return Boolean(petLabel)&&review.data.petLabel===petLabel&&review.data.visitDate===visit.data.date&&review.data.homeworkEditionId===visit.data.homeworkEditionId&&
+      review.data.homeworkRevision===visit.data.homeworkRevisionSnapshot&&review.data.homeworkLabel===visit.data.homeworkLabelSnapshot&&
+      review.data.practiceInstructions===visit.data.homeworkInstructionsSnapshot&&review.data.publicVideo===visit.data.homeworkVideoSnapshot;
+  }
+  const openReviews=reviews.filter(row=>row.status==='draft').sort((first,second)=>
+    String(first.data.visitDate).localeCompare(String(second.data.visitDate))||first.id.localeCompare(second.id));
+  const reviewId=(row:Row)=>row.id+':'+row.version;
+  const canReview=ready&&!store.refreshRequired&&canWrite;
   async function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=event.currentTarget,formData=new FormData(form);
@@ -114,6 +130,21 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
     <summary>Practice handoff acknowledgement</summary>
     <p>Verify the approved practice edition saved with a completed owner report. Acknowledging it is an internal review only. It does not change the report, send anything, or establish that the owner saw or completed it.</p>
     {exportError&&<p role="alert">{exportError}</p>}
+    {openReviews.length>0&&<section aria-label="Practice reviews needing action" style={{...css.panel,...css.fields}}>
+      <strong>Practice reviews needing action</strong>
+      <p>These are internal drafts. Household acknowledgement and completion are not tracked here.</p>
+      {openReviews.map(review=><div key={review.id} style={css.fields}>
+        <span>{review.data.petLabel} · {review.data.visitDate} · {review.data.homeworkLabel} · review {review.data.reviewRevision}</span>
+        <small>{currentDraftEvidence(review)?'Exact visit snapshot matches. Review before acknowledging internally.':
+          'Visit or saved edition changed or cannot be verified. Do not acknowledge this draft.'}</small>
+        <div><button type="button" style={buttonStyles.secondary} disabled={!canReview}
+          onClick={()=>{
+            if(getActiveTenantId()!==tenantId||!canReview)return;
+            setSelectedReview(reviewId(review));
+            document.getElementById('pet-practice-review-'+review.id)?.focus();
+          }}>Open exact review</button></div>
+      </div>)}
+    </section>}
     {canWrite&&eligible.length>0&&<form aria-label="Review a practice handoff" onSubmit={event=>void create(event)} style={css.fields}>
       <label style={css.field}>Review completed practice visit<select name="visit" style={css.input} required defaultValue="">
         <option value="">Choose a visit with approved practice</option>
@@ -133,9 +164,10 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
         Number(proposed.data.revision)>Number(original.data.revision)&&['label','instructions','video'].some(field=>proposed.data[field]!==original.data[field])&&
         review.status==='withdrawn'&&review.data.withdrawalReason==='record_error'&&
         !reviews.some(row=>row.data.visitId===review.data.visitId&&Number(row.data.reviewRevision)>Number(review.data.reviewRevision));
-      return <article key={review.id} style={css.panel} aria-label={String(review.data.homeworkLabel)+' handoff revision '+review.data.reviewRevision}>
+      return <article key={review.id} id={'pet-practice-review-'+review.id} tabIndex={-1} style={css.panel} aria-label={String(review.data.homeworkLabel)+' handoff revision '+review.data.reviewRevision}>
       <strong>{review.data.petLabel} · {review.data.visitDate} · review {review.data.reviewRevision}</strong>
       <p>{states[review.status]}</p>
+      {selectedReview===reviewId(review)&&review.status==='draft'&&<p role="status">Opened from the internal action list. Nothing was sent or recorded.</p>}
       <p>{review.data.homeworkLabel} · exact practice edition {review.data.homeworkRevision}</p>
       <p style={css.wrap}>{review.data.practiceInstructions}</p>
       {review.data.publicVideo&&<p style={css.wrap}>{review.data.publicVideo}</p>}
@@ -161,12 +193,17 @@ export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:str
         </form>}
       </>}
       {review.status==='draft'&&canWrite&&<div>
-        <button type="button" style={buttonStyles.primary} disabled={!ready} onClick={()=>{
+        <button type="button" style={buttonStyles.primary} disabled={!canReview||!currentDraftEvidence(review)} onClick={()=>{
+          if(!canReview||!currentDraftEvidence(review)||getActiveTenantId()!==tenantId)return;
           if(window.confirm('Acknowledge that you reviewed this exact practice edition? No message will be sent.'))
             void store.update(review,{status:'acknowledged'}).catch(()=>{});
         }}>Acknowledge exact practice internally</button>{' '}
-        <button type="button" style={buttonStyles.secondary} disabled={!ready}
-          onClick={()=>void store.update(review,{status:'voided'}).catch(()=>{})}>Void practice review</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!canReview}
+          onClick={()=>{
+            if(!canReview||getActiveTenantId()!==tenantId)return;
+            if(window.confirm('Void this exact internal draft? The original visit report will not change.'))
+              void store.update(review,{status:'voided'}).catch(()=>{});
+          }}>Void practice review</button>
       </div>}
       {review.status==='acknowledged'&&<button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired||exporting||!user} onClick={()=>void exportPractice(review)}>Download internal acknowledgement</button>}
       {review.status==='acknowledged'&&canWrite&&<form aria-label="Withdraw practice acknowledgement" style={css.fields}
