@@ -182,6 +182,7 @@ try {
       'e2e/audience-lanes.spec.ts',
       'e2e/pricing-selection.spec.ts',
       'e2e/billing-read-truth.spec.ts',
+      'e2e/v2-sandbox-checkout-lifetime.spec.ts',
       'e2e/auth-tenant-lifetimes.spec.ts',
       'e2e/food-register-exact-host.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
