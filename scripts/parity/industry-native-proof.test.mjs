@@ -5,13 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the twelve declared native browser cases point to exact tracked fixture titles', () => {
+test('the thirteen declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 12);
+  assert.equal(industryNativeProofCases.length, 13);
   const ids = new Set(industryNativeProofCases.map(({id}) => id));
-  assert.equal(ids.size, 12);
+  assert.equal(ids.size, 13);
   for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
-    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt']) assert.ok(ids.has(id), id);
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
@@ -45,5 +45,6 @@ test('native acceptance uses a complete, duplicate-free split below the real sha
   for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);
   const receiptGroup = industryNativeProofGroups.find(group => group.ids.includes('consignment-mapped-receipt'));
   assert.equal(receiptGroup?.id,'inspection-care-property');
-  assert.equal(receiptGroup?.authentications,7);
+  assert.equal(receiptGroup?.authentications,8);
+  assert.ok(receiptGroup?.ids.includes('pet-dispatch-booking-version'));
 });

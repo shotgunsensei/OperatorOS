@@ -10,7 +10,7 @@ const operationsPath = '/api/modules/consignment/industry-operations';
 type InventoryRecord = { id: string; version: number; status: string };
 
 test('Consignment exact-host clerk sale, manager quarantine, independent custody and protected history', async ({ request, browser }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(180_000);
   const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const suffix = randomUUID().slice(0, 12);
   const ownerEmail = 'consignment-owner-' + suffix + '@example.test';
@@ -136,6 +136,7 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
       new URL(r.url()).pathname===path&&r.request().method()==='POST');
     const cashierPage=await signIn(cashierEmail,1);
     await requireCapability(cashierPage,tenant,false);
+    await expect(cashierPage.getByRole('button',{name:'Pickup queue',exact:true})).toHaveCount(0);
     const consignor=await api(cashierPage,'POST',operationsPath,tenant,{kind:'consignor',title:'Synthetic return consignor',
       data:{reference:'SYN-RETURN-CONSIGNOR-'+suffix}});
     expect(consignor.status,consignor.body).toBe(201);
@@ -201,6 +202,62 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     }
     const ownerPage=await signIn(ownerEmail,0);
     await requireCapability(ownerPage,tenant,true);
+    // Signed manager opens the real pickup queue over persisted source and review records.
+    const utcNow=new Date();
+    await ownerPage.clock.setFixedTime(utcNow);
+    const utcDate=(offset:number)=>new Date(+utcNow+offset*86_400_000).toISOString().slice(0,10);
+    const pickupTitles=['Due internal pickup follow-up','Unverified pickup source','Future pickup already reviewed'];
+    for(const [index,title] of pickupTitles.entries()){
+      const data={consignorId,sku:'PICKUP-'+index+'-'+suffix,askingPriceCents:1599,consignorShareBps:6000,
+        saleCents:null,saleDate:null,settledDate:null,settlementReference:null};
+      const listed=await api(ownerPage,'POST',operationsPath,tenant,{kind:'stock_item',title,data});
+      expect(listed.status,listed.body).toBe(201);
+      const item:InventoryRecord=JSON.parse(listed.body);
+      const out=await api(ownerPage,'PATCH',operationsPath+'/'+item.id,tenant,{expectedVersion:item.version,status:'withdrawn',
+        data:{custodyCause:'consignor_request',noticeSentOn:utcDate(-14),noticeReference:'SYN-NOTICE-'+index+'-'+suffix,
+          pickupDueOn:utcDate(14)}});
+      expect(out.status,out.body).toBe(200);
+      const withdrawn:InventoryRecord=JSON.parse(out.body);
+      if(index===1){
+        // Deliberately incomplete historical evidence: normal writes correctly refuse this shape.
+        const fixture=await pg.query("UPDATE module_workflow_items SET data=data-'noticeReference' WHERE tenant_id=$1 AND id=$2 AND module_slug='consignment' AND status='withdrawn'",
+          [tenant,item.id]);
+        expect(fixture.rowCount).toBe(1);
+        continue;
+      }
+      const review=await api(ownerPage,'POST',operationsPath,tenant,{kind:'pickup_queue_review',title:'Internal pickup follow-up',
+        data:{stockId:item.id,expectedVersion:withdrawn.version,lastReviewId:null,nextCheckOn:utcDate(index===0?0:7),
+          outcome:'awaiting_pickup',reference:'SYN-FOLLOW-'+index+'-'+suffix,reason:'Verified synthetic counter follow-up evidence.',reviewed:true}});
+      expect(review.status,review.body).toBe(201);
+    }
+    const pickupSnapshot=async()=>(await pg.query(
+      "SELECT id,status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND module_slug='consignment' ORDER BY id",[tenant])).rows;
+    const beforePickup=await pickupSnapshot();
+    const queueWrites:string[]=[];
+    const trackPickupWrites=(request:import('@playwright/test').Request)=>{
+      if(new URL(request.url()).pathname.startsWith(operationsPath)&&request.method()!=='GET')
+        queueWrites.push(request.method());
+    };
+    ownerPage.on('request',trackPickupWrites);
+    try {
+      await ownerPage.getByRole('button',{name:'Refresh records',exact:true}).click();
+      await ownerPage.getByRole('button',{name:'Pickup queue',exact:true}).click();
+      const pickup=ownerPage.getByRole('region',{name:'Internal pickup queue'});
+      await pickup.getByLabel('Pickup queue view').selectOption('attention');
+      const dueCase=pickup.locator('summary').filter({hasText:pickupTitles[0]});
+      const missingCase=pickup.locator('summary').filter({hasText:pickupTitles[1]});
+      await expect(dueCase).toContainText('Internal follow-up due today.');
+      await expect(missingCase).toContainText('Original deadline evidence needs review.');
+      await expect(pickup.getByText(pickupTitles[2],{exact:false})).toHaveCount(0);
+      await dueCase.click();
+      const duePanel=dueCase.locator('..');
+      await duePanel.getByRole('button',{name:'Open original custody record'}).click();
+      await expect(ownerPage.getByRole('region',{name:'Selected stock item'}).getByRole('heading',{name:pickupTitles[0]})).toBeVisible();
+      expect(queueWrites).toEqual([]);
+      expect(await pickupSnapshot()).toEqual(beforePickup);
+    } finally {
+      ownerPage.off('request',trackPickupWrites);
+    }
     const managerReceipt=await openReceipt(ownerPage);
     const drawer=managerReceipt.getByRole('region',{name:'Original checkout line returns'});
     await drawer.getByText('Record one original receipt item return',{exact:true}).click();
