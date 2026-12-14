@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentDrawerDenominations from './ConsignmentDrawerDenominations';
 import {getActiveTenantId} from '@/lib/auth';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
@@ -30,9 +31,10 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   const [shift,setShift]=useState<Open|null>(null),[recent,setRecent]=useState<Close|null>(null);
   const [pending,setPending]=useState(false),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
+  const [blindCount,setBlindCount]=useState('');
   useEffect(()=>{
     const ctl=new AbortController();
-    setLoaded(false);setError('');setActive(null);
+    setLoaded(false);setError('');setActive(null);setBlindCount('');
     void api<{active:Open|null;lastClose:Close|null}>(tenantId,'',undefined,ctl.signal).then(result=>{
       if(ctl.signal.aborted)return;
       setShift(result.active);setRecent(result.lastClose);
@@ -66,7 +68,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       const result=await api<Close>(tenantId,'/'+encodeURIComponent(shift.id)+'/close',{
         countedCents,note:String(form.get('note')??''),verified:form.get('verified')==='on',
       });
-      setRecent(result);setShift(null);setActive(null);
+      setRecent(result);setShift(null);setActive(null);setBlindCount('');
     }catch(err){recover(err);}finally{setPending(false);}
   }
   return <details style={panel}>
@@ -83,7 +85,9 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     {loaded&&shift&&<form onSubmit={close} aria-label="Blind close cash shift" style={panel}>
       <p>Open shift · {shift.shiftOn} UTC · Opening float {money(shift.openingCents)}</p>
       {shift.shiftOn!==utcDay()&&<p>Earlier UTC shift. Close it before recording cash for today.</p>}
-      <label>Independently counted drawer (USD) <input name="counted" inputMode="decimal" required maxLength={14}/></label>
+      <ConsignmentDrawerDenominations key={tenantId+':'+shift.id+':'+refresh} disabled={pending||!canEdit} onUse={setBlindCount}/>
+      <label>Independently counted drawer (USD) <input name="counted" inputMode="decimal" required maxLength={14}
+        value={blindCount} onChange={event=>setBlindCount(event.target.value)}/></label>
       <label>Count note <textarea name="note" minLength={5} maxLength={180} required/></label>
       <label><input type="checkbox" name="verified" required/> I counted the drawer independently. No refunds, drops or other cash movements are represented as linked sales.</label>
       <button style={buttonStyles.primary} disabled={pending||!canEdit}>Seal blind cash count</button>
