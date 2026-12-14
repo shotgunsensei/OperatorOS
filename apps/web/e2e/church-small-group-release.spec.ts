@@ -11,6 +11,7 @@ test('Phone named group leader releases one approved adult while closed history 
   const path='/api/modules/church-ops/industry-operations/small-groups';
   const actions:Array<Record<string,unknown>>=[];
   let released=false;
+  const meetingReads:boolean[]=[];
   const group={id:'group-a',title:'Synthetic Group A'},member={id:'member-a',name:'Synthetic Adult Member'};
   const meeting={id:'meeting-a',title:'Synthetic meeting',date:'2027-12-05',time:'09:00',status:'closed',version:2};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -28,8 +29,11 @@ test('Phone named group leader releases one approved adult while closed history 
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     if(url.pathname===path)return route.fulfill({json:{groups:[group]}});
     if(url.pathname===path+'/'+group.id)return route.fulfill({json:{group,members:[member],meetings:[meeting]}});
-    if(url.pathname===path+'/'+group.id+'/'+meeting.id)return route.fulfill({json:{meeting,members:released?[]:[member],
-      history:[],releasedHistory:released?[{id:'kept',memberId:member.id,state:'present',sequence:1,previousId:null}]:[]}});
+    if(url.pathname===path+'/'+group.id+'/'+meeting.id&&route.request().method()==='GET'){
+      meetingReads.push(released);
+      return route.fulfill({json:{meeting,members:released?[]:[member],
+        history:[],releasedHistory:released?[{id:'kept',memberId:member.id,state:'present',sequence:1,previousId:null}]:[]}});
+    }
     if(url.pathname===path+'/'+group.id+'/roster-release')return route.fulfill({json:{groupId:group.id,groupVersion:4,
       eligible:released?[]:[{...member,version:2,approvedRequestId:'adult-approved',approvedRequestVersion:3}]}});
     if(url.pathname===path+'/roster-release'){
@@ -45,6 +49,8 @@ test('Phone named group leader releases one approved adult while closed history 
   await page.addScriptTag({content:js.text});
   await page.getByRole('button',{name:'Load my groups',exact:true}).click();
   await page.getByRole('button',{name:'Synthetic Group A',exact:true}).click();
+  await page.getByRole('button',{name:'Synthetic meeting · 2027-12-05 at 09:00',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Meeting attendance'})).toContainText('Synthetic Adult Member');
   await page.getByText('End an approved adult membership',{exact:true}).click();
   await page.getByRole('button',{name:'Load release-eligible memberships',exact:true}).click();
   const form=page.getByRole('form',{name:'Review exact adult membership release'});
@@ -55,11 +61,12 @@ test('Phone named group leader releases one approved adult while closed history 
   await expect(confirmation).toContainText('Release Synthetic Adult Member from this group only?');
   await confirmation.getByRole('button',{name:'Confirm membership release',exact:true}).click();
   await expect(page.getByText('Adult membership released · Receipt staffed-release',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Synthetic meeting · 2027-12-05 at 09:00',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Meeting attendance'})).toBeVisible();
   await page.getByText('Archived attendance for released memberships',{exact:true}).click();
   const attendance=page.getByRole('region',{name:'Meeting attendance'});
   await expect(attendance).toContainText('Former membership member-a · present · Revision 1');
   await expect(attendance).not.toContainText('Synthetic Adult Member');
+  expect(meetingReads).toEqual([false,true]);
   expect(actions).toEqual([{groupId:'group-a',groupVersion:4,memberId:'member-a',memberVersion:2,
     approvedRequestId:'adult-approved',approvedRequestVersion:3,requestId:expect.any(String),reason:'member-request',confirmed:true}]);
 });

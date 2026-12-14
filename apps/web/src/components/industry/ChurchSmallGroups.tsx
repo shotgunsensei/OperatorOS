@@ -78,7 +78,8 @@ type EligibleRelease={id:string;version:number;name:string;approvedRequestId:str
 type RosterReleaseSnapshot={groupId:string;groupVersion:number;eligible:EligibleRelease[]};
 type RosterReleaseCommand={groupId:string;groupVersion:number;memberId:string;memberVersion:number;approvedRequestId:string;
   approvedRequestVersion:number;reason:'member-request'|'assignment-ended';requestId:string;confirmed:true};
-function GroupRosterRelease({tenant,group,disabled,onReleased}:{tenant:string;group:Group;disabled:boolean;onReleased:()=>void}){
+function GroupRosterRelease({tenant,group,disabled,onReleased,onReleaseBusy}:{tenant:string;group:Group;disabled:boolean;
+  onReleased:(memberId:string)=>Promise<void>;onReleaseBusy:(busy:boolean)=>void}){
   const [roster,setRoster]=useState<RosterReleaseSnapshot|null>(null),[selected,setSelected]=useState('');
   const [pending,setPending]=useState<{command:RosterReleaseCommand;name:string}|null>(null);
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[working,setWorking]=useState(false);
@@ -104,16 +105,17 @@ function GroupRosterRelease({tenant,group,disabled,onReleased}:{tenant:string;gr
   }
   async function submit(){
     if(!pending)return;
+    onReleaseBusy(true);
     try{
       const {receipt}=await api<{receipt:{id:string;memberId:string;releasedMembershipVersion:number}}>(tenant,'/roster-release',pending.command);
       if(receipt.memberId!==pending.command.memberId||receipt.releasedMembershipVersion!==pending.command.memberVersion+1)
         throw new Error('The exact release could not be verified. Retry this same request.');
       setRoster(current=>current?{...current,eligible:current.eligible.filter(row=>row.id!==receipt.memberId)}:null);
-      setPending(null);setSelected('');setMessage('Adult membership released · Receipt '+receipt.id);onReleased();
+      setPending(null);setSelected('');setMessage('Adult membership released · Receipt '+receipt.id);await onReleased(receipt.memberId);
     }catch(e){
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setRoster(null);}
       throw e;
-    }
+    }finally{onReleaseBusy(false);}
   }
   return <details>
     <summary>End an approved adult membership</summary>
@@ -144,6 +146,7 @@ export default function ChurchSmallGroupLeader() {
   const [selected,setSelected]=useState<Group|null>(null),[meetings,setMeetings]=useState<Meeting[]>([]),[view,setView]=useState<View|null>(null);
   const [error,setError]=useState(''),[receipt,setReceipt]=useState(''),[working,setWorking]=useState(false),[pending,setPending]=useState<Command|null>(null);
   const busy=useRef(false);
+  const [releasing,setReleasing]=useState(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
@@ -176,6 +179,20 @@ export default function ChurchSmallGroupLeader() {
     setView(null);
     setView(await api<View>(tenant,'/'+groupId+'/'+meetingId));
   }
+  async function resumeAfterRelease(memberId:string){
+    if(!selected||!view)return;
+    const previous=view.meeting;
+    setView(null);
+    if(getActiveTenantId()!==tenant)return;
+    try{
+      const fresh=await api<View>(tenant,'/'+selected.id+'/'+previous.id);
+      if(fresh.meeting.id!==previous.id||fresh.meeting.version<previous.version||fresh.members.some(member=>member.id===memberId))
+        throw new Error('The refreshed meeting did not match the release.');
+      setView(fresh);
+    }catch{
+      if(getActiveTenantId()===tenant)setError('Membership released. Reload this meeting to verify its current attendance.');
+    }
+  }
   function issue(action:Command) {
     setPending(action);setError('');
   }
@@ -193,15 +210,15 @@ export default function ChurchSmallGroupLeader() {
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My assigned small groups</h1>
     <p><Link href="/church-small-groups/join">Request to join an adult small group</Link></p>
-    <button type="button" disabled={working||!!pending} onClick={()=>void run(load)}>Load my groups</button>
+    <button type="button" disabled={working||releasing||!!pending} onClick={()=>void run(load)}>Load my groups</button>
     {error&&<p role="alert">{error}</p>}{receipt&&<p role="status">{receipt}</p>}
     {groups?.length===0&&<p>No groups are assigned to this account.</p>}
-    {groups?.map(group=><button key={group.id} type="button" disabled={working||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
+    {groups?.map(group=><button key={group.id} type="button" disabled={working||releasing||!!pending} onClick={()=>void run(()=>openGroup(group))}>{group.title}</button>)}
     {selected&&<section aria-label="Assigned group meetings">
       <h2>{selected.title}</h2>
-      <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||!!pending}/>
-      <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||!!pending} onReleased={()=>setView(null)}/>
-      {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||!!pending}
+      <ChurchSmallGroupJoinReview key={tenant+'-'+selected.id} tenantId={tenant} groupId={selected.id} disabled={working||releasing||!!pending}/>
+      <GroupRosterRelease key={'release:'+tenant+':'+selected.id} tenant={tenant} group={selected} disabled={working||releasing||!!pending} onReleased={resumeAfterRelease} onReleaseBusy={setReleasing}/>
+      {meetings.map(meeting=><button key={meeting.id} type="button" disabled={working||releasing||!!pending}
         onClick={()=>void run(()=>openMeeting(selected.id,meeting.id))}>{meeting.title} · {meeting.date} at {meeting.time}</button>)}
     </section>}
     {view&&keys&&<section aria-label="Meeting attendance">
@@ -218,9 +235,9 @@ export default function ChurchSmallGroupLeader() {
                 state:last.state==='present'?'absent':'present',reason:String(values.get('reason'))});
             }}>
               <label>Reason for correction (no sensitive details) <input name="reason" required minLength={3} maxLength={180}/></label>
-              <button type="submit" disabled={working||!!pending}>Review correction to {last.state==='present'?'absent':'present'}</button>
+              <button type="submit" disabled={working||releasing||!!pending}>Review correction to {last.state==='present'?'absent':'present'}</button>
             </form></>:view.meeting.status==='planned'&&(['present','absent'] as const).map(state=>
-              <button key={state} type="button" disabled={working||!!pending} onClick={()=>issue({...keys,requestId:crypto.randomUUID(),
+              <button key={state} type="button" disabled={working||releasing||!!pending} onClick={()=>issue({...keys,requestId:crypto.randomUUID(),
                 action:'mark',memberId:member.id,state})}>Mark {state}</button>)}
         </article>;
       })}
@@ -229,7 +246,7 @@ export default function ChurchSmallGroupLeader() {
         <p>Read-only evidence from this closed meeting. Former roster names and correction notes are not shown.</p>
         <ol>{view.releasedHistory.map(row=><li key={row.id}>Former membership {row.memberId.slice(0,8)} · {row.state} · Revision {row.sequence}</li>)}</ol>
       </details>}
-      {view.meeting.status==='planned'&&<button type="button" disabled={working||!!pending}
+      {view.meeting.status==='planned'&&<button type="button" disabled={working||releasing||!!pending}
         onClick={()=>issue({...keys,requestId:crypto.randomUUID(),action:'close'})}>Review meeting closure</button>}
     </section>}
     {pending&&<section aria-label="Review small group action">

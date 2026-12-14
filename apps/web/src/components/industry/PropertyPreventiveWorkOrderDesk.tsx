@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 export type PreventiveNativeOrder={workOrderId:string;unitId:string};
-type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string};
+type Row=PreventiveNativeOrder&{dueOn:string;sourceDigest:string;workState?:string;verifiedCorrection?:boolean};
 type Review={status:string;sourceDigest:string|null;receipt:Row|null;workState:string|null;canCreate:boolean};
 type Archive={receipts:Row[];more:boolean};
 const labels:Record<string,string>={eligible:'Exact occurrence is due','unit-unavailable':'Managed unit no longer available',
@@ -119,8 +119,8 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
 type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;workState?:string|null;canCreate:boolean};
 type CorrectionCommand={sourceDigest:string;correctionDue:string;correctionRequiredConfirmed:true};
 /** The source observation stays in the manager's existing inspection archive. */
-export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,dueOn,completedAt,observation}:{
- tenantId:string;planId:string;unitId:string;dueOn:string;completedAt:string;observation:string;
+export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,dueOn,completedAt,observation,onOpenOrder}:{
+ tenantId:string;planId:string;unitId:string;dueOn:string;completedAt:string;observation:string;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
 }){
  const path='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId)+
   '/occurrences/'+encodeURIComponent(dueOn)+'?basis=completed-correction';
@@ -132,7 +132,7 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
  const active=useRef<AbortController|null>(null);
  const verifiedReceipt=(r:Row|null)=>r?.dueOn===dueOn&&r.unitId===unitId&&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.workOrderId)&&/^[a-f0-9]{64}$/.test(r.sourceDigest);
- async function run(command?:CorrectionCommand){
+ async function run(command?:CorrectionCommand,expected?:Row){
   if(active.current)return;
   const c=new AbortController();active.current=c;setBusy(true);setError('');
   try{
@@ -154,8 +154,16 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
        !data.sourceDigest||!/^[a-f0-9]{64}$/.test(data.sourceDigest)||!/^20\d\d-\d\d-\d\d$/.test(data.today))throw 409;
     if(data.receipt){
      if(!verifiedReceipt(data.receipt)||data.canCreate)throw 409;
-     setReceipt({...data.receipt,workState:data.workState??'work-order-unavailable'});setReview(null);
-    }else if(data.canCreate){setReview(data);setReceipt(null);}
+     if(expected){
+      if(data.receipt.workOrderId!==expected.workOrderId||data.receipt.sourceDigest!==expected.sourceDigest||
+         data.sourceDigest!==data.receipt.sourceDigest||
+         !data.workState||!Object.hasOwn(workLabels,data.workState)||!onOpenOrder)throw 409;
+      onOpenOrder({workOrderId:data.receipt.workOrderId,unitId});
+      return;
+     }
+     setReceipt({...data.receipt,workState:data.workState??'work-order-unavailable',
+      verifiedCorrection:data.sourceDigest===data.receipt.sourceDigest});setReview(null);
+    }else if(data.canCreate&&!expected){setReview(data);setReceipt(null);}
     else throw 409;
    }
   }catch(cause){
@@ -184,6 +192,8 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
     {workLabel?<p>Current native work status: {workLabel}.</p>:receipt.workState?
       <p>The original receipt is retained, but its native work status is unavailable.</p>:null}
   </div>}
+  {receipt?.verifiedCorrection&&workLabel&&onOpenOrder&&<button type="button" disabled={busy}
+   onClick={()=>void run(undefined,receipt)}>Continue in native maintenance</button>}
   {retry&&<button type="button" disabled={busy} onClick={()=>void run(retry)}>Retry the same corrective work order</button>}
   {review&&<form onSubmit={confirm} style={{display:'grid',gap:8}}>
    <label>Internal correction due (UTC) <input type="date" name="correctionDue" min={review.today} max="2099-12-31" required disabled={busy}/></label>

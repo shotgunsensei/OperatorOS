@@ -44,6 +44,8 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
+  const [loadAttempt,setLoadAttempt]=useState(0);
+  const [mayReload,setMayReload]=useState(false);
   const request=useRef<AbortController>();
   const [pending,setPending]=useState<PendingCorrectionSubmission>();
   const references=useRef({attempts,evidence});
@@ -56,16 +58,22 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
+    request.current=ctrl;setMayReload(false);setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
     void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setCorrections(v.records);
-    },e=>{if(!ctrl.signal.aborted)setError(gray(e));});
+    },e=>{
+      if(ctrl.signal.aborted)return;
+      if(getActiveTenantId()===tenantId&&(!(e instanceof ReplyError)||e.status>=500)){
+        setMayReload(true);
+        setError('Could not load the assigned corrections. Reconnect and reload to find the current assignment.');
+      }else setError(gray(e));
+    });
     if(canManage&&canWrite)void get<{team:Member[]}>('/team',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setTeam(v.team);
     },e=>{if(!ctrl.signal.aborted)setError(gray(e));});
     return ()=>ctrl.abort();
-  },[tenantId,projectId,canManage,canWrite]);
+  },[tenantId,projectId,canManage,canWrite,loadAttempt]);
 
   useEffect(()=>{
     if(focusId&&corrections?.some(item=>item.id===focusId))document.getElementById('construction-record-'+focusId)?.focus();
@@ -217,6 +225,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     <small>Internal work log only. Record the actual authority result in the inspection history; this does not book or submit an inspection.</small>
     {error&&<p role="alert">{error}</p>}
     {notice&&<p role="status">{notice}</p>}
+    {mayReload&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+      setMayReload(false);setError('');setLoadAttempt(value=>value+1);
+    }}>Reload assigned corrections</button>}
     {pending&&<button type="button" disabled={working} style={buttonStyles.secondary}
       onClick={()=>void checkSavedAssignment()}>Check saved assignment</button>}
     {!corrections&&!error&&<p>Loading correction assignments…</p>}

@@ -166,7 +166,7 @@ function Desk({tenantId,onOpenOrder}:Props){
               onClick={()=>setCorrection(value=>value===check.dueOn?null:check.dueOn)}>Review corrective work for {check.dueOn}</button>
             {correction===check.dueOn&&<PropertyPreventiveCompletedCorrection key={plan.id+':'+check.dueOn+':'+check.completedAt}
               tenantId={tenantId} planId={plan.id} unitId={plan.unitId} dueOn={check.dueOn}
-              completedAt={check.completedAt} observation={check.observation}/>}
+              completedAt={check.completedAt} observation={check.observation} onOpenOrder={onOpenOrder}/>}
           </div>}
         </li>)}</ul>}
       </section>}

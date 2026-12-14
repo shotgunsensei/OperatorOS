@@ -75,8 +75,12 @@ function mount(root:HTMLElement) {
     if(state!=='active'&&state!=='sealed')return;
     panel.append(element('p',orderIds.length?'Saved on this device: '+orderIds.length+' · Not sent to kitchen.':'No test sales are saved.'));
     if(state==='active'&&await verifyOfflineRegisterShell())renderEntry(current,snapshot.menu);
-    if(state==='active'||state==='sealed')
-      panel.append(act(orderIds.length?'Sync test cash now':'Finish empty test drawer',async()=>{await syncOfflineRegister(current,orderIds);await redraw();}));
+    if(state==='sealed')
+      panel.append(element('p','This batch is sealed. Do not collect more cash for this drawer. Retry the original sync to confirm its outcome.'));
+    panel.append(act(state==='sealed'?'Retry original test cash sync':orderIds.length?'Sync test cash now':'Finish empty test drawer',async()=>{
+      try{await syncOfflineRegister(current,orderIds);}
+      finally{await redraw();}
+    }));
   }
 
   function renderEntry(current:Scope,menu:Choice) {

@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'='lost') {
+async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'|'reopen'='lost') {
   const host='http://127.0.0.1:41987';
   const tenant='synthetic-permit-tenant';
   const routeBase='/api/modules/permit-warranty/projects/site-a/inspection-corrections';
@@ -159,8 +159,19 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'han
       await expect(page.getByRole('button',{name:/assign correction|submit repair proof|verify repair/i})).toHaveCount(0);
     }
 
+    if(delivery==='reopen')failedReads=1;
     const worker=await open('worker');
     const work=worker.getByRole('region',{name:'Assigned inspection corrections'});
+    if(delivery==='reopen'){
+      await expect(work.getByRole('alert')).toBeVisible();
+      await expect(work.getByRole('button',{name:'Submit repair proof'})).toHaveCount(0);
+      const reload=work.getByRole('button',{name:'Reload assigned corrections'});
+      await expect(reload).toBeVisible();
+      await reload.click();
+      await expect(work.getByRole('alert')).toHaveCount(0);
+      await expect(work.getByLabel('Your recorded repair reference')).toHaveValue('');
+      expect(writes.map(write=>write.actor)).toEqual(['assigner']);
+    }
     await expect(work.getByText('Secure the bracket and record the repair.')).toBeVisible();
     await expect(work.getByRole('button',{name:'Assign correction'})).toHaveCount(0);
     await expect(work.getByRole('option',{name:/unrelated repair|private field note/i})).toHaveCount(0);
@@ -241,3 +252,4 @@ test('phone proof: a successful save is not relabeled when refreshing fails',asy
 test('phone proof: a fresh unchanged assignment permits only deliberate retry',async({browser})=>{await exercise(browser,'untouched');});
 
 test('Permit manager transfers the exact open correction from a 390px phone',async({browser})=>{await exercise(browser,'handoff');});
+test('reopen an assigned proof after an initial connection failure without any write or remembered selection',async({browser})=>{await exercise(browser,'reopen');});

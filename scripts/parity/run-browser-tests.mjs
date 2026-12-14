@@ -19,7 +19,7 @@ if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-re
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, business-readiness, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, business-readiness, or all');
 const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
 const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
 if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
@@ -82,6 +82,9 @@ if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$
 // never arm an inherited tenant from a developer shell or hosted deploy.
 if (suite === 'all' || suite === 'e2e') {
   browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = randomUUID();
+}
+if (suite === 'industry-offline-cash-proof') {
+  browserEnv.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID = randomUUID();
 }
 mkdirSync(BUILD_ROOT, { recursive: true });
 
@@ -160,6 +163,13 @@ try {
       env: runtimeEnv,
     });
     exitCode = result.status;
+  }
+  if (suite === 'industry-offline-cash-proof') {
+    // Separate disposable tenant, PostgreSQL fixture and no retries. A second
+    // run uses a new database and tenant rather than the same pilot identity.
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
+      'e2e/food-offline-sealed-sync-exact-host.spec.ts'], { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
   }
   if (suite === 'e2e' || suite === 'all') {
     const browserArgs = [

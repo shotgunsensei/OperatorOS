@@ -16,6 +16,11 @@ const result=await build({absWorkingDir:root,
 const bundle=result.outputFiles[0].contents;
 const names=['index.html','register.css','register.js','pilot.js'];
 const original=await readFile(worker,'utf8');
+const htmlVersion=(await readFile(resolve(assets,'index.html'),'utf8')).match(/data-register-shell="(\d+)"/)?.[1];
+const workerVersion=original.match(/\bconst VERSION = '(\d+)';/)?.[1];
+const bridgeVersion=(await readFile(resolve(web,'src/components/industry/food-offline-session.ts'),'utf8')).match(/\bconst version='(\d+)';/)?.[1];
+if(!htmlVersion||htmlVersion!==workerVersion||htmlVersion!==bridgeVersion)
+  throw new Error('Food Truck offline screen, worker, and journal bridge versions must match.');
 let checked=original;
 for(const name of names){
   const bytes=name==='pilot.js'?bundle:await readFile(resolve(assets,name));

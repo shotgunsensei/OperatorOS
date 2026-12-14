@@ -25,7 +25,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       const tenantId=${JSON.stringify(tenantId)};
       function Fixture(){
         const [order,setOrder]=useState(null);
-        if(${JSON.stringify(nativeOnly==='batch'||nativeOnly==='correction')})return <PropertyPreventiveMaintenance tenantId={tenantId}/>;
+        if(${JSON.stringify(nativeOnly==='batch'||nativeOnly==='correction')}&&!order)return <PropertyPreventiveMaintenance tenantId={tenantId} onOpenOrder={setOrder}/>;
         return (${JSON.stringify(nativeOnly===true)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
           <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
       }
@@ -272,7 +272,8 @@ test('390px manager reviews exact due inspections and retries the same work-orde
 test('390px reviews a recorded inspection and retries only the exact unassigned corrective order',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const dueOn='2026-02-10',completedAt='2026-02-11T10:00:00.000Z',today='2026-02-12',sourceDigest='1'.repeat(64);
- const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest:'2'.repeat(64)};
+ const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest};
+ let showOpen=true,substitute=false;
  const plan={id:planId,unitId,assetLabel:'Synthetic gate',checkScope:'Check the latch',
    intervalDays:14,firstDue:dueOn,nextDue:'2026-02-24',timing:'upcoming'};
  let rechecks=0;
@@ -281,6 +282,9 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
    expect(headers['x-tenant-id']).toBe(tenantId);
    if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:[plan],units:[{id:unitId,name:'Test unit'}]}};
    if(path==='/'+planId+'/completions')return {status:200,body:{checks:[{dueOn,completedAt,observation:'Private fixture observation.'}]}};
+   if(path==='/native')return {status:200,body:{capabilities:{manager:true},records:[{id:record.workOrderId,tenantId,kind:'maintenance',
+    version:5,status:'accepted',title:'Exact corrective order',data:{unitId,category:'common_area',priority:'standard',dueDate:dueOn,
+      description:'Replace latch',assignee:'Fixture technician',scheduledDate:dueOn,resolution:'Replaced latch',reviewNote:'Verified'}}]}};
    if(path==='/occurrences/'+dueOn){
      expect(query?.get('basis')).toBe('completed-correction');
      if(method==='GET'){
@@ -288,7 +292,7 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
        const existing=rechecks>=3;
        return {status:200,body:{status:'completion-verified',unitId,dueOn,completedAt,
          observation:rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,
-         receipt:existing?record:null,workState:existing?(rechecks===3?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
+         receipt:existing?(substitute?{...record,workOrderId:randomUUID()}:record):null,workState:existing?(showOpen?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
      }
      writes.push(body);
      expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
@@ -315,9 +319,24 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
  await toggle.click();await toggle.click();
  await expect(desk.getByText('Current native work status: accepted.')).toBeVisible();
+ const openWork=desk.getByRole('button',{name:'Continue in native maintenance'});
+ substitute=true;
+ await openWork.click();
+ await expect(desk.getByRole('alert')).toContainText('could not be verified');
+ await expect(openWork).toHaveCount(0);
+ substitute=false;showOpen=false;
  await toggle.click();await toggle.click();
  await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
  await expect(desk.getByText('The original receipt is retained, but its native work status is unavailable.')).toBeVisible();
+ await expect(openWork).toHaveCount(0);
+ showOpen=true;
+ await toggle.click();await toggle.click();
+ await openWork.click();
+ const history=page.getByRole('region',{name:'Accepted maintenance history'});
+ const focused=history.getByRole('article').filter({has:page.getByText('Exact corrective order',{exact:true})});
+ await expect(focused.getByText('Resolution: Replaced latch',{exact:true})).toBeVisible();
+ await expect(focused.getByText('Acceptance note: Verified',{exact:true})).toBeVisible();
+ await expect(focused).toBeFocused();
  expect(writes).toHaveLength(2);
  expect(writes[0]).toEqual(writes[1]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
