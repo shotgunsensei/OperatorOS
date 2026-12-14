@@ -305,13 +305,49 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const verified=await send<{current:{id:string};history:{id:string}[]}>(page,tenant,readiness,'GET',200);
     expect(verified.current.id).toBe(after.id);
     expect(verified.history.map(r=>r.id)).toEqual([after.id,before.id]);
+    const managerCorrections=page.getByRole('region',{name:'Assigned inspection corrections'});
+    await expect(managerCorrections.getByRole('button',{name:'Verify repair & reinspection'})).toHaveCount(0);
+    const attemptHistory=visibleInspection(page).locator('details').filter({has:page.getByText(/^Inspection attempt history/)}).first();
+    await attemptHistory.locator('summary').click();
+    await attemptHistory.getByLabel('Attempt title').fill('Synthetic passing bracket reinspection');
+    await attemptHistory.getByLabel('Visit date').fill(day(-1));
+    await attemptHistory.getByLabel('Inspector or authority').fill('Synthetic inspector');
+    await attemptHistory.getByLabel('Recorded outcome').selectOption('passed');
+    await attemptHistory.getByLabel('Findings or required corrections').fill('Synthetic rework was inspected and passed.');
+    await attemptHistory.getByLabel('Authority reference').fill('SYN-RECORDED-PASS');
+    const [passingResponse]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===operations&&r.request().method()==='POST'),
+      attemptHistory.getByRole('button',{name:'Record completed attempt'}).click(),
+    ]);
+    expect(passingResponse.status(),await passingResponse.text()).toBe(201);
+    const passing=await passingResponse.json() as Native;
+    expect(passing.data).toMatchObject({inspectionId:inspection.id,outcome:'passed',reference:'SYN-RECORDED-PASS'});
+    const verify={action:'verify',expectedVersion:replaced.submitted.version,reinspectionId:passing.id};
+    await send(await useTechnician(),tenant,workPath,'PATCH',403,verify);
+    await useManager();
+    const managerReview=await board(page);
+    const recordedPass=managerReview.getByRole('combobox',{name:'Passing reinspection',exact:true});
+    await expect(recordedPass.getByRole('option',{name:'Synthetic passing bracket reinspection · SYN-RECORDED-PASS',exact:true})).toHaveAttribute('value',passing.id);
+    await recordedPass.selectOption({value:passing.id},{timeout:15_000});
+    await expect(recordedPass).toHaveValue(passing.id);
+    const [verifiedResponse]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===workPath&&r.request().method()==='PATCH'),
+      managerReview.getByRole('button',{name:'Verify repair & reinspection'}).click(),
+    ]);
+    expect(verifiedResponse.status(),await verifiedResponse.text()).toBe(200);
+    expect(verifiedResponse.request().postDataJSON()).toEqual(verify);
+    await managerReview.getByRole('button',{name:'Open recorded passing visit',exact:true}).click();
+    await expect(visibleInspection(page).getByRole('listitem').filter({hasText:'Authority reference: SYN-RECORDED-PASS'})).toBeFocused();
     const final=await send<{records:Native[]}>(page,tenant,operations,'GET',200);
     expect(final.records.find(r=>r.id===failure.id)).toEqual(failure);
     expect(final.records.find(r=>r.id===inspection.id)).toEqual(inspection);
     expect(final.records.find(r=>r.id===original.evidence.id)).toEqual(original.evidence);
-    expect(final.records.filter(r=>r.data.inspectionId===inspection.id&&r.data.outcome)).toEqual([failure]);
+    expect(final.records.find(r=>r.id===replaced.evidence.id)).toEqual(replaced.evidence);
+    expect(final.records.find(r=>r.id===passing.id)).toEqual(passing);
+    expect(final.records.filter(r=>r.data.inspectionId===inspection.id&&r.data.outcome).map(r=>r.id).sort()).toEqual([failure.id,passing.id].sort());
     expect((await send<{records:Native[]}>(page,tenant,path,'GET',200)).records[0]).toMatchObject({
-      status:'submitted',data:{evidenceId:replaced.evidence.id,submittedBy:technician.id,due:day(3)},
+      status:'verified',version:replaced.submitted.version+1,data:{evidenceId:replaced.evidence.id,
+        submittedBy:technician.id,verifiedBy:manager.id,reinspectionId:passing.id,due:day(3)},
     });
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   }finally{
