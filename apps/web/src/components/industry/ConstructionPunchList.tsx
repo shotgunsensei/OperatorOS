@@ -7,7 +7,8 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Fields=Record<string,string|number|boolean|null>;
 type Evidence={id:string;title:string;data:Fields};
 type Review={id:string;status:'returned'|'accepted';attempt:number;reviewNote:string;afterReference:string;reviewedAt:string};
-type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;reviewHistory?:Review[]};
+type Handoff={id:string;recordedAt:string;oldAssigneeId:string;newAssigneeId:string;reason:string};
+type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReassign?:boolean;needsFreshProof?:boolean;reviewHistory?:Review[];handoffs?:Handoff[]};
 type Team={id:string;name:string};
 const stages={open:'Assigned',ready:'Ready for acceptance',rework:'Returned for rework',accepted:'Accepted'};
 const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
@@ -131,7 +132,24 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
             <p>{decision.reviewNote}</p><small>Reviewed after-work reference: {decision.afterReference}</small>
           </li>)}</ol>
         </details>:null}
+        {!!row.handoffs?.length&&<details><summary>Assignment history ({row.handoffs.length})</summary>
+          <ol>{row.handoffs.map(h=><li key={h.id}>
+            <strong>{team.find(person=>person.id===h.oldAssigneeId)?.name??'Prior team member'} → {team.find(person=>person.id===h.newAssigneeId)?.name??'Replacement team member'}</strong>
+            <p>{h.reason}</p><small>{h.recordedAt}</small>
+          </li>)}</ol>
+        </details>}
+        {canManage&&canWrite&&row.canReassign&&team.some(person=>person.id!==row.data.assigneeId)&&<details><summary>Reassign open punch work</summary>
+          <form key={row.version} style={form} onSubmit={e=>void save(e,'/'+row.id,f=>({action:'reassign',expectedVersion:row.version,
+            expectedAssigneeId:String(row.data.assigneeId),assigneeId:val(f,'assignee'),reason:val(f,'reason')}),
+            'Punch work reassigned. The new worker must record fresh after-work proof.')}>
+            <label>Replacement worker <select name="assignee" required defaultValue=""><option value="" disabled>Select a different worker</option>
+              {team.filter(person=>person.id!==row.data.assigneeId).map(person=><option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+            <label>Why this assignment is changing <textarea name="reason" minLength={4} maxLength={750} required/></label>
+            <button style={buttonStyles.secondary} disabled={working} type="submit">Confirm exact new assignment</button>
+          </form>
+        </details>}
         {row.status==='accepted'&&<p>Accepted notes: {String(row.data.acceptance)}</p>}
+        {row.canSubmit&&row.needsFreshProof&&<small>For this handoff, record your own new after-work reference before submitting.</small>}
         {canWrite&&row.canSubmit&&(after.length?<form style={form}
           onSubmit={e=>void save(e,'/'+row.id,f=>({action:'submit',expectedVersion:row.version,afterEvidenceId:val(f,'after')}),'After-work proof recorded.')}>
           <label>Your after-work reference <select name="after" required defaultValue=""><option value="" disabled>Select your recorded proof</option>

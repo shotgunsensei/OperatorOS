@@ -12,6 +12,7 @@ const create=z.object({requestId:uuid,title:z.string().trim().min(2).max(160),lo
   trade:z.string().trim().min(1).max(120),assigneeId:uuid,beforeEvidenceId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const revision=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const change=z.discriminatedUnion('action',[
+  z.object({action:z.literal('reassign'),expectedVersion:revision,expectedAssigneeId:uuid,assigneeId:uuid,reason:z.string().trim().min(4).max(750)}).strict(),
   z.object({action:z.literal('submit'),expectedVersion:revision,afterEvidenceId:uuid}).strict(),
   z.object({action:z.literal('accept'),expectedVersion:revision,acceptance:z.string().trim().min(1).max(750)}).strict(),
   z.object({action:z.literal('return'),expectedVersion:revision,reason:z.string().trim().min(1).max(750)}).strict(),

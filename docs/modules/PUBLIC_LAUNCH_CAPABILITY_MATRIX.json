@@ -7469,7 +7469,7 @@
       "type": "apiRoute",
       "key": "GET base",
       "source": "apps/api/src/routes/construction-punch-list-routes.ts",
-      "line": 31,
+      "line": 32,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -10052,7 +10052,7 @@
       "type": "apiRoute",
       "key": "PATCH base+'/:id'",
       "source": "apps/api/src/routes/construction-punch-list-routes.ts",
-      "line": 43,
+      "line": 44,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -13720,7 +13720,7 @@
       "type": "apiRoute",
       "key": "POST base",
       "source": "apps/api/src/routes/construction-punch-list-routes.ts",
-      "line": 37,
+      "line": 38,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -38279,15 +38279,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 40,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 43,
+      "line": 41,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38303,7 +38295,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 66,
+      "line": 45,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38311,7 +38303,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 71,
+      "line": 67,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38319,7 +38311,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 85,
+      "line": 72,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38327,7 +38319,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 110,
+      "line": 86,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
+      "line": 111,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -38335,7 +38335,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 112,
+      "line": 113,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -38343,7 +38343,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 115,
+      "line": 116,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38351,7 +38351,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 137,
+      "line": 145,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -38359,7 +38359,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 139,
+      "line": 148,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38367,7 +38367,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 144,
+      "line": 155,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
+      "line": 157,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -38375,7 +38383,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
-      "line": 150,
+      "line": 162,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionPunchList.tsx",
+      "line": 168,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
