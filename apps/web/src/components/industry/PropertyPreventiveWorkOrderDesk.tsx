@@ -13,6 +13,34 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
  const suffix='/occurrences/'+encodeURIComponent(dueOn);
  const [review,setReview]=useState<Review|null>(null),[archive,setArchive]=useState<Archive|null>(null);
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [archiveDate,setArchiveDate]=useState(''),[archiveError,setArchiveError]=useState(''),[archiveBusy,setArchiveBusy]=useState(false);
+ const archiveScope=JSON.stringify([tenantId,planId]);
+ const currentArchiveScope=useRef(archiveScope);currentArchiveScope.current=archiveScope;
+ const archivedRequest=useRef<AbortController|null>(null);
+ useEffect(()=>{
+  setArchiveDate('');setArchiveError('');setArchiveBusy(false);
+  return ()=>{archivedRequest.current?.abort();archivedRequest.current=null;};
+ },[tenantId,planId]);
+ async function findArchived(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  const chosen=archiveDate;
+  const stamp=new Date(chosen+'T00:00:00Z');
+  if(!onOpenOrder||!/^20\d{2}-\d{2}-\d{2}$/.test(chosen)||!Number.isFinite(+stamp)||stamp.toISOString().slice(0,10)!==chosen)return;
+  archivedRequest.current?.abort();const c=new AbortController();archivedRequest.current=c;
+  setArchiveError('');setArchiveBusy(true);
+  try{
+   const fresh=await request<Review>(c.signal,'/occurrences/'+encodeURIComponent(chosen));
+   if(c.signal.aborted||currentArchiveScope.current!==archiveScope||getActiveTenantId()!==tenantId)return;
+   const r=fresh?.receipt,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+   if(!r||r.dueOn!==chosen||!['eligible','occurrence-changed'].includes(fresh.status)||fresh.canCreate!==false||
+      typeof r.workOrderId!=='string'||!uuid.test(r.workOrderId)||typeof r.unitId!=='string'||!uuid.test(r.unitId)||
+      typeof r.sourceDigest!=='string'||!(/^[a-f0-9]{64}$/).test(r.sourceDigest)||
+      (fresh.status==='eligible'&&fresh.sourceDigest!==r.sourceDigest)||
+      !['reported','assigned','scheduled','awaiting_acceptance','accepted'].includes(fresh.workState??''))throw 404;
+   onOpenOrder({workOrderId:r.workOrderId,unitId:r.unitId});
+  }catch{if(!c.signal.aborted)setArchiveError('No verified native work order is available for that exact date.');}
+  finally{if(archivedRequest.current===c){archivedRequest.current=null;setArchiveBusy(false);}}
+ }
  const active=useRef<AbortController|null>(null);
  async function request<T>(signal:AbortSignal,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw 403;
@@ -70,7 +98,15 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
   {review?.receipt&&<div><p>Current receipt: {review.receipt.workOrderId}. Native work state: {review.workState}.</p>
     {mayOpen(review.workState)&&<button type="button" disabled={busy} onClick={()=>void openExact(review.receipt!)}>Open linked work order</button>}
   </div>}
-  {!!archive?.receipts.length&&<details><summary>Work order receipt history</summary><ul>
+  {archive&&<details><summary>Work order receipt history</summary>
+   {onOpenOrder&&<form aria-label="Find archived preventive work order" onSubmit={findArchived}>
+    <label>Original due date (UTC) <input type="date" value={archiveDate} required onChange={e=>{
+     archivedRequest.current?.abort();archivedRequest.current=null;setArchiveBusy(false);setArchiveError('');setArchiveDate(e.target.value);
+    }}/></label>
+    <div><button type="submit" disabled={archiveBusy||!archiveDate}>Find and open archived work order</button></div>
+    {archiveError&&<p role="alert">{archiveError}</p>}
+   </form>}
+   <ul>
    {archive.receipts.map(row=><li key={row.workOrderId}>{row.dueOn}: {row.workOrderId} ({row.workState})
     {mayOpen(row.workState)&&row.workOrderId!==review?.receipt?.workOrderId&&<button type="button" disabled={busy}
       onClick={()=>void openExact(row)}>Open linked work order for {row.dueOn}</button>}</li>)}

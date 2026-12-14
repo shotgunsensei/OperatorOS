@@ -119,3 +119,31 @@ test('390px verifies due source and records one unassigned work order',async({pa
  expect(originReads).toBe(2);
 
 });
+
+test('390px opens an archived occurrence outside the capped list and refuses a mismatched returned date',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const digest='e'.repeat(64),date='2025-12-12',receipt={dueOn:date,workOrderId:randomUUID(),unitId,sourceDigest:digest};
+ let reads=0;
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path==='/native')return {status:200,body:{capabilities:{manager:true},records:[{id:receipt.workOrderId,tenantId,kind:'maintenance',
+    status:'reported',version:1,title:'Archived exact work order',data:{unitId,category:'other',dueDate:date},updatedAt:date+'T00:00:00.000Z'}]}};
+  if(path==='/history')return {status:200,body:{receipts:Array.from({length:100},()=>({...receipt,workOrderId:randomUUID(),dueOn:'2026-01-01',workState:'reported'})),more:true}};
+  if(path==='/occurrences/'+date){reads++;return {status:200,body:{status:'occurrence-changed',sourceDigest:null,canCreate:false,workState:'reported',
+   receipt:reads===1?receipt:{...receipt,dueOn:'2025-12-13'}}};}
+  return {status:200,body:{status:'occurrence-changed',sourceDigest:null,receipt:null,workState:null,canCreate:false}};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByText('Work order receipt history',{exact:true}).click();
+ await expect(page.getByText('Showing the most recent 100 receipts.')).toBeVisible();
+ const form=page.getByRole('form',{name:'Find archived preventive work order'});
+ await form.getByLabel('Original due date (UTC)').fill(date);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(page.getByRole('heading',{name:'Archived exact work order'})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.reload();await page.getByText('Work order receipt history',{exact:true}).click();
+ await form.getByLabel('Original due date (UTC)').fill(date);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(form.getByRole('alert')).toContainText('No verified native work order');
+ expect(reads).toBe(2);
+});
