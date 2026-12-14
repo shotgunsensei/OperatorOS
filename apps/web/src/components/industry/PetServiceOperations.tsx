@@ -7,7 +7,7 @@ import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import {PetEligibilityDesk} from './PetEligibilityDesk';
+import {PetEligibilityDesk,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
 import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
@@ -237,6 +237,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
   const [editingProfile, setEditingProfile] = useState<'household' | 'pet' | null>(null);
+  const [eligibilityTarget,setEligibilityTarget]=useState<(PetEligibilityTarget&{tenantId:string})|null>(null);
+  const selectedEligibility=eligibilityTarget?.tenantId===tenantId?eligibilityTarget:undefined;
   const [inspecting,setInspecting]=useState<{id:string;version:number;roomId:string;date:string}|null>(null);
   const [editing, setEditing] = useState<{ id: string; kind: 'move' | 'complete' } | null>(null);
   const ready = !store.loading && !store.working;
@@ -360,7 +362,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     {store.canManage&&canWrite&&<PetContactManager key={tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
-    <PetEligibilityDesk key={tenantId} store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready}/>
+    <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version:'range')}
+      store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
+      target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
     <PetStaffRequestIntake key={tenantId} store={store} canWrite={canWrite}/>
     <PetWorkerCoverage key={tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
     <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
@@ -450,6 +454,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} ready={ready}/>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
+                {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
+                  onClick={()=>{
+                    setEligibilityTarget({tenantId,id:row.id,version:row.version,date:s(row,'date')});
+                    requestAnimationFrame(()=>document.getElementById('pet-eligibility-queue')?.focus());
+                  }}>Review this visit’s eligibility</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>

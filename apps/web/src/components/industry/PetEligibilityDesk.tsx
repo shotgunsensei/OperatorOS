@@ -16,6 +16,7 @@ const labels={
 };
 type Entry={visitId:string;visitVersion:number;pet:string;date:string;localTime:string;code:keyof typeof labels;
   validThrough:string|null;proof:string;renewalEligible?:boolean;reviewed:{disposition:string;recordedAt:string}|null};
+export type PetEligibilityTarget={id:string;version:number;date:string};
 type Queue={start:string;through:string;complete:boolean;items:Entry[]};
 const layout={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'},
@@ -25,10 +26,10 @@ const layout={
   quiet:{color:semantic.textMuted,margin:0},
 } satisfies Record<string,CSSProperties>;
 
-export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
-  store:Store;tenantId:string;defaultDay:string;canWrite:boolean;ready:boolean;
+export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,target,onClearTarget}:{
+  store:Store;tenantId:string;defaultDay:string;canWrite:boolean;ready:boolean;target?:PetEligibilityTarget;onClearTarget?:()=>void;
 }){
-  const [day,setDay]=useState(defaultDay),[days,setDays]=useState('7');
+  const [day,setDay]=useState(target?.date??defaultDay),[days,setDays]=useState(target?'1':'7');
   const [result,setResult]=useState<Queue|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [renewing,setRenewing]=useState<string|null>(null),[renewalNotice,setRenewalNotice]=useState('');
   const pending=useRef<AbortController|null>(null);
@@ -37,9 +38,14 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
     return ()=>pending.current?.abort();
   },[tenantId,store.canManage]);
   if(!store.canManage)return null;
+  const targetCurrent=!target||store.records.some(item=>item.tenantId===tenantId&&item.kind==='service_booking'&&
+    item.id===target.id&&item.version===target.version&&item.status==='booked'&&item.data.date===target.date);
+  const exactItems=result?.items.filter(item=>!target||
+    (item.visitId===target.id&&item.visitVersion===target.version&&item.date===target.date))??[];
+  const visibleItems=target&&(!targetCurrent||exactItems.length!==1)?[]:exactItems;
   function reset(){pending.current?.abort();setResult(null);setError('');setBusy(false);setRenewing(null);setRenewalNotice('');}
   async function load(){
-    if(getActiveTenantId()!==tenantId){reset();return;}
+    if(getActiveTenantId()!==tenantId||!targetCurrent){reset();return;}
     pending.current?.abort();
     const controller=new AbortController();
     pending.current=controller;
@@ -50,6 +56,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
         {headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
       if(!res.ok)throw new Error('Could not load the private eligibility queue. Check access and reload.');
       const data=await res.json() as Queue;
+      if(target&&(data.start!==target.date||data.through!==target.date))throw new Error('The selected visit date could not be verified.');
       if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setResult(data);
     } catch(err) {
       if(!controller.signal.aborted)setError(err instanceof Error?err.message:'Could not load the review queue.');
@@ -58,7 +65,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
   async function record(event:FormEvent<HTMLFormElement>,row:Entry){
     event.preventDefault();
     const disposition=String(new FormData(event.currentTarget).get('disposition')??'');
-    if(!disposition||getActiveTenantId()!==tenantId)return;
+    if(!ready||busy||!targetCurrent||!disposition||getActiveTenantId()!==tenantId)return;
     try{
       await store.create({kind:'eligibility_desk_receipt',title:'Eligibility queue review',status:'recorded',
         data:{visitId:row.visitId,visitVersion:row.visitVersion,proof:row.proof,disposition}});
@@ -67,7 +74,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
   }
   async function renew(event:FormEvent<HTMLFormElement>,row:Entry){
     event.preventDefault();
-    if(!ready||busy||!row.renewalEligible||!canWrite||getActiveTenantId()!==tenantId)return;
+    if(!ready||busy||!targetCurrent||!row.renewalEligible||!canWrite||getActiveTenantId()!==tenantId)return;
     const form=new FormData(event.currentTarget);
     const validThrough=String(form.get('through')??''),source=String(form.get('source')??'');
     if(!form.has('verified')||!validThrough||!source)return;
@@ -94,21 +101,25 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready}:{
       if(!controller.signal.aborted){setResult(null);setRenewing(null);setError(err instanceof Error?err.message:'Could not confirm the renewal.');}
     }finally{if(!controller.signal.aborted)setBusy(false);}
   }
-  return <section aria-label="Private service eligibility queue" style={layout.panel}>
+  return <section id="pet-eligibility-queue" tabIndex={-1} aria-label="Private service eligibility queue" style={layout.panel}>
     <h2 style={{margin:0}}>Service eligibility queue</h2>
     <p style={layout.quiet}>Review booked visits against recorded eligibility and intake. Recording a decision does not clear a pet, move a booking, or send a message.</p>
+    {target&&<p style={layout.quiet}>Reviewing one selected appointment on {target.date}. Other visits are not shown.</p>}
+    {target&&!targetCurrent&&<p role="status">The selected appointment changed. Reopen it from the visit agenda.</p>}
     <form style={layout.row} onSubmit={event=>{event.preventDefault();void load();}}>
-      <label style={layout.field}>Review from<input aria-label="Review from" type="date" required value={day} disabled={busy} style={layout.input} onChange={e=>{reset();setDay(e.target.value);}}/></label>
-      <label style={layout.field}>Review window<select style={layout.input} value={days} disabled={busy} onChange={e=>{reset();setDays(e.target.value);}}>
+      <label style={layout.field}>Review from<input aria-label="Review from" type="date" required value={day} disabled={busy||Boolean(target)} style={layout.input} onChange={e=>{reset();setDay(e.target.value);}}/></label>
+      <label style={layout.field}>Review window<select style={layout.input} value={days} disabled={busy||Boolean(target)} onChange={e=>{reset();setDays(e.target.value);}}>
         <option value="1">One day</option><option value="7">Seven days</option><option value="30">Thirty days</option>
       </select></label>
-      <button type="submit" disabled={busy} style={buttonStyles.secondary}>Scan booked visits</button>
+      <button type="submit" disabled={busy||(Boolean(target)&&(!ready||!targetCurrent))} style={buttonStyles.secondary}>{target?'Check selected appointment':'Scan booked visits'}</button>
+      {target&&<button type="button" onClick={onClearTarget} style={buttonStyles.secondary}>Return to date range</button>}
     </form>
     {error&&<p role="alert">{error}</p>}
     {renewalNotice&&<p role="status">{renewalNotice}</p>}
     {result&&!result.complete&&<p role="status">More than 80 visits in this window. Select a shorter window; no partial results are shown.</p>}
-    {result?.complete&&!result.items.length&&<p role="status">No eligibility issues flagged in this date range.</p>}
-    {result?.complete&&result.items.map(row=><article key={row.visitId} style={layout.panel} aria-label={row.pet+' eligibility'}>
+    {result?.complete&&!target&&!visibleItems.length&&<p role="status">No eligibility issues flagged in this date range.</p>}
+    {result?.complete&&target&&targetCurrent&&!visibleItems.length&&<p role="status">No current exception matched this exact appointment version. This is not a clearance; reopen the appointment if it changed.</p>}
+    {result?.complete&&visibleItems.map(row=><article key={row.visitId} style={layout.panel} aria-label={row.pet+' eligibility'}>
       <strong>{row.pet} · {row.date} {row.localTime}</strong>
       <p style={layout.quiet}>{labels[row.code]}{row.validThrough?' · valid through '+row.validThrough:''}</p>
       {row.reviewed?<p role="status">Review recorded · {row.reviewed.disposition==='monitor_expiry'?'Monitor expiry':'Follow-up required'}. The evidence above is unchanged.</p>:
