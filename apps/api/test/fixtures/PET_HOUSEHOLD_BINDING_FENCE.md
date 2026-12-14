@@ -1,0 +1,13 @@
+# Disposable Pet external-subject boundary proof
+
+This registers only when a synthetic test passes a trusted fixture authority reader and manifest reader and the environment is explicitly a disposable test database. No application registrar imports these files. A signed ordinary subject does not acquire workspace access: only a current, externally supplied single subject→tenant→household authority plus one manager-bound version can cross the manifest read fence. Neither the signed viewer nor a manager can choose a household by email, contact name, or generic account membership.
+
+Bindings and revocations run under one same-subject transaction lock. Revoked proof IDs and older sequences cannot be reused. The signed test asserts that unsafe or conflicting authority and revoked/inactive bindings do not call the manifest reader at all, and that valid scopes receive only a synthetic count. The injected authority is not a hosted identity, consent, account-provisioning or global egress service. This is a failure-boundary proof, not authorization to expose a real customer portal or mount a production route.
+
+## Pending timing request rehearsal
+
+This fixture also records one pending timing request on an exact still-booked visit version. The signed subject's current explicitly trusted external proof and binding determine the tenant and household. The existing booking determines the pet. A caller cannot specify another tenant, household, pet, date for immediate booking, price, notification, or staff authority. Preferred dates are real future civil dates within fourteen days of the recorded visit, and a time window is a preference, not availability or a scheduling decision.
+
+The fixture serializes current subject/binding checks with the existing Pet tenant booking lock. An exact retry of the same request can only return its receipt while authority and original booking version are still current. A competing or changed request is refused; a replacement authority cannot replay the earlier binding's record. The response is private/no-store and says pending. The signed test verifies two owners and two separate households, successful and denied paths, deliberately changed native booking version, and unchanged native visits, billing and messages. No actual schedule, notification, agreement, payment or care record changes.
+
+Normal startup still has no fixture routes. The request path also verifies the marked loopback scratch database before writing, and never treats the fixture as a production identity provider or grants a staff role. No live customer data, invitation or self-service portal is enabled.
