@@ -431,6 +431,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(previewMenu.getByText(/future stock|physical count|menu version/i)).toHaveCount(0);
   await expect(previewMenu.getByRole('link')).toHaveCount(0);
   await expect(previewMenu.getByRole('form')).toHaveCount(0);
+  // The signed real host must withdraw the displayed price before its next poll.
+  try{
+    await page.context().setOffline(true);
+    await expect(previewMenu.getByRole('status')).toHaveText('Offline. Reconnect to verify the staff menu.',{timeout:1500});
+    await expect(previewMenu.getByText('Standard · $3.00',{exact:true})).toHaveCount(0);
+  }finally{await page.context().setOffline(false);}
+  await expect(previewMenu.getByText('Standard · $3.00',{exact:true})).toBeVisible();
   const overlappingStop=randomUUID(),overlapDb=new Client({connectionString:database.url});
   await overlapDb.connect();
   try{

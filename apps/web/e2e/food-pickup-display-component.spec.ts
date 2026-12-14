@@ -26,7 +26,10 @@ test.beforeAll(async()=>{
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import Pickup from './src/components/industry/FoodTruckPickupDisplayPilot';
-      createRoot(document.getElementById('fixture')).render(<Pickup tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} />);
+      import Menu from './src/components/industry/FoodTruckPickupMenuPreview';
+      createRoot(document.getElementById('fixture')).render(location.search==='?menu'
+        ? <Menu tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} stop="synthetic-stop" />
+        : <Pickup tenant=${JSON.stringify(tenant)} station=${JSON.stringify(station)} />);
     `},
     bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"test"'},
@@ -46,6 +49,7 @@ test.beforeAll(async()=>{
           return result;
         }
         export const foodRegisterApi={
+          pickupMenuPreview:(tenant,stop,station,signal)=>send(tenant,'/menu/'+station+'/'+stop,'GET',undefined,signal),
           pickupBoard:(tenant,station,signal)=>send(tenant,path(station)+'/board','GET',undefined,signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
           endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
@@ -153,4 +157,38 @@ test('390px disposition retries the exact server-accepted reference after a lost
   expect(boundary.dispositions[0]).toMatchObject({action:'collected',commandId:expect.stringMatching(/^[0-9a-f-]{36}$/)});
   expect(boundary.dispositions[1]).toEqual(boundary.dispositions[0]);
   expect(boundary.denied).toEqual([]);
+});
+
+test('390px staff menu clears immediately offline, and reconnect rechecks before exposing labels',async({page,context})=>{
+  const path='/menu/'+station+'/synthetic-stop';
+  let requested=0, restore!:()=>void;
+  const release=new Promise<void>(resolve=>{restore=resolve;});
+  await context.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort('blockedbyclient');
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="fixture"></div></html>'});
+    if(url.pathname!==path||request.method()!=='GET'||request.headers()['x-tenant-id']!==tenant)return route.abort('blockedbyclient');
+    if(++requested>1){await release;return route.fulfill({json:{status:'unavailable'}}).catch(()=>{});}
+    return route.fulfill({json:{status:'current',stopLabel:'Signed stop',menuLabel:'Signed menu',
+      start:'2090-10-19T21:15:00Z',end:'2090-10-19T21:45:00Z',
+      items:[{label:'Pickup lemonade',soldOut:true,variants:[{label:'Standard',baseCents:300}]}]}});
+  });
+  await page.goto(origin+'/?menu');
+  await page.addScriptTag({content:bundle});
+  const menu=page.getByRole('region',{name:'Private pickup menu preview'});
+  await menu.getByRole('button',{name:'Preview pickup menu for staff'}).click();
+  await expect(menu.getByText('Pickup lemonade')).toBeVisible();
+  await expect(menu.getByText('Marked sold out')).toBeVisible();
+  try{
+    await context.setOffline(true);
+    await expect(menu.getByRole('status')).toHaveText('Offline. Reconnect to verify the staff menu.',{timeout:1500});
+    await expect(menu.getByText('Pickup lemonade')).toHaveCount(0);
+    await context.setOffline(false);
+    await expect.poll(()=>requested,{timeout:1500}).toBeGreaterThan(1);
+    await expect(menu.getByRole('status')).toHaveText('Checking the current reviewed stop menu…');
+    await expect(menu.getByText('Marked sold out')).toHaveCount(0);
+  }finally{restore();}
+  await expect(menu.getByRole('status')).toContainText('No current preview');
+  await expect(menu.getByText('Pickup lemonade')).toHaveCount(0);
 });
