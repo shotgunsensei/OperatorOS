@@ -27,16 +27,21 @@ async function patch(page:Page,tenant:string,path:string,body:unknown){
 const exact=(route:string,method='POST')=>(res:{url():string;request():{method():string}})=>
   new URL(res.url()).origin===app&&new URL(res.url()).pathname===route&&res.request().method()===method;
 
-test('Exact-host phone coordinator increases free-event capacity and revalidates seating without overwriting prior readiness',async({page,context,request})=>{
+test('Exact-host phone coordinator promotes a waiting adult and revalidates seating without overwriting prior readiness',async({page,context,request})=>{
   test.setTimeout(120_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='church-capacity-'+randomUUID()+'@example.test';
   const password='Church-Capacity-Disposable-519!';
   const address='10.78.38.41';
+  const waitingEmail='church-capacity-waiting-'+randomUUID()+'@example.test';
   const signup=await request.post(apiUrl+'/v1/auth/register',{headers:{
     host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':address,
   },data:{email:managerEmail,password,name:'Synthetic event coordinator'}});
   expect(signup.status(),await signup.text()).toBe(202);
+  const waitingSignup=await request.post(apiUrl+'/v1/auth/register',{headers:{
+    host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https','x-forwarded-for':address,
+  },data:{email:waitingEmail,password,name:'Synthetic waiting adult'}});
+  expect(waitingSignup.status(),await waitingSignup.text()).toBe(202);
   const pg=new Client({connectionString:database.url});
   await pg.connect();
   let promoted=false,moduleId:string|undefined;
@@ -109,23 +114,37 @@ test('Exact-host phone coordinator increases free-event capacity and revalidates
       from:date,through:date,proofRef:'QF-EXACTCAPACITY',adultAttestation:'verified'});
     const vacancy=await record('coverage','Synthetic opening desk',{serviceId,assignment:'',volunteerId:'',handoff:'',qualificationCode:'EVENT-DESK'});
     const duty=await stage(await stage(vacancy,'assigned',{assignment:'Synthetic qualified opener',volunteerId:adult.id}),'confirmed');
-    const event=await stage(await record('church_free_event',title,{date,time:'10:30',location,capacity:'2'}),'open');
+    const event=await stage(await record('church_free_event',title,{date,time:'10:30',location,capacity:'1'}),'open');
+    const attendees=await pg.query<{id:string}>('SELECT id FROM users WHERE email=$1',[waitingEmail]);
+    expect(attendees.rows).toHaveLength(1);
+    const waiter=attendees.rows[0].id;
+    await pg.query("INSERT INTO tenant_users(tenant_id,user_id,role) VALUES ($1,$2,'member')",[tenant,waiter]);
+    const held=await json(page,tenant,ops+'/free-events/request',{action:'register',eventId:event.id,
+      eventVersion:event.version,requestId:randomUUID()});
+    expect(held).toMatchObject({status:200,body:{status:'confirmed'}});
+    // Seed the initial waiting row in the disposable database so the signed
+    // browser can stay in the actual coordinator session throughout the promotion.
+    const waiting=await pg.query<{id:string}>(`INSERT INTO module_workflow_items
+      (tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,'industry_v1:church_free_registration','Free event registration','waitlisted',$4) RETURNING id`,
+      [tenant,waiter,slug,JSON.stringify({eventId:event.id})]);
+    const waitingId=waiting.rows[0].id;
     const readiness=ops+'/free-events-readiness/'+event.id,cap=ops+'/free-events/'+event.id+'/coordinator/increase-capacity';
     const plan={eventVersion:event.version,roomReservationId:booking.id,roomReservationVersion:booking.version,serviceId,serviceVersion:1,
-      coverageId:duty.id,coverageVersion:duty.version,durationMinutes:60,verifiedSeatLimit:2,deskPlan:'alternate-desk-verified',
+      coverageId:duty.id,coverageVersion:duty.version,durationMinutes:60,verifiedSeatLimit:1,deskPlan:'alternate-desk-verified',
       adultLeadVerified:true,seatLimitVerified:true};
     const checked=await json(page,tenant,readiness+'/review',plan);
     expect(checked.status,JSON.stringify(checked.body)).toBe(200);
     const sealed=await json(page,tenant,readiness+'/release',{...plan,expectedDigest:checked.body.review.digest,confirmed:true});
     expect(sealed.status,JSON.stringify(sealed.body)).toBe(201);
     const original=sealed.body.receipt;
-    expect(original.checks.seats).toBe(2);
+    expect(original.checks.seats).toBe(1);
 
     await page.goto(app+'/app/apps/'+slug);
     await page.getByRole('button',{name:/Volunteer roster/}).click();
     await page.getByText('Free events and waitlists',{exact:true}).click();
     const card=page.getByRole('article',{name:title,exact:true});
-    await expect(card.getByText(/2 seats · open/)).toBeVisible();
+    await expect(card.getByText(/1 seats · open/)).toBeVisible();
     const workspace=card.getByText('Internal event readiness and opening handoff',{exact:true});
     await workspace.click();
     await card.getByRole('button',{name:'Check latest internal release',exact:true}).click();
@@ -133,25 +152,36 @@ test('Exact-host phone coordinator increases free-event capacity and revalidates
 
     await card.getByRole('button',{name:'Review higher registration limit',exact:true}).click();
     const increase=card.getByRole('form',{name:'Review exact registration limit increase'});
-    await increase.getByLabel('New registration limit',{exact:true}).fill('3');
+    await increase.getByLabel('New registration limit',{exact:true}).fill('2');
     await increase.getByRole('combobox',{name:'Reason for increasing',exact:true}).selectOption('seating-plan-reviewed');
     await increase.getByRole('checkbox',{name:/new internal registration limit is appropriate/}).check();
     const [raised]=await Promise.all([page.waitForResponse(exact(cap)),
       increase.getByRole('button',{name:'Confirm registration limit increase',exact:true}).click()]);
     expect(raised.status()).toBe(200);
-    expect(raised.request().postDataJSON()).toMatchObject({eventVersion:event.version,expectedCapacity:2,capacity:3,
+    expect(raised.request().postDataJSON()).toMatchObject({eventVersion:event.version,expectedCapacity:1,capacity:2,
       seatLimitVerified:true,confirmed:true});
     const capacity=await raised.json();
-    expect(capacity).toMatchObject({capacity:3,newVersion:event.version+1,promotedCount:0});
-    await expect(page.getByRole('status').filter({hasText:capacity.receiptId})).toContainText('Registration limit increased to 3');
+    expect(capacity).toMatchObject({capacity:2,newVersion:event.version+1,promotedCount:1});
+    await expect(page.getByRole('status').filter({hasText:capacity.receiptId})).toContainText('Registration limit increased to 2 · 1 promoted from the waitlist');
     // During and after the authorized reload the old open details can remain as an inert transition.
     // Locate the exact fresh server-backed card, then open its own summary if it remounted closed.
-    const updatedCard=page.locator('article[aria-label="'+title+'"]').filter({hasText:'3 seats · open'});
+    const updatedCard=page.locator('article[aria-label="'+title+'"]').filter({hasText:'2 seats · open'});
     await expect(updatedCard).toHaveCount(1);
     const eventsDetails=updatedCard.locator('xpath=..');
     const opening=eventsDetails.locator(':scope > summary');
     if(!await updatedCard.isVisible())await opening.click();
-    await expect(updatedCard.getByText(/3 seats · open/)).toBeVisible();
+    await expect(updatedCard.getByText(/2 seats · open/)).toBeVisible();
+    const queueRoute=ops+'/free-events/'+event.id+'/coordinator';
+    const [queueResponse]=await Promise.all([page.waitForResponse(exact(queueRoute,'GET')),
+      updatedCard.getByRole('button',{name:'Load coordinator queue',exact:true}).click()]);
+    expect(queueResponse.status()).toBe(200);
+    const {registrations}=await queueResponse.json();
+    expect(registrations).toHaveLength(2);
+    expect(registrations).toEqual(expect.arrayContaining([
+      expect.objectContaining({userId:user.id,status:'confirmed',version:1}),
+      expect.objectContaining({id:waitingId,userId:waiter,status:'confirmed',version:2}),
+    ]));
+    await expect(updatedCard.getByRole('region',{name:'Coordinator queue'})).toContainText('2 confirmed · 0 waitlisted');
     const latest=updatedCard.getByRole('button',{name:'Check latest internal release',exact:true});
     if(!await latest.isVisible())await updatedCard.getByText('Internal event readiness and opening handoff',{exact:true}).click();
     await latest.click();
@@ -163,23 +193,23 @@ test('Exact-host phone coordinator increases free-event capacity and revalidates
     await ready.getByRole('combobox',{name:'Exact approved room booking',exact:true}).selectOption(booking.id);
     await ready.getByRole('combobox',{name:'Exact confirmed adult opening duty',exact:true}).selectOption(duty.id);
     await ready.getByLabel('Reviewed event length in minutes').fill('60');
-    await ready.getByLabel('Verified operational seat limit').fill('3');
+    await ready.getByLabel('Verified operational seat limit').fill('2');
     await ready.getByRole('combobox',{name:'Opening desk plan',exact:true}).selectOption('alternate-desk-verified');
     await ready.getByRole('checkbox',{name:/exact adult opening duty/}).check();
     await ready.getByRole('checkbox',{name:/operational seat limit/}).check();
     const [rechecked]=await Promise.all([page.waitForResponse(exact(readiness+'/review')),
       ready.getByRole('button',{name:'Review exact readiness',exact:true}).click()]);
     expect(rechecked.status()).toBe(200);
-    expect(rechecked.request().postDataJSON()).toMatchObject({...plan,eventVersion:event.version+1,verifiedSeatLimit:3});
+    expect(rechecked.request().postDataJSON()).toMatchObject({...plan,eventVersion:event.version+1,verifiedSeatLimit:2});
     const reviewed=updatedCard.getByRole('region',{name:'Confirm exact internal event release'});
-    await expect(reviewed).toContainText('3 seats / 3 verified operational limit');
+    await expect(reviewed).toContainText('2 seats / 2 verified operational limit');
     await reviewed.getByRole('checkbox').check();
     const [renewed]=await Promise.all([page.waitForResponse(exact(readiness+'/release')),
       reviewed.getByRole('button',{name:'Record internal readiness release',exact:true}).click()]);
     expect(renewed.status()).toBe(201);
     const released=(await renewed.json()).receipt;
     expect(released.id).not.toBe(original.id);
-    expect(released.checks).toMatchObject({eventVersion:event.version+1,seats:3,limit:3});
+    expect(released.checks).toMatchObject({eventVersion:event.version+1,seats:2,limit:2});
     await expect(updatedCard.getByRole('status').filter({hasText:released.id})).toContainText('Readiness verified at this check');
     expect(await updatedCard.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
   } finally {
