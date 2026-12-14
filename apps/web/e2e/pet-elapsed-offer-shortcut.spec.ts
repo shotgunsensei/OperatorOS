@@ -1,0 +1,64 @@
+import { expect, test } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+
+const web=resolve(import.meta.dirname,'..');
+const require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+
+test('Phone manager focuses the exact elapsed offer in its class without recording expiry',async({page})=>{
+  const origin='http://127.0.0.1:41992',tenant='synthetic-pet-class',api='/api/modules/pet-service-manager/industry-operations';
+  const base={tenantId:tenant,version:1,updatedAt:'2027-01-01'};
+  const c=(id:string)=>({...base,id,title:id,kind:'group_class',status:'open',data:{classLabel:id,date:'2099-12-05',startTime:'10:00',duration:45,capacity:3}});
+  const w=(id:string,classId:string,offerExpiresAt:string)=>({...base,id,title:id,kind:'class_waitlist',status:'offered',
+    data:{classId,petId:'pet-'+id,offerExpiresAt,queuePosition:1}});
+  const records=[c('Selected class'),c('Other class'),
+    w('elapsed','Selected class','2000-12-05T10:00:00.000Z'),
+    w('elapsed-two','Selected class','2000-12-05T10:15:00.000Z'),
+    w('malformed','Selected class','2000-12-05'),
+    w('live','Selected class','2099-12-05T10:00:00.000Z'),
+    w('other','Other class','2000-12-05T10:00:00.000Z'),
+    ...['elapsed','elapsed-two','malformed','live','other'].map(id=>({...base,id:'pet-'+id,title:'Synthetic '+id,kind:'pet_profile',status:'active',data:{species:'Dog'}})),
+  ];
+  let manager=true,writes=0;
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Pet from './src/components/industry/PetServiceOperations';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Pet tenantId={${JSON.stringify(tenant)}} canWrite/>);
+  `},bundle:true,write:false,outfile:'pet-focus.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(req.method()!=='GET'){writes++;return route.abort();}
+    if(url.pathname===api)return route.fulfill({json:{records,nextCursor:null,capabilities:{manager}}});
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  const card=page.getByRole('article',{name:'Selected class',exact:true});
+  const other=page.getByRole('article',{name:'Other class',exact:true});
+  await expect(card.getByRole('button',{name:/Review elapsed offer/})).toHaveCount(2);
+  const exact=card.getByRole('button',{name:'Review elapsed offer for Synthetic elapsed',exact:true});
+  await expect(exact).toBeVisible();
+  await expect(card.getByRole('button',{name:'Review elapsed offer for Synthetic elapsed-two',exact:true})).toBeVisible();
+  await page.evaluate(()=>localStorage.setItem('activeTenantId','no-longer-active'));
+  await exact.click();
+  await expect(card.getByRole('group',{name:'Waitlist offer for Synthetic elapsed',exact:true})).toHaveCount(0);
+  await page.evaluate(value=>localStorage.setItem('activeTenantId',value),tenant);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await exact.click();
+  const target=card.getByRole('group',{name:'Waitlist offer for Synthetic elapsed',exact:true});
+  await expect(target).toBeFocused();
+  await expect(target).toContainText('Offer elapsed · not booked');
+  await expect(other.getByRole('region',{name:'Class waitlist'})).toHaveCount(0);
+  await expect(card.getByText('Synthetic live', {exact:false})).toBeVisible();
+  expect(writes).toBe(0);
+  manager=false;
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByRole('button',{name:/Review elapsed offer/})).toHaveCount(0);
+  expect(writes).toBe(0);
+});

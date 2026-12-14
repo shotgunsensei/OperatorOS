@@ -1,3 +1,7 @@
+## 2026-12-14 - Open a named elapsed Pet Services offer inside its own class
+
+The class card opens and focuses the selected pet's exact offered row only when its canonical UTC deadline has elapsed. It verifies active organization, current manager capability, class and offer versions, and shows no shortcut for a live or invalid deadline. The 390px synthetic workflow covered two distinct elapsed names, switching workspaces, a different class and zero writes. The existing explicit expiry record and authoritative seat checks remain unchanged; no reservation, notification, or release.
+
 ## 2026-12-14 - Exact declined roles and sealed count items are easier to reopen
 
 The Church schedule can open a replacement shortlist for an exact current signed decline, with zero writes and no assignment; manager revocation, obsolete or duplicate receipts, and generic releases do not qualify. Consignment managers can scan an original exact missing tag inside a sealed count; duplicate current stock tags, changed stock versions, and malformed sealed rows fail closed. Recount submission remains a separate action, and reopening does not change stock, original count or prior receipt. Three synthetic 390px browser cases passed. No public contact, staffing, bookkeeping or production change.
