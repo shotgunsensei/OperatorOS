@@ -3,7 +3,7 @@ import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
 import ConsignmentIntakeReview from './ConsignmentIntakeReview';
-import type {useIndustryRecords} from './useIndustryRecords';
+import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -21,8 +21,9 @@ function decimal(raw:string,maximum:number,min:number){
   if(n<min||n>maximum)throw new Error('A price or split is outside the supported range.');
   return n;
 }
-export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice}:{
+export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice,onOpenMatched}:{
   ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;
+  onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
   const parties=ops.records.filter(item=>item.kind==='consignor');
@@ -88,7 +89,7 @@ export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice}:{
           {row.sku} · {row.title} · {usd.format(row.askingCents/100)} · {conditions[row.condition]} · {row.category}
         </li>)}</ul>
         <ConsignmentIntakeReceiptDownload key={receipt.tenantId+':'+receipt.id+':'+receipt.version} receipt={receipt}/>
-        {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt} canEdit={canEdit}/>}
+        {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt} canEdit={canEdit} onOpenMatched={onOpenMatched}/>}
       </details>)}
     </section>
   </section>;

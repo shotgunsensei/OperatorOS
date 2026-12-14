@@ -11,6 +11,7 @@ const uuid=z.string().uuid().transform(id=>id.toLowerCase());
 const path=z.object({planId:uuid}).strict();
 const occurrence=z.object({planId:uuid,dueOn:dateOnly()}).strict();
 const empty=z.object({}).strict();
+const reviewBasis=z.object({unitId:uuid,dueOn:dateOnly(),asOf:dateOnly(),reviewDue:z.union([z.literal('none'),dateOnly()])}).strict();
 function dateOnly(){
   return z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
     const parsed=new Date(value+'T00:00:00Z');
@@ -48,9 +49,16 @@ export function registerPropertyPreventiveExceptionRoutes(app:FastifyInstance,en
   try{empty.parse(request.query);return await service.access(actor(request));}
   catch(error){return sendError(reply,request,error);}
  });
- app.get(base+'/:planId/missed-exceptions',read,async(request,reply)=>{
-  try{empty.parse(request.query);return await service.history(actor(request),path.parse(request.params).planId);}
+ app.get(base+'/missed-exceptions/queue',read,async(request,reply)=>{
+  try{empty.parse(request.query);return await service.queue(actor(request));}
   catch(error){return sendError(reply,request,error);}
+ });
+ app.get(base+'/:planId/missed-exceptions',read,async(request,reply)=>{
+  try{
+   const query=empty.safeParse(request.query).success?undefined:reviewBasis.parse(request.query);
+   const expected=query?{...query,reviewDue:query.reviewDue==='none'?null:query.reviewDue}:undefined;
+   return await service.history(actor(request),path.parse(request.params).planId,expected);
+  }catch(error){return sendError(reply,request,error);}
  });
  app.put(base+'/:planId/missed-exceptions/:dueOn',write,async(request,reply)=>{
   try{

@@ -10,13 +10,15 @@ const tenantId=randomUUID();
 
 
 async function installBundle(context:BrowserContext, fixture:(request:{
-  path:string;method:string;headers:Record<string,string>;body:unknown;
-})=>{status:number;body?:unknown;abort?:boolean}) {
+  path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
+})=>{status:number;body?:unknown;abort?:boolean}, screen:'review'|'queue'='review') {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
-      import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
-      createRoot(document.getElementById('root')!).render(<PropertyPreventiveExceptions tenantId={${JSON.stringify(tenantId)}} planId={${JSON.stringify(planId)}}/>);`,
+      import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
+      createRoot(document.getElementById('root')!).render(${screen==='queue'
+       ? '<PropertyPreventiveExceptionQueue tenantId={'+JSON.stringify(tenantId)+'}/>'
+       : '<PropertyPreventiveExceptions tenantId={'+JSON.stringify(tenantId)+'} planId={'+JSON.stringify(planId)+'}/>'});`,
     loader:'tsx',
   },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
     bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
@@ -31,9 +33,10 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
     if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
-    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/')&&!url.pathname.startsWith('/api/modules/hoa-property-management/preventive-maintenance/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
-    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    const path=url.pathname.startsWith(root)?url.pathname.slice(root.length):url.pathname.split('/preventive-maintenance')[1];
+    const result=fixture({path,method:req.method(),headers:req.headers(),body,query:url.searchParams});
     if(result.abort)return route.abort('failed');
     return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
   });
@@ -73,4 +76,52 @@ test('390px manager records an internal follow-up without replacing original due
  await expect(page.getByText(/internal follow-up 2026-02-14/)).toBeVisible();
  await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px manager refreshes cross-unit overdue reviews and only opens the same current signed occurrence',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitA=randomUUID(),unitB=randomUUID(),secondPlan=randomUUID();
+ const asOf='2026-02-12',original='2026-02-10';
+ let reads=0,stale=false;
+ await installBundle(context,({path,method,headers,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  expect(method).toBe('GET');
+  if(path==='/missed-exceptions/queue'){
+   reads++;
+   return {status:200,body:{asOf,hasMore:false,items:[
+    {planId,unitId:unitA,unitLabel:'Synthetic · A-17',assetLabel:'Gate latch',dueOn:original,reviewDue:null},
+    {planId:secondPlan,unitId:unitB,unitLabel:'Synthetic · B-18',assetLabel:'Walkway lighting',dueOn:'2026-02-08',reviewDue:asOf},
+   ]}};
+  }
+  if(path===''){
+   expect(Object.fromEntries(query)).toEqual({unitId:unitA,dueOn:original,asOf,reviewDue:'none'});
+   return stale?{status:409}:{status:200,body:{currentDue:original,today:asOf,exceptions:[]}};
+  }
+  if(path==='/'+secondPlan+'/missed-exceptions'){
+   expect(Object.fromEntries(query)).toEqual({unitId:unitB,dueOn:'2026-02-08',asOf,reviewDue:asOf});
+   return {status:200,body:{currentDue:'2026-02-08',today:asOf,exceptions:[
+    {originalDue:'2026-02-08',reviewDue:asOf,reason:'Reviewed from the same current occurrence.',recordedAt:asOf+'T09:00:00Z'},
+   ]}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const refresh=queue.getByRole('button',{name:'Refresh overdue reviews'});
+ await expect(queue.getByText('As of 2026-02-12 UTC.')).toBeVisible();
+ expect(reads).toBe(1);
+ await expect(queue.getByText('No internal follow-up set.')).toBeVisible();
+ await expect(queue.getByText('Internal follow-up due 2026-02-12 UTC.')).toBeVisible();
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByLabel('Internal follow-up due date')).toBeVisible();
+ await queue.getByRole('button',{name:'Open review for Walkway lighting, Synthetic · B-18',exact:true}).click();
+ await expect(queue.getByText('Reviewed from the same current occurrence.',{exact:false})).toBeVisible();
+ await expect(queue.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ stale=true;
+ await refresh.click();
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByRole('alert')).toContainText('The occurrence or follow-up changed');
+ await expect(queue.getByLabel('Internal follow-up due date')).toHaveCount(0);
+ expect(reads).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

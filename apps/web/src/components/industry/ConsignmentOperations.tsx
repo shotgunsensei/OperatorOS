@@ -12,6 +12,7 @@ import ConsignmentStockBins from './ConsignmentStockBins';
 import ConsignmentStockReport from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import {nextMatchedIntakeStock} from './consignment-handoff-tag';
 import ConsignmentBatchIntake from './ConsignmentBatchIntake';
 import ConsignmentSplitException from './ConsignmentSplitException';
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
@@ -287,7 +288,15 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} ops={ops} canEdit={canEdit}
-      notice={batchNotice} onNotice={setBatchNotice}/>}
+      notice={batchNotice} onNotice={setBatchNotice} onOpenMatched={(batch,review,expected)=>{
+        if(!ops.canManage||!canEdit||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+        const exact=nextMatchedIntakeStock(tenantId,batch.id,batch.version,review.id,review.version,ops.records);
+        if(!exact||exact.id!==expected.id||exact.version!==expected.version||exact.data.sku!==expected.data.sku){
+          setBatchNotice('The original matched item changed. Review the current batch before opening Inventory.');return;
+        }
+        const tag=String(exact.data.sku).trim();
+        setTab('Inventory');setSelected(exact.id);setFormError('');setScan(tag);setScannedSku(tag);
+      }}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
       onOpen={id=>{setTab('Inventory');setSelected(id);setFormError('');setScannedSku('');setScan('');}}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Payable proof'&&<ConsignmentPayableProof key={tenantId} tenantId={tenantId}

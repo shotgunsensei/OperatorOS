@@ -1,6 +1,6 @@
 'use client';
 import {useRef,useState,type FormEvent,type RefObject} from 'react';
-import {findHandoffTag} from './consignment-handoff-tag';
+import {findHandoffTag,nextMatchedIntakeStock} from './consignment-handoff-tag';
 import {buttonStyles} from '@/lib/design-tokens';
 import ConsignmentIntakeFloorResolution from './ConsignmentIntakeFloorResolution';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -37,8 +37,9 @@ function HandoffTagScanner({original,form,disabled}:{original:Line[];form:RefObj
  </form>;
 }
 
-export default function ConsignmentIntakeReview({ops,batch,canEdit}:{
+export default function ConsignmentIntakeReview({ops,batch,canEdit,onOpenMatched}:{
   ops:Ops;batch:Ops['records'][number];canEdit:boolean;
+  onOpenMatched?:(batch:Ops['records'][number],review:Ops['records'][number],exact:Ops['records'][number])=>void;
 }){
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   const handoffForm=useRef<HTMLFormElement>(null);
@@ -60,8 +61,15 @@ export default function ConsignmentIntakeReview({ops,batch,canEdit}:{
     }catch(err){setError(err instanceof Error?err.message:'Could not seal the review. Refresh before retrying.');}
     finally{setBusy(false);}
   }
+  const next=review?nextMatchedIntakeStock(batch.tenantId,batch.id,batch.version,review.id,review.version,ops.records):null;
   if(review)return <section aria-label="Sealed intake handoff" style={{overflowWrap:'anywhere'}}>
     <h4>Sealed intake handoff</h4><p>{String(review.data.reference)} · {String(review.data.discrepancies)} discrepancies</p>
+    {onOpenMatched&&canEdit&&<section aria-label="Continue matched intake">
+      <p>Open the first unchanged received item with a recorded matching handoff and no recorded bin. This does not mark it tagged or place it on the floor.</p>
+      {next?<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working||ops.refreshRequired}
+        onClick={()=>onOpenMatched(batch,review,next)}>Open next matched item: {String(next.data.sku)}</button>:
+        <p>No exact unchanged matched item without a bin is available. Use the original findings for exceptions.</p>}
+    </section>}
     <ul>{lines(review.data.recordedRows).map(row=><li key={row.id}>{row.sku}: {outcomes[row.result as keyof typeof outcomes]??'Unclassified'}
       <ConsignmentIntakeFloorResolution ops={ops} review={review} canEdit={canEdit} line={row}/>
     </li>)}</ul>

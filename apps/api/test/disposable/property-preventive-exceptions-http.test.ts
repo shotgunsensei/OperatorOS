@@ -15,7 +15,7 @@ const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/preventive-maintenance';
 type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
 
-test('signed missed inspection keeps the original cadence and excludes fenced vendors', async ()=>{
+test('signed cross-unit overdue review keeps original cadence and excludes fenced or foreign actors', async ()=>{
   const dbTarget=new URL(databasePool.options.connectionString ?? '');
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
   assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
@@ -87,6 +87,51 @@ test('signed missed inspection keeps the original cadence and excludes fenced ve
     assert.equal((await call('PUT','/'+id,manager,{...seed,firstDue:'2026-02-30'})).statusCode,400);
 
     assert.equal((await call('PUT','/'+id,manager,seed)).statusCode,201);
+    // The common desk excludes unavailable units, a different tenant and future held reviews.
+    const [otherUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic other unit',status:'active',
+      data:{propertyName:'Synthetic property',unitCode:'TEST-2'},
+    }).returning();
+    const [foreignUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:outsider.currentTenantId,createdByUserId:outsider.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic foreign unit',status:'active',
+      data:{propertyName:'Foreign property',unitCode:'FOREIGN'},
+    }).returning();
+    const alreadyDue=randomUUID(),held=randomUUID(),wrongTenant=randomUUID(),upcoming=randomUUID(),retired=randomUUID(),advanced=randomUUID();
+    const [retiredUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic retired unit',status:'archived',
+      data:{propertyName:'Retired property',unitCode:'RETIRED'},
+    }).returning();
+    for(const [planId,unitId,owner,due] of [
+      [alreadyDue,otherUnit.id,tenant,days(-8)],[held,otherUnit.id,tenant,days(-7)],[wrongTenant,foreignUnit.id,outsider.currentTenantId,days(-10)],
+      [upcoming,otherUnit.id,tenant,days(0)],[retired,retiredUnit.id,tenant,days(-30)],[advanced,otherUnit.id,tenant,days(11)],
+    ]){
+      await databasePool.query(`INSERT INTO hoa_preventive_plans(tenant_id,plan_id,unit_id,asset_label,check_scope,interval_days,first_due,next_due)
+        VALUES ($1,$2,$3,'Synthetic cross-unit asset','Synthetic check scope for this plan',14,$4,$4)`,[owner,planId,unitId,due]);
+    }
+    for(const [planId,due,reviewDue] of [[alreadyDue,days(-8),days(0)],[held,days(-7),days(2)],[advanced,days(-3),days(-1)]]){
+      await databasePool.query('INSERT INTO hoa_preventive_exceptions (tenant_id,plan_id,original_due,review_due,reason) VALUES ($1,$2,$3,$4,$5)',
+        [tenant,planId,due,reviewDue,'PRIVATE ORIGINAL FOLLOW-UP REASON']);
+    }
+    const alertDesk=await call('GET','/missed-exceptions/queue',manager);
+    assert.equal(alertDesk.statusCode,200,alertDesk.body);
+    assert.equal(alertDesk.headers['cache-control'],'no-store');
+    assert.deepEqual(alertDesk.json(),{asOf:days(0),hasMore:false,items:[
+      {planId:id,unitId:unit.id,unitLabel:'Synthetic property · TEST-1',assetLabel:'Courtyard gate',dueOn:days(-2),reviewDue:null},
+      {planId:alreadyDue,unitId:otherUnit.id,unitLabel:'Synthetic property · TEST-2',assetLabel:'Synthetic cross-unit asset',dueOn:days(-8),reviewDue:days(0)},
+    ]});
+    assert.ok(!alertDesk.body.includes('PRIVATE ORIGINAL FOLLOW-UP REASON'));
+    assert.equal((await call('GET','/missed-exceptions/queue',vendor)).statusCode,403);
+    assert.equal((await call('GET','/missed-exceptions/queue',resident)).statusCode,403);
+    assert.deepEqual((await call('GET','/missed-exceptions/queue',outsider,undefined,outsider.currentTenantId)).json().items.map((row:{planId:string})=>row.planId),[wrongTenant]);
+    const query=(u:string,d:string,r:string)=>'?'+new URLSearchParams({unitId:u,dueOn:d,asOf:days(0),reviewDue:r});
+    const exactCurrent='/'+id+'/missed-exceptions'+query(unit.id,days(-2),'none');
+    assert.equal((await call('GET',exactCurrent,manager)).statusCode,200);
+    assert.equal((await call('GET','/'+alreadyDue+'/missed-exceptions'+query(otherUnit.id,days(-8),days(0)),manager)).statusCode,200);
+    assert.equal((await call('GET','/'+alreadyDue+'/missed-exceptions'+query(unit.id,days(-8),days(0)),manager)).statusCode,409);
+    assert.equal((await call('GET','/'+alreadyDue+'/missed-exceptions'+query(otherUnit.id,days(-8),'none'),manager)).statusCode,409);
+    assert.equal((await call('GET','/'+held+'/missed-exceptions'+query(otherUnit.id,days(-7),days(2)),manager)).statusCode,409);
+    assert.equal((await call('GET','/'+wrongTenant+'/missed-exceptions'+query(foreignUnit.id,days(-10),'none'),manager)).statusCode,404);
+    assert.equal((await call('GET','/'+id+'/missed-exceptions?unitId='+unit.id,manager)).statusCode,400);
     const path='/'+id+'/missed-exceptions/'+days(-2);
     const payload={reviewDue:days(3),reason:'Documented internal inspection follow-up.'};
     assert.equal((await call('PUT',path,vendor,payload)).statusCode,403);
@@ -96,6 +141,8 @@ test('signed missed inspection keeps the original cadence and excludes fenced ve
     const results=await Promise.all([call('PUT',path,manager,payload),call('PUT',path,manager,payload)]);
     assert.deepEqual(results.map(item=>item.statusCode).sort(),[200,201],results.map(item=>item.body).join('\n'));
     assert.deepEqual(results[0].json(),results[1].json());
+    assert.equal((await call('GET',exactCurrent,manager)).statusCode,409);
+    assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items.map((row:{planId:string})=>row.planId),[alreadyDue]);
     assert.equal((await call('PUT',path,manager,{...payload,reviewDue:days(4)})).statusCode,409);
     assert.equal((await call('GET','/'+id+'/missed-exceptions',manager)).json().currentDue,days(-2));
     const completed=await call('PUT','/'+id+'/completions/'+days(-2),manager,{observation:'Observed clean operation and no loose latch hardware.'});

@@ -4,6 +4,9 @@ import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
 type Receipt={original_due:string;review_due:string;reason:string;recorded_at:Date};
+type ExactMissedReview={unitId:string;dueOn:string;asOf:string;reviewDue:string|null};
+type QueueItem={plan_id:string;unit_id:string;unit_label:string;asset_label:string;due_on:string;review_due:string|null};
+const queueLimit=50;
 export async function applyPropertyPreventiveExceptionsSchema(db:Query){
  await db.query(`CREATE TABLE IF NOT EXISTS hoa_preventive_exceptions(
  tenant_id varchar(36) NOT NULL,plan_id uuid NOT NULL,original_due date NOT NULL,review_due date NOT NULL,
@@ -72,9 +75,40 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
  }
  return {
   access(actor:PropertyActor){return managed(actor,async()=>({enabled:true as const}));},
-  history(actor:PropertyActor,id:string){
+  queue(actor:PropertyActor){
+   return managed(actor,async db=>{
+    const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+    const today=clock.rows[0]?.today;
+    if(!today)throw Error('HOA inspection date unavailable');
+    const result=await db.query<QueueItem>(`
+      SELECT p.plan_id,p.unit_id,p.asset_label,p.next_due::text AS due_on,e.review_due::text,
+        COALESCE(NULLIF(concat_ws(' · ',u.data->>'propertyName',u.data->>'unitCode'),''),'Active unit') AS unit_label
+      FROM hoa_preventive_plans p JOIN module_workflow_items u
+        ON u.id=p.unit_id AND u.tenant_id=p.tenant_id AND u.module_slug='hoa-property-management'
+        AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+      LEFT JOIN hoa_preventive_exceptions e ON e.tenant_id=p.tenant_id AND e.plan_id=p.plan_id AND e.original_due=p.next_due
+      WHERE p.tenant_id=$1 AND p.next_due<$2::date AND (e.review_due IS NULL OR e.review_due<=$2::date)
+        AND NOT EXISTS(SELECT 1 FROM hoa_preventive_completions c
+          WHERE c.tenant_id=p.tenant_id AND c.plan_id=p.plan_id AND c.due_on=p.next_due)
+      ORDER BY COALESCE(e.review_due,p.next_due),p.next_due,p.plan_id LIMIT $3
+    `,[actor.tenantId,today,queueLimit+1]);
+    return {asOf:today,hasMore:result.rows.length>queueLimit,items:result.rows.slice(0,queueLimit).map(row=>({
+      planId:row.plan_id,unitId:row.unit_id,unitLabel:row.unit_label,assetLabel:row.asset_label,dueOn:row.due_on,reviewDue:row.review_due,
+    }))};
+   });
+  },
+  history(actor:PropertyActor,id:string,expected?:ExactMissedReview){
    return managed(actor,async db=>{
     const plan=await inspect(db,actor.tenantId,id);
+    if(expected){
+      if(plan.unit_id!==expected.unitId||plan.next_due!==expected.dueOn||plan.today!==expected.asOf||plan.next_due>=plan.today)throw conflict();
+      const source=await db.query<{review_due:string|null;completed:boolean}>(`
+        SELECT (SELECT review_due::text FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date) AS review_due,
+          EXISTS(SELECT 1 FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date) AS completed
+      `,[actor.tenantId,id,expected.dueOn]);
+      const current=source.rows[0];
+      if(!current||current.completed||current.review_due!==expected.reviewDue||(current.review_due&&current.review_due>plan.today))throw conflict();
+    }
     const records=await db.query<Receipt>(`SELECT ${select} FROM hoa_preventive_exceptions
       WHERE tenant_id=$1 AND plan_id=$2 ORDER BY original_due DESC LIMIT 100`,[actor.tenantId,id]);
     return {currentDue:plan.next_due,today:plan.today,exceptions:records.rows.map(view)};

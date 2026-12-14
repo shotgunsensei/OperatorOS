@@ -2,7 +2,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyPreventiveWorkOrderDesk,{PropertyPreventiveCompletedCorrection,type PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import {getActiveTenantId} from '@/lib/auth';
-import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
+import PropertyPreventiveExceptions, {PropertyPreventiveExceptionQueue} from './PropertyPreventiveExceptions';
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -137,6 +137,7 @@ function Desk({tenantId,onOpenOrder}:Props){
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
       {retry.kind==='create'?'Retry the same schedule':'Retry the same completion'}
     </button>}
+    {queue&&exceptionsEnabled&&<PropertyPreventiveExceptionQueue tenantId={tenantId}/>}
     {queue&&<form ref={form} style={card} onSubmit={create}>
       <h3>Create an asset inspection schedule</h3>
       <label style={field}>Property unit<select name="unit" defaultValue="" required disabled={busy||Boolean(retry)}>
