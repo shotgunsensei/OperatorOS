@@ -205,6 +205,7 @@ try {
       'e2e/church-roster-capability-refresh.spec.ts',
       'e2e/church-declined-role-shortcut.spec.ts',
       'e2e/permit-capability-refresh.spec.ts',
+      'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
       'e2e/property-preventive-work-order.spec.ts',
       'e2e/property-board-followthrough-desk.spec.ts',
       'e2e/food-catering-prep-lane.spec.ts',
