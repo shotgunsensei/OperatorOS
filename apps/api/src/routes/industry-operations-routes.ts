@@ -8,6 +8,7 @@ import {petCareRecoveryScope} from '../lib/industry/pet-care-recovery-scope.js';
 import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-duplicate-review-routes.js';
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
+import {petRenewalReceipt} from '../lib/industry/pet-renewal-receipt.js';
 import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
 import { registerChurchResourceAlternativeRoutes } from './church-resource-alternative-routes.js';
 import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
@@ -376,6 +377,37 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         }catch{
           request.log.error('Pet practice export scope unavailable');
           return reply.code(503).send(errors);
+        }
+      });
+      app.get(path+'/renewal-receipt',{preHandler:readGuards},async(request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        const hidden={error:'Renewal receipt not found.'};
+        if(!hasManagerAccess(request))return reply.code(404).send(hidden);
+        const version=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(n=>n<=2147483646);
+        const parsed=z.object({packageId:idSchema,renewalId:idSchema,expectedVersion:version,
+          expectedStatus:z.enum(['draft','approved'])}).strict().safeParse(request.query);
+        if(!parsed.success)return reply.code(400).send({error:'Choose an exact reviewed renewal.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const {packageId,renewalId,expectedVersion,expectedStatus}=parsed.data;
+        try{
+          const checked=await db.transaction(async tx=>{
+            await lockScope(tx,tenantId,slug);
+            const read=async(id:string,kind:string)=>{
+              const [row]=await tx.select().from(items).where(and(...scope(tenantId,slug),
+                eq(items.id,id),eq(items.itemType,typeName(kind)))).limit(1);
+              return row;
+            };
+            const original=await read(packageId,'visit_package'),renewal=await read(renewalId,'package_renewal');
+            if(!original||!renewal||renewal.data.packageId!==original.id)return undefined;
+            const successor=idSchema.safeParse(renewal.data.successorPackageId);
+            const issued=successor.success?await read(successor.data,'visit_package'):undefined;
+            return petRenewalReceipt(original,renewal,issued,expectedVersion,expectedStatus);
+          });
+          if(checked===undefined)return reply.code(404).send(hidden);
+          return checked??reply.code(409).send({error:'Current issuance could not be verified for that exact renewal. Refresh the wallet.'});
+        }catch{
+          request.log.error('Pet renewal receipt unavailable');
+          return reply.code(503).send({error:'Renewal evidence could not be checked. No credits were issued by this check.'});
         }
       });
       app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {

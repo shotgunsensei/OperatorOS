@@ -11,7 +11,7 @@ const description='A synthetic concern that must not enter the general HOA work 
 
 async function installBundle(context:BrowserContext, fixture:(request:{
   path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
-})=>{status:number;body?:unknown;abort?:boolean}, target:'portal'|'entry'='portal') {
+})=>{status:number;body?:unknown;abort?:boolean}|Promise<{status:number;body?:unknown;abort?:boolean}>, target:'portal'|'entry'='portal') {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
@@ -35,7 +35,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
     if(!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
-    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
+    const result=await fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
     if(result.abort)return route.abort('failed');
     return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
   });
@@ -101,6 +101,71 @@ test('a lost submit response retries the same resident report reference and reco
   await expect(page.getByLabel('Concern',{exact:true})).toHaveValue('');
   await expect(page.getByRole('button',{name:'Assigned reviews'})).toHaveCount(0);
   expect(captured).toBe(1);
+});
+
+test('390px resident sees urgent alternatives before writing, while sending and after an unconfirmed routine report',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  let calls=0;
+  let releaseFirst!:()=>void;
+  const firstResponse=new Promise<void>(resolve=>{releaseFirst=resolve;});
+  let original:{path:string;body:unknown}|null=null;
+  await installBundle(context,async({path,method,body})=>{
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:false}};
+    if(path==='/mine')return {status:200,body:{units:[unit],reports:[]}};
+    if(method!=='PUT')return {status:404};
+    calls++;
+    if(calls===1){original={path,body};await firstResponse;return {status:200,abort:true};}
+    expect({path,body}).toEqual(original);
+    expect(body).toEqual({unitId:unit.id,description});
+    return {status:200,body:{id:path.slice(1),status:'received',version:1,update:null}};
+  });
+  await openFixture(page);
+  const advisory=page.getByRole('region',{name:'Need urgent help?'});
+  const form=page.getByRole('form',{name:'Send a private concern'});
+  const concern=form.getByLabel('Concern',{exact:true});
+  const send=form.getByRole('button',{name:'Send private report'});
+  await expect(advisory).toBeInViewport();
+  await expect(advisory).toContainText('call local emergency services');
+  await expect(advisory).toContainText('property’s published emergency contact');
+  await expect(advisory).toContainText('Do not wait for a reply here');
+  await expect(advisory.getByRole('link')).toHaveCount(0);
+  await expect(concern).toHaveAccessibleDescription(/call local emergency services/);
+  expect(calls).toBe(0);
+  await form.getByLabel('Unit').selectOption(unit.id);
+  await concern.fill(description);
+  await send.click();
+  try{
+    await expect.poll(()=>calls).toBe(1);
+    await expect(page.getByRole('status')).toHaveText('Working…');
+    await expect(send).toBeDisabled();
+    await expect(advisory).toBeVisible();
+  }finally{releaseFirst();}
+  await expect(page.getByRole('alert')).toContainText('Could not confirm whether your private report was received');
+  const retry=form.getByRole('button',{name:'Retry the same report'});
+  await expect(retry).toBeEnabled();
+  await expect(advisory).toBeVisible();
+  await expect(concern).toHaveValue(description);
+  await retry.click();
+  await expect(page.getByText(/Private report received/)).toBeVisible();
+  await expect(page.getByRole('region',{name:'Your report receipts'}).locator('li')).toHaveCount(1);
+  await expect(concern).toHaveValue('');
+  await expect(advisory).toBeVisible();
+  expect(calls).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px resident can still find urgent alternatives if report access cannot load',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const methods:string[]=[];
+  await installBundle(context,({path,method})=>{
+    methods.push(method);
+    return path==='/access'?{status:200,body:{portalOnly:true,canReview:false}}:{status:503};
+  });
+  await openFixture(page);
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await expect(page.getByRole('region',{name:'Need urgent help?'})).toBeInViewport();
+  await expect(page.getByRole('button',{name:'Send private report'})).toHaveCount(0);
+  expect(methods).toEqual(['GET','GET']);
 });
 
 test('reviewer portal clears board-only evidence after the server revokes the detail route',async({page,context})=>{

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import PropertyOperations from './PropertyOperations';
@@ -78,6 +78,9 @@ export default function PropertyPrivateCases(props:Props) {
 }
 
 function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],residentChoices=[]}:Props) {
+  const residentFormTitle=useId();
+  const urgentTitle=useId();
+  const urgentInstructions=useId();
   const [overview,setOverview]=useState<Overview|null>(null);
   const [selected,setSelected]=useState<Review|null>(null);
   const [thread,setThread]=useState<Thread|null>(null);
@@ -152,7 +155,13 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
           if(problem instanceof CaseError && [400,403,404,409].includes(problem.status)){
             unresolved.current=null;
             setRetryReady(false);
-          } else setRetryReady(true);
+          } else {
+            setRetryReady(true);
+            if(!(problem instanceof CaseError)||problem.status!==401){
+              setError('Could not confirm whether your private report was received. For routine concerns, retry the same report below.');
+              return;
+            }
+          }
         }
         throw problem;
       }
@@ -262,21 +271,30 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         mode==='manager'?'Designate a reviewer. This queue does not show the report or board notes.':'Only open cases that you are assigned to review.'}</p>
       <button type="button" disabled={busy||retryFollowup} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
     </header>
+    {mode==='resident'&&<section aria-labelledby={urgentTitle}
+      style={{...card,borderInlineStart:`3px solid ${semantic.accentWarning}`}}>
+      <h2 id={urgentTitle} style={{margin:0,fontSize:'1rem'}}>Need urgent help?</h2>
+      <p id={urgentInstructions} style={{margin:0}}>
+        If anyone is in immediate danger, call local emergency services. For an urgent building issue, use your property’s published emergency contact if available.
+        {' '}This portal is for routine reports and is not monitored for immediate response. Do not wait for a reply here.
+      </p>
+    </section>}
     {busy&&<p role="status">Working…</p>}
     {error&&<p role="alert">{error}</p>}
     {announcement&&<p role="status" style={wrap}>{announcement}</p>}
     {overview&&mode==='resident'&&<div style={split}>
-      <form ref={residentForm} style={card} onSubmit={submitReport}>
-        <h2 style={{margin:0}}>Send a private concern</h2>
+      <form ref={residentForm} aria-labelledby={residentFormTitle} style={card} onSubmit={submitReport}>
+        <h2 id={residentFormTitle} style={{margin:0}}>Send a private concern</h2>
         {!overview.units?.length?<p>No units are linked to your account. Ask your property manager to verify your access.</p>:<>
           <label style={label}>Unit<select name="unit" required defaultValue="" disabled={busy||retryReady}>
             <option value="" disabled>Select a unit</option>
             {overview.units.map(unit=><option key={unit.id} value={unit.id}>{unit.property} · {unit.code}</option>)}
           </select></label>
-          <label style={label}>Concern<textarea name="description" required minLength={10} maxLength={2000} rows={6} disabled={busy||retryReady}/></label>
+          <label style={label}>Concern<textarea name="description" aria-describedby={urgentInstructions} required minLength={10} maxLength={2000}
+            rows={6} disabled={busy||retryReady}/></label>
           {retryReady?<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>submitReport()}>Retry the same report</button>:
             <button style={buttonStyles.primary} disabled={busy}>Send private report</button>}
-          {retryReady&&<p>The original submission may have reached us. Retry this report rather than creating another one.</p>}
+          {retryReady&&<p>The first attempt may already be saved. Retrying keeps the original reference.</p>}
         </>}
       </form>
       <section style={card} aria-label="Your report receipts">

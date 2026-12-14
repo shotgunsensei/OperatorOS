@@ -1,6 +1,7 @@
 'use client';
 
-import type {CSSProperties,FormEvent} from 'react';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -10,7 +11,44 @@ const stack:CSSProperties={display:'grid',gap:8};
 const input:CSSProperties={minHeight:40,width:'100%',boxSizing:'border-box',padding:8,color:semantic.text,background:semantic.bg,
   border:'1px solid '+semantic.border,borderRadius:7};
 const get=(form:FormData,key:string)=>String(form.get(key)??'').trim();
-const labels:Record<string,string>={draft:'Ready for manager review',paused:'Renewal paused · no credits issued',approved:'First successor issued',voided:'Voided draft'};
+const labels:Record<string,string>={draft:'Ready for manager review',paused:'Renewal paused · no credits issued',approved:'Approval recorded · verify successor',voided:'Voided draft'};
+
+function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolean}){
+  const [notice,setNotice]=useState(''),[checking,setChecking]=useState(false);
+  const pending=useRef<AbortController|null>(null);
+  useEffect(()=>()=>pending.current?.abort(),[]);
+  async function check(){
+    if(working||pending.current||getActiveTenantId()!==pack.tenantId)return;
+    const controller=new AbortController();pending.current=controller;setChecking(true);setNotice('');
+    try{
+      const query=new URLSearchParams({packageId:pack.id,renewalId:row.id,expectedVersion:String(row.version),expectedStatus:row.status});
+      const res=await fetch('/api/modules/pet-service-manager/industry-operations/renewal-receipt?'+query,
+        {headers:{'X-Tenant-Id':pack.tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!res.ok)throw new Error();
+      const r=await res.json() as Record<string,unknown>;
+      if(r.packageId!==pack.id||r.renewalId!==row.id)throw new Error();
+      if(controller.signal.aborted||getActiveTenantId()!==pack.tenantId)return;
+      if(r.state==='not_issued'&&row.status==='draft'&&r.renewalVersion===row.version){
+        setNotice('This exact draft had not issued a successor when checked. No changes made.');
+      }else if(r.state==='issued'&&r.renewalVersion===row.version+(row.status==='draft'?1:0)&&
+        typeof r.successorPackageId==='string'&&r.successorPackageId!==pack.id&&
+        r.credits===row.data.credits&&r.validFrom===row.data.validFrom&&r.validThrough===row.data.validThrough){
+        setNotice('Successor verified · '+String(r.credits)+' originally issued credits · '+String(r.validFrom)+' through '+
+          String(r.validThrough)+'. This is not the current balance. No changes made.');
+      }else throw new Error();
+    }catch{
+      if(!controller.signal.aborted&&getActiveTenantId()===pack.tenantId)
+        setNotice('Issuance could not be verified. Refresh the wallet before attempting another change.');
+    }finally{
+      if(!controller.signal.aborted){pending.current=null;setChecking(false);}
+    }
+  }
+  return <div>
+    <button type="button" style={buttonStyles.secondary} disabled={working||checking}
+      onClick={()=>void check()}>Check exact successor receipt</button>
+    {notice&&<p role="status">{notice}</p>}
+  </div>;
+}
 
 export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;canWrite:boolean}){
   if(!store.canManage||!pack.data.serviceType||!pack.data.validThrough)return null;
@@ -39,6 +77,8 @@ export function PetPackageRenewal({pack,store,canWrite}:{pack:Row;store:Store;ca
       <strong>{row.data.successorLabel} · {labels[row.status]}</strong>
       <span>{row.data.validFrom} through {row.data.validThrough} · {row.data.credits} new credits</span>
       <span>Previous package ends {row.data.previousValidThrough}. No-show credit: {row.data.noShowPolicy==='consume'?'consumed':'returned'}.</span>
+      {['draft','approved'].includes(row.status)&&<CheckRenewalReceipt
+        key={pack.tenantId+':'+row.id+':'+row.version} pack={pack} row={row} working={store.working}/>}
       {canWrite&&['draft','paused'].includes(row.status)&&<div>
         {row.status==='paused'?<button type="button" style={buttonStyles.secondary} disabled={disabled}
           onClick={()=>void store.update(row,{status:'draft'}).catch(()=>{})}>Resume renewal review</button>:<>

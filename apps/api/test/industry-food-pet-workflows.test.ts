@@ -919,9 +919,25 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const resumedCycle=check(await patch(pet,pausedCycle,{status:'draft'}),200);
     assert.deepEqual(resumedCycle.data,cycleReview.data);
     check(await patch(pet,pausedCycle,{status:'draft'}),409);
+    const receiptURL=endpoint(pet)+'/renewal-receipt?';
+    const renewalReceipt=(renewal=resumedCycle,actor=owner,packageId=originalCycle.id)=>app.inject({method:'GET',
+      url:receiptURL+new URLSearchParams({packageId,renewalId:renewal.id,expectedVersion:String(renewal.version),expectedStatus:renewal.status}),
+      headers:headers(actor)});
+    const pendingReceipt=check(await renewalReceipt(),200);
+    assert.deepEqual(pendingReceipt,{state:'not_issued',packageId:originalCycle.id,renewalId:resumedCycle.id,renewalVersion:resumedCycle.version});
+    check(await renewalReceipt(resumedCycle,staff),404);
+    check(await renewalReceipt(resumedCycle,other),404);
+    check(await renewalReceipt(resumedCycle,owner,competingPackage.id),404);
+    check(await renewalReceipt(cycleReview),409);
     const approvalCycle=await Promise.all([patch(pet,resumedCycle,{status:'approved'}),patch(pet,resumedCycle,{status:'approved'})]);
     assert.deepEqual(approvalCycle.map(r=>r.statusCode).sort(),[200,409]);
     const issuedCycle=approvalCycle.find(r=>r.statusCode===200)!.json();
+    const checkedRenewalReceipt=await renewalReceipt();
+    assert.equal(checkedRenewalReceipt.headers['cache-control'],'private, no-store');
+    const expectedReceipt={state:'issued',packageId:originalCycle.id,renewalId:issuedCycle.id,renewalVersion:issuedCycle.version,
+      successorPackageId:issuedCycle.data.successorPackageId,credits:2,validFrom:'2027-08-01',validThrough:'2027-08-31'};
+    assert.deepEqual(check(checkedRenewalReceipt,200),expectedReceipt);
+    assert.deepEqual(check(await renewalReceipt(issuedCycle),200),expectedReceipt);
     check(await post(pet,renewalDraft('2027-10-01','2027-10-31')),409);
     const successorRecord=check(await list(pet,staff),200).records.filter((r:{kind:string;id:string})=>r.kind==='visit_package'&&r.id===issuedCycle.data.successorPackageId);
     assert.equal(successorRecord.length,1);

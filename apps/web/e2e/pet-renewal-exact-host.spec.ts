@@ -96,11 +96,17 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     type Row={id:string,kind:string,title:string,status:string,version:number,data:Record<string,unknown>};
     const current=async()=>(await json<{records:Row[]}>(page,tenant,operations)).data.records;
     expect((await current()).filter(r=>r.kind==='visit_package')).toHaveLength(1);
+    await receipt.getByRole('button',{name:'Check exact successor receipt'}).click();
+    await expect(receipt.getByRole('status')).toContainText('This exact draft had not issued a successor');
     page.once('dialog',d=>void d.accept());
     await receipt.getByRole('button',{name:'Approve and issue successor'}).click();
     await expect(wallet.locator('article > strong').filter({hasText:/^Synthetic successor cycle$/})).toBeVisible();
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(wallet.locator('article > strong').filter({hasText:/^Synthetic successor cycle$/})).toBeVisible();
+    await desk.getByText('Review next package cycle',{exact:true}).click();
+    await receipt.getByRole('button',{name:'Check exact successor receipt'}).click();
+    await expect(receipt.getByRole('status')).toContainText('Successor verified · 2 originally issued credits');
+    await expect(receipt.getByRole('button',{name:'Approve and issue successor'})).toHaveCount(0);
     const retained=await current();
     expect(retained.find(r=>r.id===original.id)).toMatchObject({version:original.version,data:{credits:3,validThrough:date(29)}});
     const issued=retained.filter(r=>r.kind==='visit_package'&&r.title==='Synthetic successor cycle');
