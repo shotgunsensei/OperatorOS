@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'='lost') {
+async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'|'handoff'='lost') {
   const host='http://127.0.0.1:41987';
   const tenant='synthetic-permit-tenant';
   const routeBase='/api/modules/permit-warranty/projects/site-a/inspection-corrections';
@@ -68,13 +68,13 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'='los
       if(method==='GET'&&url.pathname===routeBase+'/team'){
         rosters.push(actor);
         if(!isManager)return route.fulfill({status:404,json:{error:'No team access'}});
-        return route.fulfill({json:{team:[{id:'worker',name:'Avery Field'},{id:'reviewer',name:'Morgan Review'}]}});
+        return route.fulfill({json:{team:[{id:'worker',name:'Avery Field'},{id:'reviewer',name:'Morgan Review'},...(delivery==='handoff'?[{id:'unassigned',name:'Casey Replacement'}]:[])]}});
       }
       if(method==='GET'&&url.pathname===routeBase){
         seen.push(actor);
         if(actor==='worker'&&failedReads>0){failedReads--;return route.abort('connectionreset');}
-        if(!record||(!isManager&&actor!=='worker'))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
-        return route.fulfill({json:{records:[{...record,version:staleVisit?record.version+1:record.version,canSubmit:actor==='worker'&&record.status==='assigned'}],capabilities:{manager:isManager}}});
+        if(!record||(!isManager&&actor!==record.data.assigneeId))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
+        return route.fulfill({json:{records:[{...record,version:staleVisit?record.version+1:record.version,canSubmit:actor===record.data.assigneeId&&record.status==='assigned'}],capabilities:{manager:isManager}}});
       }
       const body=request.postDataJSON();
       writes.push({actor,body});
@@ -84,6 +84,12 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'='los
         return route.fulfill({status:201,json:{record}});
       }
       if(method==='PATCH'&&url.pathname===routeBase+'/correction'&&record&&body.expectedVersion===record.version){
+        if(delivery==='handoff'&&actor==='assigner'&&body.action==='reassign'&&record.status==='assigned'){
+          expect(body).toEqual({action:'reassign',expectedVersion:1,expectedAssigneeId:'worker',assigneeId:'unassigned',
+            reason:'The original worker is unavailable.',requestId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+          record={...record,version:2,data:{...record.data,assigneeId:'unassigned',proofBoundary:'reassignment'}};
+          return route.fulfill({json:{record}});
+        }
         if(actor==='worker'&&body.action==='submit'&&record.status==='assigned'){
           expect(body).toEqual({action:'submit',expectedVersion:1,evidenceId:'proof'});
           workerTries++;
@@ -121,6 +127,29 @@ async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'='los
     await expect(slot.getByText('Due 2026-12-13')).toBeVisible();
     await expect(slot.getByRole('button',{name:'Submit repair proof'})).toHaveCount(0);
     await expect(slot.getByRole('button',{name:'Verify repair & reinspection'})).toHaveCount(0);
+
+    if(delivery==='handoff'){
+      await slot.getByText('Reassign this correction',{exact:true}).click();
+      const form=slot.getByRole('form',{name:'Transfer exact correction'});
+      await expect(form.getByRole('option',{name:'Avery Field'})).toHaveCount(0);
+      await form.getByLabel('Replacement worker').selectOption({label:'Casey Replacement'});
+      await form.getByLabel('Reason for handoff').fill('The original worker is unavailable.');
+      await form.getByRole('button',{name:'Confirm reassignment'}).click();
+      await expect(slot.getByRole('status')).toHaveText('Correction reassigned. New repair proof is required.');
+      await expect(slot.getByText('Assigned to Casey Replacement')).toBeVisible();
+      await expect(slot.getByText('Due 2026-12-13')).toBeVisible();
+      const oldWorker=await open('worker');
+      await expect(oldWorker.getByRole('region',{name:'Assigned inspection corrections'})).toHaveCount(0);
+      const nextWorker=await open('unassigned');
+      const next=nextWorker.getByRole('region',{name:'Assigned inspection corrections'});
+      await expect(next.getByText('Record new evidence after this assignment was transferred.')).toBeVisible();
+      await expect(next.getByRole('button',{name:'Submit repair proof'})).toBeVisible();
+      await expect(next.getByText('The original worker is unavailable.')).toHaveCount(0);
+      await expect(next.getByText('Reassign this correction')).toHaveCount(0);
+      expect(writes.map(({actor,body})=>[actor,(body as {action:string}).action])).toEqual([['assigner','assign'],['assigner','reassign']]);
+      expect(errors).toEqual([]);
+      return;
+    }
 
     for(const actor of ['unassigned','viewer'] as const){
       const page=await open(actor);
@@ -210,3 +239,5 @@ test('phone field workflow: manager assignment, assigned worker proof, separate 
 
 test('phone proof: a successful save is not relabeled when refreshing fails',async({browser})=>{await exercise(browser,'known');});
 test('phone proof: a fresh unchanged assignment permits only deliberate retry',async({browser})=>{await exercise(browser,'untouched');});
+
+test('Permit manager transfers the exact open correction from a 390px phone',async({browser})=>{await exercise(browser,'handoff');});

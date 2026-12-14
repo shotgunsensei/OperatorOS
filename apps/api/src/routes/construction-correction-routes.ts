@@ -10,6 +10,8 @@ const change=project.extend({id:uuid});
 const assign=z.object({action:z.literal('assign'),failureId:uuid,assigneeId:uuid,instructions:z.string().trim().min(1).max(750)}).strict();
 const version=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const update=z.discriminatedUnion('action',[
+  z.object({action:z.literal('reassign'),requestId:uuid,expectedVersion:version,expectedAssigneeId:uuid,
+    assigneeId:uuid,reason:z.string().trim().min(6).max(200)}).strict(),
   z.object({action:z.literal('return'),requestId:uuid,expectedVersion:version,expectedEvidenceId:uuid,expectedEvidenceVersion:version,
     reason:z.string().trim().min(6).max(400)}).strict(),
   z.object({action:z.literal('submit'),expectedVersion:version,evidenceId:uuid}).strict(),

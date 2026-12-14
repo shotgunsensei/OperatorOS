@@ -49,14 +49,14 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const references=useRef({attempts,evidence});
   references.current={attempts,evidence};
   const inFlight=useRef(false);
-  const returnTicket=useRef<{key:string;id:string}>();
+  const managerTicket=useRef<{key:string;id:string}>();
   const visitContext=useRef({canManage,attempts,openRecordedVisit});
   visitContext.current={canManage,attempts,openRecordedVisit};
   const api=endpoint(tenantId,projectId);
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;returnTicket.current=undefined;
+    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;managerTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
     void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setCorrections(v.records);
@@ -129,10 +129,19 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           failureId:submission.data.failureId,knownSaved:false};
       await api(url,{signal,method,body:JSON.stringify(command)});
       if(ticket)ticket={...ticket,knownSaved:true};
-      returnTicket.current=undefined;
       const current=await api<{records:Correction[]}>('',{signal});
       if(!signal.aborted){
-        setCorrections(current.records);setNotice(message);form.reset();
+        managerTicket.current=undefined;
+        setCorrections(current.records);form.reset();
+        if(command.action==='reassign'){
+          const id=url.slice(1);
+          const exact=current.records.filter(row=>row.id===id&&row.status==='assigned'&&
+            row.version===Number(command.expectedVersion)+1&&row.data.assigneeId===command.assigneeId&&row.data.projectId===projectId&&
+            row.data.proofBoundary==='reassignment');
+          if(exact.length===1){
+            setNotice(message);document.getElementById('construction-record-'+id)?.focus();
+          }else setNotice('The handoff was recorded, but the current assignment could not be verified as unchanged.');
+        }else setNotice(message);
         if(ticket&&current.records.filter(row=>row.id===ticket?.id).length===1)
           document.getElementById('construction-record-'+ticket.id)?.focus();
       }
@@ -190,8 +199,15 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   }
   function returnProof(f:FormData,c:Correction,id:string,version:number){
     const data={action:'return',expectedVersion:c.version,expectedEvidenceId:id,expectedEvidenceVersion:version,reason:field(f,'returnReason')};
-    const key=JSON.stringify([c.id,data]);if(returnTicket.current?.key!==key)returnTicket.current={key,id:crypto.randomUUID()};
-    return {...data,requestId:returnTicket.current.id};
+    const key=JSON.stringify([c.id,data]);if(managerTicket.current?.key!==key)managerTicket.current={key,id:crypto.randomUUID()};
+    return {...data,requestId:managerTicket.current.id};
+  }
+  function transferCorrection(f:FormData,c:Correction){
+    const data={action:'reassign',expectedVersion:c.version,expectedAssigneeId:String(c.data.assigneeId),
+      assigneeId:field(f,'replacementWorker'),reason:field(f,'handoffReason').trim()};
+    const key=JSON.stringify([c.id,data]);
+    if(managerTicket.current?.key!==key)managerTicket.current={key,id:crypto.randomUUID()};
+    return {...data,requestId:managerTicket.current.id};
   }
   if(!canManage&&corrections?.length===0&&!error)return null;
   const assigned=new Set(corrections?.map(item=>item.data.failureId));
@@ -225,6 +241,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         !!proof&&String(a.data.occurred)>=String(proof.data.observed));
       const recorded=passes.find(a=>a.id===item.data.reinspectionId&&Number.isSafeInteger(a.version));
       const managerTeamMember=team?.find(m=>m.id===item.data.assigneeId);
+      const alternatives=team?.filter(m=>m.id!==item.data.assigneeId)??[];
       return <article key={item.id} id={'construction-record-'+item.id} tabIndex={-1} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <strong>{fail?.title??'Inspection correction'} · {statusLabels[item.status]}</strong>
         {canManage&&managerTeamMember&&<small>Assigned to {managerTeamMember.name}</small>}
@@ -234,7 +251,22 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         {!!item.returns?.length&&<details><summary>Returned proof history</summary><ol>{item.returns.map(r=><li key={r.id}>
           {evidence.find(e=>e.id===r.evidenceId)?.title??'Earlier repair proof'} · v{r.evidenceVersion} · {r.reason}
         </li>)}</ol></details>}
-        {item.status==='assigned'&&item.data.lastReturnId&&<p>Record a new evidence reference for this assignment. The returned proof is preserved in history.</p>}
+        {canManage&&canWrite&&item.status==='assigned'&&typeof item.data.assigneeId==='string'&&alternatives.length>0&&
+          <details key={item.id+':'+item.version}><summary>Reassign this correction</summary>
+            <form aria-label="Transfer exact correction" style={formStyle} onSubmit={e=>void change(e,'/'+item.id,'PATCH',
+              f=>transferCorrection(f,item),'Correction reassigned. New repair proof is required.')}>
+              <p>The replacement must record new repair proof. The failed inspection and due date do not change.</p>
+              <label>Replacement worker <select name="replacementWorker" defaultValue="" required>
+                <option value="" disabled>Choose a different worker</option>
+                {alternatives.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+              </select></label>
+              <label>Reason for handoff <textarea name="handoffReason" minLength={6} maxLength={200} required/></label>
+              <button type="submit" style={buttonStyles.secondary} disabled={working}>Confirm reassignment</button>
+            </form>
+          </details>}
+        {item.status==='assigned'&&(item.data.proofBoundary==='reassignment'?
+          <p>Record new evidence after this assignment was transferred.</p>:
+          item.data.lastReturnId&&<p>Record a new evidence reference for this assignment. The returned proof is preserved in history.</p>)}
         {canManage&&item.status==='submitted'&&typeof fail?.data.inspectionId==='string'&&openReadiness&&
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openReadiness(String(fail.data.inspectionId),{id:item.id,version:item.version})}>Review this repair for reinspection</button>}
