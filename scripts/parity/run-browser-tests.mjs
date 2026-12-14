@@ -187,6 +187,7 @@ try {
       'e2e/food-register-exact-host.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
+      'e2e/church-volunteer-role-brief.spec.ts',
       'e2e/church-free-event-capacity-exact-host.spec.ts',
       'e2e/church-roster-capability-refresh.spec.ts',
       'e2e/church-declined-role-shortcut.spec.ts',

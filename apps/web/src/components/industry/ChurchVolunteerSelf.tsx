@@ -61,6 +61,7 @@ const stepLabels={
   'reset-station':'Reset your station before you leave',
 } as const;
 type Step=keyof typeof stepLabels;
+type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{steps:Step[]};
 type Brief={briefId:string|null;basis:string|null;steps:Step[]};
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
@@ -109,7 +110,7 @@ export default function ChurchVolunteerSelf() {
   const [scope,setScope]=useState('');
   const [pending,setPending]=useState<Pending|null>(null);
   const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
-  const [brief,setBrief]=useState<{id:string;steps:Step[]}|null>(null);
+  const [brief,setBrief]=useState<ExactBrief|null>(null);
   const busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
@@ -157,9 +158,20 @@ export default function ChurchVolunteerSelf() {
   async function openBrief(row:Assignment) {
     setBrief(null);
     try {
-      const data=await request<{steps:Step[]}>(scope,'/brief/'+encodeURIComponent(row.coverageId));
-      setBrief({id:row.coverageId,steps:data.steps});
+      const query=new URLSearchParams({coverageVersion:String(row.coverageVersion),serviceVersion:String(row.serviceVersion)});
+      const data=await request<ExactBrief>(scope,'/brief/'+encodeURIComponent(row.coverageId)+'?'+query);
+      if(getActiveTenantId()!==scope||data?.coverageId!==row.coverageId||data.coverageVersion!==row.coverageVersion||
+        data.serviceVersion!==row.serviceVersion||!Array.isArray(data.steps)||!data.steps.length||data.steps.length>4||
+        new Set(data.steps).size!==data.steps.length||!data.steps.every(step=>Object.hasOwn(stepLabels,step))) {
+        setAssignments(null);
+        throw new Error('Could not verify the exact assignment. Load your assignments again.');
+      }
+      setBrief(data);
     } catch(e) {
+      if(e instanceof Failure&&e.status===409) {
+        setAssignments(null);
+        throw new Error('The assignment changed. Load your assignments again.');
+      }
       if(e instanceof Failure&&e.status===404)throw new Error('No current role brief is available for this assignment.');
       throw e;
     }
@@ -196,7 +208,8 @@ export default function ChurchVolunteerSelf() {
         onClick={()=>void run(()=>downloadCalendar(row))}>Download service calendar file</button>}
       {row.status==='confirmed'&&<button type="button" disabled={working||!!pending}
         onClick={()=>void run(()=>openBrief(row))}>Open my role brief</button>}
-      {brief?.id===row.coverageId&&<section aria-label="Current role brief">
+      {brief?.coverageId===row.coverageId&&brief.coverageVersion===row.coverageVersion&&brief.serviceVersion===row.serviceVersion&&
+        row.status==='confirmed'&&<section aria-label="Current role brief">
         <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>
         <button type="button" onClick={()=>setBrief(null)}>Close role brief</button>
       </section>}

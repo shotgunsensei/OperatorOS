@@ -6,10 +6,10 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Private role brief opens after acceptance and clears when the current publication is withdrawn',async({page})=>{
+test('Private role brief opens only beside the current accepted assignment on a phone',async({page})=>{
   const origin='http://127.0.0.1:41892',tenant='church-volunteer-fixture';
   const path='/api/modules/church-ops/industry-operations/volunteer-self';
-  const audits:unknown[]=[];let published=true;
+  const audits:unknown[]=[];let published=true, revision=1;
   const row={coverageId:'97e994c7-293e-40e9-b9d9-6d29c919a4fc',coverageVersion:2,serviceVersion:1,role:'Sound',
     service:'Sunday',date:'2027-12-05',time:'09:00',location:'Sanctuary',status:'assigned'};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -26,9 +26,9 @@ test('Private role brief opens after acceptance and clears when the current publ
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
     expect(route.request().headers()['x-tenant-id']).toBe(tenant);
-    if(url.pathname===path)return route.fulfill({json:{assignments:audits.length?[{...row,status:'confirmed',coverageVersion:3}]:[row]}});
+    if(url.pathname===path)return route.fulfill({json:{assignments:audits.length?[{...row,status:'confirmed',coverageVersion:2+revision,serviceVersion:revision,time:revision===1?'09:00':'10:30'}]:[row]}});
     if(url.pathname===path+'/brief/'+row.coverageId)return published
-      ?route.fulfill({json:{steps:['check-in','reset-station']}})
+      ?route.fulfill({json:{coverageId:row.coverageId,coverageVersion:2+revision,serviceVersion:revision,steps:['check-in','reset-station']}})
       :route.fulfill({status:404,json:{error:'Not found'}});
     if(url.pathname===path+'/respond'){
       audits.push(route.request().postDataJSON());
@@ -49,6 +49,17 @@ test('Private role brief opens after acceptance and clears when the current publ
   await expect(page.getByText('2027-12-05 at 09:00 · Sanctuary · Confirmed')).toBeVisible();
   expect(audits).toHaveLength(1);
   await page.getByRole('button',{name:'Open my role brief'}).click();
+  await expect(page.getByRole('region',{name:'Current role brief'})).toContainText('Reset your station before you leave');
+  revision=2;
+  await page.getByRole('button',{name:'Open my role brief'}).click();
+  await expect(page.getByRole('alert')).toContainText('Load your assignments again');
+  await expect(page.getByRole('region',{name:'Current role brief'})).toHaveCount(0);
+  await expect(page.getByText(/09:00 · Sanctuary/)).toHaveCount(0);
+  await page.getByRole('button',{name:'Load my assignments'}).click();
+  await expect(page.getByText('2027-12-05 at 10:30 · Sanctuary · Confirmed')).toBeVisible();
+  const asked=page.waitForRequest(req=>new URL(req.url()).pathname===path+'/brief/'+row.coverageId);
+  await page.getByRole('button',{name:'Open my role brief'}).click();
+  expect(new URL((await asked).url()).searchParams.toString()).toBe('coverageVersion=4&serviceVersion=2');
   await expect(page.getByRole('region',{name:'Current role brief'})).toContainText('Reset your station before you leave');
   published=false;
   await page.getByRole('button',{name:'Open my role brief'}).click();

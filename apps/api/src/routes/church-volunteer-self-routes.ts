@@ -127,6 +127,8 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   // Fixed operational steps only: no attachments, URLs, staff prose or contact details.
   const materialSteps=z.array(z.enum(['check-in','check-equipment','review-cues','reset-station'])).min(1).max(4)
     .refine(steps=>new Set(steps).size===steps.length);
+  const briefVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version);
+  const briefRead=z.object({coverageVersion:briefVersion,serviceVersion:briefVersion}).strict();
   const materialKind='volunteer_role_brief', withdrawalKind='volunteer_role_brief_withdrawal';
   const materialInput=z.discriminatedUnion('action',[
     z.object({action:z.literal('publish'),coverageId:uuid,coverageVersion:version,serviceVersion:version,steps:materialSteps,basis:uuid.nullable(),adultRoleAttested:z.literal(true)}).strict(),
@@ -151,6 +153,7 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   app.get(base+'/brief/:coverageId',home,async(request,reply)=>{
     try {
       const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params);
+      const expected=briefRead.parse(request.query);
       if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
@@ -168,12 +171,14 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
           sql`${items.data}->>'coverageVersion' = ${String(coverage.version-1)}`,
           sql`${items.data}->>'serviceVersion' = ${String(service.version)}`)).limit(1);
         if(!receipt)throw notFound();
+        if(expected.coverageVersion!==coverage.version||expected.serviceVersion!==service.version)
+          throw badState('The assignment changed. Load your assignments again.');
         await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'coverage',current:{...coverage,status:'assigned'},
           next:{status:'confirmed',data:coverage.data},badState,notFound});
         const latest=await latestBrief(tx,actor,coverage.id);
         const stored=latest&&applies(latest,coverage.version,service.version)?materialSteps.safeParse(String(latest.data.steps).split(',')):null;
         if(!stored?.success)throw notFound();
-        return {steps:stored.data};
+        return {coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:service.version,steps:stored.data};
       });
     } catch(error) {return failure(reply,error);}
   });

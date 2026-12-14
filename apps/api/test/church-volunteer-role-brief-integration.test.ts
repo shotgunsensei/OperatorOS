@@ -74,7 +74,8 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     assert.equal(first.receiptId,secondReceipt.receiptId);
     check(await request('POST',staff,'/respond',{...answer,response:'decline'}),409);
 
-    const view=(actor:Actor)=>request('GET',actor,'/brief/'+a.id);
+    const view=(actor:Actor,cv=a.version+1,sv=service.version)=>request('GET',actor,
+      '/brief/'+a.id+`?coverageVersion=${cv}&serviceVersion=${sv}`);
     const briefBody={action:'publish',coverageId:a.id,coverageVersion:a.version+1,serviceVersion:service.version,
       steps:['check-in','reset-station'],basis:null,adultRoleAttested:true};
     check(await request('POST',staff,'/brief',briefBody),403);
@@ -82,7 +83,11 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     check(await request('POST',owner,'/brief',{...briefBody,serviceVersion:service.version+1}),409);
     const published=check(await request('POST',owner,'/brief',briefBody),200);
     assert.equal(check(await request('POST',owner,'/brief',briefBody),200).briefId,published.briefId);
-    assert.deepEqual(check(await view(staff),200),{steps:['check-in','reset-station']});
+    check(await view(staff,a.version),409);
+    check(await view(staff,a.version+1,service.version+1),409);
+    check(await request('GET',staff,'/brief/'+a.id),400);
+    assert.deepEqual(check(await view(staff),200),{coverageId:a.id,coverageVersion:a.version+1,serviceVersion:service.version,
+      steps:['check-in','reset-station']});
     check(await view(second),404);check(await view(outsider),404);
     const admin=check(await request('GET',owner,'/brief-admin/'+a.id),200);
     assert.equal(admin.briefId,published.briefId);
