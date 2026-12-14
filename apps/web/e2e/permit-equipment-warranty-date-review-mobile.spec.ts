@@ -74,3 +74,65 @@ test('equipment date review opens the exact written source and withholds stale t
   await expect(review).toBeVisible();
   expect(requests.slice(2)).toEqual([exactSource,endpoint,exactSource,endpoint]);
 });
+
+test('equipment manager keeps entered dates while deliberately rebinding to a current turnover packet',async({page})=>{
+  const nextDigest='c'.repeat(64),nextPath=packetList+'/turnover-3/handoff?digest='+nextDigest;
+  const current={id:'turnover-3',digest:nextDigest,serial:3,attestedAt,format:'operatoros-permit-closeout-v2'};
+  const old={id:'turnover-2',digest,serial:2,attestedAt,format:'operatoros-permit-closeout-v2'};
+  const bundle=await build({
+    stdin:{resolveDir:web,loader:'tsx',contents:`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {ConstructionEquipmentWarranty} from './src/components/industry/ConstructionEquipmentWarranty';
+      localStorage.setItem('activeTenantId','${tenant}');
+      createRoot(document.getElementById('root')).render(<ConstructionEquipmentWarranty tenantId="${tenant}" projectId="synthetic-job" canWrite />);
+    `},
+    bundle:true,write:false,outfile:'permit-date-rebind.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
+  });
+  const writes:Record<string,unknown>[]=[],checks:string[]=[];
+  let hasSuccessor=false;
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),address=url.pathname+url.search;
+    if(url.origin!==host)return route.abort();
+    if(address==='/fixture')return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main id="root"></main>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(address===endpoint&&req.method()==='GET')return route.fulfill({json:{editions:[edition,prior]}});
+    if(address===packetList&&req.method()==='GET')return route.fulfill({json:{packets:hasSuccessor?[old,current]:[old]}});
+    if(address===exactSource){checks.push('stale');return route.fulfill({json:{state:'superseded',version:2,digest,attestedAt}});}
+    if(address===nextPath){checks.push('current');return route.fulfill({json:{state:'current',version:3,digest:nextDigest,attestedAt}});}
+    if(address===endpoint&&req.method()==='POST'){
+      const body=req.postDataJSON();writes.push(body);
+      expect(body).toMatchObject({assetTag:'PUMP-7',sourceId:'turnover-3',sourceSha256:nextDigest,expectedVersion:2,
+        startsOn:edition.data.startsOn,endsOn:edition.data.endsOn,reviewNote:'Synthetic successor holds the same written dates.'});
+      return route.fulfill({status:201,json:{edition:{...edition,id:'asset-3',data:{...edition.data,edition:3,sourceId:'turnover-3',sourceSerial:3,sourceSha256:nextDigest}}}});
+    }
+    return route.abort();
+  });
+  await page.goto(host+'/fixture');await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByRole('button',{name:'Correct PUMP-7',exact:true}).click();
+  const selected=page.getByLabel('Attested turnover packet');
+  const submit=page.getByRole('button',{name:'Record corrected edition'});
+  const reason=page.getByLabel('Correction reason');
+  await expect(selected).toHaveValue('');
+  await reason.fill('Synthetic successor holds the same written dates.');
+  await selected.selectOption('turnover-2');
+  await expect(page.getByText('This turnover version could not be confirmed as current. Your entered dates are unchanged.',{exact:true})).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(writes).toEqual([]);
+  hasSuccessor=true;
+  await page.getByRole('button',{name:'Refresh turnover sources without clearing dates'}).click();
+  await expect(reason).toHaveValue('Synthetic successor holds the same written dates.');
+  await expect(page.getByLabel('Stated warranty end')).toHaveValue(edition.data.endsOn);
+  await expect(selected).toHaveValue('');
+  await selected.selectOption('turnover-3');
+  await expect(submit).toBeEnabled();
+  await page.getByRole('checkbox',{name:/reviewed the written terms/}).check();
+  await submit.click();
+  await expect(page.getByText('Recorded PUMP-7 edition 3.',{exact:true})).toBeVisible();
+  expect(checks).toEqual(['stale','current']);
+  expect(writes).toHaveLength(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

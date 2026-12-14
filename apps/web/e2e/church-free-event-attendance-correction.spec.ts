@@ -15,7 +15,9 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   seat.alreadyRecorded=true;
   const receipts=[{id:'original',registrationId:seat.registrationId,registrationVersion:seat.registrationVersion,
     rosterId:seat.rosterId,eventVersion:3,date:event.date,outcome:'no-show'}];
-  let proposer=true,proposed=false,approved=false;
+  let proposer=true,proposed=false,approved=false,sealed=false;
+  const digests={pending:'b'.repeat(64),ready:'c'.repeat(64)};
+  const closeoutRequests:unknown[]=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -35,6 +37,19 @@ test('Phone managers propose, independently approve, and retain an exact prior e
         corrections:proposed?[{id:'proposal',version:1,proposedOutcome:'attended',reason:'entry-error',status:approved?'approved':'proposed',
           ownProposal:proposer,decisionReceiptId:approved?'decision':null}]:[]}]},
     });
+    if(url.pathname===path+'/closeout'){
+      const counts={confirmed:2,attended:approved?1:0,noShow:approved?0:1,unobserved:1,historicalUnmatched:1,
+        pendingReviews:proposed&&!approved?1:0};
+      const digest=approved?digests.ready:digests.pending;
+      const receipt={id:'anonymous-after-action',recordedAt:'2026-12-05T15:00:00Z',eventVersion:3,counts};
+      if(route.request().method()==='GET')return route.fulfill({json:{basis:{event,digest,counts},
+        history:sealed?[{...receipt,current:true}]:[]}});
+      const payload=route.request().postDataJSON();closeoutRequests.push(payload);
+      expect(approved).toBe(true);
+      expect(payload).toEqual({eventVersion:3,digest:digests.ready,requestId:expect.stringMatching(/^[a-f0-9-]{36}$/),confirmed:true});
+      sealed=true;
+      return route.fulfill({status:201,json:{receipt}});
+    }
     if(url.pathname===path+'/corrections'){
       const payload=route.request().postDataJSON();commands.push(payload);
       expect(proposed).toBe(false);
@@ -65,6 +80,11 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   await form.getByRole('button',{name:'Record correction proposal',exact:true}).click();
   await expect(page.getByText('Effective outcome: no-show',{exact:true})).toBeVisible();
   await expect(page.getByText('A different manager must review this correction.',{exact:true})).toBeVisible();
+  await page.getByText('Verify free-event after-action counts',{exact:true}).click();
+  await page.getByRole('button',{name:'Load exact after-action counts'}).click();
+  await expect(page.getByText('Review pending current corrections before sealing these counts.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Seal reviewed after-action counts'})).toHaveCount(0);
+  expect(closeoutRequests).toEqual([]);
   proposer=false;
   await page.reload();await load();
   await page.getByRole('button',{name:'Review approval',exact:true}).click();
@@ -74,4 +94,19 @@ test('Phone managers propose, independently approve, and retain an exact prior e
   await expect(page.getByRole('status')).toContainText('Receipt decision');
   expect(commands).toEqual([{originalId:'original',eventVersion:3,expectedEffectiveId:'original',proposedOutcome:'attended',
     reason:'entry-error',observedVerified:true},{expectedVersion:1,eventVersion:3,decision:'approve',reviewed:true}]);
+  await page.getByText('Verify free-event after-action counts',{exact:true}).click();
+  await page.getByRole('button',{name:'Load exact after-action counts'}).click();
+  await expect(page.getByText('2 confirmed seats · 1 observed attended · 0 observed no-show · 1 unobserved',{exact:true})).toBeVisible();
+  await expect(page.getByText('1 historical receipts not matched to these exact seats.')).toBeVisible();
+  const seal=page.getByRole('button',{name:'Seal reviewed after-action counts'});
+  await expect(seal).toBeDisabled();
+  await page.getByRole('checkbox',{name:'I reviewed these exact anonymous counts.'}).check();
+  await seal.click();
+  await expect(page.getByRole('status').filter({hasText:'After-action counts saved.'})).toContainText('anonymous-after-action');
+  await expect(page.getByRole('list',{name:'Retained anonymous after-action receipts'})).toContainText('Matched at last check');
+  await expect(page.getByRole('list',{name:'Retained anonymous after-action receipts'})).not.toContainText(seat.name);
+  expect(closeoutRequests).toHaveLength(1);
+  await expect(seal).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+
 });

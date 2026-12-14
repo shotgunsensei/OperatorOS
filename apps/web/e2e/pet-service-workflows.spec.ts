@@ -235,6 +235,11 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
       const at=rows.findIndex(x=>u.pathname.endsWith('/'+x.id));if(at<0)return r.abort();
       const old=rows[at];expect(body.expectedVersion).toBe(old.version);
       const saved={...old,data:{...old.data,...body.data},status:body.status??old.status,version:old.version+1};rows[at]=saved;
+      if(saved.kind==='training_goal'&&body.status==='achieved'){
+        const measure=rows.find(row=>row.id===body.data.achievementVisitId&&row.kind==='service_booking');
+        expect(measure).toMatchObject({status:'completed',version:body.data.achievementVisitVersion,data:{trainingGoalId:old.id}});
+        delete saved.data.achievementVisitId;delete saved.data.achievementVisitVersion;
+      }
       if(saved.kind==='service_booking'&&body.data?.applyRequestReviewId){
         const review=rows.find(row=>row.id===body.data.applyRequestReviewId&&row.kind==='request_slot_review')!;
         expect(body.data.applyRequestReviewVersion).toBe(review.version);
@@ -579,6 +584,8 @@ test('pet progress can go on an owner report only after an explicit share choice
   await completion.getByLabel('Summary to share with owner').fill('We practiced calm waits at the door.');
   await completion.getByRole('button',{name:'Complete visit'}).click();
   await expect(page.getByText('2027-11-02 · 4/5 successful · Included in owner report',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Mark goal achieved'})).toBeDisabled();
+  await page.getByLabel('Reviewed completed measurement').selectOption({label:'2027-11-02 10:00 · 4/5'});
   await page.getByRole('button',{name:'Mark goal achieved'}).click();
   await expect(page.getByRole('article',{name:'Calm doorway'}).getByText('Achieved',{exact:true})).toBeVisible();
   await page.getByText('Owner visit reports',{exact:true}).click();

@@ -350,8 +350,19 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await prepReadiness.getByRole('button',{name:'Load prep readiness'}).click();
   const coldReadiness=prepReadiness.getByRole('article',{name:'Iced tea carafes prep readiness'});
   await expect(coldReadiness.getByText('Cold prep · Planned quantity 2',{exact:true})).toBeVisible();
-  await coldReadiness.getByLabel('Missing quantity').fill('1');
-  await coldReadiness.getByRole('button',{name:'Record shortage',exact:true}).click();
+  await coldReadiness.getByText('Record counted portions',{exact:true}).click();
+  const counted=coldReadiness.getByRole('form',{name:'Record counted portions for Iced tea carafes'});
+  await expect(counted.getByLabel('Counted ready portions')).toHaveValue('');
+  await counted.getByLabel('Counted ready portions').fill('1');
+  await expect(counted.getByText('1 ready · 1 missing',{exact:true})).toBeVisible();
+  const persistedPortions=page.waitForResponse(response=>response.request().method()==='PUT'&&
+    /\/prep-readiness\/[^/]+\/[^/]+$/.test(new URL(response.url()).pathname));
+  await counted.getByRole('button',{name:'Save counted portions'}).click();
+  const confirmedPortions=await persistedPortions;
+  expect(confirmedPortions.ok()).toBe(true);
+  expect(confirmedPortions.request().postDataJSON()).toEqual({state:'shortage',revision:0,shortfall:1});
+  const confirmedPortionsBody=await confirmedPortions.json();
+  expect(confirmedPortionsBody).toMatchObject({state:'shortage',revision:1,shortfall:1});
   await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
   const shortageShortcut=prepReadiness.getByRole('button',{name:'Review next shortage',exact:true});
   const freshShortage=page.waitForResponse(response=>response.request().method()==='GET'&&

@@ -22,6 +22,62 @@ async function api<T>(tenantId:string,path:string,body?:unknown):Promise<T>{
   if(!response.ok)throw new Failure(response.status,typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
+type Counts={confirmed:number;attended:number;noShow:number;unobserved:number;historicalUnmatched:number;pendingReviews:number};
+type CloseReceipt={id:string;eventVersion:number;recordedAt:string;counts:Counts;current?:boolean};
+type CloseView={basis:{event:{id:string;version:number;date:string};digest:string;counts:Counts};history:CloseReceipt[]};
+function AttendanceCloseout({tenantId,eventId,disabled}:{tenantId:string;eventId:string;disabled:boolean}){
+  const [view,setView]=useState<CloseView|null>(null),[confirmed,setConfirmed]=useState(false);
+  const [intent,setIntent]=useState<{eventVersion:number;digest:string;requestId:string;confirmed:true}|null>(null);
+  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+  const busy=useRef(false);
+  const load=async()=>{
+    const body=await api<CloseView>(tenantId,eventId+'/closeout');
+    if(body.basis.event.id!==eventId||!Number.isSafeInteger(body.basis.event.version)||!Array.isArray(body.history)||
+      !/^[a-f0-9]{64}$/.test(body.basis.digest))throw new Error('The reviewed event could not be verified.');
+    setView(body);setConfirmed(false);
+  };
+  async function run(action:()=>Promise<void>){
+    if(disabled||busy.current)return;
+    busy.current=true;setWorking(true);setError('');
+    try{await action();}catch(e){
+      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setIntent(null);setView(null);setConfirmed(false);}
+      setError(e instanceof Error?e.message:'After-action evidence could not be verified.');
+    }finally{busy.current=false;setWorking(false);}
+  }
+  async function seal(){
+    if(!view||!confirmed||view.basis.counts.pendingReviews)return;
+    const input=intent??{eventVersion:view.basis.event.version,digest:view.basis.digest,requestId:crypto.randomUUID(),confirmed:true as const};
+    setIntent(input);
+    const {receipt}=await api<{receipt:CloseReceipt}>(tenantId,eventId+'/closeout',input);
+    const reviewed=view.basis.counts;
+    if(!receipt.id||receipt.eventVersion!==input.eventVersion||!receipt.counts||
+      (['confirmed','attended','noShow','unobserved','historicalUnmatched','pendingReviews'] as const)
+        .some(key=>receipt.counts[key]!==reviewed[key]))throw new Error('Receipt not confirmed. Retry the same review.');
+    setNotice('After-action counts saved. Receipt '+receipt.id+'.');setIntent(null);await load();
+  }
+  const counts=view?.basis.counts;
+  return <details>
+    <summary>Verify free-event after-action counts</summary>
+    <p>Only effective observed outcomes are counted as attended or no-show. Missing observations remain unobserved. No seat, attendance record, or notification changes.</p>
+    <button type="button" disabled={disabled||working||!!intent} onClick={()=>void run(load)}>Load exact after-action counts</button>
+    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {counts&&view&&<>
+      <p>{counts.confirmed} confirmed seats · {counts.attended} observed attended · {counts.noShow} observed no-show · {counts.unobserved} unobserved</p>
+      <p>{counts.historicalUnmatched} historical receipts not matched to these exact seats.</p>
+      {!!counts.pendingReviews&&<p>Review pending current corrections before sealing these counts.</p>}
+      {!counts.pendingReviews&&!view.history.some(row=>row.current)&&<>
+        <label><input type="checkbox" checked={confirmed} disabled={disabled||working||!!intent}
+          onChange={e=>setConfirmed(e.target.checked)}/> I reviewed these exact anonymous counts.</label>
+        <button type="button" disabled={disabled||working||!confirmed} onClick={()=>void run(seal)}>
+          {intent?'Retry same after-action review':'Seal reviewed after-action counts'}</button>
+      </>}
+      {view.history.length>0&&<ul aria-label="Retained anonymous after-action receipts">{view.history.map(row=><li key={row.id}>
+        Receipt {row.id} · {row.current?'Matched at last check':'Prior basis; preserved'} · {row.counts.attended} observed attended · {row.counts.noShow} observed no-show · {row.counts.unobserved} unobserved
+      </li>)}</ul>}
+    </>}
+  </details>;
+}
+
 export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   tenantId:string;eventId:string;disabled:boolean;
 }){
@@ -88,6 +144,8 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {view&&<>
       <p>{view.candidates.length} linked eligible roster entries of {view.confirmedCount} confirmed seats. Staff must still verify adult eligibility.</p>
+      {view.event.status==='closed'&&<AttendanceCloseout key={tenantId+':'+eventId+':'+view.event.version}
+        tenantId={tenantId} eventId={eventId} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
       {view.event.status!=='closed'&&<p>Close registration before recording outcomes.</p>}
       {view.candidates.length>0&&<ul aria-label="Exact confirmed roster links">{view.candidates.map(row=><li key={row.registrationId}>
         <strong>{row.name}</strong> · Registration v{row.registrationVersion}

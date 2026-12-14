@@ -391,7 +391,18 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(shared.data.shareProgress,true);
     check(await patch(pet,shared,{data:{shareProgress:false}},staff),409);
     check(await patch(pet,goal,{status:'achieved'},staff),403);
-    check(await patch(pet,goal,{status:'achieved'}),200);
+    const approveMeasure=(row:{id:string;version:number})=>({status:'achieved',data:{achievementVisitId:row.id,achievementVisitVersion:row.version}});
+    check(await patch(pet,goal,{status:'achieved'}),409);
+    check(await patch(pet,goal,approveMeasure(observed)),409);
+    check(await patch(pet,goal,approveMeasure({...shared,version:shared.version-1})),409);
+    const achievedGoal=check(await patch(pet,goal,approveMeasure(shared)),200);
+    assert.equal(achievedGoal.data.achievementVisitId,undefined);
+    const [achievement]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
+      eq(moduleWorkflowItems.itemType,'industry_v1:private_training_goal_achievement'),
+      sql`${moduleWorkflowItems.data}->>'goalId'=${goal.id}`));
+    assert.deepEqual([achievement.data.goalVersion,achievement.data.visitId,achievement.data.visitVersion],
+      [achievedGoal.version,shared.id,shared.version]);
+    assert.equal(check(await list(pet),200).records.some((r:{id:string})=>r.id===achievement.id),false);
 
     const backupAccount=await createTestUser(); users.push(backupAccount);
     await db.update(userAccounts).set({name:'Backup Jules'}).where(eq(userAccounts.id,backupAccount.id));
@@ -1222,7 +1233,7 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const withoutApproval=check(await post(pet,assess()),201);
     assert.deepEqual([withoutApproval.data.attendedCount,withoutApproval.data.goalVisitId,withoutApproval.data.metRequirements],[2,null,false]);
     check(await patch(pet,withoutApproval,{status:'approved'}),409);
-    check(await patch(pet,grade,{status:'achieved'}),200);
+    check(await patch(pet,grade,approveMeasure(measuredGrade)),200);
     check(await patch(pet,withoutApproval,{status:'approved'}),409);
     check(await patch(pet,withoutApproval,{status:'voided'}),200);
     const notGraduated=check(await post(pet,assess(missedGradPet.id,otherGrade.id)),201);

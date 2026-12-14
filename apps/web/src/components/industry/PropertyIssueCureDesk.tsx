@@ -12,8 +12,10 @@ type Evidence={id:string;order:number;kind:'observation'|'cure_check'|'appeal_re
 type Row={id:string;unitId:string|null;title:string;dueOn:string;revision:number;status:'unrouted'|'routed'|'reviewed';summary?:string;
   representedOn?:string|null;ownerReceiptId?:string|null;evidence?:Evidence[];digest?:string;resolutionHash?:string|null;resolutionReason?:string|null;
   outcome?:'cure_recorded'|'insufficient_evidence'|null};
-type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'};
+type Detail={current:Row;canRoute:boolean;canAdd:boolean;canResolve:boolean;
+  reinspection?:{canOpen:boolean;earliestDue:string;successor:{id:string;dueOn:string}|null};
+  predecessor?:{id:string;resolutionHash:string}};
+type Pending={id:string;path:string;body:unknown;kind:'open'|'route'|'evidence'|'resolve'|'reinspection';expectedUnitId?:string};
 const labels={unrouted:'Awaiting internal assignment',routed:'Assigned for review',reviewed:'Internal review recorded',
   observation:'Observation',cure_check:'Cure check',appeal_record:'Recorded appeal reference'};
 const errors:Record<number,string>={400:'Check the required issue fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -84,8 +86,14 @@ function Desk({tenantId}:{tenantId:string}){
     pending.current=draft;
     void run(async signal=>{
       let result:Row|{issue:Row};
-      try{result=await request<Row|{issue:Row}>(tenantId,draft.path,signal,draft.body);}
-      catch(cause){
+      try{
+        result=await request<Row|{issue:Row}>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='reinspection'){
+          const successor='issue' in result?result.issue:null;
+          if(!successor||successor.id===draft.id||!/^[a-f0-9-]{36}$/i.test(successor.id)||successor.unitId!==draft.expectedUnitId)
+            throw Error('The reinspection receipt could not be verified');
+        }
+      }catch(cause){
         if(!signal.aborted){
           if(cause instanceof IssueError&&[400,401,403,404,409].includes(cause.status)){
             pending.current=null;setRetry(null);
@@ -101,12 +109,14 @@ function Desk({tenantId}:{tenantId:string}){
       const safe={id:item.id,unitId:item.unitId,title:item.title,dueOn:item.dueOn,revision:item.revision,status:item.status};
       setList(rows=>rows.some(row=>row.id===item.id)?rows.map(row=>row.id===item.id?safe:row):[safe,...rows].slice(0,100));
       setNote(({open:'Internal issue opened.',route:'Investigator and independent reviewer assigned.',evidence:'Immutable evidence reference recorded.',
-        resolve:'Independent internal resolution recorded.'})[draft.kind]);
-      await read(draft.id,signal);
+        resolve:'Independent internal resolution recorded.',reinspection:'Internal reinspection opened. The original review was not changed.'})[draft.kind]);
+      await read(draft.kind==='reinspection'?item.id:draft.id,signal);
     });
   }
   const locked=busy||Boolean(retry);
   const current=details?.current;
+  const successor=details?.reinspection?.successor;
+  const predecessor=details?.predecessor;
   function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current)return;
     const data=new FormData(event.currentTarget);
@@ -192,7 +202,42 @@ function Desk({tenantId}:{tenantId:string}){
         <button style={buttonStyles.primary} disabled={locked}>Record internal resolution</button>
       </form>}
       {current.resolutionHash&&<p style={wrap}>Resolution receipt: {current.resolutionHash} · {current.resolutionReason}</p>}
+      {details.reinspection?.canOpen&&current.unitId&&current.digest&&current.resolutionHash&&
+        <ReinspectionForm key={current.id+':'+current.resolutionHash} earliestDue={details.reinspection.earliestDue} disabled={locked}
+          onSubmit={({dueOn,plan})=>{if(!pending.current&&current.unitId)save({id:current.id,path:ref(current.id)+'/reinspection',
+            kind:'reinspection',expectedUnitId:current.unitId,body:{revision:current.revision,digest:current.digest,
+              resolutionHash:current.resolutionHash,dueOn,plan,confirmed:true}});}}/>}
+      {successor&&<div>
+        <p>Linked internal reinspection due {successor.dueOn} UTC.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked}
+          onClick={()=>choose(successor.id)}>Open the linked internal reinspection</button>
+      </div>}
+      {predecessor&&<div>
+        <p>The prior insufficient-evidence decision stays in its original record.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked}
+          onClick={()=>choose(predecessor.id)}>Open the prior insufficient-evidence review</button>
+      </div>}
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload selected issue</button>
     </section>}
   </section>;
+}
+
+function ReinspectionForm({earliestDue,disabled,onSubmit}:{earliestDue:string;disabled:boolean;
+  onSubmit:(values:{dueOn:string;plan:string})=>void}){
+  const [confirmed,setConfirmed]=useState(false);
+  return <form aria-label="Start linked internal reinspection" style={field} onSubmit={event=>{
+    event.preventDefault();if(!confirmed||disabled)return;
+    const fields=new FormData(event.currentTarget);
+    const dueOn=String(fields.get('dueOn')??''),plan=String(fields.get('plan')??'').trim();
+    if(!dueOn||plan.length<10)return;
+    onSubmit({dueOn,plan});
+  }}>
+    <h4 style={{margin:0}}>Start a new check after insufficient evidence</h4>
+    <p style={{margin:0}}>The original decision stays unchanged. This new check carries no designation, evidence or staff assignments forward.</p>
+    <label style={field}>New internal check due date<input name="dueOn" type="date" min={earliestDue} max="2099-12-31" required disabled={disabled}/></label>
+    <label style={field}>New reinspection plan<textarea name="plan" rows={3} minLength={10} maxLength={1500} required disabled={disabled}/></label>
+    <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} required disabled={disabled}/>
+      {' '}I am opening a new check, not recording a cure.</label>
+    <button type="submit" style={buttonStyles.primary} disabled={disabled||!confirmed}>Open exact internal reinspection</button>
+  </form>;
 }

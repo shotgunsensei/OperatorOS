@@ -82,6 +82,22 @@ test('A different manager can correct an exact attendance observation without al
     assert.deepEqual(check(await api(owner,attend,competing[acceptedIndex]),200).receipt,saved);
     check(await api(owner,attend,{...input,requestId:randomUUID()}),409);
     const opposite=saved.outcome==='attended'?'no-show':'attended';
+    const afterAction=attend+'/closeout';
+    check(await api(a,afterAction),403);
+    check(await api(outsider,afterAction),403);
+    const baselineSummary=check(await api(owner,afterAction),200);
+    assert.equal(baselineSummary.basis.counts.unobserved,0);
+    assert.equal(baselineSummary.basis.counts[saved.outcome==='attended'?'attended':'noShow'],1);
+    const seal={eventVersion:closed.version,digest:baselineSummary.basis.digest,requestId:randomUUID(),confirmed:true};
+    const seals=await Promise.all([api(owner,afterAction,seal),api(owner,afterAction,seal)]);
+    assert.deepEqual(seals.map(r=>r.statusCode).sort(),[200,201]);
+    const initialSeal=seals[0].json().receipt;
+    assert.deepEqual(seals[1].json().receipt,initialSeal);
+    assert.deepEqual(Object.keys(initialSeal.counts).sort(),['attended','confirmed','historicalUnmatched','noShow','pendingReviews','unobserved']);
+    const sealedResponse=await api(owner,afterAction);
+    assert.equal(sealedResponse.headers['cache-control'],'no-store');
+    assert.equal(check(sealedResponse,200).history[0].current,true);
+    assert.doesNotMatch(sealedResponse.body,/registrationId|rosterId|accountId|Synthetic adult/);
     const correction={originalId:saved.id,eventVersion:closed.version,expectedEffectiveId:saved.id,proposedOutcome:opposite,
       reason:'entry-error',observedVerified:true};
     const propose=(who:Actor,payload=correction)=>api(who,attend+'/corrections',payload);
@@ -98,6 +114,9 @@ test('A different manager can correct an exact attendance observation without al
     assert.equal(half.effective.outcome,saved.outcome);
     assert.equal(half.corrections[0].status,'proposed');
     assert.equal(half.corrections[0].ownProposal,true);
+    const waitingAfterAction=check(await api(owner,afterAction),200);
+    assert.equal(waitingAfterAction.basis.counts.pendingReviews,1);
+    check(await api(owner,afterAction,{...seal,digest:waitingAfterAction.basis.digest,requestId:randomUUID()}),409);
     check(await decision(owner,pendingCorrection),409);
     check(await decision(reviewer,pendingCorrection,'approve',2),409);
     const approvals=await Promise.all([decision(reviewer,pendingCorrection),decision(reviewer,pendingCorrection)]);
@@ -106,6 +125,11 @@ test('A different manager can correct an exact attendance observation without al
     const revised=check(await api(reviewer,attend),200);
     assert.deepEqual(revised.receipts,[saved]);
     assert.deepEqual(revised.correctionLedger[0].effective,{id:firstDecision,outcome:opposite,revision:1});
+    const updatedAfterAction=check(await api(owner,afterAction),200);
+    assert.equal(updatedAfterAction.history[0].current,false);
+    assert.deepEqual(updatedAfterAction.history[0].counts,initialSeal.counts);
+    assert.equal(updatedAfterAction.basis.counts[opposite==='attended'?'attended':'noShow'],1);
+    check(await api(owner,afterAction,{...seal,requestId:randomUUID()}),409);
     check(await propose(owner),409);
     const planned={...correction,expectedEffectiveId:firstDecision,proposedOutcome:saved.outcome,reason:'verified-observation-update'};
     const decline=check(await propose(owner,planned),201).proposalId;
@@ -129,6 +153,12 @@ test('A different manager can correct an exact attendance observation without al
       registrationVersion:removable.version,expectedStatus:removable.status,confirmed:true}),200);
     assert.deepEqual(check(await api(owner,attend),200).receipts,[saved]);
     assert.equal(check(await api(owner,attend),200).confirmedCount,0);
+    const unmatched=check(await api(owner,afterAction),200);
+    assert.equal(unmatched.basis.counts.confirmed,0);
+    assert.equal(unmatched.basis.counts.historicalUnmatched,1);
+    assert.equal(unmatched.basis.counts.noShow,0);
+    assert.deepEqual(unmatched.history[0].counts,initialSeal.counts);
+    check(await api(owner,afterAction,{...seal,digest:unmatched.basis.digest,requestId:randomUUID()}),201);
     check(await propose(owner,{...correction,expectedEffectiveId:outcome.correctionLedger[0].effective.id}),409);
     assert.equal(check(await api(b,self),200).events[0].registrationStatus,'waitlisted');
     const future=check(await post('church_free_event','Future event',{date:'2099-12-05',time:'09:00',location:'Hall',capacity:'1'}),201);

@@ -541,11 +541,18 @@ export const petContract = {
     managerWriteOnly:true,initial:'working',transitions:{working:['achieved','retired'],achieved:[],retired:[]},
     parent:{kind:'pet_profile',field:'petId'},
     parse(raw: unknown): Data {
-      const r=exact(raw,['petId','goalLabel','targetPercent','minimumTrials']);
+      const hasMeasure=raw!==null&&typeof raw==='object'&&['achievementVisitId','achievementVisitVersion'].some(key=>Object.hasOwn(raw,key));
+      const r=exact(raw,['petId','goalLabel','targetPercent','minimumTrials',...(hasMeasure?['achievementVisitId','achievementVisitVersion']:[])]);
       if(typeof r.targetPercent!=='number'||!Number.isInteger(r.targetPercent)||r.targetPercent<1||r.targetPercent>100||
         typeof r.minimumTrials!=='number'||!Number.isInteger(r.minimumTrials)||r.minimumTrials<1||r.minimumTrials>100)
         throw new Error('PET_PROGRESS_TARGET_INVALID');
-      return {petId:id(r.petId),goalLabel:string(r.goalLabel,100),targetPercent:r.targetPercent,minimumTrials:r.minimumTrials};
+      const data:Data={petId:id(r.petId),goalLabel:string(r.goalLabel,100),targetPercent:r.targetPercent,minimumTrials:r.minimumTrials};
+      if(hasMeasure){
+        if(typeof r.achievementVisitVersion!=='number'||!Number.isSafeInteger(r.achievementVisitVersion)||r.achievementVisitVersion<1||
+          r.achievementVisitVersion>2147483646)throw new Error('PET_GOAL_ACHIEVEMENT_VERSION_INVALID');
+        Object.assign(data,{achievementVisitId:id(r.achievementVisitId),achievementVisitVersion:r.achievementVisitVersion});
+      }
+      return data;
     },
     validateState(next: {status: string; data: Data}, current?: {status: string; data: Data}) {
       if(current&&(current.status!=='working'||next.status==='working'||

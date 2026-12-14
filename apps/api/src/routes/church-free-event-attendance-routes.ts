@@ -2,6 +2,7 @@ import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,asc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
+import {churchEventCloseoutBasis} from '../lib/industry/church-free-event-closeout.js';
 import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
@@ -110,6 +111,41 @@ async function originalObservation(tx:Tx,actor:Actor,eventId:string,originalId:s
   return original;
 }
 
+const closeoutKind='church_free_event_attendance_closeout';
+const sealInput=z.object({eventVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:id,confirmed:z.literal(true)}).strict();
+const closeoutCounts=z.object({confirmed:z.number().int().min(0).max(200),attended:z.number().int().min(0).max(200),
+  noShow:z.number().int().min(0).max(200),unobserved:z.number().int().min(0).max(200),
+  historicalUnmatched:z.number().int().min(0).max(400),pendingReviews:z.number().int().min(0).max(400)}).strict();
+async function closeoutBasis(tx:Tx,actor:Actor,eventId:string){
+  const selected=await event(tx,actor,eventId),date=String(selected.data.date);
+  if(selected.status!=='closed'||date>new Date().toISOString().slice(0,10))throw conflict('Review attendance only after the event date has arrived and registration is closed.');
+  const seats=await tx.select({id:items.id,version:items.version}).from(items).where(and(...scope(actor,'church_free_registration'),
+    eq(field('eventId'),eventId),eq(items.status,'confirmed'))).limit(201);
+  const rows=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).limit(401);
+  if(seats.length>200||rows.length>400)throw conflict('The complete attendance evidence cannot be reviewed within the event limits.');
+  const history=await corrections(tx,actor,eventId);
+  const observations=rows.map(row=>{
+    const view=correctionView(row,history,actor);
+    const expected=z.object({registrationId:id,registrationVersion:version,eventVersion:version,eventDate:z.string()}).safeParse(row.data);
+    const outcome=outcomes.safeParse(view.effective.outcome);
+    if(!expected.success||!outcome.success)throw conflict('Stored attendance evidence requires coordinator review.');
+    return {id:row.id,registrationId:expected.data.registrationId,registrationVersion:expected.data.registrationVersion,
+      eventVersion:expected.data.eventVersion,date:expected.data.eventDate,effectiveId:view.effective.id,outcome:outcome.data,
+      revision:view.effective.revision,openReviews:view.corrections.filter(c=>c.status==='proposed').length};
+  });
+  const exact={id:selected.id,version:selected.version,date};
+  try{return {event:exact,...churchEventCloseoutBasis(exact,seats,observations)};}
+  catch{throw conflict('Exact attendance evidence is duplicated or incomplete. Review it before sealing.');}
+}
+function closeoutReceipt(row:Row,digest?:string){
+  try{
+    const counts=closeoutCounts.parse(JSON.parse(String(row.data.counts)));
+    if(counts.attended+counts.noShow+counts.unobserved!==counts.confirmed||counts.pendingReviews!==0)throw new Error();
+    return {id:row.id,eventVersion:row.data.eventVersion,recordedAt:row.createdAt.toISOString(),counts,
+      ...(digest===undefined?{}:{current:row.data.digest===digest})};
+  }catch{throw conflict('Stored after-action evidence could not be verified.');}
+}
+
 export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean){
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess],bodyLimit:4096};
@@ -141,6 +177,48 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
               alreadyRecorded:receipts.some(entry=>entry.registrationId===row.id)}]:[];
           }),confirmedCount:registrations.length,receipts,correctionLedger};
       });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/:eventId/closeout',opts,async(request,reply)=>{
+    try{
+      manager(request);
+      const actor=auth(request),{eventId}=params.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const basis=await closeoutBasis(tx,actor,eventId);
+        const prior=await tx.select().from(items).where(and(...scope(actor,closeoutKind),eq(field('eventId'),eventId),eq(items.status,'recorded')))
+          .orderBy(sql`${items.createdAt} desc`,sql`${items.id} desc`).limit(20);
+        return {basis,history:prior.map(row=>closeoutReceipt(row,basis.digest))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/:eventId/closeout',opts,async(request,reply)=>{
+    try{
+      manager(request);
+      const actor=auth(request),{eventId}=params.parse(request.params),input=sealInput.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const [prior]=await tx.select().from(items).where(and(...scope(actor,closeoutKind),eq(items.createdByUserId,actor.userId),
+          eq(field('requestId'),input.requestId),eq(items.status,'recorded'))).limit(1);
+        if(prior){
+          if(prior.data.eventId!==eventId||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
+            throw conflict('This after-action review reference was already used.');
+          return {created:false,receipt:closeoutReceipt(prior)};
+        }
+        const current=await closeoutBasis(tx,actor,eventId);
+        if(current.event.version!==input.eventVersion||current.digest!==input.digest)
+          throw conflict('The event attendance changed. Reload the exact after-action counts.');
+        if(current.counts.pendingReviews)throw conflict('Resolve the pending reviews for currently matched attendance before sealing.');
+        const existing=await tx.select().from(items).where(and(...scope(actor,closeoutKind),eq(field('eventId'),eventId),eq(items.status,'recorded'))).limit(21);
+        if(existing.some(row=>row.data.digest===input.digest))throw conflict('These exact counts already have a sealed receipt. Reload the review.');
+        if(existing.length>=20)throw conflict('This event reached its after-action receipt limit.');
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+closeoutKind,title:'Private free-event attendance counts',status:'recorded',
+          data:{...input,eventId,counts:JSON.stringify(current.counts)}}).returning();
+        return {created:true,receipt:closeoutReceipt(saved)};
+      });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
 

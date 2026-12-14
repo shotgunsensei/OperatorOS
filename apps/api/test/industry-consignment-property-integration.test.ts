@@ -527,6 +527,35 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       eq(activityFeed.entityId,movedBinEvent.id),eq(activityFeed.action,'consignment_bin_transferred')));
     assert.equal(binAudit.length,1);
     assert.equal(binAudit[0].userId,staff.id);
+    const fixable=await createCycleItem('Correction fixture stock','BIN-CORRECTION');
+    const named=await checked('POST',inventory,binBody(fixable,null,'SHOP/BACK/B1','BIN-CORRECTION-NAMED'));
+    const currentAt=(result:IndustryRow,binCode:string,version:number)=>({...fixable,version,data:{...fixable.data,binCode,binTransferId:result.id}});
+    const atFirst=currentAt(named,'SHOP/BACK/B1',fixable.version+1);
+    const unsupported=binBody(atFirst,'SHOP/BACK/B1','SHOP/BACK/Z9','BIN-CORRECTION-FIRST');
+    assert.equal((await call('POST',inventory,{...unsupported,data:{...unsupported.data,correctsId:named.id}})).statusCode,409);
+    const moved=await checked('POST',inventory,binBody(atFirst,'SHOP/BACK/B1','SHOP/FLOOR/F3','BIN-CORRECTION-MOVE'));
+    const atSecond=currentAt(moved,'SHOP/FLOOR/F3',fixable.version+2);
+    const backBody=binBody(atSecond,'SHOP/FLOOR/F3','SHOP/BACK/B1','BIN-CORRECTION-EVIDENCE');
+    const binCorrection={...backBody,data:{...backBody.data,correctsId:moved.id}};
+    assert.equal((await call('POST',inventory,binCorrection,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,binCorrection,outsider)).statusCode,404);
+    for(const wrong of [{correctsId:named.id},{destination:'SHOP/BACK/B2'},{expectedVersion:atFirst.version}]){
+      const denied=await call('POST',inventory,{...binCorrection,data:{...binCorrection.data,...wrong}});
+      assert.equal(denied.statusCode,409,denied.body);
+    }
+    const fixes=await Promise.all([call('POST',inventory,binCorrection),call('POST',inventory,binCorrection)]);
+    assert.deepEqual(fixes.map(r=>r.statusCode).sort(),[200,201],fixes.map(r=>r.body).join(' '));
+    const fixed=fixes[0].json();
+    assert.equal(fixes[1].json().id,fixed.id);
+    assert.equal(fixed.data.correctsId,moved.id);
+    const [physical]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,fixable.id));
+    assert.equal(physical.version,atSecond.version+1);
+    assert.equal(physical.status,fixable.status);
+    assert.deepEqual(physical.data,{...fixable.data,binCode:'SHOP/BACK/B1',binTransferId:fixed.id});
+    const reundo=binBody(currentAt(fixed,'SHOP/BACK/B1',physical.version),'SHOP/BACK/B1','SHOP/FLOOR/F3','BIN-CORRECTION-THIRD');
+    assert.equal((await call('POST',inventory,{...reundo,data:{...reundo.data,correctsId:fixed.id}})).statusCode,409);
+    const retained=await checked('GET',inventory);
+    assert.deepEqual(retained.records.find((item:IndustryRow)=>item.id===moved.id),moved);
 
     const revision={kind:'consignor_agreement',title:'Shop agreement',data:{
       consignorId:consignor.id,effectiveOn:today,consignorShareBps:6_500,

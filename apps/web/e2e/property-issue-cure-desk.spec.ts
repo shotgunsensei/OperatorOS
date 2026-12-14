@@ -122,3 +122,50 @@ test('390px issue desk pins verified owner receipt, adds cure evidence and recor
   expect(resolutions).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px author starts one exact reinspection after insufficient evidence and retries the same plan after response loss',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const id=randomUUID(),next=randomUUID(),unitId=randomUUID(),digest='a'.repeat(64),resolutionHash='b'.repeat(64);
+ const dueOn='2026-12-31',plan='Inspect the anchor again and record a new measurement in the internal log.';
+ const original={id,unitId,title:'Synthetic fixture issue',dueOn,revision:4,status:'reviewed',
+  digest,resolutionHash,resolutionReason:'No measured post-work result was recorded.',outcome:'insufficient_evidence'};
+ const fresh={id:next,unitId,title:'Synthetic fixture issue',dueOn,revision:1,status:'unrouted',summary:plan,evidence:[]};
+ let writes=0,hasSuccessor=false;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/routing-options')return {status:200,body:{units:[{id:unitId,name:'Synthetic · B-17'}],officers:[]}};
+  if(path==='')return {status:200,body:{issues:hasSuccessor?[original,fresh]:[original]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{current:original,canRoute:false,canAdd:false,canResolve:false,
+   reinspection:{canOpen:!hasSuccessor,earliestDue:'2026-12-14',successor:hasSuccessor?{id:next,dueOn}:null}}};
+  if(path==='/'+next&&method==='GET')return {status:200,body:{current:fresh,canRoute:true,canAdd:true,canResolve:false,
+   predecessor:{id,resolutionHash}}};
+  if(path==='/'+id+'/reinspection'&&method==='PUT'){
+   writes++;hasSuccessor=true;expect(body).toEqual({revision:4,digest,resolutionHash,dueOn,plan,confirmed:true});
+   return writes===1?{status:201,abort:true}:{status:200,body:{issue:fresh}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const choice=page.getByRole('combobox',{name:'Open existing issue'});
+ await choice.selectOption(id);
+ const timeline=page.getByRole('region',{name:'Selected issue timeline'});
+ const start=timeline.getByRole('button',{name:'Open exact internal reinspection'});
+ await expect(start).toBeDisabled();
+ await timeline.getByLabel('New internal check due date').fill(dueOn);
+ await timeline.getByLabel('New reinspection plan').fill(plan);
+ expect(writes).toBe(0);
+ await timeline.getByRole('checkbox',{name:'I am opening a new check, not recording a cure.'}).check();
+ await start.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm');
+ await expect(choice).toBeDisabled();
+ await page.getByRole('button',{name:'Retry the same reinspection'}).click();
+ await expect(timeline.getByText(plan,{exact:true})).toBeVisible();
+ await expect(timeline.getByRole('button',{name:'Assign both officers'})).toBeVisible();
+ await expect(timeline.getByRole('button',{name:'Record internal resolution'})).toHaveCount(0);
+ await timeline.getByRole('button',{name:'Open the prior insufficient-evidence review'}).click();
+ await expect(timeline.getByText(/Resolution receipt: b{64}/)).toBeVisible();
+ await expect(timeline.getByRole('button',{name:'Open the linked internal reinspection'})).toBeVisible();
+ await expect(start).toHaveCount(0);
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

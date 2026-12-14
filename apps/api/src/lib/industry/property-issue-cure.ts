@@ -1,6 +1,7 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
-import {isPropertyPortalOnly} from './property-case-fence.js';
+import {z} from 'zod';
+import {isPropertyPortalOnly,propertyModuleSlug} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
@@ -15,11 +16,26 @@ const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const reinspectionKind='private_hoa_issue_reinspection_v1';
+const seal=z.string().regex(/^[a-f0-9]{64}$/);
+const lineageData=z.object({priorIssueId:z.string().uuid(),successorId:z.string().uuid(),unitId:z.string().uuid(),actorId:z.string().uuid(),
+  receiptHash:seal,reviewDigest:seal,requestDigest:seal}).strict();
+type Lineage=z.infer<typeof lineageData>;
+type Reinspection={revision:number;digest:string;resolutionHash:string;dueOn:string;plan:string};
+const markerId=(tenantId:string,issueId:string)=>{
+  const key=hash(['hoa-issue-reinspection-marker-v1',tenantId,issueId]);
+  return key.slice(0,8)+'-'+key.slice(8,12)+'-5'+key.slice(13,16)+'-a'+key.slice(17,20)+'-'+key.slice(20,32);
+};
 const status=(r:Row)=>r.resolved_at?'reviewed':(r.reviewer_id||r.investigator_id)?'routed':'unrouted';
 const evidenceView=(e:Evidence)=>({id:e.evidence_id,order:e.ordinal,kind:e.kind,sourceRef:e.source_ref,notes:e.notes});
 const small=(r:Row)=>({id:r.issue_id,unitId:r.unit_id,title:r.title,dueOn:r.due_on,revision:r.revision,status:status(r)});
 const digest=(r:Row,items:Evidence[])=>hash([r.issue_id,r.unit_id,r.title,r.summary,r.due_on,r.represented_on,r.owner_receipt_id,
   r.investigator_id,r.reviewer_id,r.revision,items.map(e=>[e.evidence_id,e.ordinal,e.kind,e.source_ref,e.notes])]);
+const matchesPrior=(source:Row,line:Lineage,records:Evidence[])=>source.outcome==='insufficient_evidence'&&!!source.resolved_at&&
+  source.issue_id===line.priorIssueId&&source.unit_id===line.unitId&&source.author_id===line.actorId&&
+  source.resolution_hash===line.receiptHash&&digest(source,records)===line.reviewDigest;
+const matchesSuccessor=(candidate:Row|null,line:Lineage):candidate is Row=>Boolean(candidate&&candidate.issue_id===line.successorId&&
+  candidate.unit_id===line.unitId&&candidate.author_id===line.actorId);
 const full=(r:Row,items:Evidence[])=>({...small(r),summary:r.summary,representedOn:r.represented_on,ownerReceiptId:r.owner_receipt_id,
   investigatorId:r.investigator_id,reviewerId:r.reviewer_id,evidence:items.map(evidenceView),digest:digest(r,items),
   outcome:r.outcome,resolutionReason:r.resolution_reason,resolutionHash:r.resolution_hash,resolvedAt:r.resolved_at});
@@ -114,13 +130,31 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
     }catch(error){await db.query('ROLLBACK');throw error;}
     finally{db.release();}
   }
-  async function unit(db:Query,tenant:string,id:string|null,lock=true){
-    if(!id)throw missing();
+  async function activeUnit(db:Query,tenant:string,id:string|null,lock:boolean){
+    if(!id)return false;
     const result=await db.query(`
       SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL
         AND module_slug='hoa-property-management' AND item_type='industry_v1:unit' AND status='active' ${lock?'FOR UPDATE':''}
     `,[tenant,id]);
-    if(result.rows.length!==1)throw missing();
+    return result.rows.length===1;
+  }
+  async function unit(db:Query,tenant:string,id:string|null,lock=true){
+    if(!await activeUnit(db,tenant,id,lock))throw missing();
+  }
+  const utcToday=async(db:Query)=>(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0].today;
+  async function lineage(db:Query,tenantId:string,id:string,includePredecessor=false){
+    const expectedKey=markerId(tenantId,id);
+    const links=await db.query<{id:string;data:unknown;status:string;deleted_at:Date|null}>(`
+      SELECT id,data,status,deleted_at FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
+        AND (id=$4 OR ($5::boolean AND data->>'successorId'=$6)) ORDER BY (id=$4) DESC,id LIMIT 3
+    `,[tenantId,propertyModuleSlug,reinspectionKind,expectedKey,includePredecessor,id]);
+    const decoded=links.rows.map(row=>{
+      const result=lineageData.safeParse(row.data);
+      const parsed=result.success&&row.status==='recorded'&&!row.deleted_at&&row.id===markerId(tenantId,result.data.priorIssueId)?result.data:null;
+      return {id:row.id,link:parsed};
+    });
+    const outgoing=decoded.find(row=>row.id===expectedKey),incoming=decoded.filter(row=>row.id!==expectedKey);
+    return {hasOutgoing:Boolean(outgoing),outgoing:outgoing?.link??null,incoming:incoming.length===1?incoming[0].link:null};
   }
   async function issue(db:Query,tenant:string,id:string,mode:'read'|'write'|'plain'='read'){
     const found=await db.query<Row>(`
@@ -222,8 +256,54 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const investigator=r.investigator_id===actor.userId&&await officer(db,actor.tenantId,actor.userId);
         const reviewer=r.reviewer_id===actor.userId&&await reviewerEligible(db,actor.tenantId,r,actor.userId);
         const evidence=author||investigator||reviewer?await history(db,actor.tenantId,id):null;
-        return {current:evidence?full(r,evidence):small(r),canRoute:author&&!r.reviewer_id&&!r.investigator_id&&!r.resolved_at,
+        const result={current:evidence?full(r,evidence):small(r),canRoute:author&&!r.reviewer_id&&!r.investigator_id&&!r.resolved_at,
           canAdd:(author||investigator)&&!r.resolved_at,canResolve:reviewer&&!r.resolved_at&&Boolean(evidence?.length)};
+        if(!author||!evidence)return result;
+        const links=await lineage(db,actor.tenantId,id,true);
+        const prior=links.incoming&&matchesSuccessor(r,links.incoming)?await issue(db,actor.tenantId,links.incoming.priorIssueId,'plain'):null;
+        const predecessor=links.incoming&&prior&&matchesPrior(prior,links.incoming,await history(db,actor.tenantId,prior.issue_id))?
+          {id:prior.issue_id,resolutionHash:links.incoming.receiptHash}:null;
+        if(r.outcome!=='insufficient_evidence'||!r.resolved_at||!r.resolution_hash)return {...result,...(predecessor?{predecessor}:{})};
+        const link=links.outgoing;
+        const next=link&&matchesPrior(r,link,evidence)?await issue(db,actor.tenantId,link.successorId,'plain'):null;
+        const successor=link&&matchesSuccessor(next,link)?{id:next.issue_id,dueOn:next.due_on}:null;
+        return {...result,...(predecessor?{predecessor}:{}),reinspection:{
+          canOpen:!links.hasOutgoing&&await activeUnit(db,actor.tenantId,r.unit_id,false),
+          earliestDue:await utcToday(db),successor,
+        }};
+      });
+    },
+    reinspection(actor:PropertyActor,id:string,input:Reinspection){
+      return managed(actor,async db=>{
+        const source=await issue(db,actor.tenantId,id,'write');
+        if(!source||source.author_id!==actor.userId)throw missing();
+        if(source.outcome!=='insufficient_evidence'||!source.resolved_at||source.resolution_hash!==input.resolutionHash||
+          source.revision!==input.revision||!source.unit_id)throw conflict();
+        await unit(db,actor.tenantId,source.unit_id);
+        const records=await history(db,actor.tenantId,id);
+        if(digest(source,records)!==input.digest||hash([input.digest,source.outcome,source.resolution_reason])!==input.resolutionHash)throw conflict();
+        const requestDigest=hash(['hoa-issue-reinspection-v1',actor.tenantId,actor.userId,id,source.unit_id,input.revision,
+          input.digest,input.resolutionHash,input.dueOn,input.plan]);
+        const existing=await lineage(db,actor.tenantId,id);
+        if(existing.hasOutgoing){
+          const link=existing.outgoing;
+          if(!link||link.requestDigest!==requestDigest||!matchesPrior(source,link,records))throw conflict();
+          const saved=await issue(db,actor.tenantId,link.successorId,'plain');
+          if(!matchesSuccessor(saved,link)||saved.due_on!==input.dueOn||saved.summary!==input.plan)throw conflict();
+          return {created:false,issue:small(saved)};
+        }
+        if(input.dueOn<await utcToday(db))throw conflict();
+        const successorId=randomUUID();
+        const next=await db.query<Row>(`
+          INSERT INTO hoa_internal_issues(tenant_id,issue_id,unit_id,title,summary,due_on,author_id)
+          VALUES($1,$2,$3,$4,$5,$6::date,$7) RETURNING ${fields}
+        `,[actor.tenantId,successorId,source.unit_id,source.title,input.plan,input.dueOn,actor.userId]);
+        const newLine:Lineage={priorIssueId:id,successorId,unitId:source.unit_id,actorId:actor.userId,receiptHash:input.resolutionHash,
+          reviewDigest:input.digest,requestDigest};
+        await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES($1,$2,$3,$4,$5,'Private issue reinspection linkage','recorded',$6::jsonb)`,
+          [markerId(actor.tenantId,id),actor.tenantId,actor.userId,propertyModuleSlug,reinspectionKind,JSON.stringify(newLine)]);
+        return {created:true,issue:small(next.rows[0])};
       });
     },
     route(actor:PropertyActor,id:string,revision:number,investigatorId:string,reviewerId:string){

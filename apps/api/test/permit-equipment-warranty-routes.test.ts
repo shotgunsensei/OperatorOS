@@ -103,6 +103,24 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     expectStatus(await call(owner,'POST',register,{...correction,requestId:randomUUID()}),409);
     assert.equal(amended.data.previousId,edition.id);
     assert.equal(amended.data.previousSha256,edition.data.editionSha256);
+    const moved=expectStatus(await call(owner,'PATCH','/industry-operations/'+project.id,{
+      expectedVersion:dirty.version,data:{targetDate:'2026-12-26'}
+    }),200);
+    assert.ok(moved.version>dirty.version);
+    const renewal={...cmd,requestId:randomUUID(),expectedVersion:2,startsOn:amended.data.startsOn,endsOn:amended.data.endsOn,
+      reviewNote:'Reviewed the latest turnover for the same stated dates.'};
+    expectStatus(await call(owner,'POST',register,renewal),409);
+    const successorReview=expectStatus(await call(owner,'GET',path+'/review'),200);
+    const successor=expectStatus(await call(owner,'POST',path,{
+      requestId:randomUUID(),expectedVersion:1,expectedSourceSha256:successorReview.sourceSha256,expectedPreviousSha256:first.digest
+    }),201).packet;
+    expectStatus(await call(owner,'POST',register,renewal),409);
+    const rebound=expectStatus(await call(owner,'POST',register,{...renewal,sourceId:successor.id,sourceSha256:successor.digest}),201).edition;
+    assert.equal(rebound.data.previousId,amended.id);
+    assert.equal(rebound.data.sourceId,successor.id);
+    assert.deepEqual([rebound.data.startsOn,rebound.data.endsOn],[amended.data.startsOn,amended.data.endsOn]);
+    assert.equal(expectStatus(await call(owner,'POST',register,cmd),200).edition.id,edition.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',register),200).editions.find((v:{id:string})=>v.id===amended.id),amended);
     const list=expectStatus(await call(owner,'GET',register),200);
     assert.deepEqual(list.editions.find((v:{id:string})=>v.id===edition.id),edition);
     assert.equal(list.editions.find((v:{id:string})=>v.id===amended.id).data.endsOn,'2028-12-23');

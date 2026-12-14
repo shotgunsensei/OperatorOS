@@ -11,8 +11,10 @@ export function hitsTrainingTarget(successes:number,trials:number,targetPercent:
     targetPercent>=1&&targetPercent<=100&&successes*100>=targetPercent*trials;
 }
 
-export async function enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound}:{
-  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;
+export const petGoalAchievementKind='private_training_goal_achievement';
+
+export async function enforcePetTrainingProgress({tx,tenantId,kind,next,current,actorId,badState,notFound}:{
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;actorId:string;
   badState(message:string):Error;notFound():Error;
 }) {
   const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
@@ -39,13 +41,29 @@ export async function enforcePetTrainingProgress({tx,tenantId,kind,next,current,
     Object.assign(next.data,{homeworkLabelSnapshot:material.data.label,homeworkRevisionSnapshot:material.data.revision,
       homeworkInstructionsSnapshot:material.data.instructions,homeworkVideoSnapshot:material.data.video});
   }
-  if(kind==='training_goal'&&current&&next.status==='achieved'){
-    const measures=await tx.select({data:items.data}).from(items).where(and(scope('service_booking'),
-      eq(items.status,'completed'),sql`${items.data}->>'trainingGoalId'=${current.id}`,
-      sql`${items.data}->>'petId'=${current.data.petId}`));
-    if(!measures.some(({data})=>hitsTrainingTarget(Number(data.observedSuccesses),Number(data.observedAttempts),
-      Number(current.data.targetPercent),Number(current.data.minimumTrials))))
-      throw badState('A completed visit must meet both the goal’s rate and minimum attempts.');
+  if(kind==='training_goal'){
+    const {achievementVisitId,achievementVisitVersion}=next.data;
+    if(!current||next.status!=='achieved'){
+      if(achievementVisitId!==undefined||achievementVisitVersion!==undefined)
+        throw badState('Select achievement evidence only when marking an existing goal achieved.');
+      return;
+    }
+    if(typeof achievementVisitId!=='string'||typeof achievementVisitVersion!=='number')
+      throw badState('Select the exact completed visit measurement you reviewed.');
+    const [measure]=await tx.select().from(items).where(and(scope('service_booking'),eq(items.id,achievementVisitId),
+      eq(items.version,achievementVisitVersion),eq(items.status,'completed'),sql`${items.data}->>'trainingGoalId'=${current.id}`,
+      sql`${items.data}->>'petId'=${current.data.petId}`)).limit(1);
+    const observed=measure?.data,target=Number(current.data.targetPercent),minimum=Number(current.data.minimumTrials);
+    if(!measure||!observed||observed.targetPercentSnapshot!==target||observed.minimumTrialsSnapshot!==minimum||
+      typeof observed.observedSuccesses!=='number'||typeof observed.observedAttempts!=='number'||
+      !hitsTrainingTarget(observed.observedSuccesses,observed.observedAttempts,target,minimum))
+      throw badState('The selected completed visit changed or does not meet the goal’s exact rate and minimum attempts.');
+    await tx.insert(items).values({tenantId,moduleSlug:'pet-service-manager',itemType:'industry_v1:'+petGoalAchievementKind,
+      status:'recorded',title:'Private training goal achievement evidence',createdByUserId:actorId,data:{goalId:current.id,
+        goalVersion:current.version+1,visitId:measure.id,visitVersion:measure.version,targetPercent:target,minimumTrials:minimum,
+        successes:observed.observedSuccesses,attempts:observed.observedAttempts}});
+    delete next.data.achievementVisitId;
+    delete next.data.achievementVisitVersion;
     return;
   }
   if(kind!=='service_booking'||typeof next.data.trainingGoalId!=='string')return;

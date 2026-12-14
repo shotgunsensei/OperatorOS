@@ -65,7 +65,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     await enforcePetReminderReview({tx,tenantId,kind,next,current,badState,notFound});
     if(kind==='homework_handoff')await enforcePetHomeworkHandoff({tx,tenantId,next,current,actorId,badState,notFound});
     if(kind==='visit_invoice')await enforcePetVisitInvoice({tx,tenantId,next,current,actorId,badState,notFound});
-    await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
+    await enforcePetTrainingProgress({tx,tenantId,kind,next,current,actorId,badState,notFound});
     await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});
     await enforcePetRoomCapacity({tx, tenantId, kind, next, current, badState, notFound});
   }

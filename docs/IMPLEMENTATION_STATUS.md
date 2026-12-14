@@ -1,3 +1,27 @@
+## 2026-12-14 - Food Truck uses measured portions to record prep readiness
+
+A manager enters the portions physically ready for one exact approved line. The system shows the derived shortage before saving, treats zero as a real count, and requires a fresh count after conflicting revisions. The routed phone workflow passed; direct signed end-to-end coverage accompanies it. No true dispatch, payment, or handoff.
+
+## 2026-12-14 - Consignment records an accountable correction to a bin move
+
+A manager links a new movement to the latest exact named-bin transfer after physically verifying the item back in its previous bin. The original receipt stays intact. Stale, foreign, duplicate and unverified placements are rejected. Signed and phone coverage passed. No price, balance or item-state change.
+
+## 2026-12-14 - Church seals anonymous free-event after-action counts
+
+A manager independently loads and confirms an exact closed event basis. No observation is never treated as a no-show; older unmatched receipts are counted separately. Pending current corrections block the write, and later changes preserve prior snapshots. Signed and phone coverage passed. No seat, observation, identity or notice changes.
+
+## 2026-12-14 - Permit rebinds warranty dates to current signed turnover
+
+New warranty editions require the still-current exact turnover at save. The form verifies a deliberately selected source and keeps entered dates while refreshing choices. Older editions and exact retries remain readable. Signed and phone cases passed. No coverage decision or authority action.
+
+## 2026-12-14 - HOA records a linked reinspection rather than duplicating an issue
+
+The author can start one same-unit successor after a separately reviewed insufficient-evidence decision. The original outcome and evidence remain intact; the new case requires new evidence and independent cure review. Signed and phone checks passed. No notice, dispatch, or legal action.
+
+## 2026-12-14 - Pet requires the exact completed measurement behind a training result
+
+A manager chooses one verified qualifying completed observation. A private witness preserves the qualifying version and counts; later graduation checks that evidence, not a substitute. Older achievements and owner-facing reports retain their prior behavior. Signed and phone checks passed. No changes to contacts, money, or medical information.
+
 ## 2026-12-14 - Permit records completed field work for independent internal review
 
 An assigned worker can hand off an actual work date and internal evidence reference against an acknowledged appointment and current in-progress milestone. A different manager can review the exact receipt or return it for a different reference. No milestone, dependent work, closeout, authority record or outside party is updated. Signed disposable PostgreSQL and two 390px browser cases passed.

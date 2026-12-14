@@ -28,6 +28,8 @@ const evidence=z.object({kind:z.enum(['observation','cure_check','appeal_record'
   sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict();
 const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
   reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+const reinspection=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),resolutionHash:z.string().regex(/^[a-f0-9]{64}$/),
+  dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),confirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -74,6 +76,13 @@ export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=prop
     try{
       empty.parse(request.query);const result=await service.open(actor(request),issuePath.parse(request.params).issueId,open.parse(request.body));
       return reply.code(result.created?201:200).send(result.issue);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/reinspection',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const result=await service.reinspection(actor(request),issuePath.parse(request.params).issueId,reinspection.parse(request.body));
+      return reply.code(result.created?201:200).send({issue:result.issue});
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:issueId/route',write,async(request,reply)=>{

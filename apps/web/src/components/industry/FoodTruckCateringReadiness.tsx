@@ -2,7 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
 import {getActiveTenantId,foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
-import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -20,6 +20,26 @@ function shortfall(line:Line){
   const review=line.review;
   return review?.state==='shortage'&&review.shortfall!==null&&Number.isInteger(review.shortfall)&&
     review.shortfall>0&&review.shortfall<=line.quantity?review.shortfall:null;
+}
+
+function measuredPortions(raw:string,planned:number):number|null {
+  if(!Number.isInteger(planned)||planned<1||planned>5000||!/^\d{1,4}$/.test(raw))return null;
+  const count=Number(raw);
+  return count<=planned?count:null;
+}
+function CountedPortions({line,disabled,record}:{line:Line;disabled:boolean;record:(count:number)=>void}){
+  const [raw,setRaw]=useState('');
+  const count=measuredPortions(raw,line.quantity);
+  return <details><summary>Record counted portions</summary>
+    <form aria-label={'Record counted portions for '+line.item} style={{display:'grid',gap:6,minWidth:0,color:semantic.text}}
+      onSubmit={event=>{event.preventDefault();if(!disabled&&count!==null)record(count);}}>
+      <p>Enter the portions physically ready for this approved line. Nothing is dispatched.</p>
+      <label>Counted ready portions<input inputMode="numeric" value={raw} onChange={event=>setRaw(event.currentTarget.value)}
+        required maxLength={4} disabled={disabled} style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>
+      {count!==null?<p>{count} ready · {line.quantity-count} missing</p>:raw&&<p>Enter a whole count from 0 to {line.quantity}.</p>}
+      <button type="submit" style={button} disabled={disabled||count===null}>Save counted portions</button>
+    </form>
+  </details>;
 }
 
 export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenant:string;inquiry:string;quote:string}){
@@ -98,15 +118,23 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not confirm the prep review.');}
     finally{lock.current=false;setBusy(false);}
   };
-  function save(line:Line,action:FoodCateringPrepAction){
+  function save(line:Line,action:FoodCateringPrepAction,confirmReceipt=false){
     const command=crypto.randomUUID();
     const work=async()=>{
-      try{await api.recordCateringReadiness(tenant,inquiry,quote,line.lineNo,command,action);}
-      catch(e){
+      try{
+        const receipt=await api.recordCateringReadiness(tenant,inquiry,quote,line.lineNo,command,action);
+        if(confirmReceipt&&(receipt.revision!==action.revision+1||receipt.state!==action.state||
+          receipt.shortfall!==(action.state==='shortage'?action.shortfall:null)))
+          throw new Error('Could not verify the exact counted-portions receipt.');
+      }catch(e){
         const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
         if(code&&!code.endsWith('_RETRY')){
           setPending(null);
           if(code==='CATERING_PREP_VERSION')await refresh();
+          else if(confirmReceipt&&['CATERING_PREP_UNAVAILABLE','TENANT_MODULE_WRITE_ACCESS_REQUIRED',
+            'TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(code)){
+            setReport(null);setHandoffs(null);setTriage(null);
+          }
         }
         throw e;
       }
@@ -140,6 +168,14 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
       setError('Enter a whole missing quantity between 1 and '+line.quantity+'.');return;
     }
     save(line,{state:'shortage',revision:line.review?.revision??0,shortfall:Number(raw)});
+  }
+  function recordCount(line:Line,count:number){
+    if(disabled||lock.current||getActiveTenantId()!==tenant||!report?.matchCode||!matchPattern.test(report.matchCode)||
+      !report.lines.includes(line)||!Number.isInteger(line.lineNo)||line.lineNo<1||line.lineNo>20||
+      !Number.isInteger(count)||count<0||count>line.quantity)return;
+    const revision=line.review?.revision??0;
+    const missing=line.quantity-count;
+    save(line,missing>0?{state:'shortage',revision,shortfall:missing}:{state:'ready',revision},true);
   }
   const visibleLines=report?forLane(report.lines,lane):[];
   const readyCount=visibleLines.filter(line=>line.review?.state==='ready').length;
@@ -193,6 +229,8 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
           <label><input type="checkbox" name="confirm" value="yes" required/> I received the counted portions internally.</label>
           <button type="submit" style={button} disabled={disabled}>Record manager handoff</button>
         </form>}
+        {report.matchCode&&matchPattern.test(report.matchCode)&&line.lineNo>=1&&
+          <CountedPortions line={line} disabled={disabled} record={count=>recordCount(line,count)}/>}
         <form aria-label={'Report shortage for '+line.item} style={{display:'grid',gap:6,minWidth:0}} onSubmit={e=>shortage(e,line)}>
           <label>Missing quantity<input name="shortfall" inputMode="numeric" maxLength={4} required disabled={disabled}
             style={{display:'block',width:'100%',minHeight:44,boxSizing:'border-box'}}/></label>

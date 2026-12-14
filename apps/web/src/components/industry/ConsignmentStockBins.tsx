@@ -4,6 +4,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {matchConsignmentTag} from './consignment-label';
 import {getActiveTenantId} from '@/lib/auth';
 import {currentBinMoveStock,type BinMovePin} from './consignment-bin-selection';
+import ConsignmentBinCorrection from './ConsignmentBinCorrection';
 import type {useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm,minWidth:0};
@@ -85,6 +86,7 @@ export default function ConsignmentStockBins({tenantId,ops,canEdit,notice,onNoti
         <summary>{String(item.data.reference)} · {String(item.data.sku)} · {String(item.data.expectedFrom??'Unassigned')} to {String(item.data.destination)}</summary>
         <p>{String(item.data.stockTitle)} · {String(item.data.reason)}</p>
         <p>Movement {item.id}</p>
+        <ConsignmentBinCorrection receipt={item} tenantId={tenantId} ops={ops} canEdit={canEdit} onNotice={onNotice}/>
       </details>)}
     </section>
   </section>;

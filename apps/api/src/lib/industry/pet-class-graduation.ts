@@ -1,7 +1,7 @@
 import {and,asc,eq,inArray,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
-import {hitsTrainingTarget} from './pet-training-progress.js';
+import {hitsTrainingTarget,petGoalAchievementKind} from './pet-training-progress.js';
 
 type Data=Record<string,string|number|boolean|null>;
 type Item=typeof items.$inferSelect;
@@ -65,11 +65,24 @@ export async function enforcePetClassGraduation({tx,tenantId,next,current,actorI
   });
   const attendedCount=attendance.filter(slot=>slot.state==='attended').length;
   const targetPercent=Number(goal.data.targetPercent),minimumTrials=Number(goal.data.minimumTrials);
-  const measured=goal.status!=='achieved'?[]:await tx.select({id:items.id,data:items.data}).from(items)
+  const witnesses=goal.status==='achieved'?await tx.select().from(items).where(and(eq(items.tenantId,tenantId),
+    eq(items.moduleSlug,slug),eq(items.itemType,'industry_v1:'+petGoalAchievementKind),
+    sql`${items.data}->>'goalId'=${goal.id}`)).limit(2):[];
+  const witness=witnesses[0];
+  const witnessValid=witnesses.length===1&&!!witness&&!witness.deletedAt&&witness.status==='recorded'&&witness.version===1&&
+    witness.data.goalVersion===goal.version&&typeof witness.data.visitId==='string'&&
+    witness.data.targetPercent===targetPercent&&witness.data.minimumTrials===minimumTrials;
+  // Old achieved records have no approval witness. Preserve their historical behavior,
+  // but never substitute another visit when a new approval witness is present.
+  const measured=goal.status!=='achieved'||(witness&&!witnessValid)?[]:
+    await tx.select({id:items.id,version:items.version,data:items.data}).from(items)
     .where(and(scope('service_booking'),eq(items.status,'completed'),
       sql`${items.data}->>'trainingGoalId'=${goal.id} and ${items.data}->>'petId'=${pet.id}`,
-      current&&data.goalVisitId?eq(items.id,String(data.goalVisitId)):undefined)).orderBy(asc(items.id));
-  const proof=measured.find(({data})=>data.targetPercentSnapshot===targetPercent&&data.minimumTrialsSnapshot===minimumTrials&&
+      current&&data.goalVisitId?eq(items.id,String(data.goalVisitId)):undefined,
+      witness?eq(items.id,String(witness.data.visitId)):undefined)).orderBy(asc(items.id));
+  const proof=measured.find(({data,version})=>(!witness||(version===witness.data.visitVersion&&
+    data.observedSuccesses===witness.data.successes&&data.observedAttempts===witness.data.attempts))&&
+    data.targetPercentSnapshot===targetPercent&&data.minimumTrialsSnapshot===minimumTrials&&
     hitsTrainingTarget(Number(data.observedSuccesses),Number(data.observedAttempts),targetPercent,minimumTrials));
   const snapshot={seriesLabel:series.data.classLabel,petLabel:pet.title,attendance:JSON.stringify(attendance),attendedCount,
     requiredCount:plan.length,goalLabel:goal.data.goalLabel,goalStatus:goal.status,goalVisitId:proof?.id??null,

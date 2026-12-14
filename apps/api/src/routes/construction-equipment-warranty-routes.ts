@@ -7,7 +7,7 @@ import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {constructionEquipmentEditionDigest,constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
 import {registerConstructionWarrantyEvidenceReview} from './construction-warranty-evidence-review-routes.js';
-import {ConstructionCloseoutError,readConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
+import {ConstructionCloseoutError,isCurrentCloseoutInTransaction,readConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
 const slug='permit-warranty',itemType=constructionEquipmentWarrantyEditionType;
 const path='/v1/modules/'+slug+'/projects/:projectId/equipment-warranty-register';
@@ -73,6 +73,8 @@ export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,
           if(source.digest!==input.sourceSha256||source.format!=='operatoros-permit-closeout-v2'||
             !JSON.parse(source.manifest).entries.some((entry:{kind?:string})=>entry.kind==='turnover_signoff'))
             throw new RegisterConflict('Review the exact verified turnover packet before recording dates.');
+          if(!await isCurrentCloseoutInTransaction(tx,scope,input.sourceId,input.sourceSha256))
+            throw new RegisterConflict('This turnover version is no longer current. Review an attested successor before recording a new equipment edition.');
           const {expectedVersion,...details}=input;
           const data={projectId,...details,sourceSerial:source.serial,sourceAttestedAt:source.attestedAt,reviewerId:actorId,
             edition:expectedVersion+1,previousId:prior?.id??null,previousSha256:prior?.data.editionSha256??null,inputSha256};

@@ -251,6 +251,10 @@ async function currentHandoff(tx:Tx,s:Scope,packetId:string,expectedDigest:strin
     return {state:'current' as const,...meta,summary:{requirements,internalRecordCount:new Set(saved.entries.map(entry=>entry.source.id)).size,
       originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false},reviewReceipt,canRecordInternalReview:!prior&&s.actorId!==selected.attestedBy};
 }
+/** A Permit writer already holding the tenant lock can check the same source within its own transaction. */
+export async function isCurrentCloseoutInTransaction(tx:Tx,s:Scope,packetId:string,expectedDigest:string){
+  return (await currentHandoff(tx,s,packetId,expectedDigest)).state==='current';
+}
 export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expectedDigest:string){
   return db.transaction(async tx=>{
     await lock(tx,s);

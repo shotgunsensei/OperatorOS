@@ -237,7 +237,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const id='bin-event-'+d.data.reference;
       const destination=String(d.data.destination).toUpperCase();
       rows[rows.indexOf(stock)]={...stock,data:{...stock.data,binCode:destination,binTransferId:id},version:stock.version+1};
-      const audited=row(id,'bin_transfer','Stock bin movement','recorded',{...d.data,stockTitle:stock.title,destination});
+      if(d.data.correctsId)expect(d.data).toMatchObject({correctsId:'bin-event-BIN-BROWSER-2',
+        expectedFrom:'SHOP/DISPLAY/Z9',destination:'SHOP/FLOOR/A2',reference:'BIN-BROWSER-CORRECT'});
+      const audited=row(id,'bin_transfer','Stock bin movement','recorded',{...d.data,stockTitle:stock.title,destination,
+        stageAtMove:stock.status,newVersion:stock.version+1});
       rows.push(audited);return r.fulfill({status:201,json:audited});
     }
     if(d.kind==='markdown_withdrawal'){
@@ -645,11 +648,23 @@ test('manager scans, assigns and transfers a physical bin; inventory can find th
  await page.getByRole('button',{name:'Stock bins',exact:true}).click();
  await bins.getByText('BIN-BROWSER-2 · STORE-LAMP-01 · SHOP/FLOOR/A2 to SHOP/DISPLAY/Z9',{exact:true}).click();
  await expect(bins.getByText('Movement bin-event-BIN-BROWSER-2',{exact:true})).toBeVisible();
+ const movement=rows.find(record=>record.id==='bin-event-BIN-BROWSER-2');
+ await bins.getByText('Correct this latest named-bin move',{exact:true}).click();
+ const correction=bins.getByRole('form',{name:'Correct bin move BIN-BROWSER-2'});
+ await expect(correction).toBeVisible();
+ await correction.getByLabel('Correction evidence reference').fill('BIN-BROWSER-CORRECT');
+ await correction.getByLabel('Why was this location corrected?').fill('The item was physically put back on its prior shelf.');
+ await correction.getByRole('checkbox').check();
+ await correction.getByRole('button',{name:'Record physically verified correction'}).click();
+ await expect(bins.getByText('Bin correction recorded. The original movement, price, stage and balances were preserved.')).toBeVisible();
+ expect(rows.find(record=>record.id==='bin-event-BIN-BROWSER-2')).toEqual(movement);
+ const updated=rows.find(record=>record.id==='fixture-bin-lamp');
+ expect(updated?.data).toMatchObject({binCode:'SHOP/FLOOR/A2',binTransferId:'bin-event-BIN-BROWSER-CORRECT',askingPriceCents:4400});
  await page.getByRole('button',{name:'Inventory',exact:true}).click();
  const inventory=page.getByRole('region',{name:'Stock queue'});
- await inventory.getByRole('textbox',{name:'Search inventory'}).fill('shop/display/z9');
+ await inventory.getByRole('textbox',{name:'Search inventory'}).fill('shop/floor/a2');
  await expect(inventory.getByText('Brass lamp',{exact:true})).toBeVisible();
- await expect(inventory.getByText('Bin: SHOP/DISPLAY/Z9',{exact:true})).toBeVisible();
+ await expect(inventory.getByText('Bin: SHOP/FLOOR/A2',{exact:true})).toBeVisible();
  await expect(inventory.getByText(/\$44\.00 asking/)).toBeVisible();
  await expect(inventory.getByText('Held other',{exact:true})).toHaveCount(0);
 });

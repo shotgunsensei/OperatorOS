@@ -16,6 +16,32 @@ const css={
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 
+function ApproveGoal({store,goal,observations,ready}:{store:Store;goal:Row;observations:Row[];ready:boolean}){
+  const [selected,setSelected]=useState('');
+  const key=(row:Row)=>row.id+':'+row.version;
+  const target=Number(goal.data.targetPercent),minimum=Number(goal.data.minimumTrials);
+  const choices=observations.filter(({data})=>{
+    const {observedSuccesses:s,observedAttempts:n}=data;
+    return data.targetPercentSnapshot===target&&data.minimumTrialsSnapshot===minimum&&
+      typeof s==='number'&&typeof n==='number'&&Number.isSafeInteger(s)&&Number.isSafeInteger(n)&&
+      n>=minimum&&n<=100&&s>=0&&s<=n&&s*100>=target*n;
+  });
+  const measure=choices.find(row=>key(row)===selected);
+  return <form aria-label="Approve measured training outcome" style={css.fields} onSubmit={event=>{
+    event.preventDefault();
+    if(ready&&!store.refreshRequired&&store.canManage&&measure)
+      void store.update(goal,{status:'achieved',data:{achievementVisitId:measure.id,achievementVisitVersion:measure.version}}).catch(()=>{});
+  }}>
+    <label style={css.field}>Reviewed completed measurement<select style={css.input} value={measure?selected:''}
+      onChange={event=>setSelected(event.target.value)} required>
+      <option value="">Choose exact visit evidence</option>
+      {choices.map(row=><option key={row.id} value={key(row)}>{row.data.date} {row.data.startTime} · {row.data.observedSuccesses}/{row.data.observedAttempts}</option>)}
+    </select></label>
+    {selected&&!measure&&<p role="status">The selected measurement changed. Review and choose it again.</p>}
+    <div><button type="submit" disabled={!ready||store.refreshRequired||!measure} style={buttonStyles.primary}>Mark goal achieved</button></div>
+  </form>;
+}
+
 export function PetTrainingGoals({store,pet,canWrite,ready}:{store:Store;pet:Row;canWrite:boolean;ready:boolean}) {
   const [adding,setAdding]=useState(false);
   const goals=store.records.filter(row=>row.kind==='training_goal'&&row.data.petId===pet.id);
@@ -45,8 +71,6 @@ export function PetTrainingGoals({store,pet,canWrite,ready}:{store:Store;pet:Row
       {goals.map(goal=>{
         const observations=measured.filter(row=>row.data.trainingGoalId===goal.id)
           .sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date)));
-        const reached=observations.some(row=>Number(row.data.observedAttempts)>=Number(goal.data.minimumTrials)
-          && Number(row.data.observedSuccesses)*100>=Number(goal.data.targetPercent)*Number(row.data.observedAttempts));
         return <article key={goal.id} aria-label={String(goal.data.goalLabel)} style={css.panel}>
           <div style={css.row}><strong>{goal.data.goalLabel}</strong><span>{goal.status==='working'?'In progress':goal.status==='achieved'?'Achieved':'Retired'}</span></div>
           <p style={css.quiet}>Target: {goal.data.targetPercent}% successful with at least {goal.data.minimumTrials} attempts in a visit.</p>
@@ -55,8 +79,7 @@ export function PetTrainingGoals({store,pet,canWrite,ready}:{store:Store;pet:Row
             {row.data.date} · {row.data.observedSuccesses}/{row.data.observedAttempts} successful · {row.data.shareProgress===true?'Included in owner report':'Staff only'}
           </li>)}</ul>}
           {store.canManage&&canWrite&&goal.status==='working'&&<div style={css.row}>
-            <button type="button" disabled={!ready||!reached} style={buttonStyles.primary}
-              onClick={()=>void store.update(goal,{status:'achieved'}).catch(()=>{})}>Mark goal achieved</button>
+            <ApproveGoal key={goal.id+':'+goal.version} store={store} goal={goal} observations={observations} ready={ready}/>
             <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{
               if(window.confirm('Retire this goal without deleting measurements?'))void store.update(goal,{status:'retired'}).catch(()=>{});
             }}>Retire goal</button>
