@@ -14,17 +14,19 @@ const native='/api/modules/hoa-property-management/industry-operations';
 
 async function installBundle(context:BrowserContext, fixture:(request:{
   path:string;method:string;headers:Record<string,string>;body:unknown;query?:URLSearchParams;
-})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly=false) {
+})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly:boolean|"batch"=false) {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
       import {useState} from 'react';
       import PropertyPreventiveWorkOrderDesk from './PropertyPreventiveWorkOrderDesk';
+      import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
       import PropertyOperations from './PropertyOperations';
       const tenantId=${JSON.stringify(tenantId)};
       function Fixture(){
         const [order,setOrder]=useState(null);
-        return (${JSON.stringify(nativeOnly)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
+        if(${JSON.stringify(nativeOnly==='batch')})return <PropertyPreventiveMaintenance tenantId={tenantId}/>;
+        return (${JSON.stringify(nativeOnly===true)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
           <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
       }
       createRoot(document.getElementById('root')!).render(<Fixture/>);`,
@@ -42,6 +44,12 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
     if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(nativeOnly==='batch'&&(url.pathname==='/api/modules/hoa-property-management/preventive-maintenance'||url.pathname.startsWith(base+'/batches'))){
+      const path=url.pathname.startsWith(base)?url.pathname.slice(base.length):'/agenda';
+      const result=fixture({path,method:req.method(),headers:req.headers(),body:req.postData()?req.postDataJSON():null});
+      if(result.abort)return route.abort('failed');
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
     if(url.pathname===native){
       const result=fixture({path:'/native',method:req.method(),headers:req.headers(),body:null});
       return route.fulfill({status:result.status,json:result.body??{}});
@@ -198,4 +206,60 @@ test('390px acceptance agenda refuses stale work version, then opens only the re
  await expect(detail.getByRole('heading',{name:'Synthetic finished work'})).toBeVisible();
  await expect(detail).toBeFocused();
  expect(reads).toBe(4);
+});
+
+
+test('390px manager reviews exact due inspections and retries the same work-order batch',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const ids=[randomUUID(),randomUUID(),randomUUID()].sort();
+ const due='2026-02-10';
+ const plans=ids.map((id,i)=>({id,unitId,assetLabel:['Gate','Roof','Drain'][i],checkScope:'Verify condition',
+   intervalDays:14,firstDue:due,nextDue:due,timing:'overdue'}));
+ const writes:unknown[]=[];
+ let reviews=0;
+ await installBundle(context,({path,method,body,headers})=>{
+   expect(headers['x-tenant-id']).toBe(tenantId);
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans,units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/batches/review'){
+     expect(method).toBe('POST');
+     reviews++;
+     const input=body as {occurrences:{planId:string;dueOn:string}[]};
+     expect(input.occurrences).toEqual(ids.slice(0,2).map(planId=>({planId,dueOn:due})));
+     return {status:200,body:{canCreate:true,occurrences:input.occurrences.map((row,index)=>({...row,status:'eligible',sourceDigest:(index===0?'a':'b').repeat(64)}))}};
+   }
+   if(path==='/batches'){
+     expect(method).toBe('PUT');writes.push(body);
+     const input=body as {requestId:string;internalOrdersConfirmed:boolean;occurrences:{planId:string;dueOn:string;sourceDigest:string}[]};
+     expect(input.internalOrdersConfirmed).toBe(true);
+     expect(input.occurrences.map(row=>row.planId)).toEqual(ids.slice(0,2));
+     if(writes.length===1)return {status:201,abort:true};
+     expect(body).toEqual(writes[0]);
+     return {status:200,body:{requestId:input.requestId,receipts:input.occurrences.map(row=>({
+       workOrderId:randomUUID(),dueOn:row.dueOn,sourceDigest:row.sourceDigest,initialState:'reported',
+     }))}};
+   }
+   return {status:404};
+ },'batch');
+ await page.goto(origin+'/portal');
+ const desk=page.getByRole('region',{name:'Internal preventive work-order batch'});
+ await desk.getByRole('checkbox',{name:/Gate/}).check();
+ await expect(desk.getByRole('button',{name:'Review selected inspections'})).toBeDisabled();
+ await desk.getByRole('checkbox',{name:/Roof/}).check();
+ await desk.getByRole('button',{name:'Review selected inspections'}).click();
+ await expect(desk.getByRole('button',{name:'Create 2 internal work orders'})).toBeDisabled();
+ await desk.getByRole('checkbox',{name:/Roof/}).uncheck();
+ await expect(desk.getByRole('region',{name:'Exact batch review'})).toHaveCount(0);
+ await desk.getByRole('checkbox',{name:/Roof/}).check();
+ await desk.getByRole('button',{name:'Review selected inspections'}).click();
+ expect(writes).toEqual([]);
+ await desk.getByRole('checkbox',{name:/I reviewed these exact inspections/}).check();
+ await desk.getByRole('button',{name:'Create 2 internal work orders'}).click();
+ await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
+ await expect(desk.getByRole('checkbox',{name:/Drain/})).toBeDisabled();
+ await desk.getByRole('button',{name:'Retry the same work-order batch'}).click();
+ await expect(desk.getByRole('status')).toContainText('2 internal work orders recorded. None assigned or dispatched.');
+ await expect(desk.getByRole('button',{name:'Retry the same work-order batch'})).toHaveCount(0);
+ expect(reviews).toBe(2);
+ expect(writes).toHaveLength(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

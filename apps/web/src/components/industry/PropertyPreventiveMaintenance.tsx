@@ -3,6 +3,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import PropertyPreventiveWorkOrderDesk,{type PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
+import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 const root='/api/modules/hoa-property-management/preventive-maintenance';
@@ -148,6 +149,8 @@ function Desk({tenantId,onOpenOrder}:Props){
       <button style={buttonStyles.primary} disabled={busy||Boolean(retry)||queue.units.length===0}>Create schedule</button>
     </form>}
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
+    {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk tenantId={tenantId} disabled={busy||Boolean(retry)}
+      plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
     {queue?.plans.map(plan=><article key={plan.id} aria-label={plan.assetLabel} style={card}>
       <h3 style={{margin:0,overflowWrap:'anywhere'}}>{plan.assetLabel}</h3>
       <p style={wrap}>{plan.checkScope}</p>

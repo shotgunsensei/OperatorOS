@@ -6,6 +6,13 @@ import {propertyContract} from './property.js';
 type Query=Pick<PoolClient,'query'>;
 type Plan={unit_id:string|null;asset_label:string;check_scope:string;interval_days:number;first_due:string;next_due:string;today:string};
 type Receipt={due_on:string;unit_key:string;source_digest:string;work_key:string;recorded_at:Date};
+type Occurrence={planId:string;dueOn:string};
+type PinnedOccurrence=Occurrence&{sourceDigest:string};
+const privateBatchKind='private_hoa_preventive_order_batch_v1';
+function ordered<T extends Occurrence>(occurrences:T[]){
+ if(occurrences.length<2||occurrences.length>8||new Set(occurrences.map(row=>row.planId)).size!==occurrences.length)throw conflict();
+ return [...occurrences].sort((a,b)=>a.planId.localeCompare(b.planId,'en'));
+}
 const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -82,6 +89,31 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     AND data->>'unitId'=$4 AND deleted_at IS NULL`,[actor.tenantId,prior.work_key,propertyModuleSlug,prior.unit_key])).rows[0]:undefined;
   return {plan,prior,digest,status,work};
  }
+ async function createOn(db:Query,actor:PropertyActor,planId:string,dueOn:string,v:Awaited<ReturnType<typeof inspect>>){
+    // Native property work-order contract validates the existing entity and reported stage.
+    // The generic board never receives the private asset label, scope, plan key, or review notes.
+    const contract=propertyContract.maintenance;
+    const data=contract.parse({unitId:v.plan.unit_id,category:'other',priority:'planned',
+      description:'Internal preventive inspection follow-up. Manager can verify the exact occurrence in the preventive schedule.',
+      dueDate:dueOn,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
+    contract.validateState({status:contract.initial,data});
+    const workId=randomUUID();
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+       VALUES($1,$2,$3,$4,'industry_v1:maintenance','Preventive inspection work order',$5,$6::jsonb)`,
+       [workId,actor.tenantId,actor.userId,propertyModuleSlug,contract.initial,JSON.stringify(data)]);
+    await db.query(`INSERT INTO activity_feed(tenant_id,user_id,action,entity_type,entity_id,metadata)
+      VALUES($1,$2,$3,'industry_v1:maintenance',$4,$5::jsonb)`,
+      [actor.tenantId,actor.userId,propertyModuleSlug+'_industry_created',workId,
+       JSON.stringify({moduleSlug:propertyModuleSlug,status:contract.initial})]);
+    const r=(await db.query<Receipt>(`INSERT INTO hoa_preventive_work_order_receipts
+      (tenant_id,plan_id,due_on,unit_key,work_key,work_id,source_digest,recorded_by)
+      VALUES($1,$2,$3::date,$4,$5,$5,$6,$7) RETURNING ${fields}`,
+      [actor.tenantId,planId,dueOn,v.plan.unit_id,workId,v.digest,actor.userId])).rows[0];
+    return view(r);
+ }
+ async function lockIndustry(db:Query,actor:PropertyActor){
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+ }
  return {
   origin(actor:PropertyActor,workOrderId:string,expectedVersion:number){
    return managed(actor,async db=>{
@@ -124,36 +156,62 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
      workState:v.prior?(v.work?.status??'work-order-unavailable'):null,canCreate:v.status==='eligible'&&!v.prior};
    });
   },
+  reviewBatch(actor:PropertyActor,occurrences:Occurrence[]){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const reviewed=[];
+    for(const row of ordered(occurrences)){
+      const v=await inspect(db,actor,row.planId,row.dueOn);
+      reviewed.push({...row,status:v.prior?'order-already-recorded':v.status,sourceDigest:!v.prior&&v.status==='eligible'?v.digest:null});
+    }
+    return {occurrences:reviewed,canCreate:reviewed.every(row=>row.sourceDigest!==null)};
+   });
+  },
+  createBatch(actor:PropertyActor,requestId:string,occurrences:PinnedOccurrence[]){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const sorted=ordered(occurrences);
+    const digest=hash(['hoa-preventive-order-batch-v1',actor.tenantId,actor.userId,requestId,
+      sorted.map(row=>[row.planId,row.dueOn,row.sourceDigest])]);
+    const stored=await db.query<{actor:string;digest:string;workKeys:unknown}>(`
+      SELECT created_by_user_id AS actor, data->>'digest' AS digest,data->'workKeys' AS "workKeys"
+      FROM module_workflow_items WHERE tenant_id=$1 AND module_slug=$2 AND item_type=$3
+        AND data->>'requestId'=$4 AND status='recorded' AND deleted_at IS NULL LIMIT 2 FOR SHARE
+    `,[actor.tenantId,propertyModuleSlug,privateBatchKind,requestId]);
+    const prior=stored.rows[0];
+    if(stored.rows.length>1||(prior&&(prior.actor!==actor.userId||prior.digest!==digest)))throw conflict();
+    const checked=[];
+    for(const row of sorted)checked.push({row,v:await inspect(db,actor,row.planId,row.dueOn)});
+    if(prior){
+      const keys=prior.workKeys;
+      if(!Array.isArray(keys)||keys.length!==checked.length||new Set(keys).size!==keys.length)throw conflict();
+      const receipts=checked.map(({row,v},index)=>{
+        if(!v.prior||!v.work||v.prior.source_digest!==row.sourceDigest||v.prior.work_key!==keys[index])throw conflict();
+        return view(v.prior);
+      });
+      return {created:false,body:{requestId,receipts}};
+    }
+    if(checked.some(({row,v})=>v.prior||v.status!=='eligible'||!v.plan.unit_id||v.digest!==row.sourceDigest))throw conflict();
+    const receipts=[];
+    for(const {row,v} of checked)receipts.push(await createOn(db,actor,row.planId,row.dueOn,v));
+    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+      VALUES($1,$2,$3,$4,$5,'Internal preventive batch receipt','recorded',$6::jsonb)`,
+      [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,privateBatchKind,
+        JSON.stringify({requestId,digest,workKeys:receipts.map(receipt=>receipt.workOrderId)})]);
+    return {created:true,body:{requestId,receipts}};
+   });
+  },
   create(actor:PropertyActor,planId:string,dueOn:string,expectedDigest:string){
    return managed(actor,async db=>{
     // Matches the generic industry's advisory transaction lock; ordinary work-order edits serialize with creation.
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['industry-v1:'+actor.tenantId+':'+propertyModuleSlug]);
+    await lockIndustry(db,actor);
     const v=await inspect(db,actor,planId,dueOn);
     if(v.prior){
       if(v.prior.source_digest!==expectedDigest)throw conflict();
       return {created:false,receipt:view(v.prior)};
     }
     if(v.status!=='eligible'||v.digest!==expectedDigest||!v.plan.unit_id)throw conflict();
-    // Native property work-order contract validates the existing entity and reported stage.
-    // The generic board never receives the private asset label, scope, plan key, or review notes.
-    const contract=propertyContract.maintenance;
-    const data=contract.parse({unitId:v.plan.unit_id,category:'other',priority:'planned',
-      description:'Internal preventive inspection follow-up. Manager can verify the exact occurrence in the preventive schedule.',
-      dueDate:dueOn,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
-    contract.validateState({status:contract.initial,data});
-    const workId=randomUUID();
-    await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
-       VALUES($1,$2,$3,$4,'industry_v1:maintenance','Preventive inspection work order',$5,$6::jsonb)`,
-       [workId,actor.tenantId,actor.userId,propertyModuleSlug,contract.initial,JSON.stringify(data)]);
-    await db.query(`INSERT INTO activity_feed(tenant_id,user_id,action,entity_type,entity_id,metadata)
-      VALUES($1,$2,$3,'industry_v1:maintenance',$4,$5::jsonb)`,
-      [actor.tenantId,actor.userId,propertyModuleSlug+'_industry_created',workId,
-       JSON.stringify({moduleSlug:propertyModuleSlug,status:contract.initial})]);
-    const r=(await db.query<Receipt>(`INSERT INTO hoa_preventive_work_order_receipts
-      (tenant_id,plan_id,due_on,unit_key,work_key,work_id,source_digest,recorded_by)
-      VALUES($1,$2,$3::date,$4,$5,$5,$6,$7) RETURNING ${fields}`,
-      [actor.tenantId,planId,dueOn,v.plan.unit_id,workId,v.digest,actor.userId])).rows[0];
-    return {created:true,receipt:view(r)};
+    return {created:true,receipt:await createOn(db,actor,planId,dueOn,v)};
    });
   },
  };

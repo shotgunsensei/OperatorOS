@@ -168,6 +168,52 @@ test('signed preventive action creates one ordinary internal work order with exa
       {reviewDue:days(5),reason:'Manager preserved separate future review.'});
     assert.equal(held.statusCode,201,held.body);
     assert.equal((await api.inject({method:'GET',url:path.replace(id,delayedId),headers:signed(manager)})).json().status,'internal-review-hold');
+    const planIds=[randomUUID(),randomUUID(),randomUUID()].sort();
+    for(const planId of planIds)assert.equal((await call('PUT','/'+planId,manager,seed)).statusCode,201);
+    const batchPath='/v1/modules/'+slug+'/preventive-work-orders/batches';
+    const selected=planIds.slice(0,2).map(planId=>({planId,dueOn:due}));
+    const batch=(method:'POST'|'PUT',payload:Record<string,unknown>,who=manager,target=tenant)=>api.inject({
+      method,url:method==='POST'?batchPath+'/review':batchPath,headers:signed(who,target),payload,
+    });
+    const reviewed=await batch('POST',{occurrences:selected});
+    assert.equal(reviewed.statusCode,200,reviewed.body);
+    assert.equal(reviewed.headers['cache-control'],'no-store');
+    const proof=reviewed.json();
+    assert.equal(proof.canCreate,true);
+    assert.deepEqual(proof.occurrences.map((r:{planId:string})=>r.planId),selected.map(r=>r.planId));
+    assert.doesNotMatch(reviewed.body,/Courtyard gate|Inspect the latch/);
+    const input={requestId:randomUUID(),occurrences:proof.occurrences.map((r:{planId:string;dueOn:string;sourceDigest:string})=>({
+      planId:r.planId,dueOn:r.dueOn,sourceDigest:r.sourceDigest,
+    })),internalOrdersConfirmed:true};
+    assert.equal((await batch('POST',{occurrences:[selected[0],selected[0]]})).statusCode,400);
+    assert.equal((await batch('POST',{occurrences:selected},vendor)).statusCode,403);
+    assert.equal((await batch('POST',{occurrences:selected},outsider,outsider.currentTenantId)).statusCode,404);
+    const invalid={...input,occurrences:[input.occurrences[0],{...input.occurrences[1],sourceDigest:'f'.repeat(64)}]};
+    assert.equal((await batch('PUT',invalid)).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds])).rowCount,0);
+    assert.equal((await databasePool.query("SELECT 1 FROM activity_feed WHERE tenant_id=$1 AND entity_type='industry_v1:maintenance'",[tenant])).rowCount,1);
+    const committed=await Promise.all([batch('PUT',input),batch('PUT',{...input,occurrences:[...input.occurrences].reverse()})]);
+    assert.deepEqual(committed.map(r=>r.statusCode).sort(),[200,201],committed.map(r=>r.body).join(' '));
+    assert.deepEqual(committed[0].json(),committed[1].json());
+    assert.equal(committed[0].json().receipts.length,2);
+    const witness=await databasePool.query<{id:string}>("SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_preventive_order_batch_v1' AND data->>'requestId'=$2",[tenant,input.requestId]);
+    assert.equal(witness.rows.length,1);
+    const refreshedBoard=await api.inject({method:'GET',url:nativePath,headers:signed(manager)});
+    assert.equal(refreshedBoard.statusCode,200,refreshedBoard.body);
+    assert.doesNotMatch(refreshedBoard.body,new RegExp(witness.rows[0].id+'|'+input.requestId));
+
+    assert.equal((await batch('PUT',input,reviewer)).statusCode,409);
+    const third=await batch('POST',{occurrences:[selected[0],{planId:planIds[2],dueOn:due}]});
+    assert.equal(third.statusCode,200,third.body);
+    assert.equal(third.json().canCreate,false);
+    const replacement=third.json().occurrences.find((r:{planId:string})=>r.planId===planIds[2]);
+    const partial={...input,requestId:randomUUID(),occurrences:[input.occurrences[0],
+      {planId:replacement.planId,dueOn:replacement.dueOn,sourceDigest:replacement.sourceDigest}]};
+    assert.equal((await batch('PUT',partial)).statusCode,409);
+    assert.equal((await databasePool.query('SELECT 1 FROM hoa_preventive_work_order_receipts WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds])).rowCount,2);
+    const laterPlans=await databasePool.query<{next_due:string}>('SELECT next_due::text FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=ANY($2::uuid[])',[tenant,planIds]);
+    assert.equal(laterPlans.rows.length,3);
+    assert.ok(laterPlans.rows.every(p=>p.next_due===due));
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE id=$1 AND tenant_id=$2',[unit.id,tenant]);
     const unlinked=await compare('GET',manager);
     assert.equal(unlinked.json().workState,'work-order-unavailable');
