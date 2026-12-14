@@ -68,7 +68,14 @@ test('Exact-host phone coordinator increases free-event capacity and revalidates
     await page.getByTestId('button-login').click();
     await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
     await expect.poll(async()=>(await context.cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-    await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
+    // The intermediate callback can scrub its code and set the cookie before leaving.
+    // Only the final signed workspace may issue the fixture's single seed writes.
+    await expect(page).toHaveURL(app+'/');
+    await page.waitForLoadState('domcontentloaded');
+    const identity=await json(page,tenant,'/api/auth/me');
+    expect(identity).toMatchObject({status:200,body:{user:{id:user.id,email:managerEmail}}});
+    await expect(page).toHaveURL(app+'/');
+    expect(new URL(page.url()).searchParams.has('code')).toBe(false);
     await page.evaluate(selected=>localStorage.setItem('activeTenantId',selected),tenant);
 
     async function record(kind:string,title:string,data:Record<string,unknown>){
