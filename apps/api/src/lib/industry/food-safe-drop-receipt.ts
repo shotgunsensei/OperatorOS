@@ -45,7 +45,7 @@ export async function verifyFoodSafeDropReceipts(pool:Pick<Pool,'query'>=databas
   if(!result.rows[0]?.valid)throw new Error('Safe-drop receipt schema incomplete');
 }
 async function authorize(tx:Tx,s:Scope){
-  const row=(await tx.execute<{role:string;cashier:string|null}>(sql`SELECT m.role,c.cashier_id AS cashier
+  const row=(await tx.execute<{role:string;cashier:string|null;sealedAt:Date|string}>(sql`SELECT m.role,c.cashier_id AS cashier,c.closed_at AS "sealedAt"
     FROM food_register_drawers d JOIN food_register_closes c ON c.tenant_id=d.tenant_id AND c.drawer_id=d.id
     JOIN tenant_users m ON m.tenant_id=d.tenant_id AND m.user_id=${s.actor}
     JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
@@ -59,6 +59,37 @@ async function authorize(tx:Tx,s:Scope){
     if(!access.rows.length)throw missing();
   }
   return row;
+}
+/** Sealed drawer and all of its safe-drop acknowledgments from one snapshot.
+ * This reports internal custody only, never bank deposits or drawer balance.
+ */
+export async function summarizeFoodSafeDropHandoffs(s:Scope){
+  return db.transaction(async tx=>{
+    if(!s.manager)throw missing();
+    const {sealedAt,cashier}=await authorize(tx,s);
+    if(!cashier)throw new SafeDropError('DROP_BASIS_CHANGED');
+    const entries=(await tx.execute<{amountCents:number;validMove:boolean;hasReceipt:boolean;validReceipt:boolean}>(sql`
+      SELECT m.amount_cents AS "amountCents",
+        (m.kind='drop' AND m.moved_at<=c.closed_at AND m.actor_id IS NOT NULL) AS "validMove",
+        (r.movement_id IS NOT NULL) AS "hasReceipt",
+        COALESCE(r.amount_cents=m.amount_cents AND r.moved_at=m.moved_at AND r.sealed_at=c.closed_at
+          AND r.accepted_at>=c.closed_at AND r.accepted_by<>m.actor_id AND r.accepted_by<>c.cashier_id,false) AS "validReceipt"
+      FROM food_register_movements m
+      JOIN food_register_closes c ON c.tenant_id=m.tenant_id AND c.drawer_id=m.drawer_id
+      LEFT JOIN food_safe_drop_receipts r ON r.tenant_id=m.tenant_id AND r.drawer_id=m.drawer_id AND r.movement_id=m.operation_id
+      WHERE m.tenant_id=${s.tenant} AND m.drawer_id=${s.drawer} AND (m.kind='drop' OR r.movement_id IS NOT NULL)
+      LIMIT 10001`)).rows;
+    if(entries.length>10000||entries.some(e=>!e.validMove||(e.hasReceipt&&!e.validReceipt)
+      ||!Number.isSafeInteger(e.amountCents)||e.amountCents<1||e.amountCents>999999999))
+      throw new SafeDropError('DROP_BASIS_CHANGED');
+    let recordedCents=0,receivedCents=0,receivedDrops=0;
+    for(const entry of entries){
+      recordedCents+=entry.amountCents;
+      if(entry.hasReceipt){receivedDrops++;receivedCents+=entry.amountCents;}
+    }
+    return {drawerId:s.drawer,sealedAt:iso(sealedAt),recordedDrops:entries.length,receivedDrops,waitingDrops:entries.length-receivedDrops,
+      recordedCents,receivedCents,waitingCents:recordedCents-receivedCents};
+  },{isolationLevel:'repeatable read'});
 }
 type Item={id:string;amountCents:number;movedAt:Date|string;actor:string|null;sealedAt:Date|string;sourceRef:string|null;acceptedAt:Date|string|null};
 export async function listFoodSafeDrops(s:Scope,after?:string,movement?:string){

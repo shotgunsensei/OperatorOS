@@ -1242,6 +1242,17 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     })();
     await(async()=>{
       const safe=history+'/'+d+'/safe-drops';
+      const handoff=safe+'/handoff-summary';
+      const proof=(seen:number,cents:number)=>({
+        drawerId:d,sealedAt:closed.closedAt,recordedDrops:2,receivedDrops:seen,waitingDrops:2-seen,
+        recordedCents:6400,receivedCents:cents,waitingCents:6400-cents,
+      });
+      check(await call('GET',handoff,cashier),403);
+      check(await call('GET',handoff,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',handoff.replace(spot,second),manager),404);
+      check(await call('GET',handoff.replace(d,nextDrawer),manager),404);
+      check(await call('GET',handoff+'?movementId='+randomUUID(),manager),400);
+      assert.deepEqual(check(await call('GET',handoff,manager),200),proof(0,0));
       const before=check(await call('GET',safe,cashier),200);
       const movement=before.drops.find((row:{amountCents:number})=>row.amountCents===2500);
       assert.ok(movement&&!movement.canAccept&&!movement.evidence);
@@ -1262,6 +1273,23 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(accepted.sourceRef,source.sourceRef);
       check(await call('PUT',op,manager,{...source,sourceRef:'SYN-DROP-02'}),409);
       assert.deepEqual(check(await call('GET',safe,cashier),200).drops.find((row:{id:string})=>row.id===movement.id).evidence,accepted);
+      const refreshed=await call('GET',handoff,manager);
+      assert.match(String(refreshed.headers['cache-control']),/no-store/);
+      assert.deepEqual(check(refreshed,200),proof(1,2500));
+      assert.equal(refreshed.body.includes(source.sourceRef),false);
+      assert.equal(refreshed.body.includes(cashier.id),false);
+      try{
+        await db.execute(sql`UPDATE food_safe_drop_receipts SET amount_cents=2499 WHERE tenant_id=${t}
+          AND drawer_id=${d} AND movement_id=${movement.id}`);
+        const invalid=check(await call('GET',handoff,manager),409);
+        assert.equal(invalid.code,'DROP_BASIS_CHANGED');
+        assert.equal(Object.hasOwn(invalid,'receivedCents'),false);
+      }finally{
+        await db.execute(sql`UPDATE food_safe_drop_receipts SET amount_cents=2500 WHERE tenant_id=${t}
+          AND drawer_id=${d} AND movement_id=${movement.id}`);
+      }
+      assert.deepEqual(check(await call('GET',handoff,manager),200),proof(1,2500));
+      assert.deepEqual(check(await call('GET',closePath,manager),200),closed);
       assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
     })();
     await (async()=>{

@@ -857,6 +857,20 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
 
   await history.getByText('Safe-drop handoff',{exact:true}).click();
   const drops=history.getByRole('region',{name:'Safe-drop handoff',exact:true});
+  await test.step('Review the complete sealed drawer handoff without moving money',async()=>{
+    const [summaryRead]=await Promise.all([
+      page.waitForResponse(response=>response.request().method()==='GET'&&
+        new URL(response.url()).pathname===station+'/history/'+sealedDrawer+'/safe-drops/handoff-summary'),
+      drops.getByRole('button',{name:'Check handoff totals',exact:true}).click(),
+    ]);
+    expect(summaryRead.status()).toBe(200);
+    expect(summaryRead.headers()['cache-control']).toContain('no-store');
+    expect(await summaryRead.json()).toMatchObject({drawerId:sealedDrawer,recordedDrops:1,
+      receivedDrops:0,waitingDrops:1,recordedCents:100,receivedCents:0,waitingCents:100});
+    const overview=drops.getByRole('region',{name:'Drawer handoff totals'});
+    await expect(overview.getByLabel('Verified safe-drop amounts')).toContainText('Still awaiting a receipt');
+    await expect(overview.getByText('1 · $1.00',{exact:true})).toHaveCount(2);
+  });
   await drops.getByRole('button',{name:'Load recorded safe drops',exact:true}).click();
   await expect(drops.getByText(/Recorded drop \$1\.00/)).toBeVisible();
   await expect(drops.getByText('Awaiting independent manager receipt.',{exact:true})).toBeVisible();

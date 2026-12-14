@@ -37,6 +37,16 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     .sort((a,b)=>(String(a.data.date)+String(a.data.startTime)).localeCompare(String(b.data.date)+String(b.data.startTime)));
   const seats=store.records.filter(row=>row.kind==='class_enrollment');
   const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
+  // Keep the roster display current at the actual deadline, not only on the coarse class clock.
+  const nextOfferDeadline=waitlist.reduce<number|null>((earliest,row)=>{
+    const deadline=typeof row.data.offerExpiresAt==='string'?Date.parse(row.data.offerExpiresAt):NaN;
+    return row.status==='offered'&&deadline>now&&(earliest===null||deadline<earliest)?deadline:earliest;
+  },null);
+  useEffect(()=>{
+    if(nextOfferDeadline===null||nextOfferDeadline-now>15_000)return;
+    const timer=window.setTimeout(()=>setNow(Date.now()),Math.max(0,nextOfferDeadline-Date.now()));
+    return ()=>window.clearTimeout(timer);
+  },[nextOfferDeadline,now]);
   const petForOffer=(row:Row)=>pets.find(pet=>pet.tenantId===row.tenantId&&pet.id===row.data.petId)?.title;
   const mayLookUp=Boolean(tenantId&&getActiveTenantId()===tenantId&&store.canManage&&canWrite&&!store.error);
   function verifiedElapsed(row:Row) {
@@ -133,6 +143,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
       return <article key={session.id} style={css.panel} aria-label={name}>
         <div style={css.row}><strong>{name}</strong><span>{session.status==='open'?'Open':session.status==='completed'?'Completed':'Cancelled'}</span></div>
         <p style={css.help}>{session.data.date} at {session.data.startTime}{session.data.timeZone?' '+session.data.timeZone:''} · {session.data.duration} min · {available} seat(s) available</p>
+        {session.status==='open'&&<p style={css.help}>{queued.length} waiting · {holds.length} live offer hold(s).
+          {available>0&&waitMode?' Use the waitlist before reserving directly.':''} Availability is rechecked on the server.</p>}
         {session.data.prerequisiteId&&<p style={css.help}>Required attendance: {prerequisite?.data.classLabel??'Earlier class'}{prerequisite?.data.date?' · '+prerequisite.data.date:''}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>{setReview(null);setSelected(selected===session.id?'':session.id);}}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>

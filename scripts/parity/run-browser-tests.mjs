@@ -195,6 +195,7 @@ try {
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
+      'e2e/food-handoff-summary.spec.ts',
       'e2e/permit-recorded-visit-focus.spec.ts',
       'e2e/property-private-exact-host.spec.ts',
       'e2e/permit-submission-exact-host.spec.ts',

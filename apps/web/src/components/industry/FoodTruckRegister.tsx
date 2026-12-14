@@ -144,6 +144,8 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   const refund=found?.cashRefund;
   const [audit,setAudit]=useState<{drawer:string;movements:FoodRegisterMovementAudit[];nextCursor:string|null}|null>(null);
   const [selectedDrop,setSelectedDrop]=useState<{drawer:string;movement:FoodRegisterMovementAudit}|null>(null);
+  const [handoffRevisions,setHandoffRevisions]=useState<Record<string,number>>({});
+  const invalidateHandoffs=(drawer:string)=>setHandoffRevisions(prev=>({...prev,[drawer]:(prev[drawer]??0)+1}));
   const historyRequest=useRef(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -254,7 +256,8 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
           (shift.varianceCents<0?'Short ':'Over ')+usd(Math.abs(shift.varianceCents))}</p>
         {(shift.refundedCashCents??0)>0&&<p>Cash refunds {usd(shift.refundedCashCents)}</p>}
         {shift.varianceCents!==0&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={shift.drawerId}/>}
-        <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId}/>
+        <FoodTruckSafeDrops tenant={tenant} station={station} drawer={shift.drawerId} summarySealedAt={canManage?shift.closedAt:undefined}
+          summaryRevision={handoffRevisions[shift.drawerId]} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)}/>
         <FoodTruckVoidReviews tenant={tenant} station={station} drawer={shift.drawerId}/>
         <button style={button} disabled={busy} aria-expanded={shiftReceipts?.drawer===shift.drawerId}
           onClick={()=>shiftReceipts?.drawer===shift.drawerId?setShiftReceipts(null):loadShiftReceipts(shift.drawerId)}>
@@ -288,7 +291,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
                 disabled={busy} onClick={()=>setSelectedDrop({drawer:shift.drawerId,movement:move})}>Review this exact safe drop</button>
               {selectedDrop?.drawer===shift.drawerId&&selectedDrop.movement.id===move.id&&
                 <FoodTruckSafeDrops key={tenant+':'+station+':'+shift.drawerId+':'+move.id} tenant={tenant} station={station} drawer={shift.drawerId}
-                  selected={selectedDrop.movement} onReturn={()=>{setSelectedDrop(null);document.getElementById('open-food-safe-drop-'+move.id)?.focus();}}/>}
+                  selected={selectedDrop.movement} onReceiptAttempt={()=>invalidateHandoffs(shift.drawerId)} onReturn={()=>{setSelectedDrop(null);document.getElementById('open-food-safe-drop-'+move.id)?.focus();}}/>}
             </div>}
           </li>)}</ul>
           {audit.nextCursor&&<button style={button} disabled={busy} onClick={()=>loadAudit(shift.drawerId,audit.nextCursor??undefined)}>Load more cash movements</button>}

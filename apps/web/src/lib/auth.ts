@@ -3356,6 +3356,8 @@ export type FoodVoidReview={id:string;reason:string|null;voidedAt:string;basis:s
   canReview:boolean;review:{basis:string|null;outcome:FoodVoidReviewInput['outcome'];sourceRef:string|null;reviewedAt:string}|null};
 export type FoodSafeDrop={id:string;amountCents:number;movedAt:string;evidence:{sourceRef:string;acceptedAt:string}|null;canAccept:boolean};
 export type FoodSafeDropInput={sourceRef:string;amountCents:number;movedAt:string;independentlyReceived:true};
+export type FoodSafeDropHandoffSummary={drawerId:string;sealedAt:string;recordedDrops:number;receivedDrops:number;waitingDrops:number;
+  recordedCents:number;receivedCents:number;waitingCents:number};
 export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
 export type FoodShiftDiscrepancyInput={revision:number;basisDigest:string;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;reviewed:true};
 export type FoodShiftDiscrepancyClose={closeAt:string;openingFloatCents:number;appliedCashCents:string;movementNetCents:string;
@@ -3686,6 +3688,9 @@ export const foodRegisterApi = {
       '/void-review/'+encodeURIComponent(order)+'/'+encodeURIComponent(id),'PUT',input),
   safeDrops:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/safe-drops'+registerParams(after)),
+  safeDropHandoffSummary:(tenant:string,station:string,drawer:string,signal?:AbortSignal)=>
+    foodRegisterFetch<FoodSafeDropHandoffSummary>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/safe-drops/handoff-summary','GET',undefined,signal),
   exactSafeDrop:(tenant:string,station:string,drawer:string,movement:string,signal?:AbortSignal)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops?movementId='+encodeURIComponent(movement),'GET',undefined,signal),

@@ -1,7 +1,7 @@
 'use client';
 
 import {useEffect,useRef,useState} from 'react';
-import {foodRegisterApi as api,type FoodSafeDrop,type FoodSafeDropInput} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodSafeDrop,type FoodSafeDropInput,type FoodSafeDropHandoffSummary} from '@/lib/auth';
 const money=(c:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 type Selection=Pick<FoodSafeDrop,'id'|'amountCents'|'movedAt'>;
 async function readSelected(tenant:string,station:string,drawer:string,selected:Selection,signal?:AbortSignal){
@@ -10,8 +10,49 @@ async function readSelected(tenant:string,station:string,drawer:string,selected:
     throw new Error('This safe drop no longer matches the cash movement audit. Reload the audit.');
   return next;
 }
-export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onReturn}:{
+function DrawerHandoffSummary({tenant,station,drawer,sealedAt}:{tenant:string;station:string;drawer:string;sealedAt:string}){
+  const [summary,setSummary]=useState<FoodSafeDropHandoffSummary|null>(null);
+  const [error,setError]=useState(false);
+  const [loading,setLoading]=useState(false);
+  const pendingRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{pendingRequest.current?.abort();},[]);
+  async function checkHandoffs(){
+    if(pendingRequest.current)return;
+    const control=new AbortController();
+    pendingRequest.current=control;
+    setSummary(null);setError(false);setLoading(true);
+    try{
+      const next=await api.safeDropHandoffSummary(tenant,station,drawer,control.signal);
+      if(control.signal.aborted)return;
+      if(!next||next.drawerId!==drawer||next.sealedAt!==sealedAt||
+        ![next.recordedDrops,next.receivedDrops,next.waitingDrops,next.recordedCents,next.receivedCents,next.waitingCents]
+          .every(n=>Number.isSafeInteger(n)&&n>=0)||
+        next.recordedDrops>10000||next.receivedDrops+next.waitingDrops!==next.recordedDrops||
+        next.receivedCents+next.waitingCents!==next.recordedCents||
+        (next.receivedDrops===0)!==(next.receivedCents===0)||(next.waitingDrops===0)!==(next.waitingCents===0))
+        throw new Error('The summary does not match this sealed drawer.');
+      setSummary(next);
+    }catch{if(!control.signal.aborted)setError(true);}
+    finally{
+      if(pendingRequest.current===control)pendingRequest.current=null;
+      if(!control.signal.aborted)setLoading(false);
+    }
+  }
+  return <section aria-label="Drawer handoff totals" style={{display:'grid',gap:6}}>
+    <button type="button" disabled={loading} onClick={()=>void checkHandoffs()}>Check handoff totals</button>
+    {loading&&<p role="status">Checking all safe drops on this drawer…</p>}
+    {error&&<p role="alert">Couldn’t verify the complete handoff. Check the totals again.</p>}
+    {summary&&<dl aria-label="Verified safe-drop amounts" style={{overflowWrap:'anywhere'}}>
+      <dt>Recorded safe drops</dt><dd>{summary.recordedDrops} · {money(summary.recordedCents)}</dd>
+      <dt>Independently received</dt><dd>{summary.receivedDrops} · {money(summary.receivedCents)}</dd>
+      <dt>Still awaiting a receipt</dt><dd>{summary.waitingDrops} · {money(summary.waitingCents)}</dd>
+    </dl>}
+    <p>Totals are as last checked. They don’t confirm a bank deposit or change the drawer balance.</p>
+  </section>;
+}
+export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onReturn,summarySealedAt,summaryRevision,onReceiptAttempt}:{
   tenant:string;station:string;drawer:string;selected?:Selection;onReturn?:()=>void;
+  summarySealedAt?:string;summaryRevision?:number;onReceiptAttempt?:()=>void;
 }){
   const [page,setPage]=useState<{drops:FoodSafeDrop[];nextCursor:string|null}|null>(null);
   const selectedHeading=useRef<HTMLHeadingElement>(null);
@@ -42,7 +83,7 @@ export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onRet
     setPage(prev=>({...next,drops:after?[...(prev?.drops??[]),...next.drops]:next.drops}));
   });
   const send=(entry:NonNullable<typeof pending>)=>run(async()=>{
-    setPending(entry);
+    onReceiptAttempt?.();setPending(entry);
     try{
       const evidence=await api.acceptSafeDrop(tenant,station,drawer,entry.movement,entry.id,entry.input);
       setPage(prev=>prev?{...prev,drops:prev.drops.map(row=>row.id===entry.movement?{...row,evidence,canAccept:false}:row)}:null);
@@ -59,6 +100,8 @@ export default function FoodTruckSafeDrops({tenant,station,drawer,selected,onRet
       <p>Only acknowledge a drop received outside this app. This does not move cash, change the till, or confirm a bank deposit.</p>
       {selected&&busy&&!page&&<p role="status">Verifying the selected drop…</p>}
       {error&&<p role="alert">{error}</p>}
+      {!selected&&summarySealedAt&&<DrawerHandoffSummary key={tenant+':'+station+':'+drawer+':'+summarySealedAt+':'+(summaryRevision??0)}
+        tenant={tenant} station={station} drawer={drawer} sealedAt={summarySealedAt}/>}
       <button type="button" disabled={busy||!!pending} onClick={()=>void load()}>{selected?'Reload selected safe drop':'Load recorded safe drops'}</button>
       {pending&&<button type="button" disabled={busy} onClick={()=>void send(pending)}>Retry same handoff receipt</button>}
       {page?.drops.length===0&&<p>No safe drops on this drawer.</p>}

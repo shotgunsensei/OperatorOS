@@ -4,7 +4,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {readShiftDiscrepancy,recordShiftDiscrepancy,ShiftDiscrepancyError} from '../lib/industry/food-shift-discrepancy.js';
 import {discrepancyReview} from '../lib/industry/food-shift-discrepancy-basis.js';
 
-import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput} from '../lib/industry/food-safe-drop-receipt.js';
+import {listFoodSafeDrops,recordFoodSafeDrop,SafeDropError,safeDropInput,summarizeFoodSafeDropHandoffs} from '../lib/industry/food-safe-drop-receipt.js';
 
 import {listFoodVoidReviews,recordFoodVoidReview,VoidReviewError,voidReviewInput} from '../lib/industry/food-void-review.js';
 
@@ -71,6 +71,15 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
     if(!p.success||!q.success||q.data.after&&q.data.movementId)return invalid(reply);
     const s=scope(request,p.data.stationId,p.data.drawerId);if(!s)return fail(request,reply,new SafeDropError('DROP_NOT_FOUND'));
     try{return await listFoodSafeDrops(s,q.data.after,q.data.movementId);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(drops+'/handoff-summary',read,async(request,reply)=>{
+    const p=base.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stationId,p.data.drawerId);
+    if(!s)return fail(request,reply,new SafeDropError('DROP_NOT_FOUND'));
+    if(!s.manager)return reply.code(403).send({code:'REGISTER_MANAGER_REQUIRED',error:'Manager access is required to review drawer handoffs.'});
+    try{return await summarizeFoodSafeDropHandoffs(s);}
+    catch(e){return fail(request,reply,e);}
   });
   app.put(drops+'/:movementId/:commandId',write,async(request,reply)=>{
     const p=dropCommand.safeParse(request.params),body=safeDropInput.safeParse(request.body);
