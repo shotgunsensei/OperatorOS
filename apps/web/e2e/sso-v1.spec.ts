@@ -1133,8 +1133,18 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
 
     await openLiteralRoute('/compliance', ['techdeck-secure-intake', 'techdeck-compliance']);
     const compliance = page.locator('#techdeck-compliance');
-    await compliance.getByRole('button', { name: 'Build compliance package' }).click();
-    await expect(compliance).toContainText(/preparing package|started|queued|download ready/i, { timeout: 30_000 });
+    const packageRows = compliance.getByRole('listitem');
+    await expect(packageRows).toHaveCount(0);
+    const [acceptedPackage] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/modules/techdeck/compliance-packets'),
+      compliance.getByRole('button', { name: 'Build compliance package' }).click(),
+    ]);
+    expect(acceptedPackage.status()).toBe(202);
+    // The export processor may finish before the list reloads. A safety check
+    // in progress confirms submission, not a completed, downloadable file.
+    await expect(packageRows).toHaveCount(1);
+    await expect(packageRows).toContainText(/Preparing package|Finishing file safety check|Ready to download/);
 
     const anonymous = await browser.newContext({ ignoreHTTPSErrors: true });
     try {

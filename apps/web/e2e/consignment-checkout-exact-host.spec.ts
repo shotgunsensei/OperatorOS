@@ -254,6 +254,57 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await page.getByRole('button', { name: 'Checkout', exact: true }).click();
     await checkout.getByText('My cash drawer shift',{exact:true}).click();
     await expect(sealed.getByText('Counted: $42.20',{exact:true})).toBeVisible();
+    const shiftReadUrl=appOrigin+operationsPath+'/cash-shift';
+    const sealedRow=async()=>(await pg.query(
+      "SELECT id,version,status,created_by_user_id,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND module_slug='consignment' AND item_type='industry_v1:cash_shift_close'",
+      [tenant,closeId])).rows[0];
+    const originalSeal=await sealedRow();
+    expect(originalSeal).toMatchObject({id:closeId,version:1,status:'closed',created_by_user_id:cashier.id});
+    const exportButton=sealed.getByRole('button',{name:'Download sealed close for internal handoff'});
+    const handoffRequests:string[]=[];
+    const recordHandoffRequest=(req:import('@playwright/test').Request)=>{
+      if(new URL(req.url()).origin===appOrigin&&new URL(req.url()).pathname.startsWith(operationsPath))
+        handoffRequests.push(req.method()+':'+req.url());
+    };
+    page.on('request',recordHandoffRequest);
+    try{
+      const [read,download]=await Promise.all([
+        page.waitForResponse(res=>res.url()===shiftReadUrl&&res.request().method()==='GET'),page.waitForEvent('download'),exportButton.click(),
+      ]);
+      expect(read.status()).toBe(200);
+      expect(read.request().headers()['x-tenant-id']).toBe(tenant);
+      expect((await read.json()).lastClose).toMatchObject({id:closeId,shiftId:originalSeal.data.shiftId,
+        receiptDigest:originalSeal.data.receiptDigest});
+      expect(download.suggestedFilename()).toBe('consignment-drawer-'+closeId+'.json');
+      const file=await download.path();
+      expect(file).toBeTruthy();
+      const bytes=await readFile(file!,'utf8');
+      expect(JSON.parse(bytes)).toMatchObject({closeId,shiftId:originalSeal.data.shiftId,shiftDateUtc:originalSeal.data.shiftOn,
+        closeDateUtc:originalSeal.data.closedOn,openingFloatCents:1000,linkedCashCents:3226,linkedCashReceiptCount:1,
+        expectedCents:4226,countedCents:4220,varianceCents:-6,exactCashReceiptDigest:originalSeal.data.receiptDigest});
+      for(const privateValue of [submittedBlindCount.note,reference,cashier.id,tenant])expect(bytes).not.toContain(privateValue);
+
+      await page.route(shiftReadUrl,async route=>{
+        const readback=await route.fetch({url:webUrl+operationsPath+'/cash-shift',maxRedirects:0,headers:{
+          ...await route.request().allHeaders(),host:'app.operatoros.net',
+          'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+        }});
+        expect(readback.status()).toBe(200);
+        const ledger=await readback.json();
+        expect(ledger.lastClose.id).toBe(closeId);
+        return route.fulfill({status:200,json:{...ledger,lastClose:{...ledger.lastClose,id:randomUUID()}}});
+      },{times:1});
+      const invalidDownloads:unknown[]=[];
+      const invalidDownload=(download:unknown)=>invalidDownloads.push(download);
+      page.on('download',invalidDownload);
+      try{
+        await exportButton.click();
+        await expect(checkout.getByRole('alert').filter({hasText:'This exact sealed close no longer matches.'})).toBeVisible();
+        expect(invalidDownloads).toHaveLength(0);
+      } finally {page.off('download',invalidDownload);}
+      expect(handoffRequests).toEqual(['GET:'+shiftReadUrl,'GET:'+shiftReadUrl]);
+      expect(await sealedRow()).toEqual(originalSeal);
+    }finally{page.off('request',recordHandoffRequest);}
     await receipts.getByRole('textbox', { name: 'Find exact external reference' }).fill(reference.toLowerCase());
     await expect(summary).toHaveCount(1);
     await summary.click();
@@ -295,6 +346,11 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
       await expect(ownerPage).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
       await expect.poll(async()=>(await ownerContext.cookies(appOrigin)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
       await ownerPage.goto(appOrigin+workspacePath);
+      const ownerDrawer=await ownerPage.evaluate(async ({url,tenant})=>{
+        const response=await fetch(url,{credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenant}});
+        return {status:response.status,ledger:await response.json()};
+      },{url:shiftReadUrl,tenant});
+      expect(ownerDrawer).toEqual({status:200,ledger:{active:null,lastClose:null}});
       const today=new Date().toISOString().slice(0,10);
       const receivingTag='INTAKE-'+suffix.toUpperCase(), batchReference='SYN-BATCH-'+suffix.toUpperCase();
       const postNative=async(kind:string,title:string,data:Record<string,unknown>)=>ownerPage.evaluate(async value=>{
