@@ -23,6 +23,9 @@ type AttestRequest={expectedVersion:number;expectedPreviousSha256:string|null;ex
 class RequestFailure extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
+const hasReviewReceipt=(receipt:InternalReceipt|null|undefined,packet:Packet):receipt is InternalReceipt=>
+  typeof receipt?.id==='string'&&receipt.id.length>0&&receipt.digest===packet.digest&&receipt.version===packet.serial&&
+  typeof receipt.reviewedAt==='string'&&Number.isFinite(Date.parse(receipt.reviewedAt));
 const stamp=(value:string)=>new Date(value).toLocaleString();
 const errorText=(e:unknown)=>e instanceof Error?e.message:'Could not confirm the closeout request.';
 function getApi(tenantId:string,projectId:string){
@@ -123,22 +126,37 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
     if(!canAttest||working||!handoff||handoff.state!=='current'||handoff.digest!==packet.digest||
       !handoff.canRecordInternalReview||handoff.reviewReceipt||new FormData(event.currentTarget).get('internalReview')!=='yes')return;
     const candidate=handoff;
+    const path='/'+encodeURIComponent(packet.id)+'/handoff';
     void run(async()=>{
       if(reviewAttempt.current?.digest!==packet.digest)reviewAttempt.current={digest:packet.digest,requestId:crypto.randomUUID()};
       try{
-        const {receipt}=await baseRequest<{receipt:InternalReceipt}>('/'+encodeURIComponent(packet.id)+'/handoff',
+        const {receipt}=await baseRequest<{receipt:InternalReceipt}>(path,
           {method:'POST',body:JSON.stringify({...reviewAttempt.current,confirmedInternalReview:true})});
         if(visible.current!==scopeKey)return;
-        if(!receipt?.id||receipt.digest!==packet.digest||receipt.version!==packet.serial||!Number.isFinite(Date.parse(receipt.reviewedAt)))
+        if(!hasReviewReceipt(receipt,packet))
           throw new Error('The exact internal review receipt could not be verified.');
         reviewAttempt.current=undefined;
         setHandoff({...candidate,reviewReceipt:receipt,canRecordInternalReview:false});
         setStatus('Independent internal review recorded. Nothing was delivered.');
       }catch(e){
-        if(visible.current===scopeKey&&e instanceof RequestFailure&&[400,403,404,409].includes(e.status)){
-          reviewAttempt.current=undefined;setHandoff(undefined);
+        if(visible.current!==scopeKey)return;
+        setHandoff(undefined);
+        setStatus('');
+        if(e instanceof RequestFailure&&e.status<500){
+          if([400,403,404,409].includes(e.status))reviewAttempt.current=undefined;
+          throw e;
         }
-        throw e;
+        // A lost reply may follow a committed review. Re-read the exact packet
+        // before showing a saved receipt; never repeat the write automatically.
+        const saved=await baseRequest<Handoff>(path+'?digest='+encodeURIComponent(packet.digest));
+        if(visible.current!==scopeKey)return;
+        if(saved.state==='current'&&saved.digest===packet.digest&&saved.version===packet.serial&&saved.summary&&hasReviewReceipt(saved.reviewReceipt,packet)){
+          reviewAttempt.current=undefined;
+          setHandoff({...saved,canRecordInternalReview:false});
+          setStatus('Saved independent review found. Nothing was delivered.');
+          return;
+        }
+        throw new Error('Could not confirm a saved review for this exact current packet. Check the handoff again before retrying.');
       }
     });
   }

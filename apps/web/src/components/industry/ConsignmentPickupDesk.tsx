@@ -13,9 +13,9 @@ const date=(value:unknown)=>{
   const parsed=new Date(value+'T00:00:00Z');
   return Number.isFinite(+parsed)&&parsed.toISOString().slice(0,10)===value?value:null;
 };
-function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,scanOpened}:{
+function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,scanOpened,attention}:{
   tenantId:string;item:IndustryRecord;reviews:IndustryRecord[];ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;today:string;maxDate:string;
-  onOpen:(id:string)=>void;scanOpened?:boolean;
+  onOpen:(id:string)=>void;scanOpened?:boolean;attention?:string;
 }){
   const [error,setError]=useState(''),[success,setSuccess]=useState('');
   const latest=reviews[0];
@@ -37,7 +37,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the review.');}
   }
   return <details style={panel} open={scanOpened?true:undefined}>
-    <summary>{label} · {String(item.data.sku)} · {item.title}</summary>
+    <summary>{label} · {String(item.data.sku)} · {item.title}{attention&&<strong> · {attention}</strong>}</summary>
     <p>Original pickup deadline: {due??'Evidence missing'} UTC</p>
     <p>Recorded notice: {notice??'Evidence missing'} UTC · {String(item.data.noticeReference??'No reference')}</p>
     {complete&&<p>Actual handoff: {String(item.data.handoffOn??'Evidence missing')} UTC · {String(item.data.handoffReference??'No reference')}</p>}
@@ -98,9 +98,32 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
     lookup.result==='not_custody'?'The exact item has no current pickup or recorded handoff.':
     displayed?'Exact tag found. Review the original dated custody record.':'The original record changed. Scan or enter the tag again.';
 
-  const queue=stock.filter(row=>(view==='active'?row.status==='withdrawn':['picked_up','donated'].includes(row.status)))
-    .sort((a,b)=>String(view==='active'?a.data.pickupDueOn:b.data.handoffOn).localeCompare(String(view==='active'?b.data.pickupDueOn:a.data.handoffOn))||a.id.localeCompare(b.id));
-  const reviews=ops.records.filter(row=>row.kind==='pickup_queue_review');
+  const reviewsByStock=new Map<string,IndustryRecord[]>();
+  for(const review of ops.records){
+    if(review.tenantId!==tenantId||review.kind!=='pickup_queue_review'||review.status!=='recorded'||typeof review.data.stockId!=='string')continue;
+    const list=reviewsByStock.get(review.data.stockId)??[];
+    list.push(review);reviewsByStock.set(review.data.stockId,list);
+  }
+  for(const list of reviewsByStock.values())list.sort((a,b)=>Number(b.data.reviewNumber)-Number(a.data.reviewNumber));
+  const attention=new Map<string,{order:number;reason:string}>();
+  for(const item of stock){
+    if(item.status!=='withdrawn')continue;
+    const due=date(item.data.pickupDueOn),noticeOn=date(item.data.noticeSentOn),reference=item.data.noticeReference;
+    const last=reviewsByStock.get(item.id)?.[0],next=date(last?.data.nextCheckOn);
+    const valid=due&&noticeOn&&noticeOn<=today&&due>=noticeOn&&typeof reference==='string'&&reference.trim()&&
+      ['expiry_reviewed','consignor_request','recall'].includes(String(item.data.custodyCause));
+    if(!valid)attention.set(item.id,{order:0,reason:'Original deadline evidence needs review.'});
+    else if(last&&(!next||last.data.expectedVersion!==item.version||last.data.pickupDueOn!==due||
+      last.data.noticeSentOn!==noticeOn||last.data.noticeReference!==reference))
+      attention.set(item.id,{order:1,reason:'Original custody evidence changed since the latest internal review.'});
+    else if(next&&next<=today)attention.set(item.id,{order:2,reason:next===today?'Internal follow-up due today.':'Internal follow-up overdue.'});
+    else if(due<=today)attention.set(item.id,{order:3,reason:due===today?'Original pickup deadline is today.':'Original pickup deadline is overdue.'});
+  }
+  const queue=stock.filter(row=>view==='completed'?['picked_up','donated'].includes(row.status):
+    view==='attention'?attention.has(row.id):row.status==='withdrawn')
+    .sort((a,b)=>(view==='attention'?attention.get(a.id)!.order-attention.get(b.id)!.order:0)||
+      String(view==='completed'?a.data.handoffOn:a.data.pickupDueOn).localeCompare(String(view==='completed'?b.data.handoffOn:b.data.pickupDueOn))||
+      a.id.localeCompare(b.id));
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
@@ -113,12 +136,12 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
     </form>
     {notice&&<p role="status">{notice}</p>}
     <label>Pickup queue view <select value={view} disabled={inLookup} onChange={event=>{setView(event.target.value);setPage(0);}}>
-      <option value="active">Outstanding pickups</option><option value="completed">Recorded handoffs</option>
+      <option value="active">Outstanding pickups</option><option value="attention">Needs follow-up today</option><option value="completed">Recorded handoffs</option>
     </select></label>
     {!inLookup&&!queue.length&&<p>No custody records in this view.</p>}
     {(inLookup?(displayed?[displayed]:[]):queue.slice(page*25,(page+1)*25)).map(item=><QueueAction key={item.id} tenantId={tenantId} scanOpened={inLookup}
       item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={onOpen}
-      reviews={reviews.filter(row=>row.data.stockId===item.id).sort((a,b)=>Number(b.data.reviewNumber)-Number(a.data.reviewNumber))}/>)}
+      attention={view==='attention'&&!inLookup?attention.get(item.id)?.reason:undefined} reviews={reviewsByStock.get(item.id)??[]}/>)}
     {!inLookup&&<div>
       {page>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>setPage(n=>n-1)}>Previous queue items</button>}{' '}
       {(page+1)*25<queue.length&&<button type="button" style={buttonStyles.secondary} onClick={()=>setPage(n=>n+1)}>Next queue items</button>}

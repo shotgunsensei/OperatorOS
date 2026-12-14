@@ -42,7 +42,7 @@ export default function ChurchCoverageReview({tenantId,service,disabled,openShor
   }
   async function openObligation(item:Row){
     if(disabled||busy.current)return;
-    busy.current=true;setWorking(true);setError('');
+    busy.current=true;setWorking(true);setResult(null);setError('');
     try{
       const fresh=await readReview();
       setResult(fresh);

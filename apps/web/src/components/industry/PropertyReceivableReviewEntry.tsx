@@ -11,10 +11,11 @@ export default function PropertyReceivableReviewEntry({tenantId,reviewId,units}:
  const selectionVersion=useRef(0);
  const [choice,setChoice]=useState<{unitId:string;valid:()=>boolean}|null>(null);
  const [unavailable,setUnavailable]=useState<{valid:()=>boolean}|null>(null);
+ const [sourceUnavailable,setSourceUnavailable]=useState<{valid:()=>boolean}|null>(null);
  useEffect(()=>{
   selectionVersion.current++;
-  setChoice(null);setUnavailable(null);
-  const invalidate=(event:StorageEvent)=>{if(event.key===null||event.key==='activeTenantId'){selectionVersion.current++;setChoice(null);setUnavailable(null);}};
+  setChoice(null);setUnavailable(null);setSourceUnavailable(null);
+  const invalidate=(event:StorageEvent)=>{if(event.key===null||event.key==='activeTenantId'){selectionVersion.current++;setChoice(null);setUnavailable(null);setSourceUnavailable(null);}};
   window.addEventListener('storage',invalidate);
   return()=>window.removeEventListener('storage',invalidate);
  },[tenantId,reviewId,user,loading,authError]);
@@ -28,13 +29,20 @@ export default function PropertyReceivableReviewEntry({tenantId,reviewId,units}:
       const id=event.target.value;
       const owned=captureIdentity(user);
       const version=++selectionVersion.current;
+      setSourceUnavailable(null);
       setChoice(id&&units.some(unit=>unit.id===id)?{unitId:id,valid:()=>owned()&&selectionVersion.current===version&&getActiveTenantId()===tenantId}:null);
      }}>
     <option value="">Select one reviewed unit</option>
     {units.map(unit=><option key={unit.id} value={unit.id}>{unit.label} · {unit.id.slice(-6)}</option>)}
    </select>
   </label>
+  {sourceUnavailable?.valid()&&<p role="status">That exact historical source is unavailable. Choose another unit to review.</p>}
   {choice&&label&&choice.valid()&&<PropertyReceivableReview key={label.id} tenantId={tenantId} reviewId={reviewId} unitId={label.id}
-    isCurrent={choice.valid} onUnavailable={()=>{if(!choice.valid())return;setUnavailable({valid:choice.valid});setChoice(null);}}/>}
+    isCurrent={choice.valid} onUnavailable={exactSourceMissing=>{
+      if(!choice.valid())return;
+      if(exactSourceMissing)setSourceUnavailable({valid:choice.valid});
+      else setUnavailable({valid:choice.valid});
+      setChoice(null);
+    }}/>}
  </section>;
 }

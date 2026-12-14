@@ -22,7 +22,7 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
       data:{volunteerId:'two',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-18',proofRef:'QF-NEW001'}},
   ];
   let mode:string='manager';
-  let reviewed=0,stale=false;
+  let reviewed=0,stale=false,unavailable=false;
   const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -47,6 +47,7 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
       expect(route.request().headers()['x-tenant-id']).toBe(tenantId);
       expect(manager).toBe(true);
       reviewed++;
+      if(unavailable)return route.fulfill({status:503,json:{error:"Coverage could not be verified."}});
       return route.fulfill({json:{serviceId:'service',serviceVersion:1,campus:'East campus',timeZone:'America/New_York',
         from:'2027-01-17',through:'2027-01-18',checkedAt:'2027-01-15T15:00:00.000Z',attention:[
           {id:'slot',version:stale?2:1,title:'Sound desk',volunteer:stale?'Taylor Example':null,coverageStatus:stale?'assigned':'open',requiredCode:null,verifiedThrough:null,flags:[stale?'awaiting-confirmation':'open']},
@@ -82,10 +83,20 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
   await expect(page.getByRole('alert')).toContainText('This exact open role changed');
   await expect(native).not.toBeFocused();
   await expect(review.getByRole('button',{name:'Start shortlist for Sound desk',exact:true})).toHaveCount(0);
+  // The last successful recheck had changed the slot; restore the original
+  // snapshot, then simulate an unavailable server during the next exact shortlist recheck.
+  stale=false;
+  await page.getByRole('button',{name:'Check coverage now',exact:true}).click();
+  await expect(shortlistButton).toBeVisible();
+  unavailable=true;
+  await shortlistButton.click();
+  await expect(page.getByRole('alert')).toContainText('Coverage could not be verified.');
+  await expect(review).toHaveCount(0);
+  await expect(native).not.toBeFocused();
   mode='staff';
   await page.reload();
   await page.addScriptTag({content:js.text});
   await expect(page.getByLabel('Assign Sound desk')).toBeVisible();
   await expect(page.getByText('Manager coverage and qualification review',{exact:true})).toHaveCount(0);
-  expect(reviewed).toBe(3);
+  expect(reviewed).toBe(5);
 });

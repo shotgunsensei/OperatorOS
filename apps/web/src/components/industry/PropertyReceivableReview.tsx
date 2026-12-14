@@ -7,7 +7,8 @@ import {getActiveTenantId} from '@/lib/auth';
 type Source={reviewDigest:string;effectiveOn:string;cents:number};
 type Receipt={id:string;receiptHash:string;referenceToken:string;cents:number;reviewHash:string|null};
 type Desk={source:Source|null;attestation:Receipt|null;sourceCurrent:boolean;canReview:boolean;projection:'unresolved';withholding:string[];agingWorksheetAvailable?:true;bankReferencePreviewAvailable?:true;periodEvidenceAvailable?:true};
-type Props={tenantId:string;unitId:string;reviewId:string;isCurrent:()=>boolean;onUnavailable:()=>void};
+const exactSourceMissing=Symbol('exact historical source missing');
+type Props={tenantId:string;unitId:string;reviewId:string;isCurrent:()=>boolean;onUnavailable:(exactSourceMissing:boolean)=>void};
 export default function PropertyReceivableReview(props:Props){
  return <Body key={props.tenantId+'/'+props.unitId+'/'+props.reviewId} {...props}/>;
 }
@@ -25,7 +26,15 @@ function Body({tenantId,unitId,reviewId,isCurrent,onUnavailable}:Props){
    method:body?'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(body?{'Content-Type':'application/json'}:{})},
    ...(body?{body:JSON.stringify(body)}:{})});
   if(!isCurrent()||getActiveTenantId()!==tenantId)throw 403;
-  if(!response.ok)throw response.status;
+  if(!response.ok){
+   if(!body&&response.status===404){
+    const failure:unknown=await response.json().catch(()=>null);
+    if(!isCurrent()||getActiveTenantId()!==tenantId)throw 403;
+    if(failure&&typeof failure==='object'&&'code' in failure&&failure.code==='HOA_RECEIVABLE_REVIEW_NOT_FOUND')
+     throw exactSourceMissing;
+   }
+   throw response.status;
+  }
   return await response.json() as T;
  }
  function begin(){
@@ -34,7 +43,7 @@ function Body({tenantId,unitId,reviewId,isCurrent,onUnavailable}:Props){
   setBusy(true);setError('');return controller;
  }
  function fail(status:unknown){
-  if(status===401||status===403||status===404){setDesk(null);setRecorded(null);onUnavailable();}
+  if(status===401||status===403||status===404||status===exactSourceMissing){setDesk(null);setRecorded(null);onUnavailable(status===exactSourceMissing);}
   setError(status===409?'The exact source changed or the entered cents do not match. Refresh and review it.':
    status===401||status===403?'Current HOA manager access is required.':'Could not confirm the source review. No balance was calculated.');
  }

@@ -56,7 +56,7 @@ async function openFixture(page:Page) {
 test('390px approved assessment selects one labelled frozen unit; denial drops the prior pane and affordance',async({context,page})=>{
  await page.setViewportSize({width:390,height:844});
  const a=randomUUID(),b=randomUUID(),other=randomUUID(),review=randomUUID();
- let gate=false,selectedCalls:string[]=[];
+ let gate=false,secondUnitStatus=404,secondUnitCode='HOA_RECEIVABLE_REVIEW_NOT_FOUND',selectedCalls:string[]=[];
  const snapshot={id:review,label:'Synthetic board review',effectiveOn:'2025-08-01',centsPerUnit:4267,totalCents:8534,
   units:[{unitId:a,ownershipReceiptId:randomUUID()},{unitId:b,ownershipReceiptId:randomUUID()}],
   state:'approved',reviewDigest:'a'.repeat(64),createdAt:'2025-08-01T12:00:00Z',approvedAt:'2025-08-01T13:00:00Z'};
@@ -67,7 +67,7 @@ test('390px approved assessment selects one labelled frozen unit; denial drops t
   if(path.startsWith('/receivable-source-review/')){
    expect(method).toBe('GET');
    selectedCalls.push(path);
-   if(path.endsWith('/'+b))return {status:403};
+   if(path.endsWith('/'+b))return {status:secondUnitStatus,body:{code:secondUnitCode}};
    return {status:200,body:{source:null,attestation:{id:randomUUID(),referenceToken:'REF-FIRSTUNIT',cents:4267,receiptHash:'b'.repeat(64),reviewHash:'c'.repeat(64)},
     sourceCurrent:false,canReview:false,projection:'unresolved',withholding:['No balance or amount due available']}};
   }
@@ -96,7 +96,27 @@ test('390px approved assessment selects one labelled frozen unit; denial drops t
  expect(selectedCalls).toEqual(['/receivable-source-review/'+review+'/units/'+a]);
  await selector.selectOption(b);
  await expect(page.getByText(/REF-FIRSTUNIT/)).toHaveCount(0);
- await expect(selector).toHaveCount(0);
+ await expect(page.getByRole('status')).toHaveText('That exact historical source is unavailable. Choose another unit to review.');
+ await expect(selector).toBeVisible();
+ await expect(selector).toHaveValue('');
  expect(selectedCalls).toEqual(['/receivable-source-review/'+review+'/units/'+a,'/receivable-source-review/'+review+'/units/'+b]);
+ await selector.selectOption(a);
+ await expect(page.getByText(/REF-FIRSTUNIT/)).toBeVisible();
+ await expect(page.getByRole('status').filter({hasText:'That exact historical source is unavailable'})).toHaveCount(0);
+ secondUnitCode='NOT_FOUND';
+ await selector.selectOption(b);
+ await expect(page.getByText(/REF-FIRSTUNIT/)).toHaveCount(0);
+ await expect(selector).toHaveCount(0);
+ await expect(page.getByText(/That exact historical source is unavailable/)).toHaveCount(0);
+ secondUnitStatus=403;
+ secondUnitCode='HOA_RECEIVABLE_REVIEW_NOT_FOUND'; // The body code is never enough without exact 404.
+ await page.reload();
+ await openReview();
+ await selector.selectOption(a);
+ await expect(page.getByText(/REF-FIRSTUNIT/)).toBeVisible();
+ await selector.selectOption(b);
+ await expect(page.getByText(/REF-FIRSTUNIT/)).toHaveCount(0);
+ await expect(selector).toHaveCount(0);
+ expect(selectedCalls.map(path=>path.split('/').at(-1))).toEqual([a,b,a,b,a,b]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

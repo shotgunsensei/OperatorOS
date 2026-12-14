@@ -18,11 +18,19 @@ const css={
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 
 function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
-  const [decision,setDecision]=useState('reassigned');
+  const [selectedDecision,setDecision]=useState('reassigned');
+  const visits=store.records.filter(row=>row.kind==='service_booking'&&row.tenantId===incident.tenantId&&row.id===incident.data.visitId);
+  const visit=visits.length===1?visits[0]:undefined;
+  const current=visit?.status==='booked'&&Number.isInteger(incident.data.originalBookingVersion)&&
+    visit.version===incident.data.originalBookingVersion&&typeof incident.data.originalQualificationId==='string'&&
+    visit.data.workerQualificationId===incident.data.originalQualificationId;
+  const decision=!current&&selectedDecision==='reassigned'?'':selectedDecision;
   const candidates=workers.filter(worker=>worker.data.workerId!==incident.data.originalWorkerId &&
     String(worker.data.effectiveFrom)<=String(incident.data.visitDate)&&String(worker.data.validThrough)>=String(incident.data.visitDate));
   async function finish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
+    if(!ready||!store.canManage||getActiveTenantId()!==incident.tenantId||
+      (decision!=='closed_no_change'&&(decision!=='reassigned'||!current||!candidates.length)))return;
     const f=new FormData(event.currentTarget);
     try {
       await store.update(incident,{status:decision,data:{resolutionNote:text(f,'reason'),
@@ -32,13 +40,15 @@ function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident
   }
   return <form aria-label="Resolve dispatch incident" style={css.fields} onSubmit={event=>void finish(event)}>
     <label style={css.field}>Dispatch decision<select value={decision} onChange={event=>setDecision(event.target.value)} style={css.input}>
-      <option value="reassigned">Assign qualified backup</option><option value="closed_no_change">Close without changing visit</option>
+      {!current&&<option value="" disabled>Choose how to close this incident</option>}
+      <option value="reassigned" disabled={!current}>Assign qualified backup</option><option value="closed_no_change">Close without changing visit</option>
     </select></label>
     {decision==='reassigned'&&<label style={css.field}>Backup worker<select name="backup" required defaultValue="" style={css.input}>
       <option value="" disabled>Choose a backup</option>{candidates.map(worker=><option key={worker.id} value={worker.id}>{worker.title}</option>)}
     </select></label>}
     <label style={css.field}>Decision reason<textarea name="reason" maxLength={300} required style={css.input}/></label>
-    <div><button style={buttonStyles.primary} disabled={!ready||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
+    <div><button style={buttonStyles.primary} disabled={!ready||!decision||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
+    {!current&&<p role="status" style={css.quiet}>{visit?'Visit changed since this incident was opened. Review the current appointment before assigning coverage.':'The original visit could not be verified in the current workspace. You can close the incident without changing an appointment.'}</p>}
     {decision==='reassigned'&&!candidates.length&&<p style={css.quiet}>No other worker has a qualification covering this visit date.</p>}
   </form>;
 }
@@ -87,6 +97,7 @@ export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;read
 
 export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
   const [adding,setAdding]=useState(false);
+  const [expanded,setExpanded]=useState(false);
   const [recovery,setRecovery]=useState<{id:string;version:number;checking:boolean}|null>(null);
   // A failed response is not evidence of a failed write. Keep only the exact record key
   // in this mounted organization; use a fresh authorized read, never a blind write retry.
@@ -122,7 +133,7 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
           onClick={()=>setRecovery(null)}>Return to dispatch</button>
       </div>
     </section>}
-    {store.canManage&&<details style={css.panel}>
+    {store.canManage&&<details style={css.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Visit dispatch</summary>
     <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
     {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready||!bookings.length} aria-expanded={adding}

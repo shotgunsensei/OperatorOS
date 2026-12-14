@@ -3,10 +3,11 @@ import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
 test('pickup counter finds exact held custody across pages without opening a stale duplicate',async({page})=>{
+ await page.clock.setFixedTime(new Date('2026-12-14T18:00:00Z'));
  await page.setViewportSize({width:390,height:844});
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
   "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentPickupDesk';",
-  "const data={noticeSentOn:'2026-11-10',pickupDueOn:'2026-11-30',noticeReference:'SYN-NOTICE'};const row=(id,sku,status,version=1)=>({id,kind:'stock_item',tenantId:'shop-fixture',title:id,status,version,data:{...data,sku,handoffOn:'2026-12-01'}});function App(){const [version,set]=React.useState(1);const padding=Array.from({length:27},(_,i)=>row('a'+i,'PAD-'+i,'withdrawn'));const ops={records:[...padding,row('z-late','LATE','withdrawn',version),row('completed','DONE','picked_up'),row('unexpected-a','DUP','withdrawn'),row('unexpected-b','DUP','sold')]};return <><button onClick={()=>set(2)}>Change exact custody version</button><C tenantId='shop-fixture' ops={ops} canEdit={true} onOpen={()=>{}}/></>;}createRoot(document.getElementById('root')).render(<App/>);",
+  "const data={noticeSentOn:'2026-11-10',pickupDueOn:'2026-11-30',noticeReference:'SYN-NOTICE',custodyCause:'consignor_request'};const row=(id,sku,status,version=1)=>({id,kind:'stock_item',tenantId:'shop-fixture',title:id,status,version,data:{...data,sku,handoffOn:'2026-12-01'}});function App(){const [version,set]=React.useState(1);const padding=Array.from({length:27},(_,i)=>row('a'+i,'PAD-'+i,'withdrawn'));const extra=(id,sku,due,version=1)=>{const r=row(id,sku,'withdrawn',version);r.data.pickupDueOn=due;return r;};const follow=(id,stockId,expectedVersion,nextCheckOn)=>({id,kind:'pickup_queue_review',status:'recorded',tenantId:'shop-fixture',data:{stockId,expectedVersion,nextCheckOn,reviewNumber:1,pickupDueOn:'2026-12-20',noticeSentOn:data.noticeSentOn,noticeReference:data.noticeReference,outcome:'awaiting_pickup'}});const ops={records:[extra('internal-due','CHECK-DUE','2026-12-20'),extra('internal-future','CHECK-FUTURE','2026-12-20'),extra('changed','CHECK-CHANGED','2026-12-20',2),extra('overdue','CHECK-OVERDUE','2026-12-13'),follow('f-due','internal-due',1,'2026-12-14'),follow('f-future','internal-future',1,'2026-12-17'),follow('f-changed','changed',1,'2026-12-17'),...padding,row('z-late','LATE','withdrawn',version),row('completed','DONE','picked_up'),row('unexpected-a','DUP','withdrawn'),row('unexpected-b','DUP','sold')]};return <><button onClick={()=>set(2)}>Change exact custody version</button><C tenantId='shop-fixture' ops={ops} canEdit={true} onOpen={()=>{}}/></>;}createRoot(document.getElementById('root')).render(<App/>);",
  ].join('\n')},write:false,bundle:true,outfile:'pickup-tag.js',platform:'browser',format:'iife',jsx:'automatic',
  define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
@@ -19,6 +20,13 @@ test('pickup counter finds exact held custody across pages without opening a sta
  const finder=queue.getByRole('form',{name:'Find exact pickup tag'});
  const tag=finder.getByRole('textbox',{name:'Scan or enter a pickup tag'});
  const lookup=async(value:string)=>{await tag.fill(value);await tag.press('Enter');};
+ const view=queue.getByLabel('Pickup queue view');
+ await view.selectOption('attention');
+ await expect(queue.getByText('Original custody evidence changed since the latest internal review.')).toHaveCount(1);
+ await expect(queue.getByText('Internal follow-up due today.')).toHaveCount(1);
+ await expect(queue.getByText(/CHECK-FUTURE · internal-future/)).toHaveCount(0);
+ await expect(queue.getByText(/Pickup recorded · DONE/)).toHaveCount(0);
+ await view.selectOption('active');
  await expect(queue.getByText(/LATE · z-late/)).toHaveCount(0);
  await lookup('late');await expect(queue.getByText(/LATE · z-late/)).toBeVisible();
  await expect(queue.getByRole('form',{name:'Review pickup LATE'})).toBeVisible();

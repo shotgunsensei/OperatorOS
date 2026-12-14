@@ -37831,7 +37831,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupDesk.tsx",
-      "line": 111,
+      "line": 134,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37839,7 +37839,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupDesk.tsx",
-      "line": 115,
+      "line": 138,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40031,15 +40031,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 37,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 42,
+      "line": 40,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40055,7 +40047,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 46,
+      "line": 48,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40063,7 +40055,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 133,
+      "line": 49,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40071,23 +40063,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 155,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
+      "line": 137,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 160,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
+      "line": 159,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 172,
+      "line": 173,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40103,7 +40095,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 183,
+      "line": 190,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40111,7 +40103,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 188,
+      "line": 196,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40119,7 +40111,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 208,
+      "line": 201,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40127,7 +40119,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
-      "line": 210,
+      "line": 206,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
+      "line": 226,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionPrivateCloseout.tsx",
+      "line": 228,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47151,7 +47159,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 38,
+      "line": 43,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -47159,7 +47167,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 41,
+      "line": 44,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47167,7 +47175,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 64,
+      "line": 47,
+      "term": "disabled",
+      "classification": "reviewed-runtime-language",
+      "status": "APPROVED_PRODUCT_BOUNDARY",
+      "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
+      "line": 50,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
+      "line": 74,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47175,7 +47199,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 75,
+      "line": 85,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47183,7 +47207,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 82,
+      "line": 92,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47191,7 +47215,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 119,
+      "line": 130,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47199,7 +47223,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 121,
+      "line": 132,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47207,7 +47231,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 128,
+      "line": 139,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -47215,7 +47239,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 133,
+      "line": 144,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -47223,7 +47247,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetVisitDispatch.tsx",
-      "line": 138,
+      "line": 149,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -50479,22 +50503,6 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
-      "line": 71,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
-      "line": 77,
-      "term": "placeholder",
-      "classification": "input-guidance",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
       "line": 80,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
@@ -50503,7 +50511,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
-      "line": 85,
+      "line": 86,
+      "term": "placeholder",
+      "classification": "input-guidance",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Form hint text; the control has a real handler or mutation."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
+      "line": 89,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyReceivableReview.tsx",
+      "line": 94,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

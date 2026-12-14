@@ -600,10 +600,10 @@ test('pet progress can go on an owner report only after an explicit share choice
 test('Pet dispatch recovers the exact saved decision after a lost response on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};
-  const data={visitDate:'2027-07-09',visitTime:'10:00',incident:'late',originalWorkerId:'morgan',originalStaff:'Morgan'};
+  const data={visitDate:'2027-07-09',visitTime:'10:00',incident:'late',originalWorkerId:'morgan',originalStaff:'Morgan',originalQualificationId:'primary',originalBookingVersion:1};
   const original=row('target-incident','visit_dispatch','Visit dispatch incident','open',{...data,visitId:'affected'});
   const records=[row('backup','worker_qualification','Casey','qualified',{...terms,workerId:'casey'}),
-    original,row('another-incident','visit_dispatch','Visit dispatch incident','reassigned',
+    row('affected','service_booking','Synthetic scheduled visit','booked',{date:data.visitDate,startTime:data.visitTime,staff:'Morgan',workerQualificationId:'primary'}),original,row('another-incident','visit_dispatch','Visit dispatch incident','reassigned',
       {...data,visitId:'another',replacementStaff:'Decoy worker'})];
   await openFixture(page,'pet',records);
   let writes=0;
@@ -2815,4 +2815,35 @@ test('Pet manager downloads clean exact duration handoff without names or writes
   expect(writes).toEqual([]);
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await expect(handoff).toHaveCount(0);
+});
+
+test('Pet manager can close a changed dispatch as history but cannot offer a stale backup',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-07-09',writeBodies:unknown[]=[];
+  const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};
+  const original=row('incident','visit_dispatch','Synthetic missed visit','open',{
+    visitId:'affected',visitDate:date,visitTime:'10:00',originalWorkerId:'morgan',
+    originalQualificationId:'primary',originalBookingVersion:1,originalStaff:'Morgan',incident:'missed',incidentNote:'Synthetic proof'});
+  const moved={...row('affected','service_booking','Changed appointment','booked',{
+    date,startTime:'11:00',staff:'Morgan',workerQualificationId:'primary'}),version:2};
+  await openFixture(page,'pet',[original,moved,row('backup','worker_qualification','Casey','qualified',{...terms,workerId:'casey'})]);
+  page.on('request',request=>{if(request.method()==='PATCH')writeBodies.push(request.postDataJSON());});
+  await page.getByText('Visit dispatch',{exact:true}).click();
+  const incident=page.getByRole('article',{name:date+' dispatch'});
+  await expect(incident.getByText('Visit changed since this incident was opened. Review the current appointment before assigning coverage.',{exact:true})).toBeVisible();
+  const decision=incident.getByLabel('Dispatch decision');
+  await expect(decision.getByRole('option',{name:'Assign qualified backup'})).toHaveAttribute('disabled','');
+  await expect(incident.getByLabel('Backup worker')).toHaveCount(0);
+  expect(writeBodies).toEqual([]);
+  await decision.selectOption('closed_no_change');
+  await incident.getByLabel('Decision reason').fill('Appointment already changed separately.');
+  await Promise.all([
+    page.waitForResponse(response=>response.request().method()==='GET'&&
+      new URL(response.url()).pathname.endsWith('/industry-operations')),
+    incident.getByRole('button',{name:'Record dispatch decision'}).click(),
+  ]);
+  await expect(incident.getByText('Closed without changing visit.',{exact:true})).toBeVisible();
+  expect(writeBodies).toEqual([expect.objectContaining({status:'closed_no_change',data:{
+    resolutionNote:'Appointment already changed separately.',replacementQualificationId:null}})]);
+  expect(moved.version).toBe(2);
 });
