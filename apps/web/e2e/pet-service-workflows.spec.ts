@@ -1579,6 +1579,48 @@ test('Pet same-day drop-in is a compact manager attendance form at phone size',a
 });
 
 
+test('Pet agenda opens exact eligibility exception and withholds stale or similar visits on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-04-09';
+  const visit=row('exact-booking','service_booking','Selected appointment','booked',{date,startTime:'10:00',duration:45,staff:'Morgan'});
+  const rows:Row[]=[visit];
+  await openFixture(page,'pet',rows,{userId:'manager',manager:true});
+  let version=2,checks=0;
+  await page.route('**/eligibility-desk?*',async route=>{
+    const req=route.request(),query=new URL(req.url()).searchParams;
+    expect(req.method()).toBe('GET');
+    expect(req.headers()['x-tenant-id']).toBe('tenant-sample');
+    expect(Object.fromEntries(query)).toEqual({start:date,days:'1'});
+    checks++;
+    const base={date,pet:'Moss',localTime:'10:00',validThrough:date,code:'expiring_after_visit',reviewed:null};
+    await route.fulfill({json:{start:date,through:date,complete:true,items:[
+      {...base,visitId:'decoy-booking',visitVersion:1,proof:'b'.repeat(64)},
+      {...base,visitId:'exact-booking',visitVersion:version,proof:'a'.repeat(64)},
+    ]}});
+  });
+  await page.getByLabel('Agenda date').fill(date);
+  await page.getByRole('article',{name:'Selected appointment'}).getByRole('button',{name:'Review this visit’s eligibility'}).click();
+  const desk=page.getByRole('region',{name:'Private service eligibility queue'});
+  await expect(desk).toBeFocused();
+  await expect(desk.getByLabel('Review from')).toHaveValue(date);
+  const check=desk.getByRole('button',{name:'Check selected appointment'});
+  await check.click();
+  await expect(desk.getByRole('status')).toContainText('No current exception matched this exact appointment version');
+  await expect(desk.getByRole('button',{name:'Record review'})).toHaveCount(0);
+  version=1;
+  await check.click();
+  const exact=desk.getByRole('article',{name:'Moss eligibility'});
+  await expect(exact).toHaveCount(1);
+  await exact.getByLabel('Manager disposition').selectOption('monitor_expiry');
+  await exact.getByRole('button',{name:'Record review'}).click();
+  await expect.poll(()=>checks).toBe(3);
+  expect(rows.filter(item=>item.kind==='eligibility_desk_receipt').map(item=>item.data)).toEqual([
+    {visitId:'exact-booking',visitVersion:1,proof:'a'.repeat(64),disposition:'monitor_expiry'}]);
+  expect(visit.status).toBe('booked');
+  expect(visit.version).toBe(1);
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('Pet eligibility queue records review without changing sample booking on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const rows:Row[]=[];

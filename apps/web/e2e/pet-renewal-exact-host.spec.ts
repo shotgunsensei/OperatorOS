@@ -122,6 +122,11 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
       date:date(6),startTime:'09:00',duration:45,capacity:3});
     const mossSeat=await post('class_enrollment','Moss reservation',{classId:occurrence.id,petId:p.id});
     const pineSeat=await post('class_enrollment','Pine reservation',{classId:occurrence.id,petId:pine.id});
+    const visitDay=date(8);
+    const targetVisit=await post('service_booking','Selected Pet eligibility visit',{petId:pine.id,date:visitDay,startTime:'10:00',
+      duration:30,staff:'Synthetic targeted staff',location:'Synthetic selected location',instruction:'Never reveal selected notes in the desk',followUp:''});
+    const decoyVisit=await post('service_booking','Same time Pet eligibility decoy',{petId:p.id,date:visitDay,startTime:'10:00',
+      duration:30,staff:'Synthetic decoy staff',location:'Synthetic decoy location',instruction:'Never reveal decoy notes in the desk',followUp:''});
     await post('eligibility_review','Exact dated Pine review',{petId:pine.id,effectiveFrom:date(6),decision:'hold',
       validThrough:null,reviewNote:'Synthetic private review'});
     await page.reload({waitUntil:'domcontentloaded'});
@@ -144,6 +149,38 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     expect((await current()).filter(row=>row.id===mossSeat.id||row.id===pineSeat.id)
       .map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)))
       .toEqual([mossSeat,pineSeat].map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)));
+    // Use the actual authenticated agenda, queue and persisted review, not an intercepted fixture.
+    const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
+    await agenda.getByLabel('Agenda date').fill(visitDay);
+    await agenda.getByRole('article',{name:'Selected Pet eligibility visit',exact:true})
+      .getByRole('button',{name:'Review this visit’s eligibility'}).click();
+    const eligibility=page.getByRole('region',{name:'Private service eligibility queue',exact:true});
+    await expect(eligibility).toBeFocused();
+    const [eligibilityRead]=await Promise.all([
+      page.waitForResponse(res=>new URL(res.url()).pathname===operations+'/eligibility-desk'),
+      eligibility.getByRole('button',{name:'Check selected appointment'}).click(),
+    ]);
+    expect(eligibilityRead.status()).toBe(200);
+    expect(eligibilityRead.request().method()).toBe('GET');
+    expect(Object.fromEntries(new URL(eligibilityRead.url()).searchParams)).toEqual({start:visitDay,days:'1'});
+    expect(eligibilityRead.headers()['cache-control']).toContain('no-store');
+    const evidence=await eligibilityRead.json() as {items:{visitId:string;visitVersion:number;proof:string}[]};
+    const exactEvidence=evidence.items.find(row=>row.visitId===targetVisit.id);
+    expect(exactEvidence).toMatchObject({visitId:targetVisit.id,visitVersion:targetVisit.version,proof:expect.stringMatching(/^[0-9a-f]{64}$/)});
+    expect(evidence.items.some(row=>row.visitId===decoyVisit.id)).toBe(true);
+    expect(await eligibilityRead.text()).not.toMatch(/Never reveal|Synthetic selected location|Synthetic decoy location/);
+    const petReview=eligibility.getByRole('article',{name:'Synthetic Pine eligibility',exact:true});
+    await expect(petReview).toBeVisible();
+    await expect(eligibility.getByRole('article',{name:'Synthetic Moss eligibility',exact:true})).toHaveCount(0);
+    await petReview.getByLabel('Manager disposition').selectOption('follow_up_required');
+    await petReview.getByRole('button',{name:'Record review',exact:true}).click();
+    await expect(petReview.getByText(/Review recorded · Follow-up required/)).toBeVisible();
+    const reviewed=await current();
+    expect(reviewed.filter(row=>row.kind==='eligibility_desk_receipt')).toEqual([expect.objectContaining({
+      data:expect.objectContaining({visitId:targetVisit.id,visitVersion:targetVisit.version,proof:exactEvidence?.proof,disposition:'follow_up_required'}),
+    })]);
+    expect(reviewed.find(row=>row.id===targetVisit.id)).toMatchObject({status:targetVisit.status,version:targetVisit.version,data:targetVisit.data});
+    expect(reviewed.find(row=>row.id===decoyVisit.id)).toMatchObject({status:decoyVisit.status,version:decoyVisit.version,data:decoyVisit.data});
     const packageAudit=wallet.getByRole('region',{name:'Package credit reconciliation',exact:true});
     await packageAudit.getByRole('combobox',{name:'Package to audit',exact:true}).selectOption(original.id);
     await packageAudit.getByLabel('Recorded from (UTC)',{exact:true}).fill(date(0));
