@@ -2,7 +2,8 @@ import {test,expect} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-test('independent manager records exact recount and retains original variance on phone',async({page})=>{
+for(const example of [{count:4224,sealedDelta:'$0.04',expectedDelta:'-$0.02',note:'The independent recount still differs from expected cash.'},{count:4226,sealedDelta:'$0.06',expectedDelta:'$0.00',note:'The independent recount reached expected cash. The original variance remains on record.'}]){
+test('independent manager records exact recount and retains original variance on phone '+example.count,async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
   "import React from 'react';import {createRoot} from 'react-dom/client';import C from './src/components/industry/ConsignmentDrawerRecount';",
@@ -12,7 +13,7 @@ test('independent manager records exact recount and retains original variance on
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let saved=false;
+ let saved=false,posts=0;
  const ref='00000000-0000-4000-8000-000000000003';
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
@@ -21,23 +22,27 @@ test('independent manager records exact recount and retains original variance on
   expect(route.request().headers()['x-tenant-id']).toBe('shop-fixture');
   if(route.request().method()==='POST'){
    expect(route.request().postDataJSON()).toMatchObject({reference:ref,receiptDigest:'a'.repeat(64),reviewId:'first-review',
-      closeVersion:1,recountedCents:4224,reviewed:true});saved=true;
+      closeVersion:1,recountedCents:example.count,reviewed:true});saved=true;posts++;
   }
   return route.fulfill({json:{closeVersion:1,reviewId:'first-review',receiptDigest:'a'.repeat(64),expectedCents:4226,sealedCents:4220,
-   canRecord:!saved,receipt:saved?{id:'recount-1',reference:ref,comparison:'differs_from_sealed_count',recountedCents:4224,
-    differenceFromSealedCount:4,differenceFromExpected:-2,recordedOn:'2026-12-10'}:null}});
+   canRecord:!saved,receipt:saved?{id:'recount-1',reference:ref,comparison:'differs_from_sealed_count',recountedCents:example.count,
+    differenceFromSealedCount:example.count-4220,differenceFromExpected:example.count-4226,recordedOn:'2026-12-10'}:null}});
  });
  async function open(){
   await page.goto('https://desk.invalid/fixture');if(css)await page.addStyleTag({content:css});await page.addScriptTag({content:js});
   await page.getByText('Independent physical drawer recount',{exact:true}).click();
   await page.getByRole('button',{name:'Load independent recount'}).click();
  }
- await open();await page.getByLabel('Physical recount in USD').fill('42.24');
+ await open();await page.getByLabel('Physical recount in USD').fill((example.count/100).toFixed(2));
  await page.getByLabel('Opaque evidence UUID').fill(ref);
  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Seal independent recount'}).click();
  await expect(page.getByRole('status')).toContainText('Differs from sealed physical count');
- await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with sealed count: $0.04');
- await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with expected drawer: -$0.02');
+ await expect(page.getByLabel('Independent recount receipt')).toContainText(example.note);
+ await expect(page.getByLabel('Independent recount receipt')).toContainText('No adjustment or payment was recorded.');
+ await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with sealed count: '+example.sealedDelta);
+ await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with expected drawer: '+example.expectedDelta);
  await open();await expect(page.getByLabel('Independent recount receipt')).toContainText(ref);
+ expect(posts).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+}

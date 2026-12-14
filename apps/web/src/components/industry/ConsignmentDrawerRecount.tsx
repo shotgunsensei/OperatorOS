@@ -40,6 +40,7 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{ten
    {state?.receipt?<section aria-label="Independent recount receipt" style={pane}>
      <p role="status">{state.receipt.comparison==='matches_sealed_count'?'Matches sealed physical count':'Differs from sealed physical count'} · Recounted {money(state.receipt.recountedCents)}</p>
      <p>Compared with sealed count: {money(state.receipt.differenceFromSealedCount)} · Compared with expected drawer: {money(state.receipt.differenceFromExpected)}.</p>
+     <p>{state.receipt.differenceFromExpected===0?'The independent recount reached expected cash. The original variance remains on record.':'The independent recount still differs from expected cash. Keep both counts for finance follow-up.'} No adjustment or payment was recorded.</p>
      <p>{state.receipt.recordedOn} UTC · {state.receipt.reference} · Preserve both counts for finance follow-up.</p>
    </section>:state&&!state.canRecord?<p>A manager who neither counted nor reviewed the original drawer must record this recount.</p>:
     state&&canEdit&&<form onSubmit={load} style={pane}>

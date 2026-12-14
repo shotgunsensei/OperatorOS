@@ -35479,7 +35479,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerRecount.tsx",
-      "line": 49,
+      "line": 50,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35511,7 +35511,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerReview.tsx",
-      "line": 65,
+      "line": 66,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
