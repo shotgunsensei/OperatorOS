@@ -27,7 +27,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
   tenantId:string;serviceId:string;disabled:boolean;
 }){
   const [view,setView]=useState<View|null>(null),[query,setQuery]=useState(''),[candidate,setCandidate]=useState('');
-  const [pending,setPending]=useState<{body:Action;label:string}|null>(null),[adult,setAdult]=useState(false);
+  const [pending,setPending]=useState<{body:Action;label:string;departureRosterId?:string}|null>(null),[adult,setAdult]=useState(false);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const busy=useRef(false);
   async function run(action:()=>Promise<void>){
@@ -57,7 +57,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
       const expectedVersion=sent.action==='open'?1:sent.deskVersion+1;
       const matches=!!receipt?.id&&receipt.action===sent.action&&receipt.resultVersion===expectedVersion&&
         (sent.action==='admit'?receipt.rosterId===sent.rosterId&&!!receipt.presenceId:
-          sent.action==='depart'?receipt.presenceId===sent.presenceId&&!!receipt.rosterId:
+          sent.action==='depart'?receipt.presenceId===sent.presenceId&&!!pending.departureRosterId&&receipt.rosterId===pending.departureRosterId:
           receipt.presenceId===null&&receipt.rosterId===null);
       if(!matches)throw new Error('The exact door receipt could not be verified. Retry this same action before relying on the headcount.');
       setNotice(names[sent.action]+' saved. Receipt '+receipt.id+'.');
@@ -98,7 +98,7 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
         {view.inside.length>0&&<ul aria-label="Adults recorded inside">{view.inside.map(person=><li key={person.id}>
           <strong>{person.title}</strong>
           <button type="button" disabled={disabled||working||!!pending} onClick={()=>setPending({label:'Record the observed departure of '+person.title+'.',
-            body:{...cutoff,action:'depart',presenceId:person.id,presenceVersion:person.version,requestId:crypto.randomUUID()}})}>Review departure of {person.title}</button>
+            departureRosterId:person.rosterId,body:{...cutoff,action:'depart',presenceId:person.id,presenceVersion:person.version,requestId:crypto.randomUUID()}})}>Review departure of {person.title}</button>
         </li>)}</ul>}
         <button type="button" disabled={disabled||working||!!pending||view.inside.length>0} onClick={()=>setPending({
           label:'Close the empty staffed door. Previous receipts remain.',body:{...cutoff,action:'close',requestId:crypto.randomUUID()},
