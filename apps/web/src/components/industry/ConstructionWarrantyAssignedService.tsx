@@ -8,6 +8,21 @@ type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
 type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
+type ServiceUpdate=Record<string,string|number|null>;
+class ServiceRejected extends Error {
+  constructor(readonly status:number,message:string){super(message);}
+}
+function confirmsSubmittedProof(rows:Visit[],original:Visit,attempt:ServiceUpdate,projectId:string,claimId:string){
+  const matches=rows.filter(row=>row.id===original.id);
+  const row=matches[0];
+  const assignee=original.data.assigneeId;
+  return matches.length===1&&original.status==='arrived'&&typeof assignee==='string'&&original.data.arrivedBy===assignee&&
+    row.status==='proof_submitted'&&row.version===original.version+1&&row.data.assigneeId===assignee&&
+    row.data.projectId===projectId&&row.data.claimId===claimId&&
+    row.data.arrivedAt===original.data.arrivedAt&&row.data.arrivedBy===assignee&&row.data.proofSubmittedBy===assignee&&
+    typeof row.data.proofSubmittedAt==='string'&&Number.isFinite(Date.parse(row.data.proofSubmittedAt))&&
+    row.data.repairSummary===attempt.repairSummary&&row.data.proofReference===attempt.proofReference;
+}
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
@@ -43,7 +58,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     const response=await fetch(path,{...opts,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const data=await response.json();
     confirmTenant();
-    if(!response.ok)throw new Error(typeof data.error==='string'?data.error:'The service request could not be confirmed.');
+    if(!response.ok)throw new ServiceRejected(response.status,typeof data.error==='string'?data.error:'The service request could not be confirmed.');
     return data as T;
   }
   useEffect(()=>{
@@ -69,13 +84,19 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     })();
     return()=>c.abort();
   },[tenantId,base,job,canManage,canWrite]);
-  async function save(path:string,method:'POST'|'PATCH',body:()=>Record<string,string|number|null>,success:string,target?:HTMLFormElement,onSaved?:()=>void){
+  async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
+    target?:HTMLFormElement,onSaved?:()=>void,originalProofVisit?:Visit){
     if(saving.current||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
       const data=await api<{visits:Visit[]}>(base,{signal});
       if(!signal.aborted)setVisits(data.visits);
+      return data.visits;
     };
+    const completed=(notice:string)=>{
+      request.current=undefined;target?.reset();setMessage(notice);onSaved?.();
+    };
+    let proofAttempt:ServiceUpdate|undefined;
     try{
       let data=body();
       if(method==='POST'){
@@ -83,14 +104,31 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
+      if(originalProofVisit&&data.action==='submit_proof')proofAttempt=data;
       await api(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
-      request.current=undefined;target?.reset();setMessage(success);onSaved?.();
-      await refresh();
+      proofAttempt=undefined;
+      completed(success);
+      try{await refresh();}catch{
+        if(!signal.aborted){setVisits(undefined);setError('Saved. Reload this warranty claim to see the current visit.');}
+      }
     }catch(e){
       if(!signal.aborted){
-        setError(e instanceof Error?e.message:'The service update could not be confirmed.');
-        try{await refresh();}catch{/* Preserve only last confirmed data. */}
+        const mayHaveCommitted=!(e instanceof ServiceRejected)||e.status===408||e.status>=500;
+        if(originalProofVisit&&proofAttempt&&mayHaveCommitted){
+          try{
+            const scopedRows=await refresh();
+            if(signal.aborted)return;
+            if(confirmsSubmittedProof(scopedRows,originalProofVisit,proofAttempt,projectId,claimId)){
+              completed('Verified your original repair proof was saved. No second submission was sent.');
+              return;
+            }
+          }catch{/* A failed read cannot confirm a write. */}
+          if(!signal.aborted)setError('Could not verify this exact repair proof. Check the visit history before submitting again.');
+        }else{
+          setError(e instanceof Error?e.message:'The service update could not be confirmed.');
+          try{await refresh();}catch{/* Preserve only last confirmed data. */}
+        }
       }
     }finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
   }
@@ -123,7 +161,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
     void save('/'+visit.id,'PATCH',()=>({action:'submit_proof',expectedVersion:visit.version,
-      repairSummary:text(f,'repair'),proofReference:text(f,'reference')}),'Repair proof reference submitted for independent review.',target);
+      repairSummary:text(f,'repair'),proofReference:text(f,'reference')}),'Repair proof reference submitted for independent review.',target,undefined,visit);
   }
   function handBack(e:FormEvent<HTMLFormElement>,visit:Visit){
     e.preventDefault();

@@ -154,8 +154,23 @@ test('signed Permit staff dispatch, arrive, submit repair proof, independently a
     expect(arrived).toMatchObject({id:assigned.id,version:assigned.version+1,status:'arrived'});
     await workerService.getByLabel('Repair work completed').fill('Synthetic repaired bracket');
     await workerService.getByLabel('Repair proof reference').fill('SYN-WARRANTY-PROOF');
-    const proof=await savedVisit(technicianPage,path,'PATCH',200,()=>workerService.getByRole('button',{name:'Submit repair proof',exact:true}).click());
-    expect(proof).toMatchObject({id:assigned.id,version:arrived.version+1,status:'proof_submitted'});
+    let patchCount=0;
+    await technicianPage.route(app+path,async intercepted=>{
+      const request=intercepted.request();
+      if(request.method()!=='PATCH')return intercepted.fallback();
+      patchCount++;
+      const committed=await intercepted.fetch();
+      expect(committed.status()).toBe(200);
+      await intercepted.abort('connectionreset');
+    });
+    try{
+      await workerService.getByRole('button',{name:'Submit repair proof',exact:true}).click();
+      await expect(workerService.getByRole('status')).toHaveText('Verified your original repair proof was saved. No second submission was sent.');
+      expect(patchCount).toBe(1);
+    }finally{await technicianPage.unroute(app+path);}
+    const proof=(await send<{visits:Native[]}>(technicianPage,tenant,route,'GET',200)).visits[0];
+    expect(proof).toMatchObject({id:assigned.id,version:arrived.version+1,status:'proof_submitted',
+      data:{repairSummary:'Synthetic repaired bracket',proofReference:'SYN-WARRANTY-PROOF',proofSubmittedBy:technician.id}});
     await expect(workerService.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
     const {card:managerCard,service:managerService}=await callbackPanel(page);
     await managerService.getByText('Record service acceptance',{exact:true}).click();
