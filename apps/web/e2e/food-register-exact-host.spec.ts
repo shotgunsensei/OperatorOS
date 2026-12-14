@@ -124,10 +124,17 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     const exactRequest=new RegExp('/pickup-display/receipts/'+receipt+'[?]current=1$');
     let firstCode:string|undefined;
     await counterPage.route(exactRequest,async route=>{
-      const result=await route.fetch();
-      expect(result.status()).toBe(201);
-      firstCode=(await result.json()).code;
-      await route.abort();
+      try{
+        const attempted=route.request(),url=new URL(attempted.url());
+        expect(url.origin).toBe(appOrigin);
+        expect(url.pathname+url.search).toBe(pickup+'/receipts/'+receipt+'?current=1');
+        expect(attempted.method()).toBe('PUT');
+        expect(attempted.postDataJSON()).toEqual({});
+        // Browser fetch uses the guarded exact-host proxy and existing signed
+        // context. Playwright route.fetch would resolve the public DNS in Node.
+        // Let the single intercepted intent commit, then lose its UI response.
+        firstCode=(await send(counterPage,url.pathname+url.search,'PUT',201,{})).code;
+      }finally{await route.abort();}
     },{times:1});
     await paidPickup.getByRole('button',{name:'Add this paid pickup'}).click();
     await expect(paidPickup.getByRole('alert')).toContainText('Could not confirm');
