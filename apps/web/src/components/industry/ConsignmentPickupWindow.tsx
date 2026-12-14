@@ -1,0 +1,101 @@
+'use client';
+import {useState,type FormEvent} from 'react';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import {getActiveTenantId} from '@/lib/auth';
+
+const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+const path='/api/modules/consignment/industry-operations/pickup-worklist';
+const dayAfter=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice(0,10);
+type Case={id:string;title:string;sku:string|null;version:number;stage:string;noticeOn:string|null;pickupDueOn:string|null;
+  terms:{id:string;intakeOn:string;expiresOn:string;minimumNoticeDays:number}|null;
+  latest:{id:string;nextCheckOn:string|null;outcome:string|null}|null;caseState:string;};
+type Receipt={id:string;start:string;through:string;caseCount:number;reviewedOn:string;reference:string;reason:string;snapshot:string};
+type Snapshot={window:{start:string;through:string};cases:Case[];recentReceipts:Receipt[]};
+const labels:Record<string,string>={awaiting_pickup:'Awaiting pickup',verify_documents:'Verify source documents',escalate_review:'Escalate for internal review'};
+function reviewedRows(raw:string):Case[]{
+  try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
+}
+async function request<T>(tenantId:string,tail:string,input?:object):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before opening its pickup work list.');
+  const response=await fetch(path+tail,{method:input?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},body:input?JSON.stringify(input):undefined});
+  const result=await response.json();
+  if(getActiveTenantId()!==tenantId)throw new Error('Shop changed; reopen the pickup work list.');
+  if(!response.ok)throw new Error(typeof result?.error==='string'?result.error:'Could not prove the pickup work list.');
+  return result as T;
+}
+function CaseEvidence({item}:{item:Case}){
+  return <>
+    <p>{item.sku??'No tag'} · {item.title} · Awaiting handoff · Version {item.version}</p>
+    <p>Pickup deadline {item.pickupDueOn??'Unverified'} UTC · Recorded notice {item.noticeOn??'Unverified'} UTC</p>
+    {item.terms?<p>Frozen terms: intake {item.terms.intakeOn} UTC · Expiry {item.terms.expiresOn} UTC ·
+      Minimum pickup notice {item.terms.minimumNoticeDays} days · Terms {item.terms.id}</p>:
+      <p>No verified frozen terms are attached to this case. Do not infer a handoff policy.</p>}
+    {item.caseState==='incomplete_notice_evidence'&&<p>Original notice evidence needs review.</p>}
+    {item.latest?<p>Latest internal review: {item.latest.outcome?labels[item.latest.outcome]:'Incomplete outcome evidence'} ·
+      Next check {item.latest.nextCheckOn??'Unverified'} UTC. No handoff is recorded.</p>:
+      <p>No internal follow-up was previously recorded.</p>}
+  </>;
+}
+export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
+  const [data,setData]=useState<Snapshot>(),[selected,setSelected]=useState<string[]>([]);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
+  async function open(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);
+    try{
+      const form=new FormData(event.currentTarget);
+      setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
+    }catch(err){setError(err instanceof Error?err.message:'Could not open the work list.');}
+    finally{setBusy(false);}
+  }
+  async function seal(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(!data)return;
+    setBusy(true);setError('');setStatus('');
+    const form=event.currentTarget,details=new FormData(form);
+    try{
+      const receipt=await request<Receipt>(tenantId,'',{
+        ...data.window,cases:data.cases.filter(item=>selected.includes(item.id)).map(item=>[item.id,item.version,item.latest?.id??null]),
+        reference:String(details.get('reference')??''),reason:String(details.get('reason')??''),reviewed:details.get('reviewed')==='on',
+      });
+      setData({...data,recentReceipts:[receipt,...data.recentReceipts.filter(row=>row.id!==receipt.id)].slice(0,10)});
+      setSelected([]);form.reset();setStatus('Work-list review recorded. No handoff, notice, stock or ownership changed.');
+    }catch(err){setError(err instanceof Error?err.message:'Could not confirm review. Reload the work list before retrying.');}
+    finally{setBusy(false);}
+  }
+  return <details style={panel}>
+    <summary>Pre-deadline pickup work list</summary>
+    <p>Outstanding pickups from tomorrow through a chosen UTC date. This records internal review only. No deadline authorizes a transfer.</p>
+    <form aria-label="Open pre-deadline work list" onSubmit={open} style={panel}>
+      <label>Work list through (UTC) <input type="date" name="through" min={dayAfter(1)} max={dayAfter(30)} defaultValue={dayAfter(7)} required/></label>
+      <button style={buttonStyles.secondary} disabled={busy}>Load dated pickup work list</button>
+    </form>
+    {error&&<p role="alert">{error}</p>}
+    {status&&<p role="status">{status}</p>}
+    {data&&<>
+      <p>{data.window.start} through {data.window.through} UTC · {data.cases.length} outstanding pickup(s)</p>
+      {!data.cases.length?<p>No outstanding pickups in this boundary.</p>:
+      <form aria-label="Seal pickup work-list review" onSubmit={seal} style={panel}>
+        <p>Select up to eight cases, including any unresolved evidence you reviewed. This does not approve a handoff.</p>
+        {data.cases.map(item=><article key={item.id} style={panel}>
+          <label><input type="checkbox" checked={selected.includes(item.id)} disabled={!canEdit||selected.length>=8&&!selected.includes(item.id)}
+            onChange={e=>{const yes=e.target.checked;setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
+            Review {item.sku??item.title}
+          </label>
+          <CaseEvidence item={item}/>
+        </article>)}
+        <label>Work-list evidence reference <input name="reference" minLength={3} maxLength={80} required/></label>
+        <label>What remains unresolved? <textarea name="reason" minLength={8} maxLength={240} required/></label>
+        <label><input name="reviewed" type="checkbox" required/> I reviewed these exact outstanding cases and their original evidence.</label>
+        <button style={buttonStyles.primary} disabled={!selected.length||busy||!canEdit}>Seal dated work-list review</button>
+      </form>}
+      <section aria-label="Reviewed pickup work lists">
+        <h3>Recent sealed reviews</h3>
+        {data.recentReceipts.map(receipt=><details key={receipt.id} style={panel}>
+          <summary>{receipt.reference} · {receipt.caseCount} reviewed · {receipt.start} through {receipt.through} UTC</summary>
+          <p>{receipt.reason} · Reviewed {receipt.reviewedOn} UTC · Review {receipt.id}</p>
+          {reviewedRows(receipt.snapshot).map(item=><article key={item.id}><CaseEvidence item={item}/></article>)}
+        </details>)}
+      </section>
+    </>}
+  </details>;
+}
