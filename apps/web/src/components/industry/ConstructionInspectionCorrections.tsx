@@ -30,8 +30,9 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
-export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness}:{
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness,openRecordedVisit}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;openEvidence?:(inspectionId:string)=>void;
+  openRecordedVisit?:(inspectionId:string,attemptId:string,version:number)=>void;
   openReadiness?:(inspectionId:string,correction:{id:string;version:number})=>void;
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
@@ -42,6 +43,8 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const request=useRef<AbortController>();
   const inFlight=useRef(false);
   const returnTicket=useRef<{key:string;id:string}>();
+  const visitContext=useRef({canManage,attempts,openRecordedVisit});
+  visitContext.current={canManage,attempts,openRecordedVisit};
   const api=endpoint(tenantId,projectId);
 
   useEffect(()=>{
@@ -101,6 +104,29 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
       if(!signal.aborted){inFlight.current=false;setWorking(false);}
     }
   }
+  async function reviewRecordedVisit(item:Correction,inspectionId:string,attempt:Source) {
+    if(inFlight.current||!request.current||attempt.version===undefined||!canManage)return;
+    const {signal}=request.current;
+    inFlight.current=true;setWorking(true);setError('');
+    try{
+      const current=await api<{records:Correction[]}>('',{signal});
+      if(signal.aborted)return;
+      setCorrections(current.records);
+      const matches=current.records.filter(row=>row.id===item.id);
+      const latest=matches[0],context=visitContext.current;
+      const linked=context.attempts.filter(row=>row.id===attempt.id&&row.version===attempt.version&&
+        row.data.inspectionId===inspectionId&&row.data.outcome==='passed'&&row.data.reference===attempt.data.reference&&!!row.data.reference);
+      if(!context.canManage||matches.length!==1||latest.status!=='verified'||latest.version!==item.version||
+        latest.data.projectId!==projectId||latest.data.failureId!==item.data.failureId||latest.data.reinspectionId!==attempt.id||
+        latest.data.evidenceId!==item.data.evidenceId||linked.length!==1)
+        throw Error('The exact verified correction or visit changed. Refresh this job before opening it.');
+      context.openRecordedVisit?.(inspectionId,attempt.id,attempt.version);
+    }catch(e){
+      if(!signal.aborted)setError(gray(e));
+    }finally{
+      if(!signal.aborted){inFlight.current=false;setWorking(false);}
+    }
+  }
   function returnProof(f:FormData,c:Correction,id:string,version:number){
     const data={action:'return',expectedVersion:c.version,expectedEvidenceId:id,expectedEvidenceVersion:version,reason:field(f,'returnReason')};
     const key=JSON.stringify([c.id,data]);if(returnTicket.current?.key!==key)returnTicket.current={key,id:crypto.randomUUID()};
@@ -134,6 +160,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
         String(e.data.observed)>=String(fail?.data.occurred));
       const passes=attempts.filter(a=>matches(a)&&a.data.outcome==='passed'&&a.data.reference&&
         !!proof&&String(a.data.occurred)>=String(proof.data.observed));
+      const recorded=passes.find(a=>a.id===item.data.reinspectionId&&Number.isSafeInteger(a.version));
       const managerTeamMember=team?.find(m=>m.id===item.data.assigneeId);
       return <article key={item.id} id={'construction-record-'+item.id} tabIndex={-1} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <strong>{fail?.title??'Inspection correction'} · {statusLabels[item.status]}</strong>
@@ -155,6 +182,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
             <button type="submit" disabled={working} style={buttonStyles.secondary}>Return exact proof</button>
           </form></details>}
         {item.status==='verified'&&<small>Verified {new Date(String(item.data.verifiedAt)).toLocaleDateString()} · {attempts.find(a=>a.id===item.data.reinspectionId)?.title??'Recorded reinspection'}</small>}
+        {canManage&&item.status==='verified'&&recorded&&typeof fail?.data.inspectionId==='string'&&openRecordedVisit&&
+          <button type="button" disabled={working} style={buttonStyles.secondary}
+            onClick={()=>void reviewRecordedVisit(item,String(fail.data.inspectionId),recorded)}>Open recorded passing visit</button>}
         {canWrite&&item.canSubmit&&typeof fail?.data.inspectionId==='string'&&openEvidence&&
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
