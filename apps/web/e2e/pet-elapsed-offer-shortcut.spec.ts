@@ -16,7 +16,7 @@ test('Phone manager focuses the exact elapsed offer in its class without recordi
     w('elapsed','Selected class','2000-12-05T10:00:00.000Z'),
     w('elapsed-two','Selected class','2000-12-05T10:15:00.000Z'),
     w('malformed','Selected class','2000-12-05'),
-    w('live','Selected class','2099-12-05T10:00:00.000Z'),
+    w('live','Selected class','2027-01-01T00:00:10.000Z'),
     w('other','Other class','2000-12-05T10:00:00.000Z'),
     ...['elapsed','elapsed-two','malformed','live','other'].map(id=>({...base,id:'pet-'+id,title:'Synthetic '+id,kind:'pet_profile',status:'active',data:{species:'Dog'}})),
   ];
@@ -38,6 +38,8 @@ test('Phone manager focuses the exact elapsed offer in its class without recordi
     return route.abort();
   });
   await page.setViewportSize({width:390,height:844});
+  await page.clock.install({time:new Date('2027-01-01T00:00:00.000Z')});
+  await page.clock.pauseAt(new Date('2027-01-01T00:00:01.000Z'));
   await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
   const card=page.getByRole('article',{name:'Selected class',exact:true});
   const other=page.getByRole('article',{name:'Other class',exact:true});
@@ -56,6 +58,14 @@ test('Phone manager focuses the exact elapsed offer in its class without recordi
   await expect(target).toContainText('Offer elapsed · not booked');
   await expect(other.getByRole('region',{name:'Class waitlist'})).toHaveCount(0);
   await expect(card.getByText('Synthetic live', {exact:false})).toBeVisible();
+  const live=card.getByRole('group',{name:'Waitlist offer for Synthetic live',exact:true});
+  await expect(card.getByText(/2 seat\(s\) available/)).toBeVisible();
+  await expect(card.getByText(/0 waiting · 1 live offer hold\(s\)/)).toBeVisible();
+  await expect(live.getByRole('button',{name:'Record acceptance'})).toBeVisible();
+  await page.clock.runFor(9_000);
+  await expect(card.getByText(/3 seat\(s\) available/)).toBeVisible();
+  await expect(live.getByRole('button',{name:'Record acceptance'})).toHaveCount(0);
+  await expect(live).toContainText('Offer elapsed · not booked');
   expect(writes).toBe(0);
   manager=false;
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
