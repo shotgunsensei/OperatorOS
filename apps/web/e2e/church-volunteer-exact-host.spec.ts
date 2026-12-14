@@ -149,7 +149,7 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByText('Meeting closed',{exact:true})).toBeVisible();
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
-    await record('church_small_group','Synthetic open adult group',{leaderUserId:manager.id,joinRequests:'on'});
+    const openGroup=await record('church_small_group','Synthetic open adult group',{leaderUserId:manager.id,joinRequests:'on'});
     await volunteer.goto(app+'/church-small-groups/join');
     await expect(volunteer).toHaveURL(app+'/church-small-groups/join');
     await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
@@ -158,8 +158,21 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await volunteer.getByRole('button',{name:'Review request to join',exact:true}).click();
     await expect(volunteer.getByRole('button',{name:'Submit join request',exact:true})).toBeDisabled();
     await volunteer.getByRole('checkbox',{name:'I confirm I am an adult requesting for myself.',exact:true}).check();
-    await volunteer.getByRole('button',{name:'Submit join request',exact:true}).click();
-    await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: pending');
+    const joins=operational+'/small-group-joins';
+    const [submitted]=await Promise.all([
+      volunteer.waitForResponse(r=>new URL(r.url()).pathname===joins+'/apply'&&r.request().method()==='POST'),
+      volunteer.getByRole('button',{name:'Submit join request',exact:true}).click(),
+    ]);
+    expect(submitted.ok()).toBe(true);
+    const application=await submitted.json() as {requestId:string;status:string;version:number};
+    expect(application).toMatchObject({requestId:expect.any(String),status:'pending',version:1});
+    const entry=volunteer.getByRole('region',{name:'My group requests'})
+      .getByRole('article',{name:'Synthetic open adult group request',exact:true});
+    await expect(entry.getByText('Synthetic open adult group · Request history: pending',{exact:true})).toBeVisible();
+    await expect(entry.getByRole('button',{name:'Withdraw my request',exact:true})).toBeEnabled();
+    await expect(entry.getByRole('button',{name:'Review leaving Synthetic open adult group',exact:true})).toHaveCount(0);
+    const ownRelease=operational+'/small-groups/self-roster-release/'+application.requestId;
+    expect(await requestJson(volunteer,tenant,ownRelease)).toMatchObject({status:404});
     await page.goto(app+'/church-small-groups');
     await page.evaluate(selected=>localStorage.setItem('activeTenantId',selected),tenant);
     await page.getByRole('button',{name:'Load my groups',exact:true}).click();
@@ -170,7 +183,18 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await page.getByRole('button',{name:'Confirm approve',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('Request approved.');
     await volunteer.getByRole('button',{name:'Load groups accepting requests',exact:true}).click();
-    await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: approved');
+    await expect(entry.getByText('Synthetic open adult group · Request history: approved',{exact:true})).toBeVisible();
+    await expect(entry.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);
+    await expect(entry.getByRole('button',{name:'Review leaving Synthetic open adult group',exact:true})).toBeEnabled();
+    const ownHistory=await requestJson(volunteer,tenant,joins);
+    expect(ownHistory).toMatchObject({status:200,body:{requests:[{
+      id:application.requestId,groupId:openGroup.id,status:'approved',version:application.version+1,
+    }]}});
+    const currentMembership=await requestJson(volunteer,tenant,ownRelease);
+    expect(currentMembership).toMatchObject({status:200,body:{basis:{
+      groupId:openGroup.id,memberId:expect.any(String),memberVersion:expect.any(Number),
+      approvedRequestId:application.requestId,approvedRequestVersion:application.version+1,
+    }}});
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
     await page.goto(app+'/app/apps/'+slug);
