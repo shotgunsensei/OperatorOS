@@ -269,6 +269,36 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal((await call('POST',inventory,markdownBody,outsider)).statusCode,404);
     assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,effectiveOn:today}})).statusCode,409);
     assert.equal((await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,expectedVersion:1}})).statusCode,409);
+    {
+      const batchA=await createCycleItem('First selected markdown','MARKDOWN-BATCH-A');
+      const batchB=await createCycleItem('Second selected markdown','MARKDOWN-BATCH-B');
+      const batchRows=(b:IndustryRow)=>JSON.stringify([batchA,b].map(row=>({stockId:row.id,
+        expectedVersion:row.version,oldCents:9500,newCents:7901})));
+      const batch={kind:'markdown_batch_plan',title:'Reviewed clearance batch',data:{
+        effectiveOn:tomorrow,reference:'MARKDOWN-WINTER',reason:'Reviewed selected seasonal stock.',reviewed:true,lines:batchRows(batchB),
+      }};
+      const heldBatch=await stage(inventory,batchB,'held');
+      assert.equal((await call('POST',inventory,batch,coworker,staff.currentTenantId)).statusCode,403);
+      assert.equal((await call('POST',inventory,batch)).statusCode,409);
+      const beforeBatch=await checked('GET',inventory);
+      assert.equal(beforeBatch.records.filter((r:IndustryRow)=>String(r.data.reference).startsWith('MARKDOWN-WINTER')).length,0);
+      const returnedBatch=await stage(inventory,heldBatch,'on_floor');
+      const approvedBatch={...batch,data:{...batch.data,lines:batchRows(returnedBatch)}};
+      const batchResults=await Promise.all([call('POST',inventory,approvedBatch),call('POST',inventory,approvedBatch)]);
+      assert.deepEqual(batchResults.map(r=>r.statusCode).sort(),[200,201],batchResults.map(r=>r.body).join(' '));
+      const batchReceipt=batchResults[0].json();
+      assert.equal(batchResults[1].json().id,batchReceipt.id);
+      assert.equal((await call('POST',inventory,{...approvedBatch,data:{...approvedBatch.data,reason:'Changed historical reason.'}})).statusCode,409);
+      const afterBatch=await checked('GET',inventory);
+      const planned=afterBatch.records.filter((r:IndustryRow)=>r.kind==='markdown_plan'&&String(r.data.reference).startsWith('MARKDOWN-WINTER/'));
+      assert.equal(planned.length,2);
+      assert.equal(planned.find((r:IndustryRow)=>r.data.stockId===batchA.id)?.data.newCents,7901);
+      assert.deepEqual(afterBatch.records.find((r:IndustryRow)=>r.id===batchA.id),batchA);
+      assert.deepEqual(afterBatch.records.find((r:IndustryRow)=>r.id===returnedBatch.id),returnedBatch);
+      assert.equal((await call('POST',inventory,action(planned[0].id))).statusCode,409);
+      assert.equal((await call('PATCH',inventory+'/'+batchReceipt.id,{expectedVersion:batchReceipt.version,title:'Rewrite batch evidence'})).statusCode,409);
+
+    }
     const intent=await checked('POST',inventory,markdownBody);
     const replayedIntent=await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,reference:'markdown-001'}});
     assert.equal(replayedIntent.statusCode,200,replayedIntent.body);

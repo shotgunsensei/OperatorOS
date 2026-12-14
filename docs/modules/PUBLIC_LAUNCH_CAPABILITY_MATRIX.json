@@ -10107,7 +10107,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 639,
+      "line": 640,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -20999,7 +20999,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 20,
+      "line": 21,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21007,7 +21007,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 28,
+      "line": 29,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21015,7 +21015,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 31,
+      "line": 32,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21023,7 +21023,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 37,
+      "line": 96,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21031,7 +21031,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 45,
+      "line": 104,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21039,7 +21039,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment-markdowns.ts",
-      "line": 48,
+      "line": 107,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21639,7 +21639,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 349,
+      "line": 350,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21647,15 +21647,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 365,
-      "term": "throw new Error",
-      "classification": "fail-closed-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 377,
+      "line": 366,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21671,7 +21663,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 380,
+      "line": 379,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21679,7 +21671,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 392,
+      "line": 381,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21695,7 +21687,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 400,
+      "line": 394,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21703,7 +21695,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 407,
+      "line": 401,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21711,7 +21703,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 410,
+      "line": 408,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21719,7 +21711,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 412,
+      "line": 411,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21727,7 +21719,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 415,
+      "line": 413,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21735,7 +21727,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 430,
+      "line": 416,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21743,7 +21735,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 432,
+      "line": 431,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21751,7 +21743,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 436,
+      "line": 433,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21759,7 +21751,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 453,
+      "line": 437,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21767,7 +21759,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 468,
+      "line": 454,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -21775,7 +21767,15 @@
     },
     {
       "source": "apps/api/src/lib/industry/consignment.ts",
-      "line": 479,
+      "line": 469,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/api/src/lib/industry/consignment.ts",
+      "line": 480,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -27567,7 +27567,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 613,
+      "line": 614,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36039,7 +36039,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
-      "line": 32,
+      "line": 30,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36047,7 +36047,23 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
-      "line": 77,
+      "line": 34,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 38,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 62,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36055,7 +36071,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
-      "line": 97,
+      "line": 63,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36063,7 +36079,111 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
-      "line": 105,
+      "line": 65,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 66,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 67,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 68,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 69,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 70,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 75,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 76,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 78,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 79,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 101,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 146,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 167,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConsignmentMarkdowns.tsx",
+      "line": 175,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

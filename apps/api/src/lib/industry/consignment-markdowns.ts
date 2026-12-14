@@ -1,4 +1,4 @@
-import {and,eq,isNull,or,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 
@@ -7,6 +7,7 @@ type Failure=(message:string)=>Error;
 type Data=Record<string,string|number|boolean|null>;
 type Scope={tenantId:string;actorId:string};
 const moduleSlug='consignment',stockType='industry_v1:stock_item',planType='industry_v1:markdown_plan',eventType='industry_v1:markdown_application',withdrawalType='industry_v1:markdown_withdrawal';
+const batchType='industry_v1:markdown_batch_plan';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const isId=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
 const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=max;
@@ -31,6 +32,64 @@ export function parseConsignmentMarkdownPlan(raw:unknown):Data {
     throw new Error('CONSIGNMENT_MARKDOWN_INVALID');
   return {stockId:row.stockId,expectedVersion:row.expectedVersion,oldCents:row.oldCents,newCents:row.newCents,
     effectiveOn:row.effectiveOn,reference,reason};
+}
+export function parseConsignmentMarkdownBatch(raw:unknown):Data {
+  const row=required(raw,['effectiveOn','reference','reason','reviewed','lines']);
+  const invalid=()=>new Error('CONSIGNMENT_MARKDOWN_INVALID');
+  if(typeof row.reference!=='string'||typeof row.lines!=='string'||row.lines.length>2000)throw invalid();
+  const reference=row.reference.trim().toUpperCase();
+  if(!/^[A-Z0-9][A-Z0-9_.:-]{2,63}$/.test(reference))throw invalid();
+  let entries:unknown;
+  try{entries=JSON.parse(row.lines);}catch{throw invalid();}
+  if(!Array.isArray(entries)||entries.length<2||entries.length>8)throw invalid();
+  const seen=new Set();
+  const lines=entries.map((value,index)=>{
+    const input=required(value,['stockId','expectedVersion','oldCents','newCents']);
+    const parsed=parseConsignmentMarkdownPlan({...input,effectiveOn:row.effectiveOn,reference:reference+'/'+(index+1),
+      reason:row.reason,reviewed:row.reviewed});
+    const {stockId,expectedVersion,oldCents,newCents}=parsed;
+    if(seen.has(stockId))throw invalid();
+    seen.add(stockId);
+    return {stockId,expectedVersion,oldCents,newCents};
+  });
+  return {effectiveOn:String(row.effectiveOn),reference,reason:String(row.reason).trim(),lines:JSON.stringify(lines)};
+}
+type MarkdownBatchLine=Pick<Data,'stockId'|'expectedVersion'|'oldCents'|'newCents'>;
+
+/** The caller holds the same tenant/module lock as stock holds, sale and individual markdowns. */
+export async function scheduleConsignmentMarkdownBatch(tx:Tx,scope:Scope,data:Data,badState:Failure){
+  const laneFilters=lane(scope.tenantId);
+  const [prior]=await tx.select().from(items).where(and(...laneFilters,eq(items.itemType,batchType),
+    sql`${items.data}->>'reference' = ${data.reference}`)).limit(1);
+  const lines=JSON.parse(String(data.lines)) as MarkdownBatchLine[];
+  const command=(line:MarkdownBatchLine,index:number)=>({...line,effectiveOn:data.effectiveOn,
+    reference:String(data.reference)+'/'+(index+1),reason:data.reason});
+  if(prior){
+    if(prior.createdByUserId!==scope.actorId||!Object.entries(data).every(([key,value])=>prior.data[key]===value))
+      throw badState('This reference already identifies a different reviewed batch.');
+    let ids:unknown;
+    try{ids=JSON.parse(String(prior.data.planIds));}catch{throw badState('The original batch receipt is incomplete.');}
+    if(!Array.isArray(ids)||ids.length!==lines.length||!ids.every(isId)||new Set(ids).size!==ids.length)
+      throw badState('The original batch receipt is incomplete.');
+    const existing=await tx.select().from(items).where(and(...laneFilters,eq(items.itemType,planType),inArray(items.id,ids)));
+    if(existing.length!==ids.length||!ids.every((id,index)=>{
+      const match=existing.find(row=>row.id===id);
+      return match?.createdByUserId===scope.actorId&&Object.entries(command(lines[index],index)).every(([key,value])=>match.data[key]===value);
+    }))throw badState('The original plans no longer match the batch receipt.');
+    return {record:prior,replay:true};
+  }
+  const planIds:string[]=[];
+  for(const [index,line] of lines.entries()){
+    const result=await scheduleConsignmentMarkdown(tx,scope,command(line,index),badState,
+      ()=>badState('A selected item is unavailable. No plans in the batch were saved.'));
+    if(result.replay)throw badState('A line reference already belongs to a plan outside this batch.');
+    planIds.push(result.record.id);
+  }
+  const [record]=await tx.insert(items).values({tenantId:scope.tenantId,createdByUserId:scope.actorId,moduleSlug,itemType:batchType,
+    status:'scheduled',title:'Scheduled markdown batch',data:{...data,planIds:JSON.stringify(planIds)}}).returning();
+  await tx.insert(activityFeed).values({tenantId:scope.tenantId,userId:scope.actorId,action:'consignment_markdown_batch_scheduled',
+    entityType:batchType,entityId:record.id,metadata:{moduleSlug,effectiveOn:data.effectiveOn,planCount:planIds.length}});
+  return {record,replay:false};
 }
 export function parseConsignmentMarkdownApply(raw:unknown):Data {
   const row=required(raw,['planId','reviewed']);

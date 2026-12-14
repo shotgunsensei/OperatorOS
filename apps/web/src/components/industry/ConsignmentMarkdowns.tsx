@@ -11,6 +11,75 @@ const inputMoney=(value:string)=>{
   const [whole,fraction='']=value.split('.');
   return Number(whole)*100+Number(fraction.padEnd(2,'0'));
 };
+type ReviewedLine={tag:string;stockId:string;expectedVersion:number;oldCents:number;newCents:number};
+function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useIndustryRecords>;stock:ReturnType<typeof useIndustryRecords>['records'];canEdit:boolean;tomorrow:string}){
+  const [size,setSize]=useState(2),[review,setReview]=useState<{lines:ReviewedLine[];effectiveOn:string;reference:string;reason:string}|null>(null);
+  const [result,setResult]=useState(''),[error,setError]=useState(''),[sending,setSending]=useState(false);
+  const locked=!canEdit||ops.working||ops.loading||ops.refreshRequired||sending;
+  function preview(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(locked)return;
+    const f=new FormData(event.currentTarget);
+    setError('');setResult('');
+    try{
+      const refs=new Set<string>();
+      const lines=Array.from({length:size},(_,i)=>{
+        const tag=String(f.get('tag'+i)??'').trim().toUpperCase();
+        const matches=stock.filter(row=>typeof row.data.sku==='string'&&row.data.sku.trim().toUpperCase()===tag);
+        const item=matches[0];
+        if(!tag||matches.length!==1||item.status!=='on_floor'||refs.has(item.id))
+          throw new Error('Choose distinct exact on-floor tags. Unknown, held, sold or ambiguous tags cannot be reviewed.');
+        refs.add(item.id);
+        const oldCents=item.data.askingPriceCents,newCents=inputMoney(String(f.get('price'+i)??'').trim());
+        if(typeof oldCents!=='number'||!Number.isSafeInteger(oldCents)||oldCents>99_999_999||newCents<1||newCents>=oldCents)
+          throw new Error('Each new price must be below the exact listed asking price and above zero.');
+        return {tag,stockId:item.id,expectedVersion:item.version,oldCents,newCents};
+      });
+      const effectiveOn=String(f.get('effectiveOn')??'');
+      if(!/^20\d\d-\d\d-\d\d$/.test(effectiveOn)||effectiveOn<tomorrow)throw new Error('Choose a future UTC date.');
+      setReview({lines,effectiveOn,reference:String(f.get('reference')??'').trim().toUpperCase(),reason:String(f.get('reason')??'').trim()});
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not verify the selection.');}
+  }
+  async function seal(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(locked||!review||new FormData(event.currentTarget).get('reviewed')!=='on')return;
+    setSending(true);setError('');
+    try{
+      const {lines,effectiveOn,reference,reason}=review;
+      await ops.create({kind:'markdown_batch_plan',title:'Scheduled markdown batch',data:{effectiveOn,reference,reason,reviewed:true,
+        lines:JSON.stringify(lines.map(({stockId,expectedVersion,oldCents,newCents})=>({stockId,expectedVersion,oldCents,newCents})))}});
+      setResult(lines.length+' markdowns scheduled. No prices changed.');
+      setReview(null);setSize(2);ops.reload();
+    }catch(cause){
+      setError((cause instanceof Error?cause.message:'Could not verify the request.')+' Reload and verify this batch reference before changing or resubmitting it.');
+    }finally{setSending(false);}
+  }
+  return <details style={panel}>
+    <summary>Review multiple markdowns</summary>
+    <p>Enter or scan 2–8 shop tags and review every price together. Reviewing does not save a plan. Scheduling requires every exact floor version to still match; the existing due-day action applies prices individually.</p>
+    {error&&<p role="alert">{error}</p>}{result&&<p role="status">{result}</p>}
+    {!review?<form onSubmit={preview} style={{display:'grid',gap:space.sm}}>
+      {Array.from({length:size},(_,i)=><fieldset key={i} style={{display:'grid',gap:space.sm,minWidth:0}}>
+        <legend>Selected item {i+1}</legend>
+        <label>Shop tag {i+1} <input name={'tag'+i} autoComplete="off" maxLength={80} required disabled={locked}/></label>
+        <label>Batch price {i+1} (USD) <input name={'price'+i} inputMode="decimal" maxLength={9} required disabled={locked}/></label>
+      </fieldset>)}
+      {size<8&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n+1)}>Add another tag</button>}
+      {size>2&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setSize(n=>n-1)}>Remove last tag</button>}
+      <label>Batch effective date (UTC) <input type="date" name="effectiveOn" min={tomorrow} max="2099-12-31" required disabled={locked}/></label>
+      <label>Batch reference <input name="reference" minLength={3} maxLength={64} pattern="[A-Za-z0-9](?:[A-Za-z0-9_.:]|-){2,63}" autoComplete="off" required disabled={locked}/></label>
+      <label>Batch reason <textarea name="reason" minLength={5} maxLength={180} required disabled={locked}/></label>
+      <button style={buttonStyles.secondary} disabled={locked}>Review selected tags</button>
+    </form>:<section aria-label="Review exact markdown batch" style={panel}>
+      <p>{review.reference} · {review.effectiveOn} UTC · {review.reason}</p>
+      <ul>{review.lines.map(line=><li key={line.stockId}>{line.tag}: {money(line.oldCents)} → {money(line.newCents)}</li>)}</ul>
+      <form onSubmit={seal} style={{display:'grid',gap:space.sm}}>
+        <label><input type="checkbox" name="reviewed" required disabled={locked}/> I reviewed all selected tags and amounts.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Schedule all reviewed markdowns</button>
+      </form>
+      {ops.refreshRequired&&<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={ops.reload}>Reload current inventory and plans</button>}
+      <button type="button" style={buttonStyles.secondary} disabled={sending||ops.working} onClick={()=>{setReview(null);setError('');}}>Discard reviewed selection</button>
+    </section>}
+  </details>;
+}
 export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void}){
   const stock=ops.records.filter(row=>row.kind==='stock_item');
   const floor=stock.filter(item=>item.status==='on_floor');
@@ -76,6 +145,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
       <label><input type="checkbox" name="reviewed" required/> I reviewed the original price, new price and effective date.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!item}>Schedule reviewed markdown</button>
     </form>
+    {canEdit&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow}/>}
     <section aria-label="Markdown history">
       <h3>Markdown history</h3>
       {!plans.length&&<p>No markdowns are scheduled.</p>}

@@ -1,4 +1,4 @@
-import { parseConsignmentMarkdownApply, parseConsignmentMarkdownPlan, parseConsignmentMarkdownWithdrawal } from './consignment-markdowns.js';
+import { parseConsignmentMarkdownApply, parseConsignmentMarkdownBatch, parseConsignmentMarkdownPlan, parseConsignmentMarkdownWithdrawal } from './consignment-markdowns.js';
 import { normalizeConsignmentBin, parseConsignmentBinTransfer } from './consignment-bin-transfer.js';
 import { parseConsignmentCustodyTerms,readFrozenCustodyTerms,validateFrozenConsignmentCustody } from './consignment-custody-terms.js';
 import {parseConsignmentIntakeFloorResolution} from './consignment-intake-resolution.js';
@@ -336,6 +336,7 @@ export function validateConsignmentPayoutRecorded(periodThrough:string,externalP
 }
 export const consignmentContract = {
   markdown_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownPlan},
+  markdown_batch_plan:{initial:'scheduled',managerOnly:true,transitions:{scheduled:[]},parse:parseConsignmentMarkdownBatch},
   markdown_withdrawal:{initial:'withdrawn',managerOnly:true,transitions:{withdrawn:[]},parse:parseConsignmentMarkdownWithdrawal},
   markdown_application:{initial:'applied',managerOnly:true,transitions:{applied:[]},parse:parseConsignmentMarkdownApply},
   bin_transfer:{initial:'recorded',managerOnly:true,transitions:{recorded:[]},parse:parseConsignmentBinTransfer},
