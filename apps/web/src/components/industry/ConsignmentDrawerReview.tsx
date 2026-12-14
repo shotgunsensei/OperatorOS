@@ -44,12 +44,13 @@ function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boo
     finally{setBusy(false);}
   }
   return <details style={panel}>
-    <summary>{review?'Reviewed':'Needs review'} · {closed.shiftOn} UTC · Variance {money(closed.varianceCents)}</summary>
+    <summary>{review?'Manager evidence recorded':'Needs first manager review'} · {closed.shiftOn} UTC · Variance {money(closed.varianceCents)}</summary>
     <p>Expected {money(closed.expectedCents)} · Counted {money(closed.countedCents)} · {closed.receiptCount} linked receipt(s)</p>
     <p>Cashier account {closed.cashierId} · Archived close {closed.id} · Version {closed.version}</p>
     {closed.note&&<p>Cashier note: {closed.note}</p>}
     <details><summary>Sheet evidence digest</summary><p>{closed.receiptDigest}</p></details>
     {review?<section aria-label="Manager drawer evidence">
+      <p>The original variance remains on the sealed close. This review records evidence, not a correction or payment.</p>
       <p>{reasons[review.outcome]} · {review.reference} · {review.reviewedOn} UTC</p>
       <p>{review.reason}</p><small>Reviewer account {review.reviewerId} · Review {review.id}</small>
       <ConsignmentDrawerRecount key={closed.id} tenantId={tenantId} closeId={closed.id} canEdit={canEdit}/>

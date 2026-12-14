@@ -36,6 +36,8 @@ test('independent manager records exact recount and retains original variance on
  await page.getByLabel('Opaque evidence UUID').fill(ref);
  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Seal independent recount'}).click();
  await expect(page.getByRole('status')).toContainText('Differs from sealed physical count');
+ await expect(page.getByLabel('Independent recount receipt')).toContainText('The independent recount still differs from expected cash.');
+ await expect(page.getByLabel('Independent recount receipt')).toContainText('No adjustment or payment was recorded.');
  await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with sealed count: $0.04');
  await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with expected drawer: -$0.02');
  await open();await expect(page.getByLabel('Independent recount receipt')).toContainText(ref);
