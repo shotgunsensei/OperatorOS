@@ -1016,6 +1016,7 @@ test('independent manager records a missing-item recount without stock changes a
    reference:'COUNT-OTHER',expectedCount:1,seenCount:0,missingCount:1,lines:JSON.stringify(source),sealedByMe:false,
   }),
  ];
+ const originalRows=structuredClone(rows);
  await start(page,'missing-recount',rows);
  await page.getByRole('button',{name:'Cycle count',exact:true}).click();
  const counts=page.getByRole('region',{name:'Sealed cycle counts'});
@@ -1037,7 +1038,9 @@ test('independent manager records a missing-item recount without stock changes a
  await expect(counts.getByText('Evidence RECOUNT-PHONE-001 · Checked both floor bins and the fitting-room shelf.',{exact:true})).toBeVisible();
  await expect(counts.getByText('Reviewer account other-manager-fixture · Review saved-recount',{exact:true})).toBeVisible();
  await expect(counts.getByText('No inventory or balances changed.',{exact:true})).toBeVisible();
- expect(rows.find(record=>record.id===missing.id)).toEqual(missing);
+ await expect(review).toHaveCount(0);
+ expect(rows.filter(record=>record.kind==='cycle_discrepancy_review')).toHaveLength(1);
+ expect(rows.filter(record=>record.kind!=='cycle_discrepancy_review')).toEqual(originalRows);
 });
 
 test('manager seals a phone spot count with exact scan and a missing-item correction reference',async({page})=>{
