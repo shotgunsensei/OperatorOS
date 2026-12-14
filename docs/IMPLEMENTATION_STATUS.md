@@ -1,3 +1,7 @@
+## 2026-12-14 - Permit test-only capture revision fence
+
+On the disposable Permit-only draft, a signed strict PNG submission now pins the exact correction version before and after its synthetic scan. One route fixture reproduced a stale in-flight write before the fix and rejected it afterward, then accepted a fresh version. Three signed/isolated PostgreSQL route tests and one PNG validator test passed, no failures or skips. The route is not registered in the normal runtime, and no production file custody, scan, or migration is verified. [Scope](PERMIT_PRIVATE_BINARY_EVIDENCE_STAGING.md#strict-png-correction-revision-during-scanning).
+
 ## 2026-12-07 - PR #146 release follow-through
 
 The frozen review head `1432aeb` installed successfully on GitHub, but its release run was cancelled after four API and multiple browser failures. The corrective work keeps the native catalog disabled by default and uses live-status disposable fixtures for Consignment and Food Truck authorization and persistence tests. TechDeck still gates the entire ticket editor and server writes; the check now recognizes the actual disclosure. Exact-host rewrites still preserve deep paths, and already-prefixed local module routes pass through.

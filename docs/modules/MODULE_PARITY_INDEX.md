@@ -1,3 +1,7 @@
+## 2026-12-14 - Permit test-only capture revision fence
+
+The strict disposable Permit PNG candidate rejects stale assigned-correction uploads before scanning or while a scan is pending. This is not a live upload/download, archive read policy, or promotion of PW-08. [Scope](../PERMIT_PRIVATE_BINARY_EVIDENCE_STAGING.md#strict-png-correction-revision-during-scanning).
+
 ## 2026-12-06 - PulseDesk saved request queue handoff
 
 Saved views loaded from the existing personal/team endpoint can now be applied to the desktop or mobile request list. Unsupported filters are excluded as whole views, so operators don't unknowingly broaden the results. Fixture exercise only; no full-product parity change. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---pulsedesk-saved-request-queue-recall).

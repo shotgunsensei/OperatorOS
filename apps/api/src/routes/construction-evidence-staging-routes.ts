@@ -7,7 +7,7 @@ import {assertPermitEvidenceStaging,listStagedPermitEvidence,PERMIT_EVIDENCE_MAX
 
 const slug='permit-warranty';
 const basePath='/v1/modules/'+slug+'/projects/:projectId/corrections/:correctionId/';
-type UploadInput={fileName:string;mime:'application/pdf'|'image/jpeg'|'image/png';contentBase64:string;expectedSha256?:string};
+type UploadInput={fileName:string;mime:'application/pdf'|'image/jpeg'|'image/png';contentBase64:string;expectedSha256?:string;expectedCorrectionVersion?:number};
 type TestBackend={
   list:typeof listStagedPermitEvidence;put:(scope:Parameters<typeof putStagedPermitEvidence>[0],input:UploadInput)=>ReturnType<typeof putStagedPermitEvidence>;
   read:typeof readStagedPermitEvidence;remove:typeof removeStagedPermitEvidence;
@@ -21,7 +21,8 @@ const filePath=scopePath.extend({id:uuid});
 const query=z.object({}).strict();
 const upload=z.object({fileName:z.string().min(1).max(124),mime:z.enum(['application/pdf','image/jpeg','image/png']),contentBase64:z.string().min(4)}).strict();
 const dedicatedUpload=upload.extend({expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)});
-const pngUpload=dedicatedUpload.extend({fileName:z.literal(permitReviewedPngName),mime:z.literal('image/png')});
+const pngUpload=dedicatedUpload.extend({fileName:z.literal(permitReviewedPngName),mime:z.literal('image/png'),
+  expectedCorrectionVersion:z.number().int().positive().max(Number.MAX_SAFE_INTEGER)});
 const remove=z.object({expectedVersion:z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)}).strict();
 const annotation=z.object({requestId:uuid,expectedFileVersion:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),previousAnnotationId:uuid.nullable(),text:z.string().trim().min(4).max(1000)}).strict();

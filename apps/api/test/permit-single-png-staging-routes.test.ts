@@ -92,8 +92,8 @@ test('strict single-image private evidence supports a signed proven byte round-t
     const fixture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC','base64');
     const another=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYWUDAAAgABC75asMAAAAAElFTkSuQmCC','base64');
     const metadata=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADnRFWHR0ZXN0AHN5bnRoZXRpY2Gk3AAAAAAMSURBVHicY2BkYgYAAA4AB9dv5HgAAAAASUVORK5CYII=','base64');
-    const input=(bytes:Buffer)=>({fileName:'permit-reviewed-image.png',mime:'image/png',contentBase64:bytes.toString('base64'),
-      expectedSha256:createHash('sha256').update(bytes).digest('hex')});
+    const input=(bytes:Buffer,expectedCorrectionVersion=1)=>({fileName:'permit-reviewed-image.png',mime:'image/png',contentBase64:bytes.toString('base64'),
+      expectedCorrectionVersion,expectedSha256:createHash('sha256').update(bytes).digest('hex')});
     expectStatus(await call(other,'POST',onePath,input(fixture)),404);
     expectStatus(await call(unassigned,'POST',onePath,input(fixture)),404);
     expectStatus(await call(owner,'POST',onePath,input(fixture)),403);
@@ -135,6 +135,38 @@ test('strict single-image private evidence supports a signed proven byte round-t
     }finally{release?.();}
     expectStatus(await active,403);
     assert.deepEqual(expectStatus(await call(staff,'GET',otherJob),200).files,[]);
+    // Simulate a trusted workflow advancing the same correction without changing its final status or assignee.
+    // Checking only authorization and status after scanning would accept a stale capture across that revision.
+    const race=await makeCorrection(two.id);
+    const racePath=endpoint(two.id,race.correction.id);
+    mode='hold';
+    const scanEntered=new Promise<void>(resolve=>{entered=resolve;});
+    const slow=Promise.resolve(call(staff,'POST',racePath,input(another)));
+    await scanEntered;
+    try{
+      await db.transaction(async tx=>{
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+owner.currentTenantId+':permit-warranty'},0))`);
+        const result=await tx.update(moduleWorkflowItems).set({version:2})
+          .where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.id,race.correction.id),
+            eq(moduleWorkflowItems.version,1))).returning({id:moduleWorkflowItems.id});
+        assert.equal(result.length,1);
+      });
+    }finally{release?.();}
+    const stale=expectStatus(await slow,409);
+    assert.equal(stale.error,'Reload the current assigned correction. No bytes were stored.');
+    const before=scans;
+    mode='clean';
+    const {expectedCorrectionVersion: _oldVersion,...unversioned}=input(another);
+    expectStatus(await call(staff,'POST',racePath,unversioned),400);
+    expectStatus(await call(staff,'POST',racePath,input(another)),409);
+    assert.equal(scans,before,'stale or unversioned upload may not reach scanning');
+    assert.deepEqual(expectStatus(await call(staff,'GET',racePath),200).files,[]);
+    const current=expectStatus(await call(staff,'POST',racePath,input(another,2)),201).file;
+    const download=await call(staff,'GET',racePath+'/'+current.id+'/content');
+    assert.equal(download.statusCode,200,download.body);
+    assert.deepEqual(download.rawPayload,another);
+
+
   }finally{
     await app.close();
     for(const membership of memberships){

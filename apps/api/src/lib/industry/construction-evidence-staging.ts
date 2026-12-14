@@ -67,7 +67,7 @@ export function decodePermitEvidence(input:{fileName:string;mime:PermitEvidenceM
   if(!hasEnding)throw invalid('The PDF or image is incomplete or has trailing data.');
   return {fileName:name,mime:input.mime,bytes,sha256:digested(bytes)};
 }
-export async function authorizeStagedPermitCorrection(tx:Tx,s:PermitEvidenceScope,write=false){
+export async function authorizeStagedPermitCorrection(tx:Tx,s:PermitEvidenceScope,write=false,expectedCorrectionVersion?:number){
   const project=await tx.select({id:items.id}).from(items).where(and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
     eq(items.itemType,'industry_v1:project'),eq(items.id,s.projectId),isNull(items.deletedAt))).limit(1);
   if(!project.length)throw missing();
@@ -76,6 +76,8 @@ export async function authorizeStagedPermitCorrection(tx:Tx,s:PermitEvidenceScop
     sql`${items.data}->>'projectId'=${s.projectId}`)).limit(1);
   if(!assigned||(!s.manager&&assigned.data.assigneeId!==s.actorId))throw missing();
   if(write&&(assigned.data.assigneeId!==s.actorId||assigned.status!=='assigned'))throw denied();
+  if(expectedCorrectionVersion!==undefined&&assigned.version!==expectedCorrectionVersion)
+    throw new PermitEvidenceStageError(409,'Reload the current assigned correction. No bytes were stored.');
   const [module]=await tx.select({id:modules.id}).from(modules).where(eq(modules.slug,slug)).limit(1);
   if(!module)throw missing();
   return module.id;

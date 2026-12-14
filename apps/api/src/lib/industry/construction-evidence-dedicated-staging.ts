@@ -115,8 +115,8 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner,options:{profile?:'s
   const profile=options.profile??'standard_disposable';
   const pngOnly=strictMime(profile);
   const profileScope=pngOnly?sql`name=${permitReviewedPngName} AND mime='image/png'`:sql`name<>${permitReviewedPngName}`;
-  const authorizeCurrent=async(tx:Tx,s:PermitEvidenceScope,write=false)=>{
-    await authorizeStagedPermitCorrection(tx,s,write);
+  const authorizeCurrent=async(tx:Tx,s:PermitEvidenceScope,write=false,expectedCorrectionVersion?:number)=>{
+    await authorizeStagedPermitCorrection(tx,s,write,expectedCorrectionVersion);
     if(!pngOnly)return;
     const access=await tx.execute(sql`SELECT 1 FROM users actor
       JOIN tenant_users member ON member.user_id=actor.id AND member.tenant_id=${s.tenantId}
@@ -141,12 +141,15 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner,options:{profile?:'s
         return rows.rows.map(asFile);
       });
     },
-    async put(s:PermitEvidenceScope,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string;expectedSha256?:string}){
+    async put(s:PermitEvidenceScope,input:{fileName:string;mime:PermitEvidenceMime;contentBase64:string;expectedSha256?:string;expectedCorrectionVersion?:number}){
       assertPermitEvidenceStaging();
+      const expected=pngOnly?input.expectedCorrectionVersion:undefined;
+      if(pngOnly&&(typeof expected!=='number'||!Number.isSafeInteger(expected)||expected<1))
+        throw new PermitEvidenceStageError(400,'Choose the exact correction version for this upload.');
       // Authorize before parsing/scanning. The second validation under the
       // existing tenant lock protects a revoked/reassigned correction.
       const file=await db.transaction(async tx=>{
-        await authorizeCurrent(tx,s,true);
+        await authorizeCurrent(tx,s,true,expected);
         const decoded=decodePermitEvidence(input);
         if(pngOnly)pilotCheck(decoded);
         else if(decoded.fileName===permitReviewedPngName)throw new PermitEvidenceStageError(400,'Use a nonreserved file name.');
@@ -161,7 +164,7 @@ export function dedicatedPermitEvidenceStaging(scan:Scanner,options:{profile?:'s
       if(digest(file.bytes)!==file.sha256)throw unavailable();
       return db.transaction(async tx=>{
         await lock(tx,s);
-        await authorizeCurrent(tx,s,true);
+        await authorizeCurrent(tx,s,true,expected);
         const prior=await existing(tx,s,file.sha256,profileScope);
         if(prior)return {file:asFile(prior),replayed:true};
         if(pngOnly){
