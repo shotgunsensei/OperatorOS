@@ -10,9 +10,11 @@ const ref=(id:string)=>'/'+encodeURIComponent(id);
 type Doc={id:string;title:string;revision:number;sourceRef:string;note:string;digest:string;canSupersede?:boolean};
 type State='open'|'working'|'closed'|'withdrawn';
 type Entry={id:string;documentId:string;requestedRevision:number;requestedDigest:string;purpose:string;state:State;version:number};
-type Detail={request:Entry;document:Doc;canStart:boolean;canClose:boolean;canWithdraw:boolean;
+type QueueRow=Pick<Entry,'id'|'documentId'|'requestedRevision'|'requestedDigest'|'state'|'version'>&{title:string;superseded:boolean};
+type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canStart:boolean;canClose:boolean;canWithdraw:boolean;
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
-type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>};
+type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>;
+ preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
 type Draft={path:string;body:unknown;type:'save'|'request'|'status';id:string;target:'document'|'request'};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
@@ -26,7 +28,9 @@ async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:u
     ...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(getActiveTenantId()!==tenantId)throw new RecordError(403);
   if(!response.ok)throw new RecordError(response.status);
-  return await response.json() as T;
+  const data=await response.json() as T;
+  if(getActiveTenantId()!==tenantId)throw new RecordError(403);
+  return data;
 }
 
 /** Render only for a current, unfenced HOA manager. */
@@ -45,6 +49,9 @@ function Desk({tenantId}:{tenantId:string}){
   const [retry,setRetry]=useState<Draft|null>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Draft|null>(null);
+  const detailAnchor=useRef<HTMLElement|null>(null);
+  const focusPrepared=useRef(false);
+  useEffect(()=>{if(detail&&focusPrepared.current){focusPrepared.current=false;detailAnchor.current?.focus();}},[detail]);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
     if(active.current)return;
     const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNote('');
@@ -79,6 +86,29 @@ function Desk({tenantId}:{tenantId:string}){
   function chooseRequest(id:string){
     setDetail(null);setDoc(null);setDrafting(null);
     if(id)void run(signal=>readRequest(id,signal));
+  }
+  function openAssigned(row:QueueRow){
+    if(active.current||pending.current)return;
+    setDetail(null);setDoc(null);setDrafting(null);focusPrepared.current=false;
+    void run(async signal=>{
+      let exact:Detail;
+      try{exact=await request<Detail>(tenantId,'/requests'+ref(row.id),signal);}
+      catch(cause){
+        if(cause instanceof RecordError&&[404,409].includes(cause.status)&&!signal.aborted)await load(signal);
+        throw cause;
+      }
+      if(signal.aborted)return;
+      const r=exact.request,d=exact.document;
+      if(r.id!==row.id||r.documentId!==row.documentId||r.requestedRevision!==row.requestedRevision||
+        r.requestedDigest!==row.requestedDigest||r.version!==row.version||r.state!==row.state||
+        d.id!==row.documentId||d.revision!==row.requestedRevision||d.digest!==row.requestedDigest||
+        (row.state==='open'?!exact.canStart:row.state==='working'?!exact.canClose:true)){
+        await load(signal);
+        if(!signal.aborted)setError('The exact request changed or is no longer yours to prepare. Review the refreshed queue.');
+        return;
+      }
+      focusPrepared.current=true;setDetail(exact);
+    });
   }
   function save(draft:Draft){
     pending.current=draft;
@@ -140,6 +170,22 @@ function Desk({tenantId}:{tenantId:string}){
     <label style={field}>Open policy record<select style={{width:'100%',minWidth:0}} value={latest?.id??''} disabled={locked} onChange={e=>chooseDoc(e.target.value)}>
       <option value="">Select a document</option>{overview?.documents.map(item=><option value={item.id} key={item.id}>{item.title}</option>)}
     </select></label>
+    {overview&&<section aria-label="My assigned preparation queue" style={card}>
+      <h3>My assigned preparation queue</h3>
+      <p>These are internal preparation steps. Nothing is sent or released.</p>
+      {!overview.preparationQueue?.length&&<p>No currently actionable records requests are assigned to you.</p>}
+      {(['working','open'] as const).map(state=>{
+        const rows=overview.preparationQueue?.filter(row=>row.state===state)??[];
+        return rows.length>0&&<div key={state}><h4>{state==='working'?'Continue preparation':'Ready to prepare'}</h4>
+          <ul>{rows.map(row=><li key={row.id} style={wrap}>{row.title} · Requested version {row.requestedRevision}{row.superseded?' (superseded)':''}
+           <div><button style={buttonStyles.secondary} type="button" disabled={locked}
+            onClick={()=>openAssigned(row)}>Open assigned request: {row.title}</button></div>
+          </li>)}</ul>
+        </div>;
+      })}
+      {overview.queueWithheld&&<p>At least one assigned request was withheld because its exact indexed source could not be verified.</p>}
+      {overview.moreAssigned&&<p>Showing at most 100 assigned requests.</p>}
+    </section>}
     <label style={field}>Open my internal request<select style={{width:'100%',minWidth:0}} value={detail?.request.id??''} disabled={locked}
       onChange={e=>chooseRequest(e.target.value)}>
       <option value="">Select a request</option>{overview?.requests.map(item=><option value={item.id} key={item.id}>
@@ -167,9 +213,10 @@ function Desk({tenantId}:{tenantId:string}){
         <button style={buttonStyles.primary} disabled={locked||!overview?.officers.length}>Open request for this exact version</button>
       </form>
     </section>}
-    {detail&&<section aria-label="Internal request timeline" style={card}>
+    {detail&&<section aria-label="Internal request timeline" tabIndex={-1} ref={detailAnchor} style={card}>
       <h3 style={wrap}>{detail.document.title} · Requested version {detail.request.requestedRevision}</h3>
       <p>Status: {statuses[detail.request.state]}</p>
+      {detail.requestedVersionSuperseded&&<p>The current index has a newer version. This request stays on its exact original version.</p>}
       <p style={wrap}>Original source reference: {detail.document.sourceRef}</p><p style={wrap}>{detail.request.purpose}</p>
       {!!detail.events.length&&<ol style={{paddingInlineStart:20}}>{detail.events.map(event=><li style={wrap} key={event.id}>
         {statuses[event.state]} · {event.note}{event.responseRef&&' · Prepared reference: '+event.responseRef}

@@ -55,10 +55,11 @@ test('390px policy index preserves old version during private request and scoped
   let saved:Record<string,unknown>|null=null;
   let events:Array<Record<string,unknown>>=[];
   let creator=true;
-  let withdrawals=0;
+  let withdrawals=0,changedOnce=true;
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
-    if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer]}};
+    if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer],
+      preparationQueue:!creator&&saved&&saved.state!=='withdrawn'?[{...saved,title:docs[1].title,superseded:true}]:[]}};
     if(method==='PUT'&&path.startsWith('/documents/')&&path.includes('/versions/')){
       const [, ,id]=path.split('/');
       const input=body as Record<string,unknown>;
@@ -83,8 +84,13 @@ test('390px policy index preserves old version during private request and scoped
       events=[...events,{id:path.split('/').at(-1),state:input.state,note:input.note,responseRef:null}];
       return {status:201,body:{request:saved,event:events.at(-1)}};
     }
-    if(method==='GET'&&path.startsWith('/requests/')&&saved)return {status:200,body:{request:saved,document:docs[1],events,
-      canStart:!creator&&saved.state==='open',canClose:!creator&&saved.state==='working',canWithdraw:creator&&saved.state!=='withdrawn'}};
+    if(method==='GET'&&path.startsWith('/requests/')&&saved){
+      const mismatch=!creator&&changedOnce;
+      if(mismatch)changedOnce=false;
+      return {status:200,body:{request:saved,document:mismatch?{...docs[1],digest:'0'.repeat(64)}:docs[1],events,
+        requestedVersionSuperseded:true,canStart:!creator&&saved.state==='open',
+        canClose:!creator&&saved.state==='working',canWithdraw:creator&&saved.state!=='withdrawn'}};
+    }
     return {status:404};
   });
   await openFixture(page);
@@ -107,10 +113,22 @@ test('390px policy index preserves old version during private request and scoped
   creator=false;
   await page.reload();
   const select=page.getByRole('combobox',{name:'Open my internal request',exact:true});
-  await select.selectOption({label:'Synthetic common area policy · v1 · Open'});
+  const assigned=page.getByRole('region',{name:'My assigned preparation queue'});
+  await expect(assigned.getByRole('heading',{name:'Ready to prepare'})).toBeVisible();
+  const button=assigned.getByRole('button',{name:'Open assigned request: Synthetic common area policy'});
+  await button.click();
+  await expect(page.getByRole('alert')).toContainText('The exact request changed');
+  await expect(page.getByRole('button',{name:'Start preparation',exact:true})).toHaveCount(0);
+  await button.click();
+  const timeline=page.getByRole('region',{name:'Internal request timeline'});
+  await expect(timeline).toBeFocused();
+  await expect(timeline).toContainText('This request stays on its exact original version.');
+  await expect(timeline).toContainText('PRIVATE-RECORD-100');
+  await expect(timeline).not.toContainText('PRIVATE-RECORD-200');
   await page.getByLabel('Start preparation reason',{exact:true}).fill('Started checking the synthetic reference.');
   await page.getByRole('button',{name:'Start preparation',exact:true}).click();
   await expect(page.getByText('Status: In preparation',{exact:true})).toBeVisible();
+  await expect(assigned.getByRole('heading',{name:'Continue preparation'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);
   creator=true;
   await page.reload();
