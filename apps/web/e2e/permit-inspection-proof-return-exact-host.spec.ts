@@ -183,6 +183,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     async function recordAndSubmit(title:string,reference:string,expectedVersion:number,loseResponse=false){
       const technicianPage=await useTechnician();
       const workerBoard=await board(technicianPage);
+      await expect(workerBoard.getByRole('button',{name:'Review this repair for reinspection',exact:true})).toHaveCount(0);
       const card=visibleInspection(technicianPage);
       const evidenceDesk=card.locator('details').filter({has:technicianPage.getByText(/^Field evidence \(/)});
       await workerBoard.getByRole('button',{name:'Open this inspection’s evidence register',exact:true}).click();
@@ -241,9 +242,10 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const original=await recordAndSubmit('Synthetic old proof', 'SYN-PROOF-ORIGINAL',assigned.version,true);
     const managerRead=async ()=>{
       await useManager();
-      await board(page);
+      const corrections=await board(page);
+      await corrections.getByRole('button',{name:'Review this repair for reinspection',exact:true}).click();
       const panel=visibleInspection(page).locator('details').filter({has:page.getByText('Internal reinspection readiness',{exact:true})});
-      await panel.locator('summary').click();
+      await expect(panel.locator('summary')).toBeFocused();
       return panel;
     };
     async function signPreview(reference:string,note:string){
