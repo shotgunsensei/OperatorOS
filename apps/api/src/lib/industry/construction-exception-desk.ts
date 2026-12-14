@@ -28,7 +28,7 @@ export async function listPermitExceptions(scope:Scope,q:Input) {
       WHERE tenant_id=${scope.tenantId} AND module_slug='permit-warranty' AND item_type='industry_v1:project' AND deleted_at IS NULL
     ), exceptions AS (
       SELECT correction.id, job.id AS "jobId", job.title AS "jobTitle", COALESCE(attempt.title,correction.title) AS title,
-        'correction' AS kind,1 AS rank,correction.status,correction.data->>'due' AS due,attempt.data->>'reference' AS "sourceReference",NULL::int AS version
+        'correction' AS kind,1 AS rank,correction.status,correction.data->>'due' AS due,attempt.data->>'reference' AS "sourceReference",correction.version
       FROM module_workflow_items correction
       JOIN jobs job ON job.id::text=correction.data->>'projectId'
       LEFT JOIN module_workflow_items attempt ON attempt.id::text=correction.data->>'failureId'
@@ -64,7 +64,7 @@ export async function listPermitExceptions(scope:Scope,q:Input) {
       ${q.after?sql`AND (due,rank,id)>(${q.after.due},${q.after.rank},${q.after.id})`:sql``}
     ORDER BY due,rank,id LIMIT 101`);
   const page=result.rows.slice(0,100);
-  const rows=page.map(({rank:_,version,...row})=>({...row,...(row.kind==='permit'?{version}:{}),sourceReference:row.sourceReference||null,
+  const rows=page.map(({rank:_,version,...row})=>({...row,...(row.kind==='permit'||row.kind==='correction'?{version}:{}),sourceReference:row.sourceReference||null,
     urgency:permitExceptionUrgency(row.due,q.asOf)}));
   const last=page.at(-1);
   const next=last&&result.rows.length>100?{due:last.due,rank:last.rank,id:last.id}:null;

@@ -254,6 +254,40 @@ export default function ChurchServiceFollowupOwner(){
     const result=await api<{tasks:Task[]}>(active,'');
     setTenant(active);setRows(result.tasks);
   }
+  async function act(){
+    if(!review)return;
+    const {row,action}=review;
+    const status=action==='acknowledge'?'acknowledged':'completed';
+    const exact=(current:Task)=>current.id===row.id&&current.version===row.version+1&&current.status===status&&
+      (current.returned?.receiptId??null)===(row.returned?.receiptId??null)&&
+      (action==='acknowledge'?row.status==='assigned'&&!row.acknowledgedAt&&!!current.acknowledgedAt&&!current.completedAt:
+        row.status==='acknowledged'&&!!row.acknowledgedAt&&current.acknowledgedAt===row.acknowledgedAt&&!row.completedAt&&!!current.completedAt);
+    setMessage('');
+    try{
+      const {task}=await api<{task:Task}>(tenant,'/'+row.id+'/action',{action,expectedVersion:row.version});
+      if(!exact(task))throw new Error('The exact action result could not be verified.');
+      setRows(previous=>previous?.map(item=>item.id===row.id?task:item)??null);
+      setMessage('Task '+status+'.');setReview(null);
+    }catch{
+      // An interrupted response does not establish failure or authorize a second write.
+      setReview(null);setRows(null);
+      try{
+        const {tasks}=await api<{tasks:Task[]}>(tenant,'');
+        if(!Array.isArray(tasks))throw new Error('Assigned tasks were not verified.');
+        setRows(tasks);
+        const matches=tasks.filter(task=>task.id===row.id);
+        if(matches.length===1&&exact(matches[0])){
+          setMessage('Current task is '+status+'. Verified from your assigned follow-ups.');
+          return;
+        }
+      }catch{
+        setArchive(null);
+        throw new Error('Could not verify the current task. Load your follow-ups again before acting.');
+      }
+      setArchive(null);
+      throw new Error('The action could not be confirmed. Review your current follow-ups before acting.');
+    }
+  }
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My assigned service follow-ups</h1>
     <button type="button" disabled={working||!!review} onClick={()=>void run(fetchMine)}>Load my follow-ups</button>
@@ -276,11 +310,7 @@ export default function ChurchServiceFollowupOwner(){
     {archive&&<RunSheet archive={archive}/>}
     {review&&<section aria-label="Confirm owner task action">
       <p>{review.action==='acknowledge'?'Acknowledge that you own this task. This does not complete it.':'Record that you completed this task.'}</p>
-      <button type="button" disabled={working} onClick={()=>void run(async()=>{
-        const result=await api<{task:Task}>(tenant,'/'+review.row.id+'/action',{action:review.action,expectedVersion:review.row.version});
-        setRows(previous=>previous?.map(row=>row.id===result.task.id?result.task:row)??null);
-        setMessage('Task '+result.task.status+'.');setReview(null);
-      })}>Confirm {review.action}</button>
+      <button type="button" disabled={working} onClick={()=>void run(act)}>Confirm {review.action}</button>
       <button type="button" disabled={working} onClick={()=>setReview(null)}>Go back</button>
     </section>}
   </main>;

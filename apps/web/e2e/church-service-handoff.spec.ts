@@ -9,6 +9,7 @@ const {build}=require('esbuild') as typeof import('esbuild');
 test('Phone task owner opens original cue archive then acknowledges and completes independently',async({page})=>{
   const origin='http://127.0.0.1:41898',tenant='church-handoff-tenant',path='/api/modules/church-ops/industry-operations/service-followups';
   const actions:unknown[]=[];
+  const reads:string[]=[];
   const task={id:'task',title:'Check future timing',status:'assigned',version:1,team:'Sound',due:'2027-12-06',
     task:'Review the operational cue timing.',acknowledgedAt:null as string|null,completedAt:null as string|null};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -24,7 +25,11 @@ test('Phone task owner opens original cue archive then acknowledges and complete
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
-    if(url.pathname===path)return route.fulfill({json:{tasks:[task]}});
+    if(url.pathname===path){
+      expect(route.request().method()).toBe('GET');
+      reads.push(task.status);
+      return route.fulfill({json:{tasks:[task]}});
+    }
     if(url.pathname===path+'/task/archive')return route.fulfill({json:{archive:{id:'archive-v1',title:'Original service',serviceVersion:2,
       date:'2027-12-05',time:'09:00',closedAt:'2027-12-05T14:00:00Z',cueArchiveTruncated:false,
       cues:[{id:'cue',time:'09:20',status:'done',version:2}]}}});
@@ -33,6 +38,7 @@ test('Phone task owner opens original cue archive then acknowledges and complete
       if(body.action==='acknowledge'){task.status='acknowledged';task.acknowledgedAt='2027-12-05T14:10:00Z';}
       else{task.status='completed';task.completedAt='2027-12-05T14:20:00Z';}
       task.version++;
+      if(body.action==='acknowledge')return route.abort(); // Save succeeded; the response was lost.
       return route.fulfill({json:{task}});
     }
     return route.abort();
@@ -48,11 +54,12 @@ test('Phone task owner opens original cue archive then acknowledges and complete
   await expect(page.getByRole('button',{name:'Review completion',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Review acknowledgement',exact:true}).click();
   await page.getByRole('button',{name:'Confirm acknowledge',exact:true}).click();
-  await expect(page.getByRole('status')).toContainText('Task acknowledged.');
+  await expect(page.getByRole('status')).toContainText('Current task is acknowledged. Verified from your assigned follow-ups.');
   await page.getByRole('button',{name:'Review completion',exact:true}).click();
   await page.getByRole('button',{name:'Confirm complete',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('Task completed.');
   await expect(page.getByRole('region',{name:'Original run-sheet archive'})).toContainText('Archive archive-v1');
+  expect(reads).toEqual(['assigned','acknowledged']);
   expect(actions).toEqual([{action:'acknowledge',expectedVersion:1},{action:'complete',expectedVersion:2}]);
 });
 

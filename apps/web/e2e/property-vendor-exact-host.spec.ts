@@ -3,8 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
-async function revealPropertyTools(page:import('@playwright/test').Page){
- const more=page.getByRole('button',{name:'More property tools',expanded:false});
+async function revealPropertyTools(page:Page){
+ const nav=page.getByRole('navigation',{name:'Property workspaces',exact:true});
+ await expect(nav).toBeVisible();
+ const more=nav.getByRole('button',{name:'More property tools',expanded:false});
  if(await more.isVisible())await more.click();
 }
 

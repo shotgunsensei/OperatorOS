@@ -114,6 +114,10 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     const own=expectStatus(await call(staff,'GET',endpoint),200);
     assert.equal(own.manager,false);
     assert.deepEqual(own.rows.map((x:{id:string})=>x.id),[c.c.id]);
+    assert.equal(own.rows[0].version,submitted.version);
+    const ownedCorrections=expectStatus(await call(staff,'GET',c.baseCorrection),200);
+    assert.equal(ownedCorrections.records.find((row:{id:string})=>row.id===c.c.id)?.version,own.rows[0].version);
+    assert.ok(!Object.hasOwn(results.rows.find((row:{id:string})=>row.id===claim.id)??{},'version'));
     assert.deepEqual(expectStatus(await call(staff,'GET',endpoint+'&kind=warranty'),200).rows,[]);
     assert.deepEqual(expectStatus(await call(unassigned,'GET',endpoint),200).rows.map((x:{id:string})=>x.id),[otherWorker.c.id]);
     assert.deepEqual(expectStatus(await call(other,'GET',endpoint),200).rows.map((x:{id:string})=>x.id),[separate.c.id]);

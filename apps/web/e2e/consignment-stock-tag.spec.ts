@@ -1823,3 +1823,30 @@ test('cashier estimates change locally and cannot reuse the previous tax or bask
  await expect(checkout.getByLabel('Full tender already accepted (USD)')).toHaveValue('');
  expect(rows.every(record=>record.kind==='stock_item'&&record.status==='held')).toBeTruthy();
 });
+
+test('phone counter opens the one native scanner and receiving form before manager tools',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const stock=row('phone-counter-stock','stock_item','Blue bowl','on_floor',
+   {sku:'PHONE-TAG-01',askingPriceCents:1200,consignorShareBps:6000});
+ await start(page,'phone-counter',[stock]);
+ const controls=page.getByRole('navigation',{name:'Consignment counter controls'});
+ const scanner=page.getByRole('textbox',{name:'Scan or enter a tag'});
+ await expect(scanner).toBeInViewport();
+ await controls.getByRole('button',{name:'Checkout',exact:true}).click();
+ await controls.getByRole('button',{name:'Scan tag',exact:true}).focus();
+ await page.keyboard.press('Enter');
+ await expect(scanner).toBeFocused();
+ await scanner.fill('phone-tag-01');await scanner.press('Enter');
+ await expect(page.getByText('One exact tag match.',{exact:true})).toBeVisible();
+ await expect(page.getByText('Blue bowl',{exact:true})).toBeVisible();
+ await controls.getByRole('button',{name:'Receive item',exact:true}).click();
+ await expect(page.getByRole('textbox',{name:'Item name',exact:true})).toBeFocused();
+ await controls.getByRole('button',{name:'More shop tools',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Consignors',exact:true})).toBeFocused();
+ await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Internal pickup queue'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.setViewportSize({width:1440,height:900});
+ await expect(controls).toBeHidden();
+ await expect(page.getByRole('navigation',{name:'Consignment work areas'}).getByRole('button',{name:'Pickup queue',exact:true})).toBeVisible();
+});

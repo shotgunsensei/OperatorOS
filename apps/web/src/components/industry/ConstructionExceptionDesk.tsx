@@ -79,10 +79,28 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
   }
   async function openRow(row:Row){
     if(busy.current||!report||!request.current)return;
-    if(row.kind!=='permit'){open(row);return;}
+    if(row.kind!=='permit'&&row.kind!=='correction'){open(row);return;}
     const {signal}=request.current;
     busy.current=true;setLoading(true);setError('');
     try{
+      if(row.kind==='correction'){
+        const changed='The correction changed or is no longer assigned to you. Refresh the exception desk.';
+        if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version))throw new Error(changed);
+        const response=await fetch('/api/modules/permit-warranty/projects/'+encodeURIComponent(row.jobId)+'/inspection-corrections',
+          {signal,cache:'no-store',credentials:'same-origin',headers:{'X-Tenant-Id':tenantId}});
+        if(signal.aborted)return;
+        if(!response.ok||getActiveTenantId()!==tenantId)throw new Error(changed);
+        const value=await response.json() as {capabilities?:{manager?:boolean};records?:Array<{
+          id:string;version:number;status:string;data?:{projectId?:string;due?:string};
+        }>};
+        if(signal.aborted)return;
+        if(getActiveTenantId()!==tenantId||value?.capabilities?.manager!==report.manager||!Array.isArray(value.records))throw new Error(changed);
+        const exact=value.records.filter(candidate=>candidate?.id===row.id);
+        if(exact.length!==1||exact[0].version!==row.version||exact[0].status!==row.status||
+          exact[0].data?.projectId!==row.jobId||exact[0].data?.due!==row.due)throw new Error(changed);
+        open(row);
+        return;
+      }
       if(!report.manager||getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version))throw new Error('Refresh before opening this permit.');
       const params=new URLSearchParams({asOf:report.asOf,due:row.due,version:String(row.version)});
       const response=await fetch('/api/modules/permit-warranty/exception-desk/permit/'+encodeURIComponent(row.jobId)+'/'+encodeURIComponent(row.id)+'?'+params,

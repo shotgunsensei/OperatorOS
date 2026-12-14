@@ -82,6 +82,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [search,setSearch]=useState('');
   const [scan,setScan]=useState('');
   const scanInput=useRef<HTMLInputElement>(null);
+  const receiveInput=useRef<HTMLInputElement>(null);
+  const counterHeading=useRef<HTMLHeadingElement>(null);
+  const phoneTools=useRef<HTMLButtonElement>(null);
+  const [counterFocus,setCounterFocus]=useState<'scan'|'receive'|null>(null);
   const [,setClock]=useState(0);
   useEffect(()=>{
     if(!ops.records.some(record=>record.kind==='stock_item'&&record.status==='held'))return;
@@ -113,6 +117,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
   const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
+  useEffect(()=>{
+    if(tab!=='Inventory'||!counterFocus)return;
+    const input=counterFocus==='scan'?scanInput.current:receiveInput.current;
+    input?.focus();setCounterFocus(null);
+  },[tab,counterFocus]);
   const [formError,setFormError]=useState('');
   const consignors=ops.records.filter(r=>r.kind==='consignor');
   const agreements=ops.records.filter(record=>record.kind==='consignor_agreement');
@@ -281,14 +290,47 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     try { await ops.update(record,{status}); }
     catch(e) { setFormError(e instanceof Error ? e.message : 'This change was not saved.'); }
   }
-  return <section aria-labelledby="consignment-operations" style={{display:'grid',gap:space.md}}>
-    <header style={{...panel,borderLeft:'4px solid #d97706'}}>
-      <small>SHOP DESK / CONSIGNMENT</small>
-      <h1 id="consignment-operations" style={{margin:0}}>From intake to settlement</h1>
+  const primaryTabs=['Inventory','Checkout'] as const;
+  const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements');
+  const workTab=(name:typeof tabs[number],ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
+    style={tab===name?buttonStyles.primary:buttonStyles.secondary}
+    onClick={()=>{setTab(name);setFormError('');setSelected(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
+  const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button>;
+  function goCounter(target:'scan'|'receive'){
+    if(ops.loading||ops.error||(target==='receive'&&!canWrite))return;
+    if(tab==='Inventory'){(target==='scan'?scanInput.current:receiveInput.current)?.focus();return;}
+    setFormError('');setSelected(null);setTab('Inventory');setCounterFocus(target);
+  }
+  return <section aria-labelledby="consignment-operations" className="cs-counter-desk" style={{display:'grid',gap:space.md,minWidth:0}}>
+    <style>{`
+      .cs-counter-desk .cs-phone-control { display:none !important }
+      @media(max-width: 640px) {
+        .cs-counter-desk { gap:10px !important }
+        .cs-counter-desk .cs-desktop-control { display:none !important }
+        .cs-counter-desk .cs-phone-control { display:flex !important }
+        .cs-counter-desk .cs-counter-title { border:0 !important;padding:0 !important;gap:3px !important }
+        .cs-counter-desk .cs-counter-title h1 { font-size:1.1rem;line-height:1.25 }
+        .cs-counter-desk .cs-counter-title p { margin:0;font-size:.82rem }
+        .cs-counter-desk .cs-counter-nav { gap:6px !important }
+        .cs-counter-desk .cs-counter-nav button { min-height:44px }
+        .cs-counter-desk .cs-scan-row label { flex:1 1 100%;min-width:0 }
+        .cs-counter-desk .cs-scan-row input { min-height:44px;width:100%;box-sizing:border-box }
+      }
+    `}</style>
+    <header className="cs-counter-title" style={{...panel,borderLeft:'4px solid #d97706'}}>
+      <small className="cs-desktop-control">SHOP DESK / CONSIGNMENT</small>
+      <h1 ref={counterHeading} tabIndex={-1} id="consignment-operations" style={{margin:0}}>From intake to settlement</h1>
       <p style={{margin:0,color:semantic.textMuted}}>Track stock, record completed sales, and see what's owed. This workspace does not take payments or move money.</p>
-      {!ops.loading && !ops.error && <div style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
+      {!ops.loading && !ops.error && <div className="cs-desktop-control" style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
     </header>
-    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins'&&name!=='Stock report'&&name!=='Payable proof'&&name!=='Pickup queue'&&name!=='Batch intake'&&name!=='Drawer reviews'&&name!=='Store credit')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    <nav className="cs-desktop-control" aria-label="Consignment work areas" style={row}>{availableTabs.map(name=>workTab(name))}{refreshRecords}</nav>
+    <nav className="cs-phone-control cs-counter-nav" aria-label="Consignment counter controls" style={row}>
+      {primaryTabs.map(name=>workTab(name))}
+      <button type="button" style={buttonStyles.secondary} disabled={ops.loading||!!ops.error} onClick={()=>goCounter('scan')}>Scan tag</button>
+      {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={ops.loading||!!ops.error} onClick={()=>goCounter('receive')}>Receive item</button>}
+      <button type="button" style={buttonStyles.secondary} onClick={()=>phoneTools.current?.focus()}>More shop tools</button>
+      {!primaryTabs.some(name=>name===tab)&&<small>Open: {tab}</small>}
+    </nav>
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
@@ -323,8 +365,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
         {tagPrintError&&<p role="alert">{tagPrintError}</p>}
-        {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
-        <form style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
+        <form className="cs-scan-row" style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
           setSelected(null);setScannedSku(candidate);}}>
           <label style={field}>Scan or enter a tag<input ref={scanInput} value={scan} onChange={event=>{
             const entered=event.target.value;setScan(entered);if(entered.trim()!==scannedSku)setSelected(null);
@@ -336,6 +377,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         </form>
         {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
+        {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
         <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
         {!scanPending && !scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
@@ -426,7 +468,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           <h2 style={{margin:0}}>Receive an item</h2>
           <label style={field}>Consignor<select name="consignor" required value={intakeConsignor} onChange={event=>setIntakeConsignor(event.target.value)}><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
           {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Consignors')}>Add your first consignor</button>}
-          <label style={field}>Item name<input name="name" required minLength={2} maxLength={160}/></label>
+          <label style={field}>Item name<input ref={receiveInput} name="name" required minLength={2} maxLength={160}/></label>
           <label style={field}>SKU or tag number<input name="sku" required maxLength={48}/></label>
           <label style={field}>Asking price (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?"/></label>
           {intakeAgreement ? <>
@@ -684,5 +726,9 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       </section>
       </div>
     </>}
+    <nav className="cs-phone-control cs-counter-nav" aria-label="More consignment shop tools" style={row}>
+      {availableTabs.filter(name=>!primaryTabs.some(primary=>primary===name)).map((name,index)=>workTab(name,index===0?phoneTools:undefined,true))}
+      {refreshRecords}
+    </nav>
   </section>;
 }
