@@ -32,8 +32,17 @@ async function load(tx:Tx,tenantId:string,closeId:string){
    return null;
  const records=await tx.select().from(items).where(and(...scope(tenantId,lane),eq(items.itemType,type),
    sql`${items.data}->>'closeId'=${closeId}`)).limit(2);
- if(records.length>1||records[0]&&records[0].data.reviewId!==review.id)return null;
- return {source,review,existing:records[0]};
+ if(records.length>1)return null;
+ const existing=records[0];
+ if(existing){
+   const d=existing.data;
+   const rederived=recountEvidence(source,review.createdByUserId,existing.createdByUserId,d.recountedCents);
+   if(existing.status!=='verified'||existing.version!==1||!id(existing.createdByUserId)||!id(d.reference)||!rederived||
+     d.closeId!==source.id||d.closeVersion!==source.version||d.reviewId!==review.id||d.receiptDigest!==source.receiptDigest||
+     d.originalVarianceCents!==source.varianceCents||
+     Object.entries(rederived).some(([key,value])=>d[key]!==value))return null;
+ }
+ return {source,review,existing};
 }
 function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,current:Row|undefined=s.existing){
  const {source,review}=s;

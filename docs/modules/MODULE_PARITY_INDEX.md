@@ -1,3 +1,7 @@
+## 2026-12-14 - Consignment validates retained drawer recounts
+
+The signed Consignment drawer workflow now withholds an inconsistent retained recount on read or retry. Valid independent recounts still compare the immutable original and expected counts. CS-05 remains partial; no adjustment or finance clearance.
+
 ## 2026-12-14 - HOA redacted internal preparation receipt
 
 HOA internal records can produce a redacted closure receipt from the already authorized workflow. This is not a signed document, document upload, or release to a resident or outside party. HOA-16 remains partial.

@@ -19,6 +19,7 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{ten
    if(request.current||event&&(!state||!canEdit||!state.canRecord||state.receipt))return;
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
    const form=event?.currentTarget,fields=form?new FormData(form):null;
+   if(!fields)setState(null);
    try{
      if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before reviewing drawer evidence.');
      const response=await fetch('/api/modules/consignment/industry-operations/drawer-recounts/'+encodeURIComponent(closeId),
@@ -26,10 +27,15 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{ten
        ...(fields&&state?{method:'POST',body:JSON.stringify({closeVersion:state.closeVersion,reviewId:state.reviewId,receiptDigest:state.receiptDigest,
          reference:fields.get('reference'),recountedCents:cents(fields.get('count')),reviewed:fields.get('reviewed')==='on'})}:{})});
      const result=await response.json();
-     if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+     if(ctl.signal.aborted)return;
+     if(getActiveTenantId()!==tenantId){setState(null);return;}
      if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not load drawer recount.');
      form?.reset();setState(result);
-   }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not load drawer recount.');}
+   }catch(e){
+     if(!ctl.signal.aborted){
+       setState(null);setError(e instanceof Error?e.message:'Could not load drawer recount.');
+     }
+   }
    finally{if(request.current===ctl){request.current=null;if(!ctl.signal.aborted)setBusy(false);}}
  }
  return <details style={pane}>

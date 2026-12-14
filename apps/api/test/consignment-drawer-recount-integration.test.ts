@@ -60,6 +60,27 @@ test('signed recount requires a third independent manager and preserves both sea
     assert.deepEqual(original,close);
     const [review]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,reviewId));
     assert.equal(review.version,1);assert.equal(review.data.varianceCents,-6);
+    const [record]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.id,receipt.id)));
+    const check=and(eq(moduleWorkflowItems.tenantId,tenant),eq(moduleWorkflowItems.id,receipt.id));
+    // Disposable-only integrity fixtures: the saved row must agree with its exact close, review and recomputed amounts.
+    const inconsistent=[{differenceFromExpected:0},{differenceFromSealedCount:0},{receiptDigest:'c'.repeat(64)},
+      {closeVersion:close.version+1},{originalVarianceCents:0},{reference:'free-form-not-an-evidence-id'},
+      {comparison:'matches_sealed_count'}];
+    for(const change of inconsistent){
+      await db.update(moduleWorkflowItems).set({data:{...record.data,...change}}).where(check);
+      assert.equal((await call('GET',path,undefined,verifier)).statusCode,404);
+      assert.equal((await call('POST',path,command,verifier)).statusCode,404);
+    }
+    await db.update(moduleWorkflowItems).set({data:record.data,status:'draft'}).where(check);
+    assert.equal((await call('GET',path,undefined,verifier)).statusCode,404);
+    await db.update(moduleWorkflowItems).set({status:record.status,createdByUserId:reviewer.id}).where(check);
+    assert.equal((await call('GET',path,undefined,verifier)).statusCode,404);
+    await db.update(moduleWorkflowItems).set({createdByUserId:record.createdByUserId}).where(check);
+    assert.deepEqual((await call('GET',path,undefined,verifier)).json().receipt,receipt);
+    assert.equal((await call('POST',path,command,verifier)).statusCode,200);
+    const unchanged=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,close.id));
+    assert.deepEqual(unchanged[0],close);
+
   }finally{
     await app?.close();
     const ids=people.map(u=>u.currentTenantId);

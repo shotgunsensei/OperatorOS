@@ -13,13 +13,14 @@ test('independent manager records exact recount and retains original variance on
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let saved=false,posts=0;
+ let saved=false,posts=0,unverified=false;
  const ref='00000000-0000-4000-8000-000000000003';
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
   if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
   if(!url.pathname.endsWith('/drawer-recounts/fixture-close'))return route.abort();
   expect(route.request().headers()['x-tenant-id']).toBe('shop-fixture');
+  if(unverified)return route.fulfill({status:404,json:{error:'This recount could not be verified.'}});
   if(route.request().method()==='POST'){
    expect(route.request().postDataJSON()).toMatchObject({reference:ref,receiptDigest:'a'.repeat(64),reviewId:'first-review',
       closeVersion:1,recountedCents:example.count,reviewed:true});saved=true;posts++;
@@ -42,6 +43,14 @@ test('independent manager records exact recount and retains original variance on
  await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with sealed count: '+example.sealedDelta);
  await expect(page.getByLabel('Independent recount receipt')).toContainText('Compared with expected drawer: '+example.expectedDelta);
  await open();await expect(page.getByLabel('Independent recount receipt')).toContainText(ref);
+ unverified=true;
+ await page.getByRole('button',{name:'Load independent recount'}).click();
+ await expect(page.getByRole('alert')).toContainText('This recount could not be verified');
+ await expect(page.getByLabel('Independent recount receipt')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Seal independent recount'})).toHaveCount(0);
+ unverified=false;
+ await page.getByRole('button',{name:'Load independent recount'}).click();
+ await expect(page.getByLabel('Independent recount receipt')).toContainText(ref);
  expect(posts).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

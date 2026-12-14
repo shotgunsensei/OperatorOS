@@ -35471,7 +35471,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerRecount.tsx",
-      "line": 23,
+      "line": 24,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35479,7 +35479,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerRecount.tsx",
-      "line": 30,
+      "line": 32,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35487,7 +35487,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerRecount.tsx",
-      "line": 38,
+      "line": 44,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -35495,7 +35495,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentDrawerRecount.tsx",
-      "line": 50,
+      "line": 56,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

@@ -1,3 +1,7 @@
+## 2026-12-14 - Consignment validates retained drawer recounts
+
+Existing Consignment recounts are revalidated when read or retried against the exact close version/digest, initial reviewer, independent manager and recomputed cash comparisons. A rejected refresh does not leave the old receipt or an entry form visible. Two signed disposable API/pure checks and two 390px component checks passed. No existing close, cash balance, settlement, payout, or finance adjustment changes.
+
 ## 2026-12-14 - HOA redacted internal preparation receipt
 
 The assigned officer or requester can download a redacted JSON receipt only for the exact version of a closed internal preparation request. The API rechecks current role, exact source digest and original closure actor. The signed disposable HTTP regression and both 390px component cases passed. No document bytes, actual reference, delivery, legal record or new permission.
