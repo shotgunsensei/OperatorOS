@@ -1,7 +1,8 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodShiftDiscrepancy,type FoodShiftDiscrepancyInput} from '@/lib/auth';
+import {foodRegisterApi as api,getActiveTenantId,type FoodShiftDiscrepancy,type FoodShiftDiscrepancyClose,type FoodShiftDiscrepancyInput} from '@/lib/auth';
+import type {StationCloseDay} from '@/lib/food-station-close-day';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 
 const panel={...cardStyle,minWidth:0,display:'grid',gap:8,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
@@ -14,8 +15,16 @@ const money=(value:number|string)=>{
   return (x<0n?'−':'')+'$'+(m/100n).toLocaleString('en-US')+'.'+(m%100n).toString().padStart(2,'0');
 };
 type Work=()=>Promise<void>;
+type StationSeal=StationCloseDay['sealed'][number];
+function matchesSeal(close:FoodShiftDiscrepancyClose|undefined,seal:StationSeal) {
+  return !!close&&close.closeAt===seal.closedAt&&Number.isSafeInteger(close.openingFloatCents)&&
+    String(close.openingFloatCents)===seal.opening&&close.appliedCashCents===seal.cash&&
+    close.movementNetCents===seal.movements&&close.refundedCashCents===seal.refunds&&
+    close.expectedCents===seal.expected&&Number.isSafeInteger(close.countedCents)&&
+    String(close.countedCents)===seal.counted&&close.varianceCents===seal.variance;
+}
 
-export default function FoodTruckShiftDiscrepancy({tenant,station,drawer}:{tenant:string;station:string;drawer:string}){
+export default function FoodTruckShiftDiscrepancy({tenant,station,drawer,stationSeal}:{tenant:string;station:string;drawer:string;stationSeal?:StationSeal}){
   const [report,setReport]=useState<FoodShiftDiscrepancy|null>(null);
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
@@ -28,17 +37,38 @@ export default function FoodTruckShiftDiscrepancy({tenant,station,drawer}:{tenan
     try{await work();}catch(e){setError(e instanceof Error?e.message:'Could not confirm the shift discrepancy review.');}
     finally{lock.current=false;setBusy(false);}
   };
-  const load=async()=>setReport(await api.shiftDiscrepancy(tenant,station,drawer));
+  const load=async()=>{
+    if(stationSeal)setReport(null);
+    const value=await api.shiftDiscrepancy(tenant,station,drawer);
+    if(stationSeal&&(getActiveTenantId()!==tenant||stationSeal.drawerId!==drawer||!value?.nonzero||
+      !matchesSeal(value.close,stationSeal)||!/^[a-f0-9]{64}$/.test(value.basisDigest))){
+      throw new Error('This drawer no longer matches the verified station comparison. Compare sealed drawers again.');
+    }
+    setReport(value);
+  };
   function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(!report?.canReview||disabled)return;
+    if(stationSeal&&getActiveTenantId()!==tenant){
+      setReport(null);setError('The workspace changed. Compare sealed drawers again.');return;
+    }
     const f=new FormData(e.currentTarget),reason=text(f,'reason'),sourceRef=text(f,'source')||null;
     if(reason.length<5||f.get('reviewed')!=='on')return;
     const input:FoodShiftDiscrepancyInput={revision:report.revision,basisDigest:report.basisDigest,
       outcome:f.get('outcome')==='explained'?'explained':'followup_required',reason,sourceRef,reviewed:true};
     const command=crypto.randomUUID();
     const same=async()=>{
-      try{await api.reviewShiftDiscrepancy(tenant,station,drawer,command,input);}
+      if(stationSeal&&getActiveTenantId()!==tenant){
+        setReport(null);throw new Error('The workspace changed. Return to the original workspace to retry.');
+      }
+      try{
+        const saved=await api.reviewShiftDiscrepancy(tenant,station,drawer,command,input);
+        if(stationSeal&&(saved?.drawerId!==drawer||saved.stationId!==station||saved.basisDigest!==input.basisDigest||
+          saved.revision!==input.revision+1||saved.outcome!==input.outcome||saved.reason!==reason||
+          saved.sourceRef!==sourceRef||!matchesSeal(saved.frozenClose,stationSeal))){
+          throw new Error('Could not confirm the original audit entry. Retry the same review.');
+        }
+      }
       catch(e){
         const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
         if(code&&!code.endsWith('_RETRY')){setPending(null);if(code==='SHIFT_DISCREPANCY_CHANGED')await load();}

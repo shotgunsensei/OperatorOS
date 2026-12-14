@@ -1,18 +1,32 @@
 'use client';
 
-import { useState, type ComponentType, type CSSProperties } from 'react';
+import { Component, lazy, Suspense, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { useTenant } from '@/components/TenantProvider';
 import { useModuleAccessLevel } from '@/components/ModuleAccessContext';
 import AppLogo from '@/components/AppLogo';
 import type { IndustrySlug } from '@/lib/auth';
 import { APP_IDENTITIES } from '@/lib/app-logos';
-import ChurchOperations from './ChurchOperations';
-import ConstructionOperations from './ConstructionOperations';
-import ConsignmentOperations from './ConsignmentOperations';
-import FoodTruckOperations from './FoodTruckOperations';
-import { PropertyWorkspaceEntry } from './PropertyPrivateCases';
-import PetServiceOperations from './PetServiceOperations';
 import styles from './industry-experience.module.css';
+
+// Load only the selected, authorized industry desk. The common shell and skip link
+// remain available while its chunk downloads; another industry is never requested here.
+const ChurchOperations=lazy(()=>import('./ChurchOperations'));
+const ConstructionOperations=lazy(()=>import('./ConstructionOperations'));
+const ConsignmentOperations=lazy(()=>import('./ConsignmentOperations'));
+const FoodTruckOperations=lazy(()=>import('./FoodTruckOperations'));
+const PropertyWorkspaceEntry=lazy(()=>import('./PropertyPrivateCases').then(module=>({default:module.PropertyWorkspaceEntry})));
+const PetServiceOperations=lazy(()=>import('./PetServiceOperations'));
+
+class IndustryDeskBoundary extends Component<{children:ReactNode;name:string},{unavailable:boolean}>{
+  state={unavailable:false};
+  static getDerivedStateFromError(){return {unavailable:true};}
+  render(){
+    return this.state.unavailable?<div role="alert">
+      <p>{this.props.name} could not open its work area.</p>
+      <button type="button" onClick={()=>window.location.reload()}>Reload this workspace</button>
+    </div>:this.props.children;
+  }
+}
 
 const identities = {
   'church-ops': { name: 'Church Ops', title: 'Ready for the next service', detail: 'Plan the service, cover open roles, and hand off to the next team.' },
@@ -67,14 +81,20 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
       <a className={styles.skip} href="#industry-desk">Skip to the work area</a>
     </header>
     {!canWrite && <p className={styles.readOnly} role="status">You have view-only access to this workspace.</p>}
-    <div id="industry-desk" className={styles.desk} tabIndex={-1}>{slug==='hoa-property-management'
+    <div id="industry-desk" className={styles.desk} tabIndex={-1}>
+      <IndustryDeskBoundary name={name}>
+        <Suspense fallback={<p role="status">Loading the {name} work area…</p>}>
+          {slug==='hoa-property-management'
       ? <PropertyWorkspaceEntry tenantId={tenantId} canWrite={canWrite} renderLegacy={()=><details className={styles.history}
           onToggle={event=>{if(event.currentTarget.open)setShowEarlierRecords(true);}}>
           <summary>Earlier v2 records</summary>
           <p>Records created in the original board are kept here. They are not automatically moved into the new workspace.</p>
           {showEarlierRecords&&<Legacy baseUrl={baseUrl} routePath={routePath}/>}
         </details>} />
-      : <Workspace tenantId={tenantId} canWrite={canWrite}/>}</div>
+      : <Workspace tenantId={tenantId} canWrite={canWrite}/>}
+        </Suspense>
+      </IndustryDeskBoundary>
+    </div>
     {slug!=='hoa-property-management'&&<details className={styles.history} onToggle={event => { if (event.currentTarget.open) setShowEarlierRecords(true); }}>
       <summary>Earlier v2 records</summary>
       <p>Records created in the original board are kept here. They are not automatically moved into the new workspace.</p>

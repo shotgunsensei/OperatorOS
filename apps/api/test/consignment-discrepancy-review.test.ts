@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseConsignmentDiscrepancyReview as parse,getConsignmentNotFoundSource as source,reviewStillMatchesStock as matches} from '../src/lib/industry/consignment-discrepancy-review.js';
+import {parseConsignmentDiscrepancyReview as parse,getConsignmentNotFoundSource as source,reviewStillMatchesStock as matches,parseConsignmentDiscrepancyReview,supportsMissingItemRecovery} from '../src/lib/industry/consignment-discrepancy-review.js';
 const stockId='10000000-0000-4000-8000-000000000001',countId='10000000-0000-4000-8000-000000000002';
 const raw={countId,stockId,expectedVersion:2,outcome:'located',reference:' rec-01 ',reason:' Recounted display shelf. ',reviewed:true};
 test('independently attested recount records only the supported evidence and disposition',()=>{
@@ -25,4 +25,27 @@ test('only unchanged on-floor version and exact sealed SKU can receive a conclus
   assert(!matches(parse(raw),observed,{...item,status:'sold'}));
   assert(!matches(parse(raw),observed,{...item,version:3}));
   assert(!matches(parse(raw),observed,{...item,data:{sku:'RECOUNT-02'}}));
+});
+test('later physical recovery is distinct from the original missing recount',()=>{
+ const evidenceId='10000000-0000-4000-8000-000000000003';
+ const recovery=parse({...raw,outcome:'located_after_recount',originalReviewId:evidenceId,originalReviewVersion:1});
+ assert.equal(recovery.originalReviewId,evidenceId);
+ assert.equal(recovery.outcome,'located_after_recount');
+ assert.throws(()=>parse({...raw,outcome:'located_after_recount'}));
+ assert.throws(()=>parse({...raw,originalReviewId:evidenceId,originalReviewVersion:1}));
+ assert.throws(()=>parse({...raw,outcome:'located_after_recount',originalReviewId:countId,originalReviewVersion:1}));
+});
+
+test('recovery requires a different manager and the exact original still-missing evidence',()=>{
+ const reviewId='10000000-0000-4000-8000-000000000003';
+ const command=parse({...raw,outcome:'located_after_recount',originalReviewId:reviewId,originalReviewVersion:1});
+ const observation={sku:'SYNTH-1',version:2};
+ const evidence={id:reviewId,version:1,createdByUserId:'manager-original',data:{
+   countId,stockId,sku:'SYNTH-1',expectedVersion:2,reference:'ORIGINAL-001',outcome:'still_missing',reviewerId:'manager-original',
+ }};
+ assert.equal(supportsMissingItemRecovery(evidence,command,observation,'manager-other'),true);
+ assert.equal(supportsMissingItemRecovery(evidence,command,observation,'manager-original'),false);
+ assert.equal(supportsMissingItemRecovery({...evidence,version:2},command,observation,'manager-other'),false);
+ for(const patch of [{outcome:'located'},{stockId:countId},{reference:command.reference},{reviewerId:'stranger'}])
+   assert.equal(supportsMissingItemRecovery({...evidence,data:{...evidence.data,...patch}},command,observation,'manager-other'),false);
 });

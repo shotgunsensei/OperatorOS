@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency} from '../lib/industry/construction-submission-packets.js';
+import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency,verifySubmissionResponse} from '../lib/industry/construction-submission-packets.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -70,6 +70,17 @@ export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager
     try{
       const {id,...parent}=p.data;
       const result=await recordSubmissionDeficiency(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/deficiencies/:findingId/verify-response',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=receiptPath.extend({findingId:uuid}).safeParse(r.params),digest=z.string().regex(/^[a-f0-9]{64}$/);
+    const c=z.object({requestId:uuid,digest,receiptId:uuid,responseId:uuid,successorDigest:digest,successorReceiptId:uuid}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,findingId,...parent}=p.data;
+      const result=await verifySubmissionResponse(scope(r,parent),id,findingId,c.data);
       return reply.code(result.replayed?200:201).send(result);
     }catch(e){return failure(reply,e);}
   });

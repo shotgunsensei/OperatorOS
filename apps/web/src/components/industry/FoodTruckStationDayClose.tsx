@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {foodRegisterApi as api,getActiveTenantId} from '@/lib/auth';
 import {stationMoney,stationCloseDayCsv,type StationCloseDay} from '@/lib/food-station-close-day';
+import FoodTruckShiftDiscrepancy from './FoodTruckShiftDiscrepancy';
 import {buttonStyles} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:44} as const;
 const labels={opening:'Opening cash',cash:'Cash applied',movements:'Net cash movements',refunds:'Cash refunds',expected:'Expected cash',
@@ -25,6 +26,13 @@ export default function FoodTruckStationDayClose({tenant,station}:{tenant:string
     finally{if(!ac.signal.aborted)setBusy(false);}
   }
   const csv=report?stationCloseDayCsv(report,station,day):null;
+  // Never use partial amounts or offset one drawer's discrepancy against another.
+  const gross=csv&&report?report.sealed.reduce((basis,row)=>{
+    const variance=BigInt(row.variance);
+    if(variance<0n){basis.short++;basis.shortage-=variance;}
+    if(variance>0n){basis.over++;basis.overage+=variance;}
+    return basis;
+  },{short:0,over:0,shortage:0n,overage:0n}):null;
   function download(){
     if(!csv)return;
     if(getActiveTenantId()!==tenant){setReport(null);setError('The workspace changed. Reload the station close comparison.');return;}
@@ -52,10 +60,17 @@ export default function FoodTruckStationDayClose({tenant,station}:{tenant:string
           <button type="button" style={button} onClick={download}>Download verified station cash CSV</button>
           <p>Snapshot at the check time. Only verified sealed cash drawers are exported; open drawers are counted separately, not included in amounts.</p>
         </div>:report.totals?<p>CSV unavailable: the selected station, window, and drawer amounts could not all be verified.</p>:null}
+        {gross&&(gross.short>0||gross.over>0)&&<section aria-label="Drawer discrepancies">
+          <h4>Review shortages and overages separately</h4>
+          <p>{gross.short} short {gross.short===1?'drawer':'drawers'} · {stationMoney(gross.shortage.toString())} total shortage</p>
+          <p>{gross.over} over {gross.over===1?'drawer':'drawers'} · {stationMoney(gross.overage.toString())} total overage</p>
+          <p>An overage in one drawer does not explain a shortage in another. Document each drawer against its own seal.</p>
+        </section>}
         <h4>Verified sealed drawers ({report.sealed.length})</h4>
         {report.sealed.map(row=><article key={row.drawerId}>
           <p>Drawer {row.drawerId} · closed {show(row.closedAt)}</p>
           <p>Expected cash {stationMoney(row.expected)} · Cashier counted {stationMoney(row.counted)} · Difference {stationMoney(row.variance)}</p>
+          {csv&&row.variance!=='0'&&<FoodTruckShiftDiscrepancy tenant={tenant} station={station} drawer={row.drawerId} stationSeal={row}/>}
         </article>)}
         <h4>Still open, not counted ({report.open.length})</h4>
         {report.open.map(row=><p key={row.drawerId}>Drawer {row.drawerId} · opened {show(row.openedAt)}{row.isCarryIn?' · Opened before this UTC window':''}</p>)}

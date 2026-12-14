@@ -268,3 +268,73 @@ test('390px closure explicitly confirms the exact resident follow-ups; changed n
   expect(writes).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px reviewer returns the exact private review, and an unconfirmed return recovers one redacted receipt',async({page,context})=>{
+ const id=randomUUID(),path='/'+id;
+ const row={id,status:'under_review',version:4,update:'The unchanged resident wording.'};
+ let calls=0,assigned=true;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path:route,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(route==='/access')return {status:200,body:{portalOnly:true,canReview:true}};
+  if(route==='/mine')return {status:200,body:{units:[],reports:[]}};
+  if(route==='/assigned')return {status:200,body:{assigned:assigned?[row]:[]}};
+  if(route===path+'/review')return {status:200,body:{...row,description,internalNote:'Private staff note.',canReturnToRouting:true}};
+  if(route===path+'/return-to-routing'&&method==='PUT'){
+   calls++;assigned=false;
+   expect(body).toEqual({expectedVersion:4,returnConfirmed:true});
+   return calls===1?{status:201,abort:true}:{status:200,body:{id,version:5,returnedToRouting:true}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByRole('button',{name:'Assigned reviews'}).click();
+ await page.getByRole('button',{name:new RegExp(id)}).click();
+ const evidence=page.getByRole('region',{name:'Private evidence'}),action=evidence.getByRole('button',{name:'Return review to routing'});
+ await expect(action).toBeDisabled();
+ await evidence.getByRole('checkbox',{name:'I am returning this assignment without closing the report.'}).check();
+ await action.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm whether this review was returned');
+ await expect(page.getByText(description,{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Retry the same case return'}).click();
+ await expect(page.getByText('Review returned to manager routing. The resident’s update did not change.')).toBeVisible();
+ await expect(page.getByRole('region',{name:'Assigned reports'})).toContainText('No private cases are assigned to you.');
+ await expect(evidence).toHaveCount(0);
+ expect(calls).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px manager sees oldest unassigned receipts without notes and routes the exact selected row',async({page,context})=>{
+ const oldId=randomUUID(),returnedId=randomUUID(),newReviewer=randomUUID();
+ const oldest={id:oldId,status:'received',version:1,reviewerId:null,update:null,receivedAt:'2026-12-09T10:00:00Z'};
+ const returned={id:returnedId,status:'under_review',version:5,reviewerId:null,update:null,receivedAt:'2026-12-14T10:00:00Z'};
+ let assigned=false;
+ await page.setViewportSize({width:390,height:844});
+ await installBundle(context,({path,method,query,body})=>{
+  if(path==='/access')return {status:200,body:{portalOnly:false,canRoute:true,canReview:false}};
+  if(path==='/routing-options')return {status:200,body:{units:[],residents:[],reviewers:[{id:newReviewer,name:'Synthetic next reviewer'}]}};
+  if(path==='/routing'){
+   expect(query.get('attention')).toBe('unassigned');
+   return {status:200,body:assigned?[oldest]:[oldest,returned]};
+  }
+  if(path==='/'+returnedId+'/reviewer'&&method==='PUT'){
+   expect(body).toEqual({expectedVersion:5,reviewerId:newReviewer});
+   assigned=true;return {status:200,body:{...returned,version:6}};
+  }
+  return {status:404};
+ },'entry');
+ await openFixture(page);
+ await page.getByRole('button',{name:'Private case routing'}).click();
+ const queue=page.getByRole('region',{name:'Case routing queue'});
+ await expect(queue.getByRole('combobox',{name:'Case queue'})).toHaveValue('unassigned');
+ const rows=queue.getByRole('form',{name:/Private case/});
+ await expect(rows).toHaveCount(2);
+ await expect(rows.nth(0)).toContainText(oldId);
+ const targeted=queue.getByRole('form',{name:'Private case '+returnedId});
+ await targeted.getByRole('combobox',{name:'Designated reviewer'}).selectOption(newReviewer);
+ await targeted.getByRole('button',{name:'Save reviewer assignment'}).click();
+ await expect(page.getByText('Reviewer assigned.',{exact:true})).toBeVisible();
+ await expect(targeted).toHaveCount(0);
+ await expect(rows).toHaveCount(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

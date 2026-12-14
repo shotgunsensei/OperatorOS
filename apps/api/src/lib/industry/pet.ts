@@ -250,8 +250,9 @@ export const petContract = {
     parse(raw:unknown):Data {
       const fields=['householdId','waiverId','petIds','service','contactName','contactPhone','privateNote'];
       const receipt=['acknowledger','ackSource','ackReference','ackActorId','ackAt'];
+      const linked=['supersedesIntakeId','supersedesIntakeVersion'];
       const has=(keys:string[])=>!!raw&&typeof raw==='object'&&keys.some(k=>Object.hasOwn(raw,k));
-      const r=exact(raw,[...fields,...(has(receipt.slice(0,3))?receipt.slice(0,3):[]),...(has(receipt.slice(3))?receipt.slice(3):[])]);
+      const r=exact(raw,[...fields,...(has(receipt.slice(0,3))?receipt.slice(0,3):[]),...(has(receipt.slice(3))?receipt.slice(3):[]),...(has(linked)?linked:[])]);
       if(typeof r.petIds!=='string'||r.petIds.length>470)throw new Error('PET_INTAKE_PETS_INVALID');
       const pets:unknown=JSON.parse(r.petIds);
       if(!Array.isArray(pets)||!pets.length||pets.length>12)throw new Error('PET_INTAKE_PETS_INVALID');
@@ -262,6 +263,11 @@ export const petContract = {
       if(!/^[+0-9() .-]+$/.test(contactPhone)||contactPhone.replace(/[^0-9]/g,'').length<7)throw new Error('PET_INTAKE_CONTACT_INVALID');
       const data:Data={householdId:id(r.householdId),waiverId:id(r.waiverId),petIds:JSON.stringify(petIds),service:r.service,
         contactName:string(r.contactName,100),contactPhone,privateNote:string(r.privateNote,500,false)};
+      if(has(linked)){
+        if(typeof r.supersedesIntakeVersion!=='number'||!Number.isSafeInteger(r.supersedesIntakeVersion)||
+          r.supersedesIntakeVersion<1||r.supersedesIntakeVersion>2147483646)throw new Error('PET_INTAKE_SOURCE_VERSION_INVALID');
+        Object.assign(data,{supersedesIntakeId:id(r.supersedesIntakeId),supersedesIntakeVersion:r.supersedesIntakeVersion});
+      }
       if(has(receipt.slice(0,3))){
         if(r.ackSource!=='in_person'&&r.ackSource!=='written_record')throw new Error('PET_INTAKE_ACK_SOURCE_INVALID');
         Object.assign(data,{acknowledger:string(r.acknowledger,100),ackSource:r.ackSource,ackReference:string(r.ackReference,240)});
@@ -271,7 +277,8 @@ export const petContract = {
     },
     validateState(next:{status:string;data:Data},current?:{status:string;data:Data}){
       if(current&&(current.status!=='pending'||!['acknowledged','voided'].includes(next.status)))throw new Error('Recorded intake cannot be edited.');
-      if(current&&['householdId','waiverId','petIds','service','contactName','contactPhone','privateNote'].some(key=>current.data[key]!==next.data[key]))
+      if(current&&['householdId','waiverId','petIds','service','contactName','contactPhone','privateNote',
+        'supersedesIntakeId','supersedesIntakeVersion'].some(key=>current.data[key]!==next.data[key]))
         throw new Error('Original intake details cannot be changed.');
       if((next.status==='acknowledged')!==Boolean(next.data.acknowledger))throw new Error('Record acknowledgement only when confirming intake.');
     },

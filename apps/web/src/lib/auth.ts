@@ -3362,7 +3362,7 @@ export type FoodShiftDiscrepancyOutcome='explained'|'followup_required';
 export type FoodShiftDiscrepancyInput={revision:number;basisDigest:string;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;reviewed:true};
 export type FoodShiftDiscrepancyClose={closeAt:string;openingFloatCents:number;appliedCashCents:string;movementNetCents:string;
   refundedCashCents:string;expectedCents:string;countedCents:number;varianceCents:string};
-export type FoodShiftDiscrepancyReview={revision:number;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;
+export type FoodShiftDiscrepancyReview={drawerId:string;stationId:string;basisDigest:string;revision:number;outcome:FoodShiftDiscrepancyOutcome;reason:string;sourceRef:string|null;
   reviewedBy:string|null;reviewedAt:string;frozenClose:FoodShiftDiscrepancyClose};
 export type FoodShiftDiscrepancy={basisDigest:string;close:FoodShiftDiscrepancyClose;operator:{id:string|null;name:string|null};
   nonzero:boolean;canReview:boolean;revision:number;reviews:FoodShiftDiscrepancyReview[]};

@@ -9,6 +9,8 @@ const readyType='construction_submission_ready_v1';
 const receiptType='construction_submission_receipt_v1';
 const deficiencyType='construction_submission_deficiency_v1';
 const responseType='construction_submission_deficiency_response_v1';
+const verificationType='construction_submission_deficiency_verification_v1';
+type VerificationInput={requestId:string;digest:string;receiptId:string;responseId:string;successorDigest:string;successorReceiptId:string};
 type DeficiencyCommand={requestId:string;digest:string;receiptId:string}&(
   {action:'report';requirementIndex:number;reportedOn:string;deficiency:'missing'|'unusable';reference:string}|
   {action:'record_response';findingId:string;successorId:string;successorDigest:string;successorReceiptId:string});
@@ -19,7 +21,7 @@ export type Requirement={label:string;reference:string};
 type ReadyInput={requestId:string;reviewToken:string};
 type ReceiptInput={requestId:string;externalReference:string;submittedOn:string;method:string};
 export class SubmissionPacketError extends Error{
-  constructor(readonly status:404|409,message:string){super(message);}
+  constructor(readonly status:403|404|409,message:string){super(message);}
 }
 const missing=()=>new SubmissionPacketError(404,'Permit or submission packet not found.');
 const blocked=(message:string)=>new SubmissionPacketError(409,message);
@@ -173,16 +175,31 @@ function displayResponse(row:Row){
   const {findingId,successorSerial,submittedOn}=row.data;
   return {id:row.id,findingId,successorSerial,submittedOn};
 }
+const displayVerification=(row:Row)=>({id:row.id,verifiedAt:row.createdAt.toISOString()});
 async function listDeficiencies(tx:Tx,s:Scope,packetId:string){
   const records=await tx.select().from(items).where(and(base(s),
-    sql`${items.itemType} in (${deficiencyType},${responseType}) AND ${items.data}->>'projectId'=${s.projectId}
-      AND ${items.data}->>'permitId'=${s.permitId} AND ${items.data}->>'packetId'=${packetId}`)).orderBy(items.createdAt,items.id).limit(29);
-  if(records.length>28)throw blocked('The exact deficiency archive cannot be verified.');
-  return records.filter(row=>row.itemType===deficiencyType).map(row=>{
+    sql`${items.itemType} in (${deficiencyType},${responseType},${verificationType}) AND ${items.data}->>'projectId'=${s.projectId}
+      AND ${items.data}->>'permitId'=${s.permitId} AND ${items.data}->>'packetId'=${packetId}`)).orderBy(items.createdAt,items.id).limit(43);
+  if(records.length>42)throw blocked('The exact deficiency archive cannot be verified.');
+  return Promise.all(records.filter(row=>row.itemType===deficiencyType).map(async row=>{
     const answers=records.filter(answer=>answer.itemType===responseType&&answer.data.findingId===row.id);
-    if(answers.length>1)throw blocked('The exact deficiency response cannot be verified.');
-    return {...displayFinding(row),response:answers[0]?displayResponse(answers[0]):null};
-  });
+    const verifications=records.filter(entry=>entry.itemType===verificationType&&entry.data.findingId===row.id);
+    if(answers.length>1||verifications.length>1)throw blocked('The exact deficiency response cannot be verified.');
+    const response=answers[0],verified=verifications[0];
+    const item={...displayFinding(row),response:response?displayResponse(response):null};
+    if(verified){
+      if(!response||verified.data.responseId!==response.id)
+        throw blocked('The exact verification receipt could not be matched to the recorded response.');
+      return {...item,verification:displayVerification(verified)};
+    }
+    if(!response||response.createdByUserId===s.actorId)return item;
+    const {successorId,successorDigest,successorReceiptId}=response.data;
+    if(typeof successorId!=='string'||typeof successorDigest!=='string'||typeof successorReceiptId!=='string')return item;
+    const [actual]=await tx.select({actorId:items.createdByUserId}).from(items).where(and(scoped(s,receiptType),
+      eq(items.id,successorReceiptId),sql`${items.data}->>'packetId'=${successorId} AND ${items.data}->>'packetDigest'=${successorDigest}`)).limit(1);
+    if(!actual?.actorId||actual.actorId===s.actorId)return item;
+    return {...item,reviewBinding:{responseId:response.id,successorDigest,successorReceiptId}};
+  }));
 }
 const normalized=(value:string)=>value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
 function frozenDocs(value:unknown):Requirement[]{
@@ -198,7 +215,16 @@ async function filedVersion(tx:Tx,s:Scope,id:string,digest:string,receiptId:stri
   const [receipt]=await tx.select().from(items).where(and(scoped(s,receiptType),eq(items.id,receiptId),
     sql`${items.data}->>'packetId'=${id} AND ${items.data}->>'packetDigest'=${digest}`)).limit(1);
   if(!receipt||typeof receipt.data.submittedOn!=='string')throw blocked('Choose the exact packet with its recorded actual-submission receipt.');
-  return {snap,submittedOn:receipt.data.submittedOn,docs:frozenDocs(snap.manifest.requirements)};
+  return {snap,receipt,submittedOn:receipt.data.submittedOn,docs:frozenDocs(snap.manifest.requirements)};
+}
+function requireCorrectedReference(original:Awaited<ReturnType<typeof filedVersion>>,next:Awaited<ReturnType<typeof filedVersion>>,finding:Row){
+  const old=original.docs[Number(finding.data.requirementIndex)];
+  const label=typeof finding.data.requirementLabel==='string'?normalized(finding.data.requirementLabel):'';
+  const matches=next.docs.filter(r=>normalized(r.label)===label);
+  if(next.snap.serial<=original.snap.serial||typeof finding.data.reportedOn!=='string'||next.submittedOn<finding.data.reportedOn||
+    !old||old.label!==finding.data.requirementLabel||old.reference!==finding.data.frozenReference||
+    matches.length!==1||normalized(matches[0].reference)===normalized(old.reference))
+    throw blocked('Choose a newer actually submitted packet with a corrected reference for this same requirement.');
 }
 export async function recordSubmissionDeficiency(s:Scope,packetId:string,c:DeficiencyCommand){
   return db.transaction(async tx=>{
@@ -230,13 +256,7 @@ export async function recordSubmissionDeficiency(s:Scope,packetId:string,c:Defic
       const [closed]=await tx.select().from(items).where(and(scoped(s,responseType),sql`${items.data}->>'findingId'=${finding.id}`)).limit(1);
       if(closed)throw blocked('This deficiency already has a recorded response.');
       const next=await filedVersion(tx,s,c.successorId,c.successorDigest,c.successorReceiptId);
-      const old=original.docs[Number(finding.data.requirementIndex)];
-      const label=typeof finding.data.requirementLabel==='string'?normalized(finding.data.requirementLabel):'';
-      const matches=next.docs.filter(r=>normalized(r.label)===label);
-      if(next.snap.serial<=original.snap.serial||typeof finding.data.reportedOn!=='string'||next.submittedOn<finding.data.reportedOn||
-        !old||old.label!==finding.data.requirementLabel||old.reference!==finding.data.frozenReference||
-        matches.length!==1||normalized(matches[0].reference)===normalized(old.reference))
-        throw blocked('Choose a newer actually submitted packet with a corrected reference for this same requirement.');
+      requireCorrectedReference(original,next,finding);
       data={...c,successorSerial:next.snap.serial,submittedOn:next.submittedOn};
     }
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,createdByUserId:s.actorId,
@@ -244,5 +264,43 @@ export async function recordSubmissionDeficiency(s:Scope,packetId:string,c:Defic
       data:{...strand(s),...data,packetId,inputDigest}}).returning();
     await audit(tx,s,saved,c.action==='report'?'deficiency_recorded':'deficiency_response_recorded');
     return {record:display(saved),replayed:false};
+  });
+}
+
+export async function verifySubmissionResponse(s:Scope,packetId:string,findingId:string,c:VerificationInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await permit(tx,s);
+    const original=await filedVersion(tx,s,packetId,c.digest,c.receiptId);
+    const [finding]=await tx.select().from(items).where(and(scoped(s,deficiencyType),eq(items.id,findingId),
+      sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'digest'=${c.digest} AND ${items.data}->>'receiptId'=${c.receiptId}`)).limit(1);
+    if(!finding)throw missing();
+    const [response]=await tx.select().from(items).where(and(scoped(s,responseType),eq(items.id,c.responseId),
+      sql`${items.data}->>'findingId'=${findingId} AND ${items.data}->>'packetId'=${packetId}
+        AND ${items.data}->>'digest'=${c.digest} AND ${items.data}->>'receiptId'=${c.receiptId}`)).limit(1);
+    if(!response||typeof response.data.successorId!=='string')throw blocked('Reload the exact recorded response evidence.');
+    if(!response.createdByUserId||response.createdByUserId===s.actorId)
+      throw new SubmissionPacketError(403,'A different manager must verify this response evidence.');
+    if(response.data.successorDigest!==c.successorDigest||response.data.successorReceiptId!==c.successorReceiptId)
+      throw blocked('Reload the exact recorded response evidence.');
+    const next=await filedVersion(tx,s,response.data.successorId,c.successorDigest,c.successorReceiptId);
+    if(!next.receipt.createdByUserId||next.receipt.createdByUserId===s.actorId)
+      throw new SubmissionPacketError(403,'A different manager must verify this response evidence.');
+    requireCorrectedReference(original,next,finding);
+    if(response.data.successorSerial!==next.snap.serial||response.data.submittedOn!==next.submittedOn)
+      throw blocked('The reported response no longer matches the exact corrected filing.');
+    const evidence={...strand(s),packetId,findingId,...c,successorId:next.snap.id,successorSerial:next.snap.serial};
+    const evidenceDigest=checksum(JSON.stringify({...evidence,tenantId:s.tenantId,actorId:s.actorId}));
+    const retries=await tx.select().from(items).where(and(scoped(s,verificationType),
+      sql`(${items.data}->>'findingId'=${findingId} OR ${items.data}->>'requestId'=${c.requestId})`)).limit(2);
+    if(retries.length){
+      if(retries.length!==1||retries[0].createdByUserId!==s.actorId||retries[0].data.evidenceDigest!==evidenceDigest)
+        throw blocked('This exact response already has independent verification evidence.');
+      return {receipt:displayVerification(retries[0]),replayed:true};
+    }
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:verificationType,createdByUserId:s.actorId,
+      title:'Verified filed deficiency response evidence',status:'recorded',data:{...evidence,evidenceDigest}}).returning();
+    await audit(tx,s,saved,'deficiency_response_evidence_verified');
+    return {receipt:displayVerification(saved),replayed:false};
   });
 }

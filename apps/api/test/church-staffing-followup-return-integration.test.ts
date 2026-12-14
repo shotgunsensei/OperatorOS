@@ -165,6 +165,34 @@ test('One independent return preserves the original completed staffing follow-up
     const ownerDone=check(await native('/'+sameManager.id+'/action',owner,{action:'complete',expectedVersion:ownerAck.version}),200).task;
     check(await native('/manager/task/'+sameManager.id+'/return',owner,{...returnCommand,expectedVersion:ownerDone.version,
       expectedCompletedAt:ownerDone.completedAt,requestId:crypto.randomUUID()}),409);
+    const verifyPath='/manager/task/'+linked.id+'/verify';
+    const verifiedInput={expectedVersion:newDone.version,expectedCompletedAt:newDone.completedAt,archiveId:archive.id,
+      closeoutId:sealed.id,requestId:crypto.randomUUID(),sourceReviewed:true,outcomeVerified:true};
+    check(await native(verifyPath,staff,verifiedInput),404);
+    check(await native(verifyPath,outsider,verifiedInput),404);
+    check(await native(verifyPath,owner,{...verifiedInput,outcomeVerified:false}),400);
+    check(await native(verifyPath,owner,{...verifiedInput,expectedVersion:done.version}),409);
+    check(await native(verifyPath,owner,{...verifiedInput,archiveId:crypto.randomUUID()}),404);
+    check(await native('/manager/task/'+sameManager.id+'/verify',owner,{...verifiedInput,expectedVersion:ownerDone.version,
+      expectedCompletedAt:ownerDone.completedAt}),409);
+    const finishes=await Promise.all([native(verifyPath,owner,verifiedInput),native(verifyPath,owner,verifiedInput)]);
+    assert.deepEqual(finishes.map(r=>r.statusCode).sort(),[200,201]);
+    const verification=finishes[0].json().receipt;
+    assert.deepEqual(finishes[1].json().receipt,verification);
+    check(await native(verifyPath,owner,{...verifiedInput,requestId:crypto.randomUUID()}),409);
+    const ownedAfter=check(await native('',staff),200).tasks.find((row:{id:string})=>row.id===linked.id);
+    assert.equal(ownedAfter.verifiedReceiptId,verification.id);
+    assert.equal(ownedAfter.completedAt,newDone.completedAt);
+    assert.equal(ownedAfter.acknowledgedAt,newDone.acknowledgedAt);
+    assert.equal(ownedAfter.returned.receiptId,returned.returnReceiptId);
+    assert.equal(ownedAfter.status,'completed');
+    check(await native(returnPath,owner,{...returnCommand,expectedVersion:ownedAfter.version,expectedCompletedAt:ownedAfter.completedAt}),409);
+    const [privateVerification]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),
+      eq(moduleWorkflowItems.id,verification.id),eq(moduleWorkflowItems.itemType,'industry_v1:church_service_staffing_followup_verification')));
+    assert.equal(privateVerification.data.expectedCompletedAt,newDone.completedAt);
+    assert.equal(privateVerification.data.sourceDigest,sealed.digest);
+    assert.equal(check(await list(),200).records.some((row:{id:string})=>row.id===verification.id),false);
+    assert.deepEqual(check(await read(completed),200).receipt,sealed);
 
 
   } finally {

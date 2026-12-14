@@ -26,12 +26,27 @@ export async function enforcePetIntake({tx,tenantId,kind,next,current,actorId,ba
   if(next.data.ackAt!==undefined||next.data.ackActorId!==undefined)throw badState('Acknowledgement receipt fields are assigned by the server.');
   if(next.status==='voided')return;
   if(latest?.id!==next.data.waiverId)throw badState('Use the current waiver edition. The previous edition is kept for history.');
+  const [household]=await tx.select({id:rows.id}).from(rows).where(and(scope(tenantId,'household'),
+    eq(rows.id,String(next.data.householdId)),eq(rows.status,'active'))).limit(1);
+  if(!household)throw notFound();
+  const petIds=JSON.parse(String(next.data.petIds)) as string[];
+  for (const petId of petIds){
+    const [profile]=await tx.select({id:rows.id}).from(rows).where(and(scope(tenantId,'pet_profile'),eq(rows.id,petId),
+      eq(rows.status,'active'),sql`${rows.data}->>'householdId'=${household.id}`)).limit(1);
+    if(!profile)throw notFound();
+  }
   if(!current){
-    const petIds=JSON.parse(String(next.data.petIds)) as string[];
-    for (const petId of petIds){
-      const [profile]=await tx.select({id:rows.id}).from(rows).where(and(scope(tenantId,'pet_profile'),eq(rows.id,petId),
-        sql`${rows.data}->>'householdId'=${next.data.householdId}`)).limit(1);
-      if(!profile)throw notFound();
+    if(typeof next.data.supersedesIntakeId==='string'){
+      const [source]=await tx.select().from(rows).where(and(scope(tenantId,'household_intake'),
+        eq(rows.id,next.data.supersedesIntakeId))).limit(1);
+      if(!source)throw notFound();
+      const [edition]=await tx.select({data:rows.data}).from(rows).where(and(scope(tenantId,'waiver_edition'),
+        eq(rows.id,String(source.data.waiverId)),eq(rows.status,'published'))).limit(1);
+      if(!['pending','acknowledged'].includes(source.status)||source.version!==next.data.supersedesIntakeVersion||
+        !edition||!latest||typeof edition.data.revision!=='number'||typeof latest.data.revision!=='number'||
+        edition.data.revision>=latest.data.revision||
+        ['householdId','petIds','service'].some(key=>source.data[key]!==next.data[key]))
+        throw badState('The exact older intake or edition changed. Reopen the original review; no replacement was recorded.');
     }
     const [duplicate]=await tx.select({id:rows.id}).from(rows).where(and(scope(tenantId,kind),sql`${rows.status}<>'voided'`,
       sql`${rows.data}->>'householdId'=${next.data.householdId} and ${rows.data}->>'waiverId'=${next.data.waiverId}

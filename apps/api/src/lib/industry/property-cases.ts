@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { isPropertyPortalOnly } from './property-case-fence.js';
+import { isPropertyPortalOnly, propertyModuleSlug } from './property-case-fence.js';
 
 export type PropertyActor = { tenantId: string; userId: string; manager: boolean };
 type Role = 'owner' | 'admin' | 'member' | 'viewer';
@@ -30,6 +30,11 @@ export class PropertyCaseError extends Error {
 const absent = () => new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict = () => new PropertyCaseError('HOA_CASE_CONFLICT');
 const receipt = (row: Row) => ({ id:row.case_id, status:row.status, version:row.version, update:row.public_note });
+const reviewerReturnKind='private_hoa_case_reviewer_return_v1';
+const returnKey=(actor:PropertyActor,id:string,version:number)=>{
+  const digest=createHash('sha256').update(JSON.stringify(['hoa-case-review-return-v1',actor.tenantId,id,version,actor.userId])).digest('hex');
+  return digest.slice(0,8)+'-'+digest.slice(8,12)+'-5'+digest.slice(13,16)+'-a'+digest.slice(17,20)+'-'+digest.slice(20,32);
+};
 
 async function member(client: PoolClient, tenant: string, user: string): Promise<Role> {
   const { rows } = await client.query<{role: Role}>(`
@@ -107,6 +112,15 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
     return row.reviewer_id === actor.userId && row.reporter_id !== actor.userId &&
       (await member(client,actor.tenantId,actor.userId)) !== 'viewer' &&
       !(await hasResidencyConflict(client,actor.tenantId,row.unit_id,actor.userId));
+  }
+
+  async function activeUnit(client:PoolClient,tenant:string,unitId:string|null,lock=false){
+    if(!unitId)return false;
+    const result=await client.query(`
+      SELECT 1 FROM module_workflow_items WHERE id=$1 AND tenant_id=$2 AND module_slug='hoa-property-management'
+        AND item_type='industry_v1:unit' AND status='active' AND deleted_at IS NULL ${lock?'FOR SHARE':''}
+    `,[unitId,tenant]);
+    return result.rows.length===1;
   }
 
   return {
@@ -296,10 +310,20 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async listRoutingQueue(actor: PropertyActor) {
+    async listRoutingQueue(actor: PropertyActor,needsReviewer=false) {
       if (!actor.manager) throw new PropertyCaseError('HOA_MANAGER_REQUIRED');
       return transaction(actor,async client=>{
         await assertRouting(client,actor);
+        if(needsReviewer){
+          const {rows}=await client.query<Pick<Row,'case_id'|'status'|'version'>&{created_at:Date}>(`
+            SELECT c.case_id,c.status,c.version,c.created_at FROM hoa_private_cases c
+            JOIN module_workflow_items u ON u.id=c.unit_id AND u.tenant_id=c.tenant_id
+              AND u.module_slug='hoa-property-management' AND u.item_type='industry_v1:unit' AND u.status='active' AND u.deleted_at IS NULL
+            WHERE c.tenant_id=$1 AND c.status!='closed' AND c.reviewer_id IS NULL
+            ORDER BY c.created_at,c.case_id LIMIT 100
+          `,[actor.tenantId]);
+          return rows.map(row=>({id:row.case_id,status:row.status,version:row.version,reviewerId:null,update:null,receivedAt:row.created_at.toISOString()}));
+        }
         const { rows } = await client.query<Row>(`
           SELECT case_id,status,version,public_note,reviewer_id FROM hoa_private_cases
           WHERE tenant_id=$1 AND status!='closed' ORDER BY created_at DESC,case_id LIMIT 100
@@ -333,7 +357,40 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       return transaction(actor,async client=>{
         const row = await find(client,actor.tenantId,id);
         if (!(await canReview(client,actor,row))) throw absent();
-        return { ...receipt(row), description:row.description, internalNote:row.internal_note };
+        return { ...receipt(row), description:row.description, internalNote:row.internal_note,
+          ...(row.status!=='closed'&&await activeUnit(client,actor.tenantId,row.unit_id)?{canReturnToRouting:true as const}:{}) };
+      });
+    },
+
+    async returnReviewToRouting(actor:PropertyActor,id:string,expectedVersion:number){
+      return transaction(actor,async client=>{
+        const row=await find(client,actor.tenantId,id,true);
+        const key=returnKey(actor,id,expectedVersion);
+        const result={id,version:expectedVersion+1,returnedToRouting:true as const};
+        const stored=await client.query<{status:string;data:Record<string,unknown>;created_by_user_id:string|null;deleted_at:Date|null}>(`
+          SELECT status,data,created_by_user_id,deleted_at FROM module_workflow_items
+          WHERE tenant_id=$1 AND id=$2 AND module_slug=$3 AND item_type=$4
+        `,[actor.tenantId,key,propertyModuleSlug,reviewerReturnKind]);
+        const prior=stored.rows[0];
+        if(prior){
+          if(prior.status!=='recorded'||prior.deleted_at||prior.created_by_user_id!==actor.userId||prior.data?.caseId!==id||
+            prior.data?.expectedVersion!==expectedVersion||prior.data?.returnedVersion!==result.version||row.version<result.version)throw conflict();
+          return {created:false,receipt:result};
+        }
+        if(!await canReview(client,actor,row))throw absent();
+        if(row.status==='closed'||row.version!==expectedVersion||!await activeUnit(client,actor.tenantId,row.unit_id,true))throw conflict();
+        const updated=await client.query<Row>(`
+          UPDATE hoa_private_cases SET reviewer_id=NULL,version=version+1,updated_at=now()
+          WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,version
+        `,[actor.tenantId,id]);
+        await log(client,actor,'reviewer_removed',row.unit_id,updated.rows[0]);
+        // Keep only the redacted actor-bound receipt: a lost reply must not require access to released evidence.
+        await client.query(`
+          INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+          VALUES ($1,$2,$3,$4,$5,'Private case reviewer return receipt','recorded',$6::jsonb)
+        `,[key,actor.tenantId,actor.userId,propertyModuleSlug,reviewerReturnKind,
+          JSON.stringify({caseId:id,expectedVersion,returnedVersion:result.version})]);
+        return {created:true,receipt:result};
       });
     },
 

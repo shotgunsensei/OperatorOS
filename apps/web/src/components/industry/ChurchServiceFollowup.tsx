@@ -13,7 +13,7 @@ const returnReasons:Record<ReturnReason,string>={
   'wrong-source-reviewed':'Wrong source reviewed',
   'operational-clarification-needed':'Operational clarification needed',
 };
-type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
+type Task={id:string;title:string;status:string;version:number;team:string;due:string;task:string;acknowledgedAt:string|null;completedAt:string|null;verifiedReceiptId?:string;returned?:{receiptId:string;reason:ReturnReason;priorCompletedAt:string}};
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
   const response=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -39,6 +39,8 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
   const [archive,setArchive]=useState<Archive|null>(null),[working,setWorking]=useState(false);
   const [returnReview,setReturnReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
   const [returnRecord,setReturnRecord]=useState<{task:Task;returnReceiptId:string}|null>(null);
+  const [verifyReview,setVerifyReview]=useState<{row:IndustryRecord;requestId:string}|null>(null);
+  const [verified,setVerified]=useState<Record<string,string>>({});
   const busy=useRef(false);
   const rows=records.filter(row=>row.kind==='church_service_followup'&&row.data.serviceId===service.id);
   async function inspect(){
@@ -70,6 +72,21 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
       setReturnRecord(result);setReturnReview(null);
     }).finally(()=>{busy.current=false;setWorking(false);});
   }
+  function verifyCompletion(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(disabled||busy.current||!verifyReview)return;
+    const {row,requestId}=verifyReview,fields=new FormData(event.currentTarget);
+    if(fields.get('sourceReviewed')!=='on'||fields.get('outcomeVerified')!=='on')return;
+    busy.current=true;setWorking(true);
+    void run(async()=>{
+      const {receipt}=await api<{receipt:{id:string;completionVersion:number}}>(tenantId,'/manager/task/'+row.id+'/verify',{
+        expectedVersion:row.version,expectedCompletedAt:row.data.completedAt,archiveId:row.data.staffingArchiveId,
+        closeoutId:row.data.staffingCloseoutId,requestId,sourceReviewed:true,outcomeVerified:true,
+      });
+      if(!receipt?.id||receipt.completionVersion!==row.version)throw new Error('The completion verification receipt was not confirmed.');
+      setVerified(previous=>({...previous,[row.id]:receipt.id}));setVerifyReview(null);
+    }).finally(()=>{busy.current=false;setWorking(false);});
+  }
   if(service.status!=='completed')return null;
   return <details>
     <summary>Team handoff and after-action tasks</summary>
@@ -88,14 +105,26 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
     <ul aria-label="Assigned follow-ups">{rows.map(row=>{
       const isLocalReturn=returnRecord?.task.id===row.id&&returnRecord.task.version>=row.version;
       const hasReturn=isLocalReturn||!!row.data.staffingReturnReceiptId;
+      const verification=verified[row.id]||row.data.staffingVerificationReceiptId;
       return <li key={row.id}>{row.title} · {String(row.data.team)} · {isLocalReturn?returnRecord.task.status:row.status}
         {!isLocalReturn&&row.data.acknowledgedAt?' · Owner acknowledged':''}{!isLocalReturn&&row.data.completedAt?' · Owner completed':''}
         {hasReturn&&<p>Original completion retained in the private review receipt. The existing owner keeps this task.</p>}
-        {row.status==='completed'&&!!row.data.staffingCloseoutId&&!!row.data.staffingArchiveId&&!!row.data.completedAt&&!hasReturn&&
-          <button type="button" disabled={disabled||working||!!returnReview} onClick={()=>setReturnReview({row,requestId:crypto.randomUUID()})}>
+        {verification&&<p role="status">Independently verified · Receipt {String(verification)}</p>}
+        {row.status==='completed'&&!!row.data.staffingCloseoutId&&!!row.data.staffingArchiveId&&!!row.data.completedAt&&!isLocalReturn&&!verification&&
+          <button type="button" disabled={disabled||working||!!returnReview||!!verifyReview} onClick={()=>setVerifyReview({row,requestId:crypto.randomUUID()})}>
+            Review final verification of {row.title}</button>}
+        {row.status==='completed'&&!!row.data.staffingCloseoutId&&!!row.data.staffingArchiveId&&!!row.data.completedAt&&!hasReturn&&!verification&&
+          <button type="button" disabled={disabled||working||!!returnReview||!!verifyReview} onClick={()=>setReturnReview({row,requestId:crypto.randomUUID()})}>
             Review return of {row.title}</button>}
       </li>;
     })}</ul>
+    {verifyReview&&<form aria-label="Verify exact staffing task completion" onSubmit={verifyCompletion}>
+      <p>{verifyReview.row.title} · Completed task v{verifyReview.row.version}. This records independent verification without changing the owner’s original completion or the archived run sheet.</p>
+      <label><input type="checkbox" name="sourceReviewed" required/> I checked this completion against its original staffing source.</label>
+      <label><input type="checkbox" name="outcomeVerified" required/> I independently verified the stated operational task was completed.</label>
+      <button type="submit" disabled={disabled||working}>Verify and close staffing follow-up</button>
+      <button type="button" disabled={working} onClick={()=>setVerifyReview(null)}>Leave completion unverified</button>
+    </form>}
     {returnReview&&<form aria-label="Return exact completed staffing follow-up" onSubmit={sendReturn}>
       <p>{returnReview.row.title} · Completed task v{returnReview.row.version}. The original receipt stays recorded. The same owner must acknowledge and complete again. No notice is sent.</p>
       <label>Reason for returning completion <select name="reason" required defaultValue=""><option value="">Choose a reason</option>
@@ -232,6 +261,7 @@ export default function ChurchServiceFollowupOwner(){
     {rows?.length===0&&<p>No tasks are assigned to this account.</p>}
     {rows?.map(row=><article key={row.id} aria-label={row.title}>
       <h2>{row.title}</h2><p>{row.team} · due {row.due} · {row.status}</p><p>{row.task}</p>
+      {row.verifiedReceiptId&&<p role="status">Independently verified · Receipt {row.verifiedReceiptId}</p>}
       {row.returned&&<section aria-label="Recorded return of previous completion">
         <p>{returnReasons[row.returned.reason]} · Return receipt {row.returned.receiptId}</p>
         <p>Prior completion kept: {row.returned.priorCompletedAt}. {row.status!=='completed'?'Acknowledge or finish the current task using the controls below.':'The returned task is complete.'}</p>

@@ -245,6 +245,27 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const secondRecount=await signedReview(recountBody(sealAgain,recountAgain,'RECOUNT-EVIDENCE-02','still_missing'));
     assert.equal(secondRecount.statusCode,201,secondRecount.body);
     assert.equal(secondRecount.json().data.outcome,'still_missing');
+    const originalMissingReview=secondRecount.json();
+    assert.equal(originalMissingReview.data.reviewedByMe,true);
+    const recoveryPayload={...recountBody(sealAgain,recountAgain,'RECOUNT-LOCATED-LATER'),
+      data:{...recountBody(sealAgain,recountAgain,'RECOUNT-LOCATED-LATER').data,outcome:'located_after_recount',
+        originalReviewId:originalMissingReview.id,originalReviewVersion:originalMissingReview.version}};
+    assert.equal((await signedReview(recoveryPayload)).statusCode,409);
+    assert.equal((await call('POST',inventory,recoveryPayload,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',inventory,recoveryPayload,outsider)).statusCode,404);
+    for(const changed of [{originalReviewVersion:2},{originalReviewId:recountSaved.id},{expectedVersion:recountAgain.version+1}]){
+      const denied=await call('POST',inventory,{...recoveryPayload,data:{...recoveryPayload.data,...changed}});
+      assert.equal(denied.statusCode,409);
+    }
+    const [beforeRecovery]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,recountAgain.id));
+    const recoveryRace=await Promise.all([call('POST',inventory,recoveryPayload),call('POST',inventory,recoveryPayload)]);
+    assert.deepEqual(recoveryRace.map(result=>result.statusCode).sort(),[200,201]);
+    assert.equal(recoveryRace[0].json().id,recoveryRace[1].json().id);
+    assert.equal(recoveryRace[0].json().data.originalReviewId,originalMissingReview.id);
+    const [afterRecovery]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,recountAgain.id));
+    const [retainedMissingReview]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalMissingReview.id));
+    assert.deepEqual(afterRecovery,beforeRecovery);
+    assert.equal(retainedMissingReview.data.outcome,'still_missing');
     const changedRecount=await createCycleItem('Stale discrepancy fixture','COUNT-STALE-DISCREPANCY');
     const staleSource=await checked('POST',inventory,cycleBody('COUNT-STALE-DISCREPANCY',[
       [changedRecount.id,changedRecount.version,'missing'],

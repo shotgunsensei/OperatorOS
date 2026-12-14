@@ -17,6 +17,7 @@ test('signed permit submission packet freezes checklist versions and records sep
   type Actor=Awaited<ReturnType<typeof createTestUser>>;
   const actors:Actor[]=[];
   let membership:{tenantId:string;userId:string}|undefined;
+  let verifierMembership:typeof membership;
   let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
   const base='/v1/modules/permit-warranty';
   const auth=(u:Actor)=>({
@@ -40,6 +41,11 @@ test('signed permit submission packet freezes checklist versions and records sep
     })));
     await db.insert(tenantUsers).values({...membership,role:'member'});
     await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    const verifierAccount=await createTestUser();actors.push(verifierAccount);
+    const verifier={...verifierAccount,currentTenantId:owner.currentTenantId};
+    verifierMembership={tenantId:owner.currentTenantId,userId:verifier.id};
+    await db.insert(tenantUsers).values({...verifierMembership,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...verifierMembership,moduleId:fixtureModule.id,accessLevel:'manager'});
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     // The root registration passes its existing effective manager resolver.
@@ -150,9 +156,28 @@ test('signed permit submission packet freezes checklist versions and records sep
     assert.deepEqual(latestIndex[2].manifest,first.manifest);
     assert.deepEqual(latestIndex[2].receipt,actual);
     assert.deepEqual(latestIndex[2].deficiencies,[{...finding,response:responded}]);
+    const verifyPath=deficiencies+'/'+finding.id+'/verify-response';
+    const verificationInput={requestId:randomUUID(),digest:first.digest,receiptId:actual.id,responseId:responded.id,successorDigest:later.digest,successorReceiptId:nextReceipt.id};
+    expectStatus(await call(staff,'POST',verifyPath,verificationInput),404);
+    expectStatus(await call(other,'POST',verifyPath,verificationInput),404);
+    expectStatus(await call(owner,'POST',verifyPath,verificationInput),403);
+    expectStatus(await call(verifier,'POST',verifyPath,{...verificationInput,successorReceiptId:unchangedReceipt.id}),409);
+    const verified=await Promise.all([call(verifier,'POST',verifyPath,verificationInput),call(verifier,'POST',verifyPath,verificationInput)]);
+    assert.deepEqual(verified.map(r=>r.statusCode).sort(),[200,201]);
+    assert.equal(verified[0].json().receipt.id,verified[1].json().receipt.id);
+    expectStatus(await call(verifier,'POST',verifyPath,{...verificationInput,requestId:randomUUID()}),409);
+    const verifiedFiled=expectStatus(await call(owner,'GET',basePath),200).packets.find((p:{id:string})=>p.id===first.id);
+    assert.equal(verifiedFiled.deficiencies[0].verification.id,verified[0].json().receipt.id);
+    assert.deepEqual(verifiedFiled.deficiencies[0].response,responded);
+    assert.equal(verifiedFiled.digest,first.digest);
+    assert.equal(verifiedFiled.receipt.id,actual.id);
     assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((row:{id:string})=>row.id===permit.id),stillPending);
   }finally{
     await app.close();
+    if(verifierMembership){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,verifierMembership.tenantId),eq(tenantUserModuleAccess.userId,verifierMembership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,verifierMembership.tenantId),eq(tenantUsers.userId,verifierMembership.userId)));
+    }
     if(membership){
       await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
       await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));

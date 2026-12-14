@@ -18,6 +18,8 @@ const version = z.number().int().min(1).max(2147483646);
 const empty = z.object({}).strict();
 const submit = z.object({unitId:uuid,description:z.string().trim().min(10).max(2000)}).strict();
 const assignment = z.object({expectedVersion:version,reviewerId:uuid.nullable()}).strict();
+const returnRouting=z.object({expectedVersion:version,returnConfirmed:z.literal(true)}).strict();
+const routingQuery=z.object({attention:z.literal('unassigned').optional()}).strict();
 const grant = z.object({active:z.boolean()}).strict();
 const review = z.object({expectedVersion:version,status:z.enum(['under_review','closed']),
   residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable(),
@@ -113,7 +115,10 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
     catch(error){return respond(reply,request,error);}
   });
   app.get(base+'/routing',read,async(request,reply)=>{
-    try {empty.parse(request.query);return await service.listRoutingQueue(actor(request));}
+    try {
+      const query=routingQuery.parse(request.query);
+      return await service.listRoutingQueue(actor(request),query.attention==='unassigned');
+    }
     catch(error){return respond(reply,request,error);}
   });
   app.put(base+'/:caseId',write,async(request,reply)=>{
@@ -135,6 +140,14 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
       const {expectedVersion,reviewerId}=assignment.parse(request.body);
       return await service.assignReviewer(actor(request),casePath.parse(request.params).caseId,expectedVersion,reviewerId);
     } catch(error){return respond(reply,request,error);}
+  });
+  app.put(base+'/:caseId/return-to-routing',write,async(request,reply)=>{
+    try {
+      empty.parse(request.query);
+      const {expectedVersion}=returnRouting.parse(request.body);
+      const result=await service.returnReviewToRouting(actor(request),casePath.parse(request.params).caseId,expectedVersion);
+      return reply.code(result.created?201:200).send(result.receipt);
+    }catch(error){return respond(reply,request,error);}
   });
   app.get(base+'/:caseId/review',read,async(request,reply)=>{
     try {

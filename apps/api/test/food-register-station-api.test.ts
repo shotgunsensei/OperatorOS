@@ -2133,6 +2133,36 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(balancedReview.canReview,false);
     assert.equal(check(await call('PUT',balancedAudit+'/'+randomUUID(),manager,{revision:0,basisDigest:balancedReview.basisDigest,
       outcome:'explained',reason:'Balanced no variance',sourceRef:null,reviewed:true}),409).code,'SHIFT_DISCREPANCY_BALANCED');
+    // Opposing variances must remain independently reviewable even when the exact station-day net is zero.
+    await(async()=>{
+      const witness='/stations/'+randomUUID(),short=randomUUID(),over=randomUUID(),cash=4000;
+      check(await call('PUT',witness,manager,{label:'Synthetic offset variance station',cashierId:cashier.id}),201);
+      check(await call('PUT',witness+'/drawers/'+short,cashier,{floatCents:cash}),201);
+      const low=check(await call('PUT','/drawers/'+short+'/close',cashier,{countedCents:cash-75}),201);
+      check(await call('PUT',witness+'/drawers/'+over,cashier,{floatCents:cash}),201);
+      const high=check(await call('PUT','/drawers/'+over+'/close',cashier,{countedCents:cash+75}),201);
+      const day=witness+'/history/daily-close?day='+low.closedAt.slice(0,10);
+      const two=check(await call('GET',day,manager),200);
+      assert.equal(two.status,'sealed_only');
+      assert.equal(two.totals.variance,'0');
+      assert.deepEqual(two.sealed.map((row:{variance:string})=>Number(row.variance)).sort((a:number,b:number)=>a-b),[-75,75]);
+      const review=witness+'/history/'+short+'/discrepancy', commandPath=review+'/'+randomUUID();
+      const basis=check(await call('GET',review,manager),200);
+      assert.equal(basis.close.closeAt,low.closedAt);
+      assert.equal(basis.close.varianceCents,'-75');
+      assert.equal(basis.canReview,true);
+      const cmd={revision:0,basisDigest:basis.basisDigest,outcome:'followup_required',reason:'Synthetic station cash variance follow-up',
+        sourceRef:null,reviewed:true};
+      const exact=check(await call('PUT',commandPath,manager,cmd),201);
+      assert.deepEqual(check(await call('PUT',commandPath,manager,cmd),200),exact);
+      assert.equal(check(await call('GET',review,manager),200).reviews.length,1);
+      assert.deepEqual(check(await call('GET','/drawers/'+short+'/close',manager),200),low);
+      assert.deepEqual(check(await call('GET','/drawers/'+over+'/close',manager),200),high);
+      const {observedAt:after,...sameSeals}=check(await call('GET',day,manager),200);
+      const {observedAt:before,...originalSeals}=two;
+      assert.ok(Date.parse(after)>=Date.parse(before));
+      assert.deepEqual(sameSeals,originalSeals);
+    })();
     const candidate=check(await call('GET',stopLedger+'/candidates',manager),200).drawers.find((entry:{id:string})=>entry.id===cleanDrawer);
     assert.ok(candidate);
     const links=await Promise.all([call('PUT',linkPath,manager,link),call('PUT',linkPath,manager,link)]);

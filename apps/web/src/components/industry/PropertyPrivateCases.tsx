@@ -24,8 +24,10 @@ import PropertyAssessmentReviewDesk from './PropertyAssessmentReviewDesk';
 
 type Status='received'|'under_review'|'closed';
 type Receipt={id:string;status:Status;version:number;update:string|null};
-type Review=Receipt & {description:string;internalNote:string|null};
-type RouteItem=Receipt & {reviewerId:string|null};
+type Review=Receipt & {description:string;internalNote:string|null;canReturnToRouting?:true};
+type RouteItem=Receipt & {reviewerId:string|null;receivedAt?:string};
+type ReturnDraft={id:string;version:number};
+type ReturnReceipt={id:string;version:number;returnedToRouting:true};
 type Unit={id:string;property:string;code:string};
 type Choice={id:string;name:string};
 type Mode='resident'|'reviewer'|'manager';
@@ -93,14 +95,18 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   const [announcement,setAnnouncement]=useState('');
   const [busy,setBusy]=useState(false);
   const [retryReady,setRetryReady]=useState(false);
+  const [routingFilter,setRoutingFilter]=useState<'unassigned'|'all'>('unassigned');
+  const [returnConfirmed,setReturnConfirmed]=useState(false);
+  const [returnRetry,setReturnRetry]=useState<ReturnDraft|null>(null);
+  const returnActive=useRef(false);
   const active=useRef<AbortController|null>(null);
   const residentForm=useRef<HTMLFormElement|null>(null);
   const unresolved=useRef<{id:string;unitId:string;description:string}|null>(null);
   const load=useCallback(async (signal:AbortSignal)=>{
-    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing',signal)};
+    if(mode==='manager') return {routing:await request<RouteItem[]>(tenantId,'/routing'+(routingFilter==='unassigned'?'?attention=unassigned':''),signal)};
     if(mode==='reviewer') return request<Overview>(tenantId,'/assigned',signal);
     return request<Overview>(tenantId,'/mine',signal);
-  },[mode,tenantId]);
+  },[mode,tenantId,routingFilter]);
 
   const run=useCallback(async(operation:(signal:AbortSignal)=>Promise<void>)=>{
     if(active.current) return;
@@ -232,7 +238,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   </ul>:<p>No follow-ups yet.</p>;
 
   function openReview(id:string) {
-    setSelected(null);setThread(null);setReviewStatus('under_review');setThreadConfirmed(false);
+    setSelected(null);setThread(null);setReviewStatus('under_review');setThreadConfirmed(false);setReturnConfirmed(false);
     void run(async signal=>{
       const detail=await request<Review>(tenantId,reference(id)+'/review',signal);
       if(followups)await readThread(id,signal,detail.status!=='closed');
@@ -262,6 +268,31 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     });
   }
 
+  function returnReview(draft:ReturnDraft){
+    if(mode!=='reviewer'||returnActive.current||active.current)return;
+    returnActive.current=true;setSelected(null);setThread(null);setThreadConfirmed(false);setReturnConfirmed(false);setAnnouncement('');
+    void run(async signal=>{
+      try{
+        const saved=await request<ReturnReceipt>(tenantId,reference(draft.id)+'/return-to-routing',signal,'PUT',{
+          expectedVersion:draft.version,returnConfirmed:true,
+        });
+        if(signal.aborted)return;
+        if(saved.id!==draft.id||saved.version!==draft.version+1||saved.returnedToRouting!==true)throw Error('Unconfirmed case return');
+        setReturnRetry(null);
+        setOverview(current=>({...current,assigned:(current?.assigned??[]).filter(row=>row.id!==draft.id)}));
+        setAnnouncement('Review returned to manager routing. The resident’s update did not change.');
+      }catch(problem){
+        if(signal.aborted)return;
+        if(problem instanceof CaseError&&[400,401,403,404,409].includes(problem.status)){
+          setReturnRetry(null);
+          throw problem;
+        }
+        setReturnRetry(draft);
+        setError('Could not confirm whether this review was returned. Retry the same case return.');
+      }finally{returnActive.current=false;}
+    });
+  }
+
   const closingWithNotes=reviewStatus==='closed'&&followups&&selected&&thread?.caseId===selected.id&&thread.notes.length>0;
   const mayConfirm=Boolean(closingWithNotes&&selected&&reviewedThread(selected,thread));
   return <section style={{display:'grid',gap:space.md}} aria-label="Private property case workspace">
@@ -269,7 +300,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
       <h1 style={{margin:0}}>{mode==='resident'?'Private concerns':mode==='manager'?'Route private cases':'Assigned private reviews'}</h1>
       <p style={{margin:0,color:semantic.textMuted}}>{mode==='resident'?'Report a concern and track the status privately. Not an emergency service.':
         mode==='manager'?'Designate a reviewer. This queue does not show the report or board notes.':'Only open cases that you are assigned to review.'}</p>
-      <button type="button" disabled={busy||retryFollowup} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
+      <button type="button" disabled={busy||retryFollowup||Boolean(returnRetry)} style={buttonStyles.secondary} onClick={refresh}>Refresh cases</button>
     </header>
     {mode==='resident'&&<section aria-labelledby={urgentTitle}
       style={{...card,borderInlineStart:`3px solid ${semantic.accentWarning}`}}>
@@ -282,6 +313,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     {busy&&<p role="status">Working…</p>}
     {error&&<p role="alert">{error}</p>}
     {announcement&&<p role="status" style={wrap}>{announcement}</p>}
+    {returnRetry&&<button type="button" style={buttonStyles.primary} disabled={busy}
+      onClick={()=>returnReview(returnRetry)}>Retry the same case return</button>}
     {overview&&mode==='resident'&&<div style={split}>
       <form ref={residentForm} aria-labelledby={residentFormTitle} style={card} onSubmit={submitReport}>
         <h2 id={residentFormTitle} style={{margin:0}}>Send a private concern</h2>
@@ -347,9 +380,16 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         </details>}
       </section>
       <section style={card} aria-label="Case routing queue">
-      {!overview.routing?.length&&<p>No open cases need routing.</p>}
-      {overview.routing?.map(row=><form key={row.id+':'+row.version} style={card} onSubmit={event=>route(event,row)}>
+      <label style={label}>Case queue<select value={routingFilter} disabled={busy} onChange={event=>{
+        setOverview(null);setAnnouncement('');setRoutingFilter(event.target.value==='all'?'all':'unassigned');
+      }}>
+        <option value="unassigned">Needs a reviewer (oldest first)</option><option value="all">All open cases</option>
+      </select></label>
+      {routingFilter==='unassigned'&&<small>Up to 100 open reports from active units, oldest first. No report content is shown.</small>}
+      {!overview.routing?.length&&<p>{routingFilter==='unassigned'?'No open reports from active units are awaiting a reviewer.':'No open cases to show.'}</p>}
+      {overview.routing?.map(row=><form key={row.id+':'+row.version} aria-label={'Private case '+row.id} style={card} onSubmit={event=>route(event,row)}>
         <strong style={wrap}>{row.id} · {statuses[row.status]}</strong>
+        {row.receivedAt&&<small>Received <time dateTime={row.receivedAt}>{row.receivedAt.slice(0,10)}</time> UTC</small>}
         <label style={label}>Designated reviewer<select name="reviewer" defaultValue={row.reviewerId??''} disabled={busy}>
           <option value="">No reviewer</option>
           {row.reviewerId&&!reviewerChoices.some(person=>person.id===row.reviewerId)&&<option value={row.reviewerId}>Existing assignment</option>}
@@ -361,7 +401,7 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     {overview&&mode==='reviewer'&&<div style={split}>
       <section style={card} aria-label="Assigned reports">
         {!overview.assigned?.length&&<p>No private cases are assigned to you.</p>}
-        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy}
+        {overview.assigned?.map(row=><button key={row.id} type="button" style={{...buttonStyles.secondary,...wrap}} disabled={busy||Boolean(returnRetry)}
           aria-pressed={selected?.id===row.id} onClick={()=>openReview(row.id)}>{statuses[row.status]} · {row.id}</button>)}
       </section>
       {selected&&<section style={card} aria-label="Private evidence">
@@ -386,6 +426,14 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
               <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
             <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
+        {selected.status!=='closed'&&selected.canReturnToRouting&&<form style={label} onSubmit={event=>{
+          event.preventDefault();if(returnConfirmed)returnReview({id:selected.id,version:selected.version});
+        }}>
+          <p style={{margin:0}}>Return this report for manager reassignment without changing the resident’s update. Unsaved edits are not sent, and your evidence access ends on return.</p>
+          <label><input type="checkbox" required checked={returnConfirmed} disabled={busy}
+            onChange={event=>setReturnConfirmed(event.target.checked)}/> I am returning this assignment without closing the report.</label>
+          <button style={buttonStyles.secondary} disabled={busy||!returnConfirmed}>Return review to routing</button>
+        </form>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close evidence view</button>
       </section>}
     </div>}

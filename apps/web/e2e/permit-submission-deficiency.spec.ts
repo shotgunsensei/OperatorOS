@@ -21,14 +21,18 @@ test('390px manager records a deficiency and links the corrected actual filing',
   const finding={id:'finding-a',requirementIndex:0,requirementLabel:'Site diagram',reportedOn:day,deficiency:'missing',
     reference:'MISSING-DIAGRAM',response:null};
   const answer={id:'answer-a',findingId:finding.id,successorSerial:2,submittedOn:day};
-  let writes=0;
+  const binding={responseId:answer.id,successorDigest:newer.digest,successorReceiptId:newer.receipt.id};
+  const verification={id:'review-1',verifiedAt:day+'T04:00:00Z'};
+  let writes=0,verifications=0,eligible=false,stale=false;
   await page.route('**/*',async(route)=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main></main>'});
     expect(request.headers()['x-tenant-id']).toBe(tenant);
     if(url.pathname===api)return route.fulfill({json:{review:{requirements:docs,draftVersion:1,missing:[],authority:'Synthetic authority'},
-      packets:[newer,{...packet,deficiencies:writes?[{...finding,response:writes===2?answer:null}]:[]}],nextBefore:null}});
+      packets:[newer,{...packet,deficiencies:writes?[{...finding,response:writes===2?answer:null,
+        ...(writes===2&&eligible&&!verifications?{reviewBinding:stale?{...binding,successorReceiptId:'mismatched'}:binding}:{}),
+        ...(verifications?{verification}:{})}]:[]}],nextBefore:null}});
     if(url.pathname===api+'/packet-old/deficiencies'&&request.method()==='POST'){
       const command=request.postDataJSON();
       if(!writes)expect(command).toMatchObject({action:'report',digest:packet.digest,receiptId:packet.receipt.id,
@@ -36,6 +40,10 @@ test('390px manager records a deficiency and links the corrected actual filing',
       else expect(command).toMatchObject({action:'record_response',digest:packet.digest,receiptId:packet.receipt.id,
         findingId:finding.id,successorId:newer.id,successorDigest:newer.digest,successorReceiptId:newer.receipt.id});
       writes++;return route.fulfill({json:{record:writes===1?finding:answer}});
+    }
+    if(url.pathname===api+'/packet-old/deficiencies/finding-a/verify-response'&&request.method()==='POST'){
+      expect(request.postDataJSON()).toEqual({...binding,requestId:expect.any(String),digest:packet.digest,receiptId:packet.receipt.id});
+      verifications++;return route.fulfill({status:201,json:{receipt:verification}});
     }
     return route.abort();
   });
@@ -53,6 +61,23 @@ test('390px manager records a deficiency and links the corrected actual filing',
   await desk.getByRole('button',{name:'Record corrected submission evidence'}).click();
   await expect(desk.getByText('Response documented: version 2',{exact:false})).toBeVisible();
   await expect(page.getByText('Recorded response evidence. No authority decision was recorded.')).toBeVisible();
+  const verify=desk.getByRole('button',{name:'Verify filed response evidence'});
+  await expect(verify).toHaveCount(0);
+  eligible=true;
+  await page.getByRole('button',{name:'Reload packet desk'}).click();
+  await expect(verify).toBeVisible();
+  stale=true;
+  await verify.click();
+  await expect(page.getByRole('alert')).toContainText('selected response evidence changed');
+  await expect(verify).toHaveCount(0);
+  expect(verifications).toBe(0);
+  stale=false;
+  await page.getByRole('button',{name:'Reload packet desk'}).click();
+  await verify.click();
+  await expect(desk.getByText('Verified internally · '+day+' UTC. No authority acceptance recorded.')).toBeVisible();
+  await expect(page.getByText('Actual submission recorded: '+day+' · SYNTHETIC-OLD')).toBeVisible();
+  await expect(verify).toHaveCount(0);
+  expect(verifications).toBe(1);
   expect(writes).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

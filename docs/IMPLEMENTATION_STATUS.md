@@ -7585,3 +7585,7 @@ exact-head checks remain required before release.
 ## 2026-12-07 - Pet Service check-in keeps the booked schedule
 
 Pet Service keeps date, start time, duration, assigned team member, and location fixed at check-in and afterward. Staff can still edit a booked visit before check-in and record follow-up at completion. Focused industry food/pet contract tests passed 7/7 via tsx on personal OperatorOS; no database, schema, billing, hosted build, or deployment changed.
+
+## 2026-12-14 - Six reviewed operating workflows and workspace startup
+
+Food Truck separates gross overages and shortages and can open the exact sealed drawer's existing discrepancy review. Consignment records later physical recovery without overwriting the original count. Church Ops and Permit & Warranty support independent review of exact completed evidence. HOA reviewers can return private assignments for manager rerouting. Pet Services can replace stale intake without copying an acknowledgement. Each industry desk now loads separately; the initial shared shell does not pull in the five unselected desks. These are draft changes, not a production or provider rollout.

@@ -373,10 +373,18 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
     if(d.kind==='cycle_discrepancy_review'){
+      if(d.data.outcome==='located_after_recount'){
+        expect(d.data).toMatchObject({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
+          originalReviewId:'saved-recount',originalReviewVersion:1,reference:'RECOUNT-RECOVERY-PHONE',reviewed:true});
+        const recovered=row('saved-recovery','cycle_discrepancy_review','Confirmed physical recovery','reviewed',{
+          ...d.data,reviewerId:'second-manager-fixture',
+        });
+        rows.push(recovered);return r.fulfill({status:201,json:recovered});
+      }
       expect(d.data).toEqual({countId:'sealed-by-other',stockId:'recount-fixture-item',expectedVersion:1,
         outcome:'still_missing',reference:'RECOUNT-PHONE-001',reason:'Checked both floor bins and the fitting-room shelf.',reviewed:true});
       const reviewed=row('saved-recount','cycle_discrepancy_review','Independent count discrepancy review','reviewed',
-        {...d.data,reviewerId:'other-manager-fixture'});
+        {...d.data,reviewerId:'other-manager-fixture',reviewedByMe:true});
       rows.push(reviewed);return r.fulfill({status:201,json:reviewed});
     }
     if(d.kind==='cycle_count'){
@@ -1232,6 +1240,23 @@ test('independent manager records a missing-item recount without stock changes a
  await expect(counts.getByText('No inventory or balances changed.',{exact:true})).toBeVisible();
  await expect(review).toHaveCount(0);
  expect(rows.filter(record=>record.kind==='cycle_discrepancy_review')).toHaveLength(1);
+ await expect(counts.getByText('A different manager must verify a later physical recovery.')).toBeVisible();
+ const missingIndex=rows.findIndex(record=>record.id==='saved-recount');
+ rows[missingIndex]={...rows[missingIndex],data:{...rows[missingIndex].data,reviewedByMe:false}};
+ const originalReview=structuredClone(rows[missingIndex]);
+ await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
+ await counts.getByText('Independent recount: still missing, stock-control review needed',{exact:true}).click();
+ await counts.getByText('Record later physical recovery',{exact:true}).click();
+ const recover=counts.getByRole('form',{name:'Confirm later recovery RECOUNT-DISH'});
+ await recover.getByLabel('Recovery evidence reference').fill('RECOUNT-RECOVERY-PHONE');
+ await recover.getByLabel('Where was the exact item found?').fill('The original marked dish was on the display shelf.');
+ await recover.getByRole('checkbox').check();
+ await recover.getByRole('button',{name:'Seal physical recovery evidence'}).click();
+ await expect(counts.getByText('Later physical recovery recorded · RECOUNT-RECOVERY-PHONE · Review saved-recovery. Original count and recount were preserved.',{exact:true})).toBeVisible();
+ expect(rows.find(record=>record.id==='saved-recount')).toEqual(originalReview);
+ expect(rows.filter(record=>record.kind==='cycle_discrepancy_review')).toHaveLength(2);
  expect(rows.filter(record=>record.kind!=='cycle_discrepancy_review')).toEqual(originalRows);
 });
 

@@ -7,7 +7,8 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Requirement={label:string;reference:string};
 type Review={requirements:Requirement[];draftVersion:number;missing:string[];readyForReview:boolean;alreadyReady:boolean;reviewToken:string|null;authority:string};
 type Receipt={id:string;externalReference:string;submittedOn:string;method:string};
-type Deficiency={id:string;requirementIndex:number;requirementLabel:string;reportedOn:string;deficiency:'missing'|'unusable';reference:string;response?:{id:string;successorSerial:number;submittedOn:string}|null};
+type ReviewBinding={responseId:string;successorDigest:string;successorReceiptId:string};
+type Deficiency={id:string;requirementIndex:number;requirementLabel:string;reportedOn:string;deficiency:'missing'|'unusable';reference:string;response?:{id:string;successorSerial:number;submittedOn:string}|null;verification?:{id:string;verifiedAt:string};reviewBinding?:ReviewBinding};
 type Packet={id:string;serial:number;digest:string;recordedAt:string;manifest:{requirements:Requirement[]};receipt?:Receipt|null;deficiencies?:Deficiency[]};
 type Desk={review:Review;packets:Packet[];nextBefore:number|null};
 const stack={display:'grid',gap:space.sm};
@@ -131,6 +132,38 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
         'Recorded deficiency for this exact filing. The readiness manifest and authority status are unchanged.');
     });
   }
+  function verifyResponse(packet:Packet,row:Deficiency){
+    if(!canWrite||!packet.receipt||!row.reviewBinding||working)return;
+    const binding=row.reviewBinding,receiptId=packet.receipt.id;
+    void run(async signal=>{
+      const readSelected=async()=>{
+        const fresh=await request<Desk>('?before='+String(packet.serial+1),{signal});
+        return fresh.packets.find(p=>p.id===packet.id&&p.digest===packet.digest&&p.receipt?.id===receiptId);
+      };
+      const same=(p:Packet)=>setIndex(old=>old?{...old,packets:old.packets.map(v=>v.id===p.id?p:v)}:old);
+      try{
+        const fresh=await readSelected();
+        const current=fresh?.deficiencies?.find(f=>f.id===row.id)?.reviewBinding;
+        if(signal.aborted)return;
+        if(!fresh||!current||current.responseId!==binding.responseId||current.successorDigest!==binding.successorDigest||
+          current.successorReceiptId!==binding.successorReceiptId)
+          throw new Error('The selected response evidence changed. Reload the packet desk before reviewing it.');
+        const input={digest:packet.digest,receiptId,...current};
+        const result=await request<{receipt:{id:string}}>('/'+packet.id+'/deficiencies/'+row.id+'/verify-response',{signal,method:'POST',
+          body:JSON.stringify({...input,requestId:remember('verify:'+packet.id+':'+row.id+':'+JSON.stringify(input))})});
+        const saved=await readSelected();
+        if(signal.aborted)return;
+        if(!saved||saved.deficiencies?.find(f=>f.id===row.id)?.verification?.id!==result.receipt.id)
+          throw new Error('Verification has not been confirmed. Reload the packet desk before taking another action.');
+        same(saved);
+        setNotice('Filed response evidence verified internally. No authority acceptance recorded.');
+      }catch(e){
+        if(!signal.aborted)setIndex(old=>old?{...old,packets:old.packets.map(p=>p.id!==packet.id?p:{...p,deficiencies:p.deficiencies?.map(
+          finding=>finding.id===row.id?{...finding,reviewBinding:undefined}:finding)})}:old);
+        throw e;
+      }
+    });
+  }
   async function download(packet:Packet,signal:AbortSignal){
     const content=JSON.stringify(packet.manifest);
     if(digested(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content)))!==packet.digest)
@@ -201,7 +234,11 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
           {(packet.deficiencies??[]).map(row=><article key={row.id} style={stack}>
             <strong>{row.requirementLabel} · {row.deficiency==='missing'?'Reported missing':'Reported unusable'}</strong>
             <p>{row.reportedOn} UTC · {row.reference}</p>
-            {row.response?<p>Response documented: version {row.response.successorSerial} · submitted {row.response.submittedOn} UTC.</p>:
+            {row.response?<><p>Response documented: version {row.response.successorSerial} · submitted {row.response.submittedOn} UTC.</p>
+              {row.verification?<p>Verified internally · {row.verification.verifiedAt.slice(0,10)} UTC. No authority acceptance recorded.</p>:
+                canWrite&&row.reviewBinding?<button style={buttonStyles.secondary} type="button" disabled={working}
+                  onClick={()=>verifyResponse(packet,row)}>Verify filed response evidence</button>:
+                  <p>Awaiting independent internal verification.</p>}</>:
               canWrite&&index.packets.some(p=>p.serial>packet.serial&&p.receipt)?<form onSubmit={e=>deficiency(e,packet,row)} style={stack}>
                 <label>Newer submitted packet <select name="successor" required defaultValue="">
                   <option value="" disabled>Choose the corrected version</option>

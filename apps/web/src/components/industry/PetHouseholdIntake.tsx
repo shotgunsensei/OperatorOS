@@ -1,6 +1,6 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -35,6 +35,9 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
 }){
   const [selected,setSelected]=useState('');
   const [invalid,setInvalid]=useState(false);
+  const [replacement,setReplacement]=useState<{id:string;version:number;tenantId:string;edition:string}|null>(null);
+  const contactInput=useRef<HTMLInputElement|null>(null);
+  useEffect(()=>{if(replacement)contactInput.current?.focus();},[replacement]);
   const [showEditionForm,setShowEditionForm]=useState(false);
   if(!store.canManage)return null;
   const household=households.find(row=>row.id===selected);
@@ -42,6 +45,11 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
   const current=editions[0];
   const cohort=pets.filter(row=>row.data.householdId===selected);
   const intake=store.records.filter(row=>row.kind==='household_intake'&&row.data.householdId===selected);
+  const source=replacement&&current?.id===replacement.edition&&intake.find(row=>row.id===replacement.id&&
+    row.tenantId===replacement.tenantId&&row.version===replacement.version&&row.data.waiverId!==current.id&&
+    ['pending','acknowledged'].includes(row.status));
+  const pinned=source?exactIntakePets(source.data.petIds,cohort.filter(pet=>pet.status==='active'&&pet.tenantId===source.tenantId)):null;
+  const needsReload=!!replacement&&(!source||!pinned);
   async function publish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=new FormData(event.currentTarget);
@@ -53,15 +61,16 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
   }
   async function record(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!current||!household)return;
+    if(!current||!household||!ready||store.refreshRequired||needsReload)return;
     const html=event.currentTarget,form=new FormData(html),petIds=form.getAll('pet');
     if(!petIds.length||petIds.length>12){setInvalid(true);return;}
     setInvalid(false);
     try{
       await store.create({kind:'household_intake',title:'Household intake',status:'pending',data:{householdId:household.id,
         waiverId:current.id,petIds:JSON.stringify(petIds),service:get(form,'service'),contactName:get(form,'contactName'),
-        contactPhone:get(form,'contactPhone'),privateNote:get(form,'privateNote')}});
-      html.reset();
+        contactPhone:get(form,'contactPhone'),privateNote:get(form,'privateNote'),
+        ...(source?{supersedesIntakeId:source.id,supersedesIntakeVersion:source.version}:{})}});
+      setReplacement(null);html.reset();
     }catch{}
   }
   async function confirm(event:FormEvent<HTMLFormElement>,row:Row){
@@ -85,18 +94,26 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
     {!current&&<p>Publish the first waiver edition before starting intake.</p>}
     {editions.map((waiver,index)=><details key={waiver.id}><summary>Edition {waiver.data.revision}{index===0?' (current)':''}</summary>
       <p style={css.terms}>{waiver.data.terms}</p></details>)}
-    {current&&<label style={css.label}>Intake household<select style={css.input} value={selected} onChange={event=>{setSelected(event.target.value);setInvalid(false);}}>
+    {current&&<label style={css.label}>Intake household<select style={css.input} value={selected} onChange={event=>{setSelected(event.target.value);setInvalid(false);setReplacement(null);}}>
       <option value="">Choose a household</option>{households.map(row=><option value={row.id} key={row.id}>{row.title}</option>)}
     </select></label>}
     {household&&cohort.length===0&&<p>Add a pet profile to this household before recording intake.</p>}
-    {canWrite&&current&&household&&cohort.length>0&&<form key={household.id+':'+current.id} aria-label="Record multi-pet intake" style={css.form}
+    {replacement&&<div>
+      {needsReload?<p role="status">The selected intake or edition changed. Reopen the original review.</p>:
+        <p role="status">Preparing a pending replacement with the same pets and service. Enter current contact details. No acknowledgement is copied.</p>}
+      <button type="button" style={buttonStyles.secondary} onClick={()=>setReplacement(null)}>Cancel replacement preparation</button>
+    </div>}
+    {canWrite&&current&&household&&cohort.length>0&&!needsReload&&<form key={household.id+':'+current.id+':'+(replacement?.id??'new')} aria-label="Record multi-pet intake" style={css.form}
       onSubmit={event=>void record(event)}>
-      <fieldset><legend>Pets on this intake</legend>{cohort.map(pet=><label key={pet.id} style={{display:'block'}}>
-        <input type="checkbox" name="pet" value={pet.id}/> {pet.title}</label>)}</fieldset>
+      <fieldset><legend>Pets on this intake</legend>{pinned?pinned.map(pet=><div key={pet.id}>
+        {pet.title}<input type="hidden" name="pet" value={pet.id}/></div>):
+        cohort.filter(pet=>pet.status==='active').map(pet=><label key={pet.id} style={{display:'block'}}>
+          <input type="checkbox" name="pet" value={pet.id}/> {pet.title}</label>)}</fieldset>
       {invalid&&<p role="alert">Select between 1 and 12 pets for this intake.</p>}
-      <label style={css.label}>Service<select name="service" style={css.input} required>{Object.entries(serviceNames).map(([value,label])=>
-        <option value={value} key={value}>{label}</option>)}</select></label>
-      <label style={css.label}>Emergency contact name<input name="contactName" style={css.input} required maxLength={100}/></label>
+      {source?<p>Service: {serviceNames[String(source.data.service)]}<input type="hidden" name="service" value={String(source.data.service)}/></p>:
+        <label style={css.label}>Service<select name="service" style={css.input} required>{Object.entries(serviceNames).map(([value,label])=>
+          <option value={value} key={value}>{label}</option>)}</select></label>}
+      <label style={css.label}>Emergency contact name<input ref={contactInput} name="contactName" style={css.input} required maxLength={100}/></label>
       <label style={css.label}>Emergency contact phone<input name="contactPhone" type="tel" style={css.input} required maxLength={32}/></label>
       <label style={css.label}>Private intake note<textarea name="privateNote" style={css.input} maxLength={500}/></label>
       <div><button style={buttonStyles.primary} disabled={!ready}>Record intake for edition {current.data.revision}</button></div>
@@ -120,7 +137,12 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
           if(window.confirm('Void this pending intake? The original record will be retained.'))
             void store.update(row,{status:'voided'}).catch(()=>{});
         }}>Void pending intake</button></div>}
-        {canWrite&&latest&&row.status==='pending'&&<form aria-label="Record received acknowledgement" style={css.form} onSubmit={event=>void confirm(event,row)}>
+        {canWrite&&current&&!latest&&household?.status==='active'&&matches.every(pet=>pet.status==='active')&&
+          ['pending','acknowledged'].includes(row.status)&&!intake.some(existing=>existing.status!=='voided'&&
+            existing.data.waiverId===current.id&&existing.data.petIds===row.data.petIds&&existing.data.service===row.data.service)&&
+          <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired}
+          onClick={()=>setReplacement({id:row.id,version:row.version,tenantId:row.tenantId,edition:current.id})}>Prepare current-edition replacement</button>}
+        {canWrite&&latest&&household?.status==='active'&&matches.every(pet=>pet.status==='active')&&row.status==='pending'&&<form aria-label="Record received acknowledgement" style={css.form} onSubmit={event=>void confirm(event,row)}>
           {waiver&&<details><summary>Review these exact terms</summary><p style={css.terms}>{waiver.data.terms}</p></details>}
           <label style={css.label}>Person who acknowledged<input name="acknowledger" required maxLength={100} style={css.input}/></label>
           <label style={css.label}>Evidence source<select name="ackSource" style={css.input}><option value="in_person">In person</option>

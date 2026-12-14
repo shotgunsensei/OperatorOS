@@ -757,6 +757,43 @@ test('pet manager records two pets against exact waiver terms and keeps private 
   expect(records.find(item=>item.kind==='household_intake')?.data.waiverId).toBe(records.find(item=>item.kind==='waiver_edition')?.id);
 });
 
+test('pet manager prepares an exact replacement intake with no copied contact or acknowledgement on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Willow household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('pine','pet_profile','Pine','active',{householdId:'house',species:'Cat'}),
+    row('other','pet_profile','Other pet','active',{householdId:'house',species:'Cat'}),
+    row('edition-one','waiver_edition','Edition one','published',{revision:1,terms:'Recorded first terms'}),
+    row('edition-two','waiver_edition','Edition two','published',{revision:2,terms:'Current exact terms'}),
+    row('source','household_intake','Historical record','acknowledged',{householdId:'house',waiverId:'edition-one',
+      petIds:'["moss","pine"]',service:'classes',contactName:'Prior contact',contactPhone:'555-555-0123',privateNote:'Prior note'})];
+  const writes:unknown[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Private household intake');
+  await desk.getByText('Household intake and waiver',{exact:true}).click();
+  await desk.getByLabel('Intake household').selectOption('house');
+  const historical=desk.getByRole('article',{name:'Moss, Pine intake',exact:true});
+  await historical.getByRole('button',{name:'Prepare current-edition replacement'}).click();
+  const form=desk.getByRole('form',{name:'Record multi-pet intake'});
+  await expect(form).toContainText('Service: Group classes');
+  await expect(form).not.toContainText('Other pet');
+  await expect(form.getByLabel('Emergency contact name')).toBeFocused();
+  await expect(form.getByLabel('Emergency contact name')).toHaveValue('');
+  await expect(form.getByLabel('Emergency contact phone')).toHaveValue('');
+  await expect(form.getByLabel('Private intake note')).toHaveValue('');
+  expect(writes).toEqual([]);
+  await form.getByLabel('Emergency contact name').fill('Current synthetic contact');
+  await form.getByLabel('Emergency contact phone').fill('555-555-0199');
+  await form.getByRole('button',{name:'Record intake for edition 2'}).click();
+  await expect(desk.getByText('Pending acknowledgement',{exact:true})).toBeVisible();
+  expect(writes).toEqual([expect.objectContaining({kind:'household_intake',status:'pending',data:{householdId:'house',
+    waiverId:'edition-two',petIds:'["moss","pine"]',service:'classes',contactName:'Current synthetic contact',
+    contactPhone:'555-555-0199',privateNote:'',supersedesIntakeId:'source',supersedesIntakeVersion:1}})]);
+  expect(records.find(row=>row.id==='source')).toMatchObject({status:'acknowledged',version:1});
+  expect(await desk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('pet intake keeps incomplete historical evidence from blocking the manager desk',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const shared={householdId:'house',service:'training',waiverId:'edition'};

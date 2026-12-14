@@ -519,10 +519,27 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const v2=check(await post(pet,waiverPayload(2,'Synthetic revised terms: review both entry procedures.')),201);
     check(await post(pet,input),409);
     check(await post(pet,intakeVisit(intakeB.id,'13:45'),staff),409);
+    const followUp=intakeFor(v2.id,[intakeA.id,intakeB.id]);
+    const linkedIntake={...followUp,data:{...followUp.data,contactName:'Fresh synthetic confirmation',supersedesIntakeId:waiverReceipt.id,
+      supersedesIntakeVersion:waiverReceipt.version}};
+    check(await post(pet,{...linkedIntake,data:{...linkedIntake.data,supersedesIntakeVersion:waiverReceipt.version-1}}),409);
+    check(await post(pet,{...linkedIntake,data:{...linkedIntake.data,petIds:JSON.stringify([intakeA.id])}}),409);
+    check(await post(pet,{...linkedIntake,data:{...linkedIntake.data,service:'classes'}}),409);
+    const linkedReview=check(await post(pet,linkedIntake),201);
+    assert.equal(linkedReview.status,'pending');
+    assert.equal(linkedReview.data.ackActorId,undefined);
+    assert.equal(linkedReview.data.contactName,'Fresh synthetic confirmation');
+    assert.equal(linkedReview.data.supersedesIntakeId,waiverReceipt.id);
+    check(await post(pet,linkedIntake),409);
+    check(await post(pet,intakeVisit(intakeB.id,'13:45'),staff),409);
+    check(await patch(pet,linkedReview,{status:'voided'}),200);
     const onlyA=intakeFor(v2.id,[intakeA.id]);
     const mistake=check(await post(pet,onlyA),201);
     check(await patch(pet,mistake,{status:'voided'}),200);
     const renewed=check(await post(pet,onlyA),201);
+    await db.update(moduleWorkflowItems).set({status:'inactive'}).where(eq(moduleWorkflowItems.id,intakeA.id));
+    check(await patch(pet,renewed,intakeAck),404);
+    await db.update(moduleWorkflowItems).set({status:'active'}).where(eq(moduleWorkflowItems.id,intakeA.id));
     check(await patch(pet,renewed,intakeAck),200);
     check(await post(pet,intakeVisit(intakeA.id,'14:15'),staff),201);
     check(await post(pet,intakeVisit(intakeB.id,'13:45'),staff),409);

@@ -13,7 +13,7 @@ const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/private-cases';
 type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
 
-test('private HOA case HTTP boundary rejects unrelated and revoked sessions and never shares review notes', async ()=>{
+test('private HOA case supports exact reviewer return and manager handoff without disclosing evidence', async ()=>{
   await ensureSchemaReady();
   const dbTarget=new URL(databasePool.options.connectionString ?? '');
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
@@ -34,22 +34,22 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<5;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider]=users;
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,backupReviewer]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
     const otherModule=await createTestModule('consignment');
     modules.push(otherModule.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,backupReviewer].map(user=>({
       tenantId:tenant,userId:user.id,role:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
     await db.insert(tenantModules).values({tenantId:tenant,moduleId:otherModule.id,status:'enabled',source:'admin',allowAllMembers:true});
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,backupReviewer].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -203,6 +203,82 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.deepEqual((await call('GET','/'+id,resident)).json(),{id,status:'closed',version:6,update:'Synthetic repair reviewed.'});
     assert.doesNotMatch(closed.body,/digest|Private close note/);
     assert.equal((await call('GET',path,resident)).json().closureBasis,undefined);
+    const oldestId=randomUUID(),handoffId=randomUUID(),handoff='/'+handoffId;
+    assert.equal((await call('PUT','/'+oldestId,resident,{unitId:unit.id,description:'Oldest synthetic concern awaiting attention.'})).statusCode,201);
+    await databasePool.query("UPDATE hoa_private_cases SET created_at=now()-INTERVAL '7 days' WHERE tenant_id=$1 AND case_id=$2",[tenant,oldestId]);
+    assert.equal((await call('PUT',handoff,resident,{unitId:unit.id,description})).statusCode,201);
+    assert.equal((await call('PUT',handoff+'/reviewer',manager,{expectedVersion:1,reviewerId:reviewer.id})).statusCode,200);
+    assert.equal((await call('PATCH',handoff+'/review',reviewer,{
+      expectedVersion:2,status:'under_review',residentUpdate:'The original resident-facing update.',internalNote:'EXACT PRIVATE BOARD NOTE',
+    })).statusCode,200);
+    const earlier=(await call('GET',handoff+'/review',reviewer)).json();
+    const unreadReply=await call('PUT',handoff+'/follow-ups/'+randomUUID(),resident,{note:'EXACT PRIVATE RESIDENT FOLLOW-UP'});
+    assert.equal(unreadReply.statusCode,201,unreadReply.body);
+    const command=handoff+'/return-to-routing';
+    const exactReturn={expectedVersion:4,returnConfirmed:true};
+    assert.equal((await call('PUT',command,reviewer,{...exactReturn,returnConfirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',command,reviewer,{...exactReturn,expectedVersion:earlier.version})).statusCode,409);
+    assert.equal((await call('PUT',command,resident,exactReturn)).statusCode,404);
+    assert.equal((await call('PUT',command,backupReviewer,exactReturn)).statusCode,404);
+    assert.equal((await call('PUT',command,outsider,exactReturn,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT','/'+id+'/return-to-routing',reviewer,{...exactReturn,expectedVersion:6})).statusCode,409);
+    assert.equal((await call('GET',handoff+'/review',reviewer)).json().canReturnToRouting,true);
+    const beforeQueue=(await call('GET','/routing?attention=unassigned',manager)).json();
+    assert.deepEqual(beforeQueue.map((row:{id:string})=>row.id),[oldestId]);
+    const returned=await Promise.all([call('PUT',command,reviewer,exactReturn),call('PUT',command,reviewer,exactReturn)]);
+    assert.deepEqual(returned.map(q=>q.statusCode).sort(),[200,201],returned.map(q=>q.body).join('\n'));
+    assert.deepEqual(returned[0].json(),{id:handoffId,version:5,returnedToRouting:true});
+    assert.deepEqual(returned[0].json(),returned[1].json());
+    assert.equal((await call('GET',handoff+'/review',reviewer)).statusCode,404);
+    assert.equal((await call('GET',handoff+'/follow-ups',reviewer)).statusCode,404);
+    assert.equal((await call('PATCH',handoff+'/review',reviewer,{
+      expectedVersion:5,status:'under_review',residentUpdate:'Old reviewer no longer has access.',internalNote:null,
+    })).statusCode,404);
+    assert.deepEqual((await call('GET','/assigned',reviewer)).json().assigned.map((row:{id:string})=>row.id),[id]);
+    assert.deepEqual((await call('GET',handoff,resident)).json(),{
+      id:handoffId,status:'under_review',version:5,update:'The original resident-facing update.',
+    });
+    assert.equal((await call('GET','/routing?attention=unassigned',resident)).statusCode,403);
+    assert.equal((await call('GET','/routing?attention=unassigned',reviewer)).statusCode,403);
+    const needs=await call('GET','/routing?attention=unassigned',manager);
+    assert.equal(needs.statusCode,200,needs.body);
+    assert.deepEqual(needs.json().map((row:{id:string})=>row.id),[oldestId,handoffId]);
+    assert.equal(needs.headers['cache-control'],'no-store');
+    assert.deepEqual(needs.json()[1],{id:handoffId,status:'under_review',version:5,reviewerId:null,update:null,receivedAt:needs.json()[1].receivedAt});
+    assert.match(needs.json()[1].receivedAt,/Z$/);
+    assert.doesNotMatch(needs.body,/EXACT PRIVATE|original resident-facing|Synthetic private concern/);
+    const [retiredUnit]=await db.insert(moduleWorkflowItems).values({
+      tenantId:tenant,createdByUserId:manager.id,moduleSlug:slug,itemType:'industry_v1:unit',title:'Synthetic retired unit',status:'archived',
+      data:{propertyName:'Retired fixture',unitCode:'X-01'},
+    }).returning();
+    await databasePool.query(`INSERT INTO hoa_private_cases(tenant_id,case_id,unit_id,reporter_id,description)
+      VALUES($1,$2,$3,$4,$5)`,[tenant,randomUUID(),retiredUnit.id,resident.id,'Unassigned report on a retired synthetic unit.']);
+    assert.deepEqual((await call('GET','/routing?attention=unassigned',manager)).json().map((row:{id:string})=>row.id),[oldestId,handoffId]);
+    assert.equal((await call('PUT','/portal-only/'+backupReviewer.id,manager,{})).statusCode,200);
+    assert.equal((await call('PUT',handoff+'/reviewer',manager,{expectedVersion:5,reviewerId:backupReviewer.id})).statusCode,200);
+    assert.equal((await call('GET',handoff+'/review',backupReviewer)).json().internalNote,'EXACT PRIVATE BOARD NOTE');
+    assert.deepEqual((await call('GET',handoff+'/follow-ups',backupReviewer)).json().followups,[unreadReply.json()]);
+    assert.equal((await readGeneric(backupReviewer,'industry-operations')).json().code,'HOA_PORTAL_ONLY');
+    assert.deepEqual((await call('GET','/routing?attention=unassigned',manager)).json().map((row:{id:string})=>row.id),[oldestId]);
+    const finalRetry=await call('PUT',command,reviewer,exactReturn);
+    assert.equal(finalRetry.statusCode,200,finalRetry.body);
+    assert.deepEqual(finalRetry.json(),returned[0].json());
+    assert.equal((await call('PUT',command,reviewer,{...exactReturn,expectedVersion:5})).statusCode,404);
+    const audit=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_case_audit
+      WHERE tenant_id=$1 AND actor_id=$2 AND case_id=$3 AND case_version=5 AND event='reviewer_removed'`,[tenant,reviewer.id,handoffId]);
+    assert.equal(audit.rows[0].n,1);
+    const markers=await databasePool.query<{id:string;data:Record<string,unknown>}>(`SELECT id,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type='private_hoa_case_reviewer_return_v1'`,[tenant,slug]);
+    assert.equal(markers.rows.length,1);
+    assert.deepEqual(markers.rows[0].data,{caseId:handoffId,expectedVersion:4,returnedVersion:5});
+    const ordinary=(await readGeneric(manager,'industry-operations')).body;
+    assert.ok(!ordinary.includes(markers.rows[0].id)&&!ordinary.includes('EXACT PRIVATE'));
+    const writeAttempt=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+markers.rows[0].id,
+      headers:signed(manager),payload:{expectedVersion:1,title:'Do not rewrite a private return receipt'}});
+    assert.equal(writeAttempt.statusCode,404,writeAttempt.body);
+    await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
+      eq(tenantUserModuleAccess.tenantId,tenant),eq(tenantUserModuleAccess.userId,backupReviewer.id),eq(tenantUserModuleAccess.moduleId,module.id)));
+    assert.equal((await call('PUT',command,backupReviewer,{expectedVersion:6,returnConfirmed:true})).statusCode,403);
     assert.equal((await call('PUT','/portal-only/'+reviewer.id,manager,{})).statusCode,200);
     assert.equal((await readGeneric(reviewer,'work-items')).json().code,'HOA_PORTAL_ONLY');
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(

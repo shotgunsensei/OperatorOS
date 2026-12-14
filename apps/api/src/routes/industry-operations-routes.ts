@@ -127,6 +127,8 @@ type Item = typeof items.$inferSelect;
 const represent = ({ id, tenantId, itemType, title, status, data, version, updatedAt, createdByUserId }: Item, actorId?: string) => {
   let visible=data;
   if(itemType===typeName('cycle_count')) visible={...data,sealedByMe:Boolean(actorId&&actorId===createdByUserId)};
+  if(itemType===typeName('cycle_discrepancy_review')&&data.outcome==='still_missing')
+    visible={...data,reviewedByMe:Boolean(actorId&&actorId===createdByUserId)};
   if(itemType===typeName('crew_ack')&&actorId===createdByUserId) visible={...data,acknowledgedByMe:true};
   if(itemType===typeName('stock_item')&&status==='held'){
     const {holdBy,...publicData}=data;
