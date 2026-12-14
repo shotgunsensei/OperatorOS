@@ -1,0 +1,324 @@
+import { expect, test, type BrowserContext } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:48023';
+const planId=randomUUID();
+const base='/api/modules/hoa-property-management/preventive-work-orders';
+const root=base+'/'+planId;
+const tenantId=randomUUID();
+const unitId=randomUUID();
+const native='/api/modules/hoa-property-management/industry-operations';
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;query?:URLSearchParams;
+})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly:boolean|"batch"|"correction"=false) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import {useState} from 'react';
+      import PropertyPreventiveWorkOrderDesk from './PropertyPreventiveWorkOrderDesk';
+      import PropertyPreventiveMaintenance from './PropertyPreventiveMaintenance';
+      import PropertyOperations from './PropertyOperations';
+      const tenantId=${JSON.stringify(tenantId)};
+      function Fixture(){
+        const [order,setOrder]=useState(null);
+        if(${JSON.stringify(nativeOnly==='batch'||nativeOnly==='correction')})return <PropertyPreventiveMaintenance tenantId={tenantId}/>;
+        return (${JSON.stringify(nativeOnly===true)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
+          <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
+      }
+      createRoot(document.getElementById('root')!).render(<Fixture/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(nativeOnly==='batch'&&(url.pathname==='/api/modules/hoa-property-management/preventive-maintenance'||url.pathname.startsWith(base+'/batches'))){
+      const path=url.pathname.startsWith(base)?url.pathname.slice(base.length):'/agenda';
+      const result=fixture({path,method:req.method(),headers:req.headers(),body:req.postData()?req.postDataJSON():null});
+      if(result.abort)return route.abort('failed');
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
+    if(nativeOnly==='correction'&&url.pathname.startsWith('/api/modules/hoa-property-management/preventive-maintenance')){
+      const path=url.pathname.slice('/api/modules/hoa-property-management/preventive-maintenance'.length)||'/agenda';
+      const result=fixture({path,method:req.method(),headers:req.headers(),body:null});
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
+    if(url.pathname===native){
+      const result=fixture({path:'/native',method:req.method(),headers:req.headers(),body:null});
+      return route.fulfill({status:result.status,json:result.body??{}});
+    }
+    if(url.pathname.startsWith(base+'/origins/')){
+      const result=fixture({path:url.pathname.slice(base.length),method:req.method(),headers:req.headers(),body:null,query:url.searchParams});
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+
+test('390px verifies due source and records one unassigned work order',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const digest='a'.repeat(64),receipt={workOrderId:randomUUID(),dueOn:'2026-02-10',unitId,sourceDigest:digest};
+ let created=false,withhold=false,wrongOrigin=false,originReads=0;
+ await installBundle(context,({path,method,body,query})=>{
+  if(path==='/native'){
+   const updatedAt='2026-02-10T00:00:00.000Z';
+   return {status:200,body:{capabilities:{manager:true},records:[
+    {id:receipt.workOrderId,tenantId,kind:'maintenance',status:'reported',version:1,title:'Exact preventive order',data:{unitId,category:'other',dueDate:receipt.dueOn},updatedAt},
+    {id:randomUUID(),tenantId,kind:'maintenance',status:'reported',version:1,title:'Other maintenance',data:{unitId,category:'other',dueDate:receipt.dueOn},updatedAt},
+   ]}};
+  }
+  if(path==='/origins/'+receipt.workOrderId){
+   expect(method).toBe('GET');
+   expect(Object.fromEntries(query!)).toEqual({expectedVersion:'1'});
+   originReads++;
+   return {status:200,body:{...receipt,planId,unitId:wrongOrigin?randomUUID():unitId,workVersion:1,workState:'reported',
+     privateInspectionNote:'Fixture: do not display arbitrary fields'}};
+  }
+  if(path==='/history')return {status:200,body:{receipts:created?[{...receipt,workState:'reported'}]:[],more:false}};
+  if(path==='/occurrences/2026-02-10'&&method==='GET')return {status:200,body:{status:'eligible',sourceDigest:digest,
+    receipt:created?receipt:null,workState:created?(withhold?'work-order-unavailable':'reported'):null,canCreate:!created}};
+  if(path==='/occurrences/2026-02-10'&&method==='PUT'){
+   expect(body).toEqual({sourceDigest:digest,internalOrderConfirmed:true});created=true;return {status:201,body:receipt};
+  }
+  return {status:404};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByRole('checkbox',{name:/I verified this exact current/}).check();
+ await page.getByRole('button',{name:'Record one internal work order'}).click();
+ await expect(page.getByRole('status')).toHaveText('Internal work order recorded. Not assigned or dispatched.');
+ await expect(page.getByText(/Native work state: reported/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'Record one internal work order'})).toHaveCount(0);
+ await page.getByText('Work order receipt history',{exact:true}).click();
+ await expect(page.getByText('2026-02-10: '+receipt.workOrderId+' (reported)')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ const link=page.getByRole('button',{name:'Open linked work order',exact:true});
+ withhold=true;
+ await link.click();
+ await expect(page.getByRole('alert')).toContainText('no longer available');
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ withhold=false;
+ await page.getByRole('button',{name:'Refresh work order evidence'}).click();
+ await link.click();
+ const nativeDetails=page.getByRole('region',{name:'Work order details'});
+ await expect(nativeDetails.getByRole('heading',{name:'Exact preventive order'})).toBeVisible();
+ await expect(nativeDetails).toBeFocused();
+ await expect(nativeDetails.getByRole('heading',{name:'Other maintenance'})).toHaveCount(0);
+ await expect(nativeDetails.getByRole('button',{name:'Assign work order'})).toBeEnabled();
+ const provenance=nativeDetails.getByRole('region',{name:'Preventive work order origin'});
+ await provenance.getByRole('button',{name:'Verify preventive origin',exact:true}).click();
+ await expect(provenance.getByRole('status')).toContainText('Verified preventive occurrence · originally due 2026-02-10');
+ await expect(provenance.getByText(/arbitrary fields/)).toHaveCount(0);
+ wrongOrigin=true;
+ await provenance.getByRole('button',{name:'Verify preventive origin',exact:true}).click();
+ await expect(provenance.getByRole('alert')).toContainText('The preventive origin could not be verified for this exact work order.');
+ await expect(provenance.getByText(/Verified preventive occurrence/)).toHaveCount(0);
+ expect(originReads).toBe(2);
+
+});
+
+test('390px opens an archived occurrence outside the capped list and refuses a mismatched returned date',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const digest='e'.repeat(64),date='2025-09-12',pendingDate='2025-10-01',receipt={dueOn:date,workOrderId:randomUUID(),unitId,sourceDigest:digest};
+ let reads=0;
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path==='/native')return {status:200,body:{capabilities:{manager:true},records:[{id:receipt.workOrderId,tenantId,kind:'maintenance',
+    status:'reported',version:1,title:'Archived exact work order',data:{unitId,category:'other',dueDate:date},updatedAt:date+'T00:00:00.000Z'}]}};
+  if(path==='/history')return {status:200,body:{receipts:Array.from({length:100},(_,index)=>({...receipt,workOrderId:randomUUID(),dueOn:new Date(Date.UTC(2026,1,9-index)).toISOString().slice(0,10),workState:'reported'})),more:true}};
+  if(path==='/occurrences/2026-02-10')return {status:200,body:{status:'eligible',sourceDigest:digest,receipt:null,workState:null,canCreate:true}};
+  if(path==='/occurrences/'+date){reads++;return {status:200,body:{status:'occurrence-changed',sourceDigest:null,canCreate:false,workState:'reported',
+   receipt:reads===1?receipt:{...receipt,dueOn:'2025-12-13'}}};}
+  return {status:200,body:{status:'occurrence-changed',sourceDigest:null,receipt:null,workState:null,canCreate:false}};
+ });
+ await page.goto(origin+'/portal');
+ await page.getByText('Work order receipt history',{exact:true}).click();
+ await expect(page.getByText('Showing the most recent 100 receipts.')).toBeVisible();
+ const form=page.getByRole('form',{name:'Find archived preventive work order'});
+ let releasePending!:()=>void;
+ const pending=new Promise<void>(resolve=>{releasePending=resolve;});
+ await page.route(origin+root+'/occurrences/'+pendingDate,async route=>{
+  expect(route.request().method()).toBe('GET');
+  await pending;
+  await route.fulfill({json:{status:'occurrence-changed',sourceDigest:null,canCreate:false,workState:'reported',
+   receipt:{...receipt,dueOn:pendingDate}}}).catch(()=>{});
+ });
+ await form.getByLabel('Original due date (UTC)').fill(pendingDate);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ try{
+  await expect(form.getByRole('status')).toContainText('Checking the original due date');
+  await expect(page.getByRole('button',{name:'Record one internal work order'})).toBeDisabled();
+  await form.getByLabel('Original due date (UTC)').fill(date);
+ }finally{releasePending();}
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record one internal work order'})).toBeEnabled();
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(page.getByRole('heading',{name:'Archived exact work order'})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.reload();await page.getByText('Work order receipt history',{exact:true}).click();
+ await form.getByLabel('Original due date (UTC)').fill(date);
+ await form.getByRole('button',{name:'Find and open archived work order'}).click();
+ await expect(form.getByRole('alert')).toContainText('No verified native work order');
+ expect(reads).toBe(2);
+});
+
+test('390px acceptance agenda refuses stale work version, then opens only the refreshed exact order without writing',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const id=randomUUID();let version=1,reads=0,unitActive=true;
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path!=='/native')return {status:404};
+  reads++;
+  return {status:200,body:{capabilities:{manager:true},records:[
+   {id:unitId,tenantId,kind:'unit',status:unitActive?'active':'inactive',version:1,title:'Synthetic unit',
+     data:{unitCode:'UNIT-TEST',propertyName:'Fixture property'},updatedAt:'2026-02-10T00:00:00.000Z'},
+   {id,tenantId,kind:'maintenance',status:'awaiting_acceptance',version,title:'Synthetic finished work',data:{unitId,category:'other',
+     dueDate:'2026-02-10',assignee:'Private agency',resolution:'Private resolution'},updatedAt:'2026-02-10T00:00:00.000Z'},
+  ]}};
+ },true);
+ await page.goto(origin+'/portal');
+ await page.getByRole('button',{name:'Visit agenda',exact:true}).click();
+ const ready=page.getByRole('region',{name:'Ready for acceptance'});
+ await expect(ready.getByText('Private agency',{exact:true})).toHaveCount(0);
+ await expect(ready.getByText('Private resolution',{exact:true})).toHaveCount(0);
+ version=2;
+ await ready.getByRole('button',{name:/Review work/}).click();
+ await expect(page.getByRole('alert')).toContainText('This exact work order changed');
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ unitActive=false;
+ await ready.getByRole('button',{name:/Review work/}).click();
+ await expect(page.getByRole('alert')).toContainText('This exact work order changed');
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ unitActive=true;
+ await ready.getByRole('button',{name:/Review work/}).click();
+ const detail=page.getByRole('region',{name:'Work order details'});
+ await expect(detail.getByRole('heading',{name:'Synthetic finished work'})).toBeVisible();
+ await expect(detail).toBeFocused();
+ expect(reads).toBe(4);
+});
+
+
+test('390px manager reviews exact due inspections and retries the same work-order batch',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const ids=[randomUUID(),randomUUID(),randomUUID()].sort();
+ const due='2026-02-10';
+ const plans=ids.map((id,i)=>({id,unitId,assetLabel:['Gate','Roof','Drain'][i],checkScope:'Verify condition',
+   intervalDays:14,firstDue:due,nextDue:due,timing:'overdue'}));
+ const writes:unknown[]=[];
+ let reviews=0;
+ await installBundle(context,({path,method,body,headers})=>{
+   expect(headers['x-tenant-id']).toBe(tenantId);
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans,units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/batches/review'){
+     expect(method).toBe('POST');
+     reviews++;
+     const input=body as {occurrences:{planId:string;dueOn:string}[]};
+     expect(input.occurrences).toEqual(ids.slice(0,2).map(planId=>({planId,dueOn:due})));
+     return {status:200,body:{canCreate:true,occurrences:input.occurrences.map((row,index)=>({...row,status:'eligible',sourceDigest:(index===0?'a':'b').repeat(64)}))}};
+   }
+   if(path==='/batches'){
+     expect(method).toBe('PUT');writes.push(body);
+     const input=body as {requestId:string;internalOrdersConfirmed:boolean;occurrences:{planId:string;dueOn:string;sourceDigest:string}[]};
+     expect(input.internalOrdersConfirmed).toBe(true);
+     expect(input.occurrences.map(row=>row.planId)).toEqual(ids.slice(0,2));
+     if(writes.length===1)return {status:201,abort:true};
+     expect(body).toEqual(writes[0]);
+     return {status:200,body:{requestId:input.requestId,receipts:input.occurrences.map(row=>({
+       workOrderId:randomUUID(),dueOn:row.dueOn,sourceDigest:row.sourceDigest,initialState:'reported',
+     }))}};
+   }
+   return {status:404};
+ },'batch');
+ await page.goto(origin+'/portal');
+ const desk=page.getByRole('region',{name:'Internal preventive work-order batch'});
+ await desk.getByRole('checkbox',{name:/Gate/}).check();
+ await expect(desk.getByRole('button',{name:'Review selected inspections'})).toBeDisabled();
+ await desk.getByRole('checkbox',{name:/Roof/}).check();
+ await desk.getByRole('button',{name:'Review selected inspections'}).click();
+ await expect(desk.getByRole('button',{name:'Create 2 internal work orders'})).toBeDisabled();
+ await desk.getByRole('checkbox',{name:/Roof/}).uncheck();
+ await expect(desk.getByRole('region',{name:'Exact batch review'})).toHaveCount(0);
+ await desk.getByRole('checkbox',{name:/Roof/}).check();
+ await desk.getByRole('button',{name:'Review selected inspections'}).click();
+ expect(writes).toEqual([]);
+ await desk.getByRole('checkbox',{name:/I reviewed these exact inspections/}).check();
+ await desk.getByRole('button',{name:'Create 2 internal work orders'}).click();
+ await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
+ await expect(desk.getByRole('checkbox',{name:/Drain/})).toBeDisabled();
+ await desk.getByRole('button',{name:'Retry the same work-order batch'}).click();
+ await expect(desk.getByRole('status')).toContainText('2 internal work orders recorded. None assigned or dispatched.');
+ await expect(desk.getByRole('button',{name:'Retry the same work-order batch'})).toHaveCount(0);
+ expect(reviews).toBe(2);
+ expect(writes).toHaveLength(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px reviews a recorded inspection and retries only the exact unassigned corrective order',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const dueOn='2026-02-10',completedAt='2026-02-11T10:00:00.000Z',today='2026-02-12',sourceDigest='1'.repeat(64);
+ const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest:'2'.repeat(64)};
+ const plan={id:planId,unitId,assetLabel:'Synthetic gate',checkScope:'Check the latch',
+   intervalDays:14,firstDue:dueOn,nextDue:'2026-02-24',timing:'upcoming'};
+ let rechecks=0;
+ const writes:unknown[]=[];
+ await installBundle(context,({path,method,headers,body,query})=>{
+   expect(headers['x-tenant-id']).toBe(tenantId);
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:[plan],units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/'+planId+'/completions')return {status:200,body:{checks:[{dueOn,completedAt,observation:'Private fixture observation.'}]}};
+   if(path==='/occurrences/'+dueOn){
+     expect(query?.get('basis')).toBe('completed-correction');
+     if(method==='GET'){
+       rechecks++;
+       const existing=rechecks>=3;
+       return {status:200,body:{status:'completion-verified',unitId,dueOn,completedAt,
+         observation:rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,
+         receipt:existing?record:null,workState:existing?(rechecks===3?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
+     }
+     writes.push(body);
+     expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
+     if(writes.length===1)return {status:201,abort:true};
+     return {status:200,body:record};
+   }
+   return {status:404};
+ },'correction');
+ await page.goto(origin+'/portal');
+ await page.getByRole('button',{name:'View completed inspections'}).click();
+ const toggle=page.getByRole('button',{name:'Review corrective work for '+dueOn});
+ await toggle.click();
+ const desk=page.getByRole('region',{name:'Corrective work from completed inspection'});
+ await expect(desk.getByRole('alert')).toContainText('could not be verified');
+ await expect(desk.getByRole('button',{name:'Record standard internal corrective work'})).toHaveCount(0);
+ await toggle.click();await toggle.click();
+ await desk.getByLabel('Internal correction due (UTC)').fill('2026-02-16');
+ await desk.getByRole('checkbox',{name:/I reviewed the original observation/}).check();
+ expect(writes).toHaveLength(0);
+ await desk.getByRole('button',{name:'Record standard internal corrective work'}).click();
+ await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
+ await desk.getByRole('button',{name:'Retry the same corrective work order'}).click();
+ await expect(desk.getByRole('status')).toContainText(record.workOrderId);
+ await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
+ await toggle.click();await toggle.click();
+ await expect(desk.getByText('Current native work status: accepted.')).toBeVisible();
+ await toggle.click();await toggle.click();
+ await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
+ await expect(desk.getByText('The original receipt is retained, but its native work status is unavailable.')).toBeVisible();
+ expect(writes).toHaveLength(2);
+ expect(writes[0]).toEqual(writes[1]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
