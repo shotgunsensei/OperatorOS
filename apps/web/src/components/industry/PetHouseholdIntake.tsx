@@ -16,6 +16,19 @@ const css={
 } satisfies Record<string,CSSProperties>;
 const get=(form:FormData,name:string)=>String(form.get(name)??'').trim();
 const serviceNames:Record<string,string>={training:'Private training',classes:'Group classes',in_home:'In-home visits'};
+const intakeHistoryLabel=(status:string)=>status==='acknowledged'?'Acknowledgement previously recorded':
+  status==='voided'?'Voided intake retained for history':status==='pending'?'Pending intake record':'Intake history retained';
+
+function exactIntakePets(value:unknown,cohort:Row[]){
+  if(typeof value!=='string')return null;
+  try{
+    const ids:unknown=JSON.parse(value);
+    if(!Array.isArray(ids)||ids.length<1||ids.length>12||
+      ids.some(id=>typeof id!=='string'||!id.trim()||id.trim()!==id)||new Set(ids).size!==ids.length)return null;
+    const matched=cohort.filter(pet=>ids.includes(pet.id));
+    return matched.length===ids.length&&new Set(matched.map(pet=>pet.id)).size===ids.length?matched:null;
+  }catch{return null;}
+}
 
 export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
   store:Store;households:Row[];pets:Row[];ready:boolean;canWrite:boolean;
@@ -89,9 +102,14 @@ export function PetHouseholdIntake({store,households,pets,ready,canWrite}:{
       <div><button style={buttonStyles.primary} disabled={!ready}>Record intake for edition {current.data.revision}</button></div>
     </form>}
     {intake.map(row=>{
-      const waiver=editions.find(edition=>edition.id===row.data.waiverId);
-      const matches=pets.filter(pet=>(JSON.parse(String(row.data.petIds)) as string[]).includes(pet.id));
-      const latest=row.data.waiverId===current?.id;
+      const waiverMatches=editions.filter(edition=>edition.id===row.data.waiverId&&edition.tenantId===row.tenantId);
+      const waiver=waiverMatches.length===1?waiverMatches[0]:null;
+      const matches=household?.tenantId===row.tenantId?exactIntakePets(row.data.petIds,cohort.filter(pet=>pet.tenantId===row.tenantId)):null;
+      if(!waiver||!matches)return <article key={row.id} style={css.panel} aria-label="Intake history with incomplete evidence">
+        <strong>{intakeHistoryLabel(row.status)}</strong>
+        <p>The exact pets or waiver edition could not be verified in the loaded records. No acknowledgement can be recorded here.</p>
+      </article>;
+      const latest=waiver.id===current?.id;
       return <article key={row.id} style={css.panel} aria-label={matches.map(pet=>pet.title).join(', ')+' intake'}>
         <strong>{matches.map(pet=>pet.title).join(', ')} · {serviceNames[String(row.data.service)]} · edition {waiver?.data.revision}</strong>
         <p>{row.status==='acknowledged'?'Acknowledgement recorded':row.status==='voided'?'Voided intake (retained for history)':latest?'Pending acknowledgement':'Superseded before acknowledgement'}</p>

@@ -734,6 +734,35 @@ test('pet manager records two pets against exact waiver terms and keeps private 
   expect(records.find(item=>item.kind==='household_intake')?.data.waiverId).toBe(records.find(item=>item.kind==='waiver_edition')?.id);
 });
 
+test('pet intake keeps incomplete historical evidence from blocking the manager desk',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const shared={householdId:'house',service:'training',waiverId:'edition'};
+  const records=[row('house','household','Willow household','active',{}),
+    row('other','household','Other household','active',{}),
+    row('moss','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('foreign','pet_profile','Foreign pet profile','active',{householdId:'other',species:'Dog'}),
+    row('edition','waiver_edition','Waiver edition 1','published',{revision:1,terms:'Synthetic exact terms'}),
+    row('malformed','household_intake','Household intake','pending',{...shared,petIds:'['}),
+    row('foreign-intake','household_intake','Household intake','pending',{...shared,petIds:'["foreign"]'}),
+    row('duplicate','household_intake','Household intake','pending',{...shared,petIds:'["moss","moss"]'}),
+    row('missing','household_intake','Household intake','pending',{...shared,waiverId:'lost',petIds:'["moss"]'}),
+    row('valid','household_intake','Household intake','pending',{...shared,petIds:'["moss"]'})];
+  const writes:string[]=[];
+  page.on('request',req=>{
+    if(req.url().includes('/industry-operations')&&['POST','PATCH','DELETE','PUT'].includes(req.method()))writes.push(req.method());
+  });
+  await openFixture(page,'pet',records);
+  const desk=page.getByLabel('Private household intake');
+  await desk.getByText('Household intake and waiver',{exact:true}).click();
+  await desk.getByLabel('Intake household').selectOption('house');
+  const incomplete=desk.getByRole('article',{name:'Intake history with incomplete evidence'});
+  await expect(incomplete).toHaveCount(4);
+  await expect(incomplete.getByRole('form',{name:'Record received acknowledgement'})).toHaveCount(0);
+  await expect(incomplete.getByText('Foreign pet profile')).toHaveCount(0);
+  await expect(desk.getByRole('article',{name:'Moss intake'}).getByRole('form',{name:'Record received acknowledgement'})).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('pet owner report downloads pinned approved practice without staff notes',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{handoff:''}),
