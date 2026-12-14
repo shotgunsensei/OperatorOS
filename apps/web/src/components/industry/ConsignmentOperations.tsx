@@ -1,9 +1,29 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { getActiveTenantId } from '@/lib/auth';
+import ConsignmentCashChangePreview from './ConsignmentCashChangePreview';
+import {cashReviewExpiry} from './consignment-cash-change-preview';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PosReviewDesk from './PosReviewDesk';
+import ConsignmentCycleCount from './ConsignmentCycleCount';
+import ConsignmentMarkdowns from './ConsignmentMarkdowns';
+import ConsignmentStockBins from './ConsignmentStockBins';
+import ConsignmentStockReport from './ConsignmentStockReport';
+import ConsignmentPayableProof from './ConsignmentPayableProof';
+import ConsignmentPickupDesk from './ConsignmentPickupDesk';
+import {nextMatchedIntakeStock} from './consignment-handoff-tag';
+import ConsignmentBatchIntake from './ConsignmentBatchIntake';
+import ConsignmentSplitException from './ConsignmentSplitException';
+import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './ConsignmentCheckoutRecovery';
+import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
+import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
+import ConsignmentCashShift from './ConsignmentCashShift';
+import ConsignmentStoreCredit from './ConsignmentStoreCredit';
+import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords } from './useIndustryRecords';
+import ConsignmentFloorTagBatch from './ConsignmentFloorTagBatch';
+import { canPrintThermalStockTag, consignmentLabelDocument, matchConsignmentTag } from './consignment-label';
 
 const usd = new Intl.NumberFormat('en-US', {style:'currency',currency:'USD'});
 const panel:CSSProperties = {...cardStyle, padding:space.md, display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -11,8 +31,8 @@ const grid:CSSProperties = {display:'grid',gap:space.md,gridTemplateColumns:'rep
 const row:CSSProperties = {display:'flex',alignItems:'center',gap:space.sm,flexWrap:'wrap'};
 const field:CSSProperties = {display:'grid',gap:4};
 const money = (value: number) => usd.format(value/100);
-const stage: Record<string,string> = {received:'Received',on_floor:'On floor',sold:'Sale logged',settled:'Settlement recorded',returned:'Returned'};
-const tabs = ['Inventory','Consignors','Settlements','POS review'] as const;
+const stage: Record<string,string> = {received:'Received',on_floor:'On floor',held:'Held',sold:'Sale logged',settled:'Settlement recorded',sale_returned:'Sale reversed',returned:'Returned to consignor',withdrawn:'Awaiting pickup',picked_up:'Pickup completed',donated:'Authorized donation recorded'};
+const tabs = ['Inventory','Checkout','Consignors','Settlements','POS review','Cycle count','Markdowns','Stock bins','Stock report','Payable proof','Pickup queue','Batch intake','Drawer reviews','Store credit'] as const;
 type Tab = typeof tabs[number];
 function amount(value: string, maximum: number, minimum: number) {
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(value)) throw new Error('Enter an amount with up to two decimal places.');
@@ -22,34 +42,157 @@ function amount(value: string, maximum: number, minimum: number) {
   return cents;
 }
 function text(form: FormData, key: string) { return String(form.get(key) ?? '').trim(); }
+function checkoutMoney(value:string,maximum:number,minimum:number) {
+  if(!/^\d{1,8}(?:\.\d{1,2})?$/.test(value))throw new Error('Enter an amount in USD with at most two decimal places.');
+  const [whole,decimal='']=value.split('.');
+  const cents=Number(whole)*100+Number(decimal.padEnd(2,'0'));
+  if(cents<minimum||cents>maximum)throw new Error('The amount is outside the supported range.');
+  return cents;
+}
+function receiptLines(value:unknown):Array<{id:string;title:string;sku:string;proceedsCents:number}>{
+  if(typeof value!=='string'||value.length>5000)return [];
+  try{
+    const rows=JSON.parse(value);
+    if(!Array.isArray(rows)||rows.length>8)return [];
+    if(rows.some(row=>!row||typeof row.id!=='string'||typeof row.title!=='string'||typeof row.sku!=='string'||
+      !Number.isSafeInteger(row.proceedsCents)||row.proceedsCents<=0))return [];
+    return rows;
+  }catch{return [];}
+}
 
+function worksheetLines(value:unknown):Array<{id:string;title:string;sku:string;consignorCents:number}>{
+  if(typeof value!=='string'||value.length>8000)return [];
+  try{
+    const rows=JSON.parse(value);
+    if(!Array.isArray(rows)||!rows.length||rows.length>24||
+      rows.some(row=>!row||typeof row.id!=='string'||typeof row.title!=='string'||typeof row.sku!=='string'||
+        !Number.isSafeInteger(row.consignorCents)||row.consignorCents<=0))return [];
+    return rows;
+  }catch{return [];}
+}
 export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:string;canWrite:boolean}) {
   const ops=useIndustryRecords('consignment',tenantId,canWrite);
   const [tab,setTab]=useState<Tab>('Inventory');
+  const [batchNotice,setBatchNotice]=useState('');
+  const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
+  const [markdownNotice,setMarkdownNotice]=useState('');
+  const [binNotice,setBinNotice]=useState('');
+  const [tagPrintBusy,setTagPrintBusy]=useState(false),[tagPrintError,setTagPrintError]=useState('');
   const [stageFilter,setStageFilter]=useState('all');
   const [search,setSearch]=useState('');
+  const [scan,setScan]=useState('');
+  const scanInput=useRef<HTMLInputElement>(null);
+  const [,setClock]=useState(0);
+  useEffect(()=>{
+    if(!ops.records.some(record=>record.kind==='stock_item'&&record.status==='held'))return;
+    const interval=setInterval(()=>setClock(value=>value+1),15_000);
+    return ()=>clearInterval(interval);
+  },[ops.records]);
+  const [scannedSku,setScannedSku]=useState('');
   const [settlementConsignor,setSettlementConsignor]=useState('');
+  const [focusedWorksheet,setFocusedWorksheet]=useState('');
+  useEffect(()=>{
+    if(tab!=='Settlements'||!focusedWorksheet)return;
+    const target=document.getElementById('consignment-worksheet-'+focusedWorksheet);
+    if(target instanceof HTMLDetailsElement){
+      target.open=true;
+      target.querySelector('summary')?.focus();
+      target.scrollIntoView({block:'nearest'});
+      setFocusedWorksheet('');
+    }
+  },[tab,focusedWorksheet]);
+
+  const [correctionStatement,setCorrectionStatement]=useState('');
   const [selected,setSelected]=useState<string|null>(null);
+  const [intakeConsignor,setIntakeConsignor]=useState('');
+  const [basketIds,setBasketIds]=useState<string[]>([]);
+  const [checkoutDraft,setCheckoutDraft]=useState<{quote:string;method:string;tax:string}|null>(null);
+  const [savedReceipt,setSavedReceipt]=useState('');
+  const [recovery,setRecovery]=useState<CheckoutRecoveryAttempt|null>(null);
+  const [recoveredNotice,setRecoveredNotice]=useState('');
+  const pendingCheckout=recovery?.tenantId===tenantId?recovery:null;
+  const [receiptLookup,setReceiptLookup]=useState('');
   useEffect(()=>{ if(selected) document.getElementById('consignment-stock-review')?.focus(); },[selected]);
   const [formError,setFormError]=useState('');
   const consignors=ops.records.filter(r=>r.kind==='consignor');
+  const agreements=ops.records.filter(record=>record.kind==='consignor_agreement');
+  const shopDate=new Date().toISOString().slice(0,10);
+  const intakeAgreement=agreements.filter(record=>record.data.consignorId===intakeConsignor&&String(record.data.effectiveOn)<=shopDate)
+    .sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn)))[0];
   const stock=ops.records.filter(r=>r.kind==='stock_item');
   const unsettled=stock.filter(r=>r.status==='sold');
   const settled=stock.filter(r=>r.status==='settled');
+  const returnedSales=stock.filter(r=>r.status==='sale_returned');
   const statementOwner=consignors.find(c=>c.id===settlementConsignor);
   const filterSettlement=(r:typeof stock[number])=>!settlementConsignor||r.data.consignorId===settlementConsignor;
   const visibleOutstanding=unsettled.filter(filterSettlement);
   const visibleHistory=settled.filter(filterSettlement);
-  const visibleStock=stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
-    [r.title,r.data.sku,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
+  const visibleReturns=returnedSales.filter(filterSettlement);
+  const closedPeriods=ops.records.filter(r=>r.kind==='period_statement'&&r.data.consignorId===settlementConsignor)
+    .sort((a,b)=>String(b.data.month).localeCompare(String(a.data.month)));
+  const adjustments=ops.records.filter(r=>r.kind==='period_adjustment'&&r.data.consignorId===settlementConsignor)
+    .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  const worksheets=ops.records.filter(r=>r.kind==='payout_worksheet'&&r.data.consignorId===settlementConsignor);
+  const payoutReceipts=ops.records.filter(r=>r.kind==='recorded_batch_payout'&&r.data.consignorId===settlementConsignor);
+  const sourceStatement=closedPeriods.find(r=>r.id===correctionStatement);
+  const eligibleCorrections=sourceStatement?stock.filter(r=>
+    ['sold','settled','sale_returned'].includes(r.status)&&r.data.consignorId===statementOwner?.id&&
+    String(r.data.saleDate)>=String(sourceStatement.data.periodStart)&&String(r.data.saleDate)<=String(sourceStatement.data.periodThrough)&&
+    !adjustments.some(a=>a.data.saleId===r.id)): [];
+  const lastMonth=new Date(shopDate.slice(0,7)+'-01T00:00:00Z');
+  lastMonth.setUTCMonth(lastMonth.getUTCMonth()-1);
+  const latestClosedMonth=lastMonth.toISOString().slice(0,7);
+  const exactScan=matchConsignmentTag(stock,scannedSku);
+  const ambiguousScan=Boolean(scannedSku)&&exactScan.length>1;
+  // An edited scan is not a match. Hide old item actions while the next tag is being entered.
+  const scanPending=scan.trim()!==scannedSku;
+  const visibleStock=scanPending ? [] : scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
+    [r.title,r.data.sku,r.data.binCode,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
     const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
     const share=typeof r.data.consignorShareBps==='number' ? r.data.consignorShareBps : 0;
     const seller=Math.floor((sale*share+5000)/10_000);
     return {sale,seller,store:sale-seller};
   };
-  const selectedItem=stock.find(r=>r.id===selected);
+  const selectedItem=scanPending?undefined:stock.find(r=>r.id===selected);
+  const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
+  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard',markdownApplication?:typeof stock[number]) {
+    if(!canWrite||tagPrintBusy||ops.refreshRequired||getActiveTenantId()!==tenantId||record.tenantId!==tenantId||
+      !['received','on_floor'].includes(record.status))return;
+    if(markdownApplication&&(!ops.canManage||markdownApplication.tenantId!==tenantId||markdownApplication.kind!=='markdown_application'||
+      markdownApplication.status!=='applied'||record.status!=='on_floor'||markdownApplication.data.stockId!==record.id||
+      markdownApplication.data.newVersion!==record.version||markdownApplication.data.newCents!==record.data.askingPriceCents))return;
+    const sku=record.data.sku;
+    if(typeof sku!=='string')return;
+    setTagPrintBusy(true);setTagPrintError('');
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),8_000);
+    try{
+      const response=await fetch('/api/modules/consignment/industry-operations/tag-reprint',{
+        method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
+        headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},
+        body:JSON.stringify({id:record.id,version:record.version,sku,
+          ...(markdownApplication?{markdownApplicationId:markdownApplication.id}:{})}),
+      });
+      const value=await response.json();
+      if(getActiveTenantId()!==tenantId)throw new Error('Shop changed. Open its inventory before printing.');
+      if(!response.ok)throw new Error(typeof value?.error==='string'?value.error:'Could not verify the exact tag.');
+      if(value.id!==record.id||value.version!==record.version||value.sku!==sku||
+        (markdownApplication&&value.askingCents!==markdownApplication.data.newCents)||
+        typeof value.title!=='string'||!Number.isSafeInteger(value.askingCents)||value.askingCents<1||value.askingCents>99_999_999)
+        throw new Error('The returned tag did not match the selected inventory item.');
+      const html=consignmentLabelDocument(value.title,value.sku,money(value.askingCents),format);
+      if(!html)throw new Error('This exact tag does not fit the selected label format.');
+      const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+      const link=document.createElement('a'); link.href=url; link.download=format==='thermal'?'consignment-stock-tag-4x2.html':'consignment-stock-tag.html';
+      document.body.append(link);
+      try {link.click();} finally {link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }catch(err){
+      setTagPrintError(controller.signal.aborted?'Tag validation timed out. Try again with a connection.':
+        err instanceof Error?err.message:'Could not verify the exact tag.');
+    }finally{clearTimeout(timeout);setTagPrintBusy(false);}
+  }
   function downloadStatement() {
     if (!ops.canManage||ops.refreshRequired||!statementOwner) return;
     const line=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim()||'Not recorded';
@@ -64,13 +207,66 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       'OUTSTANDING: '+money(outstandingTotal),
       ...(visibleOutstanding.length?visibleOutstanding.map(item):['None']), '',
       'RECORDED SETTLEMENTS', ...(visibleHistory.length?visibleHistory.map(item):['None']), '',
+      'RECORDED FULL SALE RETURNS (external refunds only)',
+      ...(visibleReturns.length?visibleReturns.map(r=>[
+        line(r.data.sku),line(r.title),'Refunded item proceeds '+money(Number(r.data.refundedItemCents)),
+        'Consignor payable reversed '+money(Number(r.data.returnConsignorCents)),'Date '+line(r.data.returnDate),
+        'Sale ref '+line(r.data.saleReceiptReference),'Refund ref '+line(r.data.refundReceiptReference),
+      ].join(' | ')):['None']), '',
     ].join('\n');
     const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
     const link=document.createElement('a'); link.href=url; link.download='consignor-settlement-summary.txt';
     document.body.append(link);
     try { link.click(); } finally { link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
   }
+  const periodLines=(r:typeof stock[number])=>[
+    'UTC period '+String(r.data.periodStart)+' to '+String(r.data.periodThrough),
+    'Opening payable: '+money(Number(r.data.openingCents)),
+    'Sales added: '+money(Number(r.data.salePayableCents))+' ('+String(r.data.saleCount)+')',
+    'Recorded payouts: '+money(Number(r.data.recordedPaidCents))+' ('+String(r.data.paidCount)+')',
+    'Recorded returns: '+money(Number(r.data.recordedReturnCents))+' ('+String(r.data.refundCount)+')',
+    'Next-period corrections posted in this month: '+money(Number(r.data.adjustmentCents??0))+' ('+String(r.data.adjustmentCount??0)+')',
+    Number(r.data.closingCents)<0?'Closing credit carried forward: '+money(-Number(r.data.closingCents)):'Closing payable: '+money(Number(r.data.closingCents)),
+  ];
+  function downloadClosedPeriod(r:typeof stock[number]){
+    if(!ops.canManage||ops.refreshRequired||!statementOwner||r.tenantId!==tenantId||r.data.consignorId!==statementOwner.id)return;
+    const clean=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim();
+    const body=['CLOSED CONSIGNOR STATEMENT',clean(r.data.consignorTitle),'Reference: '+clean(r.data.consignorReference),...periodLines(r),
+      'Statement ID: '+r.id,'Source digest: '+String(r.data.sourceDigest),
+      'Based on the external sales, settlements and returns recorded when this period closed. No payment was sent by OperatorOS.',''].join('\n');
+    const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download='consignor-closed-'+String(r.data.month)+'.txt';
+    document.body.append(link);
+    try {link.click();} finally {link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  }
+  const holdExpired=(record:typeof stock[number])=>typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)<=Date.now();
+  const canLogSale=(record:typeof stock[number])=>record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record));
   const canEdit=canWrite && !ops.loading && !ops.working && !ops.error && !ops.refreshRequired;
+  const basket=stock.filter(r=>basketIds.includes(r.id));
+  const basketReady=basket.length>0&&basket.length===basketIds.length&&basket.every(r=>r.status==='held'&&r.data.heldByMe===true&&!holdExpired(r));
+  const listedProceeds=basket.reduce((sum,r)=>sum+Number(r.data.askingPriceCents),0);
+  const checkoutQuote=JSON.stringify([tenantId,cashShift?.tenantId===tenantId?cashShift.id:null,
+    basket.map(r=>[r.id,r.version,r.data.askingPriceCents,r.data.holdUntil])]);
+  const draft=checkoutDraft?.quote===checkoutQuote?checkoutDraft:{quote:checkoutQuote,method:'',tax:'0.00'};
+  const cashPreviewReady=basketReady&&canEdit&&basket.every(r=>r.tenantId===tenantId&&
+    typeof r.data.askingPriceCents==='number'&&Number.isInteger(r.data.askingPriceCents)&&r.data.askingPriceCents>=1&&r.data.askingPriceCents<=99_999_999);
+  async function addToCheckout(record:typeof stock[number]){
+    if(!canEdit||pendingCheckout||basketIds.includes(record.id)||basketIds.length>=8)return;
+    setFormError('');
+    try{
+      if(record.status==='on_floor')await ops.update(record,{status:'held'});
+      else if(record.status!=='held'||record.data.heldByMe!==true||holdExpired(record))throw new Error('Only available or active held items can be added.');
+      setBasketIds(ids=>ids.includes(record.id)?ids:[...ids,record.id]);
+    }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');}
+  }
+  async function releaseFromCheckout(record:typeof stock[number]){
+    if(!canEdit||pendingCheckout)return;
+    setFormError('');
+    try {
+      if(record.status==='held'&&record.data.heldByMe===true)await ops.update(record,{status:'on_floor'});
+      setBasketIds(ids=>ids.filter(id=>id!==record.id));
+    }catch(e){setFormError(e instanceof Error?e.message:'Could not release this item. Refresh before continuing.');}
+  }
   const run=async (event: FormEvent<HTMLFormElement>,action:(input:FormData)=>Promise<unknown>, options:{reset?:boolean;close?:boolean}={})=>{
     event.preventDefault();
     if (!canEdit) return;
@@ -92,7 +288,32 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <p style={{margin:0,color:semantic.textMuted}}>Track stock, record completed sales, and see what's owed. This workspace does not take payments or move money.</p>
       {!ops.loading && !ops.error && <div style={row}><strong>{stock.filter(r=>r.status==='on_floor').length} on the floor</strong><span>·</span><strong>{unsettled.length} awaiting settlement</strong></div>}
     </header>
-    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>name!=='POS review'||ops.canManage).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins'&&name!=='Stock report'&&name!=='Payable proof'&&name!=='Pickup queue'&&name!=='Batch intake'&&name!=='Drawer reviews'&&name!=='Store credit')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} ops={ops} canEdit={canEdit}
+      notice={batchNotice} onNotice={setBatchNotice} onOpenMatched={(batch,review,expected)=>{
+        if(!ops.canManage||!canEdit||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
+        const exact=nextMatchedIntakeStock(tenantId,batch.id,batch.version,review.id,review.version,ops.records);
+        if(!exact||exact.id!==expected.id||exact.version!==expected.version||exact.data.sku!==expected.data.sku){
+          setBatchNotice('The original matched item changed. Review the current batch before opening Inventory.');return;
+        }
+        const tag=String(exact.data.sku).trim();
+        setTab('Inventory');setSelected(exact.id);setFormError('');setScan(tag);setScannedSku(tag);
+      }}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Pickup queue'&&<ConsignmentPickupDesk key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
+      onOpen={id=>{setTab('Inventory');setSelected(id);setFormError('');setScannedSku('');setScan('');}}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Payable proof'&&<ConsignmentPayableProof key={tenantId} tenantId={tenantId}
+      statements={ops.records.filter(r=>r.kind==='period_statement')} onOpenWorksheet={(partyId,worksheetId)=>{
+        const own=ops.records.some(r=>r.kind==='payout_worksheet'&&r.id===worksheetId&&r.data.consignorId===partyId);
+        if(!own){setFormError('The original worksheet is not in this workspace. Refresh records before opening it.');return;}
+        setFormError('');setSettlementConsignor(partyId);setTab('Settlements');setFocusedWorksheet(worksheetId);
+      }}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock report'&&<ConsignmentStockReport key={tenantId} tenantId={tenantId} consignors={consignors}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
+      shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
     {ops.error && <p role="alert">{ops.error}</p>}
     {formError && <p role="alert">{formError}</p>}
@@ -101,45 +322,191 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     {!ops.loading && !ops.error && tab==='Inventory' && <div style={grid}>
       <section style={panel} aria-label="Stock queue">
         <h2 style={{margin:0}}>Stock queue</h2>
-        <label style={field}>Search inventory<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, or consignor"/></label>
-        <label style={field}>Show stage<select value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-        {!visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
+        {tagPrintError&&<p role="alert">{tagPrintError}</p>}
+        {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
+        <form style={row} onSubmit={event=>{event.preventDefault();const candidate=scan.trim();if(!candidate)return;
+          setSelected(null);setScannedSku(candidate);}}>
+          <label style={field}>Scan or enter a tag<input ref={scanInput} value={scan} onChange={event=>{
+            const entered=event.target.value;setScan(entered);if(entered.trim()!==scannedSku)setSelected(null);
+          }} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search" required maxLength={48}/></label>
+          <button type="submit" style={buttonStyles.secondary} disabled={!scan.trim()}>Find exact tag</button>
+          {(scannedSku||scan)&&<button type="button" style={buttonStyles.secondary} onClick={()=>{
+            setScan('');setScannedSku('');setSelected(null);scanInput.current?.focus();
+          }}>Clear tag lookup</button>}
+        </form>
+        {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
+          scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
+        <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
+        <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        {!scanPending && !scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
         <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>
             <span>{String(record.data.sku)} · {stage[record.status]??record.status} · {money(Number(record.data.askingPriceCents))} asking</span>
+            {Boolean(record.data.batchIntakeId)&&<small>Intake: {String(record.data.batchCondition).replaceAll('_',' ')} · {String(record.data.batchCategory)}</small>}
+            {Boolean(record.data.binCode)&&<small>{['received','on_floor','held'].includes(record.status)?'Bin: ':'Last stock bin: '}{String(record.data.binCode)}</small>}
             <small>{consignors.find(c=>c.id===record.data.consignorId)?.title??'Consignor not in current view'}</small>
-            {canWrite && ['received','on_floor'].includes(record.status) && <div style={row}>
+            <small>{(Number(record.data.consignorShareBps)/100).toFixed(2)}% consignor share · {record.data.agreementEffectiveOn?'Agreement effective '+String(record.data.agreementEffectiveOn):'Manual intake split'}</small>
+            {['withdrawn','picked_up','donated'].includes(record.status)&&<small>{String(record.data.custodyCause).replaceAll('_',' ')} · {record.status==='withdrawn'?(String(record.data.pickupDueOn)<shopDate?'Pickup overdue: ':'Pickup due: ')+String(record.data.pickupDueOn):'Handoff recorded '+String(record.data.handoffOn)}.</small>}
+            {record.status==='sale_returned'&&<small>{record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>}
+            {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
+            {!ambiguousScan && canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
-              {record.status==='on_floor' && <button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
+              {(record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record)))&&<button type="button"
+                style={buttonStyles.secondary} disabled={!canEdit||Boolean(pendingCheckout)||basketIds.length>=8||basketIds.includes(record.id)}
+                onClick={()=>void addToCheckout(record)}>{basketIds.includes(record.id)?'In checkout':record.status==='held'?'Add held item to checkout':'Hold and add to checkout'}</button>}
+              {record.status==='on_floor'&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'held')}>Hold item for 15 minutes</button>}
+              {record.status==='held'&&(record.data.heldByMe===true||holdExpired(record))&&<button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>{holdExpired(record)?'Release expired hold':'Release hold'}</button>}
+              {canLogSale(record) && !basketIds.includes(record.id)&&<button type="button" style={buttonStyles.primary} disabled={!canEdit} aria-expanded={selected===record.id} onClick={()=>{setSelected(record.id);setFormError('')}}>Log sale</button>}
               <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>{setSelected(record.id);setFormError('')}}>Review item</button>
+              {['received','on_floor'].includes(record.status)&&<>
+                <button type="button" style={buttonStyles.secondary} disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record)}>Download printable tag</button>
+                {typeof record.data.sku==='string'&&canPrintThermalStockTag(record.data.sku)&&<button type="button" style={buttonStyles.secondary}
+                  disabled={!canEdit||tagPrintBusy} onClick={()=>void downloadStockTag(record,'thermal')}>Download 4 × 2-inch tag</button>}
+              </>}
             </div>}
           </li>)}
         </ul>
       </section>
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
-        {canWrite && selectedItem && ['on_floor','received'].includes(selectedItem.status) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
+        {!ambiguousScan && canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
-          {selectedItem.status==='on_floor' && <form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{...selectedItem.data,saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
+          {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
+          {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}
+          {canLogSale(selectedItem) && !basketIds.includes(selectedItem.id)&&<form style={field} onSubmit={e=>void run(e, async form=>ops.update(selectedItem,{status:'sold',data:{saleCents:amount(text(form,'sale'),99_999_999,1),saleDate:text(form,'date')}}), {close:true})}>
             <h3>Record a sale already completed</h3>
             <label style={field}>Item proceeds (USD)<input name="sale" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?" placeholder="125.00"/></label>
             <small>Enter item proceeds after discounts, excluding sales tax. The saved consignor split is applied to that amount.</small>
             <label style={field}>Sale date<input required type="date" name="date"/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Save sale record</button>
           </form>}
-          <div style={row}><button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button><button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
+          {ops.canManage&&['received','on_floor'].includes(selectedItem.status)&&<details><summary>Withdraw for pickup review</summary>
+            <form style={field} onSubmit={e=>void run(e,form=>ops.update(selectedItem,{status:'withdrawn',data:{
+              custodyCause:text(form,'cause'),noticeSentOn:text(form,'noticeDate'),noticeReference:text(form,'noticeRef'),pickupDueOn:text(form,'due'),
+            }}),{close:true})}>
+              <small>Removes the item from sale. It does not send a notice or change ownership.</small>
+              <label style={field}>Withdrawal reason<select name="cause" required defaultValue=""><option value="">Select reason</option>
+                <option value="expiry_reviewed">Expiration reviewed</option><option value="recall">Recall</option><option value="consignor_request">Consignor request</option>
+              </select></label>
+              <label style={field}>Date notice was sent (UTC)<input name="noticeDate" type="date" max={shopDate} required/></label>
+              <label style={field}>Notice evidence reference<input name="noticeRef" maxLength={90} required/></label>
+              <label style={field}>Pickup due date (UTC)<input name="due" type="date" required/></label>
+              <button style={buttonStyles.primary} disabled={!canEdit}>Withdraw item</button>
+            </form>
+          </details>}
+          {selectedItem.status==='withdrawn'&&<>
+            <p>Pickup due {String(selectedItem.data.pickupDueOn)} (UTC). Passing the deadline never transfers ownership.</p>
+            {ops.canManage&&<>
+              <small>Recorded notice: {String(selectedItem.data.noticeReference)} · {String(selectedItem.data.noticeSentOn)}</small>
+              {(['picked_up','donated'] as const).filter(status=>status!=='donated'||selectedItem.data.custodyCause!=='recall').map(status=><details key={status}>
+                <summary>{status==='picked_up'?'Record completed pickup':'Record explicitly authorized donation'}</summary>
+                <form style={field} onSubmit={e=>void run(e,form=>ops.update(selectedItem,{status,data:{
+                  handoffOn:text(form,'handoffDate'),handoffReference:text(form,'handoffRef'),handoffRecipient:text(form,'recipient'),
+                  ...(status==='donated'?{donationAuthorization:text(form,'authorization')}:{}),
+                }}),{close:true})}>
+                  <label style={field}>Completed handoff date (UTC)<input name="handoffDate" type="date" min={String(status==='donated'?selectedItem.data.pickupDueOn:selectedItem.data.noticeSentOn)} max={shopDate} required/></label>
+                  <label style={field}>Handoff evidence reference<input name="handoffRef" maxLength={90} required/></label>
+                  <label style={field}>Pickup or recipient reference<input name="recipient" maxLength={80} required/></label>
+                  {status==='donated'&&<label style={field}>Separate donation authorization reference<input name="authorization" maxLength={90} required/></label>}
+                  <label><input type="checkbox" required/> I verified the handoff{status==='donated'?' and explicit permission to donate':''}.</label>
+                  <button style={buttonStyles.primary} disabled={!canEdit}>{status==='picked_up'?'Save pickup':'Save authorized donation'}</button>
+                </form>
+              </details>)}
+            </>}
+          </>}
+          {ops.canManage&&['picked_up','donated'].includes(selectedItem.status)&&<div style={field} aria-label="Saved custody evidence">
+            <strong>{selectedItem.status==='picked_up'?'Pickup completed':'Authorized donation recorded'}</strong>
+            <span>Notice {String(selectedItem.data.noticeReference)} on {String(selectedItem.data.noticeSentOn)}</span>
+            <span>Handoff {String(selectedItem.data.handoffReference)} on {String(selectedItem.data.handoffOn)} · {String(selectedItem.data.handoffRecipient)}</span>
+            {selectedItem.status==='donated'&&<span>Authorization: {String(selectedItem.data.donationAuthorization)}</span>}
+          </div>}
+          <div style={row}>{['on_floor','received'].includes(selectedItem.status)&&<button type="button" disabled={!canEdit} style={buttonStyles.secondary} onClick={()=>{void move(selectedItem,'returned');setSelected(null)}}>Record return to consignor</button>}<button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close item review</button></div>
         </section>}
-        {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}))}>
+        {canWrite && <form style={panel} onSubmit={e=>void run(e,async form=>ops.create({kind:'stock_item',title:text(form,'name'),status:'received',data:{consignorId:text(form,'consignor'),sku:text(form,'sku'),askingPriceCents:amount(text(form,'price'),99_999_999,1),consignorShareBps:amount(text(form,'split'),10_000,0),saleCents:null,saleDate:null,settledDate:null,settlementReference:null}}).then(saved=>{setIntakeConsignor('');return saved;}))}>
           <h2 style={{margin:0}}>Receive an item</h2>
-          <label style={field}>Consignor<select name="consignor" required defaultValue=""><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
+          <label style={field}>Consignor<select name="consignor" required value={intakeConsignor} onChange={event=>setIntakeConsignor(event.target.value)}><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}</select></label>
           {!consignors.length && <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Consignors')}>Add your first consignor</button>}
           <label style={field}>Item name<input name="name" required minLength={2} maxLength={160}/></label>
           <label style={field}>SKU or tag number<input name="sku" required maxLength={48}/></label>
           <label style={field}>Asking price (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,6}(\.[0-9]{1,2})?"/></label>
-          <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/></label>
+          {intakeAgreement ? <>
+            <label style={field}>Consignor share (%)<input name="split" readOnly value={(Number(intakeAgreement.data.consignorShareBps)/100).toFixed(2)}/></label>
+            <small>Agreement effective {String(intakeAgreement.data.effectiveOn)} (UTC). This split stays with the item.</small>
+          </> : <label style={field}>Consignor share (%)<input name="split" required inputMode="decimal" maxLength={6} placeholder="60.00"/><small>No active agreement. The manual split will be frozen at intake.</small></label>}
           <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Receive stock</button>
         </form>}
+        {ops.canManage&&<ConsignmentSplitException key={tenantId} ops={ops} canEdit={canEdit}/>}
       </div>
+    </div>}
+    {!ops.loading&&!ops.error&&tab==='Checkout'&&<div style={grid}>
+      <section style={panel} aria-label="Recorded tender checkout">
+        {canWrite&&<ConsignmentCashShift key={tenantId} tenantId={tenantId} canEdit={canEdit} setActive={setCashShift}/>}
+        <h2 style={{margin:0}}>Scan and stage a basket</h2>
+        <p>Scan an exact SKU in Inventory, then hold and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
+        <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Inventory')}>Open inventory scanner</button>
+        {!basket.length&&<p>No items in this basket. Existing holds can be re-added from Inventory.</p>}
+        <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
+          {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
+            <span>{String(r.data.sku)} · {money(Number(r.data.askingPriceCents))} · {r.status==='held'&&!holdExpired(r)?'held':'not held'}</span>
+            <button type="button" style={buttonStyles.secondary} disabled={!canEdit||Boolean(pendingCheckout)} onClick={()=>void releaseFromCheckout(r)}>Remove {r.title} from basket</button>
+          </li>)}
+        </ul>
+        {!pendingCheckout&&basketIds.some(id=>!basket.some(r=>r.id===id))&&<button type="button" style={buttonStyles.secondary} onClick={()=>setBasketIds(basket.map(r=>r.id))}>Remove missing basket items</button>}
+        {basket.length>0&&<p>Listed item proceeds: <strong>{money(listedProceeds)}</strong></p>}
+        {basket.length>0&&!basketReady&&<p role="status">Refresh before continuing. Do not collect another tender if one may have been accepted.</p>}
+        {cashPreviewReady&&draft.method==='cash'&&<ConsignmentCashChangePreview key={JSON.stringify([checkoutQuote,draft.tax])}
+          proceeds={listedProceeds} tax={draft.tax} expiresAt={cashReviewExpiry(basket.map(r=>r.data.holdUntil))}/>}
+        {canWrite&&basketReady&&!pendingCheckout&&<form key={checkoutQuote} style={field} onSubmit={e=>void run(e,async form=>{
+          const attach=form.get('attachDrawer')==='on', tenderMethod=text(form,'tenderMethod');
+          if(attach&&(tenderMethod!=='cash'||!cashShift||cashShift.tenantId!==tenantId))
+            throw new Error('Only already accepted cash can be attributed to your current cash shift. Refresh before retrying.');
+          const attempt:CheckoutRecoveryAttempt={tenantId,data:{
+            tenderReference:text(form,'tenderRef'),tenderMethod,recordedOn:shopDate,
+            ...(attach&&cashShift?{drawerShiftId:cashShift.id}:{}),
+            externalTaxCents:checkoutMoney(text(form,'tax'),99_999_999,0),
+            recordedTenderCents:checkoutMoney(text(form,'tender'),899_999_991,1),
+            itemRefs:JSON.stringify(basket.map(r=>({id:r.id,version:r.version,askingCents:Number(r.data.askingPriceCents)}))),
+          }};
+          setRecoveredNotice('');
+          let record;
+          try{record=await ops.create({kind:'recorded_cart',status:'recorded',title:'Recorded checkout',data:attempt.data});}
+          catch(error){setRecovery(attempt);throw error;}
+          setRecovery(null);
+          setSavedReceipt(record.id);setReceiptLookup(String(record.data.tenderReference));setBasketIds([]);ops.reload();
+        })}>
+          <label style={field}>Already accepted tender<select required name="tenderMethod" value={draft.method} onChange={e=>setCheckoutDraft({...draft,method:e.target.value})}><option value="">Select method</option><option value="cash">Cash</option><option value="external_card">Card accepted elsewhere</option></select></label>
+          <label style={field}>External receipt or unique cash drawer reference<input name="tenderRef" required maxLength={90}/></label>
+          <label style={field}>Tax charged externally (USD)<input name="tax" required inputMode="decimal" value={draft.tax} onChange={e=>setCheckoutDraft({...draft,tax:e.target.value})}/></label>
+          <label style={field}>Full tender already accepted (USD)<input name="tender" required inputMode="decimal"/></label>
+          {cashShift?.tenantId===tenantId&&<label><input type="checkbox" name="attachDrawer"/> Link this already accepted cash to my open drawer shift.</label>}
+          <label><input type="checkbox" required/> I verified every held item and the full tender already recorded outside OperatorOS.</label>
+          <button disabled={!canEdit} style={buttonStyles.primary}>Record checkout and create receipt</button>
+        </form>}
+        {pendingCheckout&&<ConsignmentCheckoutRecovery key={pendingCheckout.tenantId+':'+pendingCheckout.data.tenderReference}
+          attempt={pendingCheckout} onDismiss={()=>setRecovery(null)} onFound={(id,reference)=>{
+            setSavedReceipt(id);setReceiptLookup(reference);setBasketIds([]);setRecovery(null);setFormError('');
+            setRecoveredNotice('Found the original recorded receipt. No checkout or tender was repeated.');
+            ops.reload();
+          }}/>}
+        {recoveredNotice&&<p role="status">{recoveredNotice}</p>}
+        <small>If the desk was reloaded during an uncertain checkout, check the original external reference in receipts. Never collect a second tender to resolve an uncertain checkout.</small>
+      </section>
+      <section style={panel} aria-label="Recorded checkout receipts">
+        <h2 style={{margin:0}}>Checkout receipts</h2>
+        <label style={field}>Find exact external reference<input value={receiptLookup} onChange={e=>setReceiptLookup(e.target.value)} maxLength={90}/></label>
+        {!receipts.length&&<p>{receiptLookup.trim()?'No recorded receipt matches that reference.':'No checkout receipts are recorded.'}</p>}
+        {receipts.map(r=><details key={r.id} open={savedReceipt===r.id?true:undefined}>
+          <summary>{String(r.data.tenderReference)} · {String(r.data.recordedOn)} · {money(Number(r.data.recordedTenderCents))}</summary>
+          <div style={panel}>
+            <span>Receipt {r.id} · {String(r.data.itemCount)} item(s)</span>
+            {receiptLines(r.data.receiptLines).map(line=><span key={line.id}>{line.sku} · {line.title} · {money(line.proceedsCents)}</span>)}
+            <span>Item proceeds {money(Number(r.data.proceedsCents))} · Tax recorded {money(Number(r.data.externalTaxCents))}</span>
+            <small>Internal record of an external tender, not a payment receipt issued by a provider.</small>
+            {ops.canManage&&<ConsignmentCheckoutLineReturn receipt={r} ops={ops} canEdit={canEdit} today={shopDate}
+              onReturned={()=>{setSavedReceipt(r.id);ops.reload();}}/>}
+          </div>
+        </details>)}
+      </section>
     </div>}
     {!ops.loading && !ops.error && tab==='Consignors' && <div style={grid}>
       <section style={panel} aria-label="Consignor directory">
@@ -154,17 +521,127 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         <small>Use a shop reference, not a bank account or tax identifier.</small>
         <button disabled={!canEdit} style={buttonStyles.primary}>Save consignor</button>
       </form>}
+      {ops.canManage&&canWrite&&<form style={panel} onSubmit={e=>void run(e,form=>ops.create({
+        kind:'consignor_agreement',title:'Consignor agreement '+text(form,'start'),status:'recorded',
+        data:{consignorId:text(form,'party'),effectiveOn:text(form,'start'),consignorShareBps:amount(text(form,'share'),10_000,0)},
+      }))}>
+        <h2 style={{margin:0}}>Record a consignor agreement</h2>
+        <label style={field}>Agreement consignor<select name="party" required defaultValue=""><option value="">Select consignor</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+        <label style={field}>Effective date (UTC)<input name="start" type="date" min={shopDate} required/></label>
+        <label style={field}>Agreement consignor share (%)<input name="share" required inputMode="decimal" maxLength={6} placeholder="60.00"/></label>
+        <small>Starts at midnight UTC. To change an agreement, record a later date. Earlier inventory keeps its original split.</small>
+        <button disabled={!canEdit||!consignors.length} style={buttonStyles.primary}>Save agreement</button>
+      </form>}
+      {ops.canManage&&<ConsignmentCustodyTerms key={tenantId} ops={ops} canEdit={canEdit} consignors={consignors} today={shopDate}/>}
+      <section style={panel} aria-label="Consignment agreement history">
+        <h2 style={{margin:0}}>Agreement history</h2>
+        {agreements.length===0&&<p>No written split revisions are recorded.</p>}
+        {agreements.slice().sort((a,b)=>String(b.data.effectiveOn).localeCompare(String(a.data.effectiveOn))).map(agreement=><div key={agreement.id}>
+          <strong>{consignors.find(c=>c.id===agreement.data.consignorId)?.title??'Consignor'}</strong>
+          <span> · {(Number(agreement.data.consignorShareBps)/100).toFixed(2)}% · {String(agreement.data.effectiveOn)} UTC</span>
+        </div>)}
+      </section>
     </div>}
     {!ops.loading && !ops.error && tab==='Settlements' && <>
       <div style={panel}>
-        <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setFormError('');}}>
+        <label style={field}>Show settlements for<select value={settlementConsignor} onChange={e=>{setSettlementConsignor(e.target.value);setCorrectionStatement('');setFormError('');}}>
           <option value="">All consignors</option>{consignors.map(c=><option key={c.id} value={c.id}>{c.title} ({String(c.data.reference)})</option>)}
         </select></label>
-        {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download settlement summary</button>}
+        {ops.canManage&&statementOwner&&<button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={downloadStatement}>Download current settlement summary</button>}
       </div>
+      {ops.canManage&&statementOwner&&<section style={panel} aria-label="Period close">
+        <h2 style={{margin:0}}>Close a consignor month</h2>
+        <p style={{margin:0}}>Review the current records before closing. Closing creates an immutable statement, not a payout. Keep any later correction’s original date and refer it to finance.</p>
+        {canWrite&&<form style={field} onSubmit={e=>void run(e,form=>ops.create({
+          kind:'period_statement',status:'closed',title:'Consignment statement '+text(form,'month'),
+          data:{consignorId:statementOwner.id,month:text(form,'month')},
+        }))}>
+          <label style={field}>Statement month (UTC)<input name="month" type="month" max={latestClosedMonth} placeholder="YYYY-MM" pattern="[0-9]{4}-[0-9]{2}" required/></label>
+          <label><input type="checkbox" required/> I’ve reviewed the recorded sales, payouts and returns for this month.</label>
+          <button style={buttonStyles.primary} disabled={!canEdit}>Close month and save statement</button>
+        </form>}
+        {canWrite&&closedPeriods.length>0&&<details><summary>Record a next-period correction</summary>
+          <form style={field} onSubmit={e=>void run(e,form=>ops.create({
+            kind:'period_adjustment',status:'recorded',title:'Closed sale adjustment',
+            data:{consignorId:statementOwner.id,statementId:text(form,'source'),saleId:text(form,'sale'),
+              adjustmentCents:(text(form,'direction')==='decrease'?-1:1)*amount(text(form,'correction'),99_999_999,1),
+              externalDate:text(form,'eventDate'),reference:text(form,'evidence'),reason:text(form,'reason')},
+          }).then(saved=>{setCorrectionStatement('');return saved;}))}>
+            <small>Enter the original evidence date. The correction posts to the next open month without changing the old statement, sending funds, or changing an item’s settlement.</small>
+            <label style={field}>Original closed statement<select name="source" required value={correctionStatement} onChange={e=>setCorrectionStatement(e.target.value)}>
+              <option value="">Select closed statement</option>{closedPeriods.map(record=><option key={record.id} value={record.id}>{String(record.data.month)}</option>)}
+            </select></label>
+            <label style={field}>Original sale<select name="sale" key={correctionStatement} required disabled={!eligibleCorrections.length} defaultValue="">
+              <option value="">Select sale</option>{eligibleCorrections.map(record=><option key={record.id} value={record.id}>{record.title} · {String(record.data.sku)} · {money(split(record).seller)} original share</option>)}
+            </select></label>
+            {sourceStatement&&!eligibleCorrections.length&&<small>No eligible unadjusted sales in this statement.</small>}
+            <label style={field}>Correction direction<select name="direction" required defaultValue="">
+              <option value="">Select direction</option><option value="increase">Increase consignor payable</option><option value="decrease">Decrease consignor payable</option>
+            </select></label>
+            <label style={field}>Correction amount (USD)<input name="correction" inputMode="decimal" required/></label>
+            <label style={field}>Original evidence date (UTC)<input name="eventDate" type="date" max={shopDate} required/></label>
+            <label style={field}>External evidence reference<input name="evidence" maxLength={90} required/></label>
+            <label style={field}>Correction reason<input name="reason" maxLength={180} required/></label>
+            <label><input type="checkbox" required/> I confirmed the original sale, evidence and direction.</label>
+            <button style={buttonStyles.primary} disabled={!canEdit||!eligibleCorrections.length}>Save correction</button>
+          </form>
+        </details>}
+        {adjustments.length>0&&<section aria-label="Recorded next-period corrections">
+          <h3>Recorded corrections</h3>
+          {adjustments.map(r=><article key={r.id} style={panel}><strong>{money(Number(r.data.adjustmentCents))} · posted to {String(r.data.effectiveOn).slice(0,7)}</strong>
+            <span>{String(r.data.reason)}</span><small>Evidence {String(r.data.reference)} dated {String(r.data.externalDate)}</small>
+          </article>)}
+        </section>}
+        {closedPeriods.length>0&&<section style={panel} aria-label="External payout worksheets">
+          <h3 style={{margin:0}}>External payout worksheets</h3>
+          <p>These are review records, not payment instructions. Use only the most recent closed statement, when every unpaid item still matches. This does not send funds or change a closed statement.</p>
+          {canWrite&&Number(closedPeriods[0].data.closingCents)>0&&<form onSubmit={e=>void run(e,()=>ops.create({
+            kind:'payout_worksheet',status:'draft',title:'Draft payout worksheet',
+            data:{consignorId:statementOwner.id,statementId:closedPeriods[0].id},
+          }))}>
+            <button type="submit" style={buttonStyles.secondary} disabled={!canEdit}>Prepare exact payout worksheet</button>
+          </form>}
+          {!worksheets.length&&<p>No worksheets saved for this consignor.</p>}
+          {worksheets.map(draft=>{
+            const recorded=payoutReceipts.find(r=>r.data.worksheetId===draft.id);
+            const lines=worksheetLines(draft.data.worksheetLines);
+            return <details key={draft.id} id={'consignment-worksheet-'+draft.id}><summary>{recorded?'External payout recorded':'Draft · no payout recorded'} · {String(draft.data.month)} · {money(Number(draft.data.totalCents))}</summary>
+              <div style={panel}>
+                <p>{String(draft.data.consignorTitle)} · {String(draft.data.consignorReference)} · Statement {String(draft.data.statementId)}</p>
+                <ul>{lines.map(line=><li key={line.id}>{line.sku} · {line.title} · {money(line.consignorCents)}</li>)}</ul>
+                {recorded ? <p>Receipt {recorded.id}: external reference {String(recorded.data.externalPayoutRef)} dated {String(recorded.data.externalPaidOn)}. No funds moved through OperatorOS.</p> :
+                  canWrite&&lines.length>0&&<form style={field} onSubmit={e=>void run(e,async form=>{
+                    await ops.create({kind:'recorded_batch_payout',status:'recorded',title:'External payout recorded',data:{
+                      worksheetId:draft.id,externalPayoutRef:text(form,'paidRef'),externalPaidOn:text(form,'paidOn'),externalMethod:text(form,'method'),
+                      recordedPayoutCents:checkoutMoney(text(form,'paidAmount'),2_399_999_976,1),
+                    }});
+                    ops.reload();
+                  })}>
+                    <label style={field}>Actual external payout date (UTC)<input name="paidOn" type="date" max={shopDate} required/></label>
+                    <label style={field}>External payout method<select name="method" required><option value="">Select outside method</option>
+                      <option value="external_check">Check paid externally</option><option value="external_transfer">Transfer paid externally</option><option value="external_cash">Cash paid externally</option>
+                    </select></label>
+                    <label style={field}>Unique external payout evidence reference<input name="paidRef" maxLength={90} required/></label>
+                    <small>Use a receipt reference, not an account or banking number.</small>
+                    <label style={field}>External amount already paid (USD)<input name="paidAmount" inputMode="decimal" required/></label>
+                    <label><input type="checkbox" required/> I reviewed the exact item amounts and confirmed this full payout already occurred outside OperatorOS.</label>
+                    <button disabled={!canEdit} style={buttonStyles.primary}>Record completed payout</button>
+                    <small>If the result is uncertain, refresh and look for the saved reference. Never pay again to resolve an uncertain record.</small>
+                  </form>}
+              </div>
+            </details>;
+          })}
+        </section>}
+        {!closedPeriods.length&&<p>No closed statements for this consignor.</p>}
+        {closedPeriods.map(r=><article style={panel} key={r.id}>
+          <strong>Closed {String(r.data.month)}</strong>
+          <div>{periodLines(r).map(line=><div key={line}>{line}</div>)}</div>
+          <button type="button" style={buttonStyles.secondary} disabled={ops.refreshRequired||ops.working} onClick={()=>downloadClosedPeriod(r)}>Download closed statement</button>
+        </article>)}
+      </section>}
       <div style={grid}>
       <section style={panel} aria-label="Unsettled sales">
-        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p>
+        <h2 style={{margin:0}}>Outstanding settlements</h2><p style={{margin:0}}>{money(outstandingTotal)} owed across {visibleOutstanding.length} visible sales</p><small>Individual sale amounts exclude separate period corrections. See closed statements for net balances.</small>
         {!visibleOutstanding.length && <p>No unpaid sales are visible.</p>}
         {visibleOutstanding.map(record=>{const amounts=split(record);return <article key={record.id} style={panel}>
           <strong>{record.title}</strong><span>Consignor: {consignors.find(c=>c.id===record.data.consignorId)?.title??'Not in current view'}</span>
@@ -175,12 +652,35 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             <label style={field}>External receipt or batch reference<input name="reference" maxLength={90} required/></label>
             <button style={buttonStyles.primary} disabled={!canEdit}>Record settlement</button>
           </form></details>}
+          {ops.canManage&&record.data.checkoutReceiptId&&<button type="button" style={buttonStyles.secondary}
+            onClick={()=>{setSavedReceipt(String(record.data.checkoutReceiptId));setReceiptLookup(String(record.data.checkoutTenderRef));setTab('Checkout');}}>
+            Open original checkout receipt for return
+          </button>}
+          {ops.canManage&&canWrite&&!record.data.checkoutReceiptId&&<details><summary>Record a full sale return</summary><form style={field} onSubmit={e=>void run(e,form=>ops.update(record,{status:'sale_returned',data:{
+            returnDate:text(form,'returnDate'),saleReceiptReference:text(form,'saleReceipt'),refundReceiptReference:text(form,'refundReceipt'),
+            refundedItemCents:amount(text(form,'refundedItem'),99_999_999,1),returnDisposition:text(form,'disposition'),
+          }}))}>
+            <small>Use only after a full external refund. This reverses the unpaid consignor amount. OperatorOS does not send a refund.</small>
+            <label style={field}>External original sale receipt or line reference<input name="saleReceipt" maxLength={90} required/></label>
+            <label style={field}>External refund receipt or line reference<input name="refundReceipt" maxLength={90} required/></label>
+            <label style={field}>Refunded item proceeds, excluding tax (USD)<input name="refundedItem" defaultValue={(amounts.sale/100).toFixed(2)} required inputMode="decimal"/></label>
+            <label style={field}>External refund date<input name="returnDate" type="date" min={String(record.data.saleDate)} max={shopDate} required/></label>
+            <label style={field}>Stock disposition<select name="disposition" required defaultValue=""><option value="">Choose a disposition</option><option value="quarantine">Hold out of stock for inspection</option><option value="returned_to_consignor">Handed back to consignor</option></select></label>
+            <button style={buttonStyles.primary} disabled={!canEdit}>Save sale return</button>
+          </form></details>}
         </article>})}
       </section>
       <section style={panel} aria-label="Settlement history">
         <h2 style={{margin:0}}>Recorded history</h2>
         {!visibleHistory.length && <p>No settlements recorded in this view.</p>}
         {visibleHistory.map(record=><article key={record.id} style={panel}><strong>{record.title}</strong><span>{money(split(record).seller)} recorded on {String(record.data.settledDate)}</span><small>Reference: {String(record.data.settlementReference)}</small></article>)}
+        <h3>Full sale returns</h3>
+        {!visibleReturns.length&&<p>No full sale returns recorded in this view.</p>}
+        {visibleReturns.map(record=><article key={record.id} style={panel}>
+          <strong>{record.title}</strong><span>{money(Number(record.data.refundedItemCents))} external item refund · {money(Number(record.data.returnConsignorCents))} removed from consignor payable</span>
+          <small>{String(record.data.returnDate)} · {record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>
+          {ops.canManage&&<small>Sale {String(record.data.saleReceiptReference)} · Refund {String(record.data.refundReceiptReference)}</small>}
+        </article>)}
       </section>
       </div>
     </>}

@@ -1,0 +1,156 @@
+import { expect,test } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { dirname,resolve } from 'node:path';
+
+const web=resolve(import.meta.dirname,'..');
+const require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+
+test('Phone manager turns one sealed staffing exception into a private tracked follow-up',async({page})=>{
+  const origin='http://127.0.0.1:41967',tenant='church-staffing-closeout-synthetic';
+  const path='/api/modules/church-ops/industry-operations';
+  const service={id:'held',tenantId:tenant,kind:'service',status:'completed',version:4,title:'Sunday closeout',
+    data:{date:'2027-12-05',time:'10:00',location:'Fixture'},updatedAt:'2027-12-05T15:00:00Z'};
+  const summary={serviceId:service.id,serviceVersion:4,title:service.title,date:'2027-12-05',time:'10:00',
+    closedAt:'2027-12-05T15:00:00Z',archiveId:'original-archive',orphanedReceiptCount:0,rows:[
+      {roleId:'av',roleVersion:3,role:'Sound desk',state:'matched-arrival',arrivalId:'actual-arrival'},
+      {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
+    ]};
+  const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest,sealedAt:'2027-12-05T15:01:00Z'};
+  let saved=true,commits=0;
+  const handoff={id:'private-followup',roleId:'room',roleVersion:3,ownerUserId:'00000000-0000-4000-a000-000000000001',
+    due:'2027-12-06',status:'assigned',version:1};
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import Church from './src/components/industry/ChurchOperations';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Church tenantId={${JSON.stringify(tenant)}} canWrite />);
+  `},bundle:true,write:false,outfile:'church-staff-close-review.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(url.pathname===path&&route.request().method()==='GET')
+      return route.fulfill({json:{records:[service],nextCursor:null,capabilities:{manager:true}}});
+    if(url.pathname===path+'/staffing-closeout/held'){
+      expect(route.request().method()).toBe('GET');expect(url.searchParams.get('serviceVersion')).toBe('4');
+      expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+      return route.fulfill({json:saved?{receipt:final,followups:commits?[handoff]:[]}:{review:{summary,digest}}});
+    }
+    if(url.pathname===path+'/staffing-closeout/held/follow-up'){
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().postDataJSON()).toEqual({closeoutId:'sealed-staffing',closeoutDigest:digest,roleId:'room',roleVersion:3,
+        ownerUserId:handoff.ownerUserId,due:handoff.due,adultStaffVerified:true,confirmed:true});
+      saved=true;commits++;
+      return route.fulfill({status:201,json:{followup:handoff}});
+    }
+    if(route.request().method()!=='GET')throw new Error('No source record should be altered.');
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  const js=bundle.outputFiles.find(file=>file.path.endsWith('.js'));
+  if(!js)throw new Error('Missing staffing closeout fixture script');
+  async function show(){
+    await page.addScriptTag({content:js!.text});
+    await page.getByLabel('Show services').selectOption('all');
+    await page.getByText('Close out adult volunteer staffing',{exact:true}).click();
+    await page.getByRole('button',{name:'Load staff closeout evidence',exact:true}).click();
+  }
+  await page.goto(origin);await show();
+  const desk=page.getByRole('region',{name:'Exact adult service staffing evidence'});
+  await expect(desk).toContainText('Sound desk · Role v3 · Verified arrival receipt');
+  await expect(desk).toContainText('Stage manager · Role v3 · Confirmed, no arrival recorded');
+  await expect(desk).toContainText('Original service archive original-archive');
+  await expect(desk.getByRole('button',{name:'Review follow-up for Sound desk',exact:true})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Review follow-up for Stage manager',exact:true}).click();
+  const form=desk.getByRole('form',{name:'Assign archived staffing follow-up'});
+  const submit=form.getByRole('button',{name:'Assign private staffing follow-up',exact:true});
+  await expect(submit).toBeDisabled();
+  await form.getByLabel('Verified adult staff owner account ID').fill(handoff.ownerUserId);
+  await form.getByLabel('Recorded follow-up date').fill(handoff.due);
+  await form.getByRole('checkbox').check();
+  await submit.click();
+  await expect(page.getByText('Private staffing follow-up recorded · private-followup',{exact:true})).toBeVisible();
+  await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
+  await page.reload();await show();
+  await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
+  await expect(desk.getByRole('button',{name:'Review follow-up for Stage manager',exact:true})).toHaveCount(0);
+  expect(commits).toBe(1);
+});
+
+
+test('390px manager retries an exact staffing reassignment without displaying the previous owner after confirmation',async({page})=>{
+  const origin='http://127.0.0.1:41968',tenant='church-followup-reassign-synthetic';
+  const path='/api/modules/church-ops/industry-operations/service-followups';
+  const oldOwner='00000000-0000-4000-a000-000000000001',newOwner='00000000-0000-4000-a000-000000000002';
+  const row={id:'task-one',version:7,title:'Review door safety',team:'Facilities',task:'Check side door closure',
+    status:'acknowledged',ownerUserId:oldOwner,ownerCurrentMember:false,assignedAt:'2027-12-05T15:00:00Z',
+    acknowledgedAt:'2027-12-05T15:30:00Z',reassignment:{archiveId:'original-archive',closeoutId:'sealed-closeout'},
+    due:{state:'overdue',dueDate:'2027-12-06',localToday:'2027-12-07',timeZone:'America/New_York'},
+    source:{serviceId:'archived-service',archiveId:'original-archive',title:'Original archived service',
+      serviceVersion:4,date:'2027-12-05',time:'10:00',closedAt:'2027-12-05T15:00:00Z'}};
+  const bundled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {ChurchServiceFollowupQueue as Queue} from './src/components/industry/ChurchServiceFollowup';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Queue tenantId={${JSON.stringify(tenant)}} disabled={false}/>);
+  `},bundle:true,write:false,outfile:'church-exact-reassignment.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  let refreshes=0;
+  const writes:Record<string,unknown>[]=[];
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path+'/manager/queue'){
+      expect(req.method()).toBe('GET');refreshes++;
+      if(refreshes===2)return route.fulfill({status:503,json:{error:'Queue refresh unavailable.'}});
+      const current=refreshes===1?row:{...row,version:8,ownerUserId:newOwner,ownerCurrentMember:true,status:'assigned',
+        acknowledgedAt:null,lastReassignmentReceiptId:'verified-reassignment'};
+      return route.fulfill({json:{tasks:[current],nextDueId:row.id}});
+    }
+    if(url.pathname===path+'/manager/task/'+row.id+'/reassign'){
+      expect(req.method()).toBe('POST');writes.push(req.postDataJSON());
+      if(writes.length===1)return route.abort('failed');
+      expect(writes).toHaveLength(2);
+      return route.fulfill({json:{reassignmentReceiptId:'verified-reassignment'}});
+    }
+    throw Error('Unexpected follow-up request: '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundled.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Manager after-service handoff queue',{exact:true}).click();
+  const load=page.getByRole('button',{name:'Load manager handoff queue',exact:true});
+  await load.click();
+  const queue=page.getByRole('region',{name:'Open after-service handoffs'});
+  await expect(queue).toContainText(oldOwner);
+  await queue.getByRole('button',{name:'Review staffing follow-up owner change'}).click();
+  const form=queue.getByRole('form',{name:'Review exact follow-up reassignment'});
+  await form.getByLabel('New verified owner account ID').fill(newOwner);
+  await form.getByLabel('Reason for reassigning').selectOption('owner-left-organization');
+  await form.getByRole('checkbox').check();
+  const submit=form.getByRole('button',{name:'Confirm follow-up reassignment'});
+  await submit.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(queue).toContainText(oldOwner);
+  await expect(form.getByLabel('New verified owner account ID')).toHaveValue(newOwner);
+  await submit.click();
+  await expect(page.getByRole('status').filter({hasText:'Owner changed. Original archive and due date retained.'})).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Queue refresh unavailable.');
+  await expect(queue).toHaveCount(0);
+  expect(writes[0]).toEqual(writes[1]);
+  expect(writes[0]).toEqual({expectedVersion:7,expectedOwnerId:oldOwner,newOwnerId:newOwner,
+    archiveId:'original-archive',closeoutId:'sealed-closeout',requestId:expect.stringMatching(/^[0-9a-f-]{36}$/),
+    verifiedAdult:true,confirmed:true,reason:'owner-left-organization'});
+  await load.click();
+  await expect(queue).toContainText(newOwner);
+  await expect(queue).toContainText('2027-12-06');
+  await expect(queue).not.toContainText(oldOwner);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

@@ -1,0 +1,107 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {databasePool} from '../db.js';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext} from '../lib/tenant-auth.js';
+import {propertyModuleSlug as slug} from '../lib/industry/property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from '../lib/industry/property-cases.js';
+import {propertyIssueCureService} from '../lib/industry/property-issue-cure.js';
+
+const base='/v1/modules/'+slug+'/issue-cure';
+const uuid=z.string().uuid().transform(id=>id.toLowerCase());
+const unitPath=z.object({unitId:uuid}).strict();
+const issuePath=z.object({issueId:uuid}).strict();
+const evidencePath=z.object({issueId:uuid,evidenceId:uuid}).strict();
+const asOfQuery=z.object({asOf:dateOnly()}).strict();
+const empty=z.object({}).strict();
+function dateOnly(){
+  return z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
+    const parsed=new Date(value+'T00:00:00Z');
+    return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===value
+      && value>='2000-01-01'&&value<='2099-12-31';
+  });
+}
+const revision=z.number().int().min(1).max(1000);
+const open=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),summary:z.string().trim().min(10).max(1500),dueOn:dateOnly(),
+  representation:z.object({asOf:dateOnly(),receiptId:uuid,confirmed:z.literal(true)}).strict().nullable()}).strict();
+const routing=z.object({revision,investigatorId:uuid,reviewerId:uuid}).strict();
+const evidence=z.object({kind:z.enum(['observation','cure_check','appeal_record']),
+  sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict();
+const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
+  reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+const reinspection=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),resolutionHash:z.string().regex(/^[a-f0-9]{64}$/),
+  dueOn:dateOnly(),plan:z.string().trim().min(10).max(1500),confirmed:z.literal(true)}).strict();
+function actor(request:FastifyRequest):PropertyActor{
+  const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
+  const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
+    ['owner','admin'].includes(auth.tenantContext.membershipRole??'')));
+  return {tenantId:auth.tenantContext.tenantId,userId:auth.user.id,manager};
+}
+function sendError(reply:FastifyReply,request:FastifyRequest,error:unknown){
+  if(error instanceof z.ZodError)return reply.code(400).send({code:'HOA_ISSUE_CURE_INVALID',error:'Check the internal issue fields.'});
+  if(error instanceof PropertyCaseError){
+    if(error.code==='HOA_MANAGER_REQUIRED')return reply.code(403).send({code:error.code,error:'Manager access is required.'});
+    if(error.code==='HOA_CASE_CONFLICT')return reply.code(409).send({code:'HOA_ISSUE_CURE_CONFLICT',error:'The evidence or designation changed, or the actor is ineligible. Reload the issue.'});
+    return reply.code(404).send({code:'HOA_ISSUE_CURE_NOT_FOUND',error:'Issue or unit not found.'});
+  }
+  request.log.error('HOA internal issue cure operation failed');
+  return reply.code(503).send({code:'HOA_ISSUE_CURE_RETRY',error:'Could not confirm the operation.'});
+}
+
+/** Separate opt-in registrar. Mount only after schema verification and portal fences. */
+export function registerPropertyIssueCureRoutes(app:FastifyInstance,service=propertyIssueCureService(databasePool)){
+  const read={
+    onRequest:async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug,'hoa-private-portal')],
+  };
+  const write={...read,bodyLimit:8192,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]};
+  app.get(base,read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.queue(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/routing-options',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.options(actor(request));}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/designation/:unitId',read,async(request,reply)=>{
+    try{
+      const {unitId}=unitPath.parse(request.params),{asOf}=asOfQuery.parse(request.query);
+      return await service.designation(actor(request),unitId,asOf);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/:issueId',read,async(request,reply)=>{
+    try{empty.parse(request.query);return await service.read(actor(request),issuePath.parse(request.params).issueId);}
+    catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const result=await service.open(actor(request),issuePath.parse(request.params).issueId,open.parse(request.body));
+      return reply.code(result.created?201:200).send(result.issue);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/reinspection',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const result=await service.reinspection(actor(request),issuePath.parse(request.params).issueId,reinspection.parse(request.body));
+      return reply.code(result.created?201:200).send({issue:result.issue});
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/route',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=routing.parse(request.body);
+      return await service.route(actor(request),issueId,r.revision,r.investigatorId,r.reviewerId);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/evidence/:evidenceId',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {issueId,evidenceId}=evidencePath.parse(request.params);
+      const result=await service.addEvidence(actor(request),issueId,evidenceId,evidence.parse(request.body));
+      return reply.code(result.created?201:200).send({issue:result.issue,evidence:result.evidence});
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:issueId/resolve',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);const {issueId}=issuePath.parse(request.params),r=resolution.parse(request.body);
+      return await service.resolve(actor(request),issueId,r.revision,r.digest,r.outcome,r.reason);
+    }catch(error){return sendError(reply,request,error);}
+  });
+}
