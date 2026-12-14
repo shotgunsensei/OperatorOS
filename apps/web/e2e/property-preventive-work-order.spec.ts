@@ -14,7 +14,7 @@ const native='/api/modules/hoa-property-management/industry-operations';
 
 async function installBundle(context:BrowserContext, fixture:(request:{
   path:string;method:string;headers:Record<string,string>;body:unknown;query?:URLSearchParams;
-})=>{status:number;body?:unknown;abort?:boolean}) {
+})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly=false) {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
@@ -24,7 +24,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       const tenantId=${JSON.stringify(tenantId)};
       function Fixture(){
         const [order,setOrder]=useState(null);
-        return order?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
+        return (${JSON.stringify(nativeOnly)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
           <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
       }
       createRoot(document.getElementById('root')!).render(<Fixture/>);`,
@@ -163,4 +163,32 @@ test('390px opens an archived occurrence outside the capped list and refuses a m
  await form.getByRole('button',{name:'Find and open archived work order'}).click();
  await expect(form.getByRole('alert')).toContainText('No verified native work order');
  expect(reads).toBe(2);
+});
+
+test('390px acceptance agenda refuses stale work version, then opens only the refreshed exact order without writing',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const id=randomUUID();let version=1,reads=0;
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path!=='/native')return {status:404};
+  reads++;
+  return {status:200,body:{capabilities:{manager:true},records:[
+   {id,tenantId,kind:'maintenance',status:'awaiting_acceptance',version,title:'Synthetic finished work',data:{unitId,category:'other',
+     dueDate:'2026-02-10',assignee:'Private agency',resolution:'Private resolution'},updatedAt:'2026-02-10T00:00:00.000Z'},
+  ]}};
+ },true);
+ await page.goto(origin+'/portal');
+ await page.getByRole('button',{name:'Visit agenda',exact:true}).click();
+ const ready=page.getByRole('region',{name:'Ready for acceptance'});
+ await expect(ready.getByText('Private agency',{exact:true})).toHaveCount(0);
+ await expect(ready.getByText('Private resolution',{exact:true})).toHaveCount(0);
+ version=2;
+ await ready.getByRole('button',{name:/Review work/}).click();
+ await expect(page.getByRole('alert')).toContainText('This exact work order changed');
+ await expect(page.getByRole('region',{name:'Work order details'})).toHaveCount(0);
+ await ready.getByRole('button',{name:/Review work/}).click();
+ const detail=page.getByRole('region',{name:'Work order details'});
+ await expect(detail.getByRole('heading',{name:'Synthetic finished work'})).toBeVisible();
+ await expect(detail).toBeFocused();
+ expect(reads).toBe(3);
 });
