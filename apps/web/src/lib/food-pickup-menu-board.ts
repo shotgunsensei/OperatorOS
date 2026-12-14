@@ -1,4 +1,6 @@
 import type {FoodPickupMenuReview} from './auth';
+export type PickupMenuPreview={status:'unavailable'}|{status:'current'|'upcoming';stopLabel:string;menuLabel:string;start:string;end:string;
+  items:{label:string;soldOut:boolean|null;variants:{label:string;baseCents:number}[]}[]};
 type Inactive=Exclude<FoodPickupMenuReview['status'],'reviewed'|'candidate'>|'overlapping_review';
 type Menu=NonNullable<FoodPickupMenuReview['menu']>;
 export type PickupMenuBoard={planRevision:number}&(

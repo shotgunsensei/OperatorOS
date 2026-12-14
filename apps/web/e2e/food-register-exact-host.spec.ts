@@ -424,6 +424,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(staffBoard.getByRole('heading',{name:'Next reviewed service menu'})).toBeVisible();
   await expect(staffBoard.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
   await expect(staffBoard.getByText('One published version covers the full reviewed window. Future stock is not inferred.')).toBeVisible();
+  const previewMenu=scheduledReview.getByRole('region',{name:'Private pickup menu preview'});
+  await previewMenu.getByRole('button',{name:'Preview pickup menu for staff'}).click();
+  await expect(previewMenu.getByText('Standard · $3.00',{exact:true})).toBeVisible();
+  await expect(previewMenu.getByText('Upcoming menu. Availability is not known in advance.')).toBeVisible();
+  await expect(previewMenu.getByText(/future stock|physical count|menu version/i)).toHaveCount(0);
+  await expect(previewMenu.getByRole('link')).toHaveCount(0);
+  await expect(previewMenu.getByRole('form')).toHaveCount(0);
   const overlappingStop=randomUUID(),overlapDb=new Client({connectionString:database.url});
   await overlapDb.connect();
   try{
@@ -447,6 +454,8 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await expect(scheduledReview.getByText('Future pickup lemonade · Standard',{exact:true})).toHaveCount(0);
   await staffBoard.getByRole('button',{name:'Show staff menu board'}).click();
   await expect(staffBoard.getByRole('status')).toContainText('The station menu schedule changed.');
+  await expect(previewMenu.getByRole('status')).toContainText('No current preview');
+  await expect(previewMenu.getByText('Standard · $3.00',{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('button',{name:'Open register',exact:true}).click();
   await write(station + '/menus/' + randomUUID() + '?base=none', {

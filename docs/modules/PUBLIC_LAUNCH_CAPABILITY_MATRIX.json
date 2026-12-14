@@ -1009,6 +1009,7 @@
         "GET root+'/item-trace/evidence'",
         "GET root+'/kitchen'",
         "GET root+'/menu-board'",
+        "GET root+'/menu-preview'",
         "GET root+'/menu-review'",
         "GET root+'/orders/:orderId/discount'",
         "GET root+'/sale-usage'",
@@ -8752,7 +8753,7 @@
       "type": "apiRoute",
       "key": "GET root",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 165,
+      "line": 172,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8876,9 +8877,16 @@
     },
     {
       "type": "apiRoute",
-      "key": "GET root+'/menu-review'",
+      "key": "GET root+'/menu-preview'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
       "line": 148,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET root+'/menu-review'",
+      "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
+      "line": 155,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15108,7 +15116,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 173,
+      "line": 180,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15192,7 +15200,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/menu-review/:commandId'",
       "source": "apps/api/src/routes/food-pickup-capacity-routes.ts",
-      "line": 155,
+      "line": 162,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -22319,7 +22327,7 @@
     },
     {
       "source": "apps/api/src/lib/industry/food-pickup-menu-board.ts",
-      "line": 32,
+      "line": 63,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40407,7 +40415,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 37,
+      "line": 38,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40415,19 +40423,11 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 51,
+      "line": 52,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Explicit validation, integrity, or unavailable-state guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 75,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
@@ -40439,7 +40439,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 86,
+      "line": 77,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40447,7 +40447,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 106,
+      "line": 88,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40455,7 +40455,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
-      "line": 107,
+      "line": 108,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckPickupMenu.tsx",
+      "line": 109,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

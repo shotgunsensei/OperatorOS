@@ -7,6 +7,37 @@ import {latestAvailability} from './food-register-availability.js';
 
 const iso=(value:Date|string)=>new Date(value).toISOString();
 
+export async function readPickupMenuPreview(s:PickupPlanningScope){
+  return db.transaction(async tx=>{
+    const unavailable={status:'unavailable' as const};
+    const review=await readPickupMenuInTransaction(tx,s);
+    if(review.status!=='reviewed'||!review.windowStart||!review.windowEnd)return unavailable;
+    const start=review.windowStart,end=review.windowEnd;
+    const row=(await tx.execute<{stopLabel:string;definition:unknown;active:boolean;ended:boolean;currentMenu:string|null;
+      availability:{id:string;soldOut:boolean|null}[]}>(sql`
+      WITH observed AS (SELECT statement_timestamp() AS at)
+      SELECT e.title AS "stopLabel",m.definition,(o.at>=${start}::timestamptz AND o.at<${end}::timestamptz) AS active,
+        o.at>=${end}::timestamptz AS ended,
+        (SELECT id FROM food_register_menus active WHERE active.tenant_id=m.tenant_id AND active.station_id=m.station_id
+          AND active.effective_at<=o.at ORDER BY effective_at DESC LIMIT 1) AS "currentMenu",
+        coalesce((SELECT jsonb_agg(jsonb_build_object('id',i->>'id','soldOut',st.sold_out))
+          FROM jsonb_array_elements(m.definition->'items') i
+          LEFT JOIN LATERAL (${latestAvailability(sql`m.tenant_id`,sql`m.station_id`,sql`i->>'id'`)}) st ON true), '[]'::jsonb) AS availability
+      FROM food_register_menus m, observed o, module_workflow_items e
+      WHERE m.tenant_id=${s.tenant} AND m.station_id=${s.station} AND m.id=${review.menu.id}
+        AND e.tenant_id=m.tenant_id AND e.id=${s.stop} AND e.module_slug='food-truck-ops'
+        AND e.item_type='industry_v1:service_event' AND e.deleted_at IS NULL`)).rows[0];
+    if(!row||row.ended||(row.active&&row.currentMenu!==review.menu.id))return unavailable;
+    const menu=registerMenuDefinition.safeParse(row.definition);
+    if(!menu.success)return unavailable;
+    const availability=new Map(row.availability.map(a=>[a.id,a.soldOut===true]));
+    // The only wire values are intended public presentation fields, behind signed staff access.
+    return {status:row.active?'current' as const:'upcoming' as const,stopLabel:row.stopLabel,menuLabel:menu.data.label,start,end,
+      items:menu.data.items.map(item=>({label:item.name,soldOut:row.active?availability.get(item.id)??false:null,
+        variants:item.variants.map(variant=>({label:variant.name,baseCents:variant.priceCents}))}))};
+  },{isolationLevel:'repeatable read'});
+}
+
 export async function readPickupMenuBoard(s:PickupPlanningScope){
   return db.transaction(async tx=>{
     // The existing pickup contract checks actual station membership/assignment, the exact

@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodPickupMenuReview} from '@/lib/auth';
 import type {PickupMenuBoard} from '@/lib/food-pickup-menu-board';
+import FoodTruckPickupMenuPreview from './FoodTruckPickupMenuPreview';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,padding:'clamp(10px,3vw,18px)',minWidth:0,overflowWrap:'anywhere'} satisfies CSSProperties;
@@ -82,6 +83,7 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
       {report.windowStart&&report.windowEnd&&<p>Reviewed window: {utc(report.windowStart)} to {utc(report.windowEnd)}</p>}
       <ul>{report.menu.items.map((item,index)=><li key={index}>{item.name}{item.variants.length?' · '+item.variants.join(', '):''}</li>)}</ul>
     </>}
+    <FoodTruckPickupMenuPreview key={tenant+':'+station+':'+stop+':'+revision} tenant={tenant} station={station} stop={stop}/>
     <section aria-label="Current and reviewed service menus" style={panel}>
       <button type="button" style={button} disabled={busy||!!pending} onClick={()=>void run(loadBoard)}>
         {board?'Refresh staff menu board':'Show staff menu board'}

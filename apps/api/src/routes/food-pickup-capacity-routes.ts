@@ -4,7 +4,7 @@ import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAc
 import {PickupAllocationError,pickupAllocationInput,readPickupAllocations,recordPickupAllocation} from '../lib/industry/food-pickup-allocation.js';
 import {readStopStockReplan,readStopStockDesk,listStopStockCaps,reviewStopStockCap,writeStopStockClaim,StopStockCapError,stopStockCapInput,stopStockClaimInput,verifyFoodStopStockCap} from '../lib/industry/food-stop-stock-cap.js';
 import {readUpcomingStopMenus,upcomingStopMenuWindow} from '../lib/industry/food-upcoming-stop-menus.js';
-import {readPickupMenuBoard} from '../lib/industry/food-pickup-menu-board.js';
+import {readPickupMenuBoard,readPickupMenuPreview} from '../lib/industry/food-pickup-menu-board.js';
 import {confirmPickupMenu,PickupMenuError,pickupMenuReview,readPickupMenu} from '../lib/industry/food-pickup-menu.js';
 import {PickupCapacityError,readPickupCapacity,reviewPickupCapacity} from '../lib/industry/food-pickup-capacity.js';
 import {pickupCapacityId,pickupSlotPlan} from '../lib/industry/food-pickup-capacity-shape.js';
@@ -144,6 +144,13 @@ export async function registerFoodPickupCapacityRoutes(app:FastifyInstance){
     const s=scope(request,p.data.stopId,p.data.stationId);
     if(!s)return fail(request,reply,new PickupMenuError('PICKUP_MENU_NOT_FOUND'));
     try{return await readPickupMenuBoard(s);}catch(e){return fail(request,reply,e);}
+  });
+  app.get(root+'/menu-preview',read,async(request,reply)=>{
+    const p=path.safeParse(request.params);
+    if(!p.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const s=scope(request,p.data.stopId,p.data.stationId);
+    if(!s)return fail(request,reply,new PickupMenuError('PICKUP_MENU_NOT_FOUND'));
+    try{return await readPickupMenuPreview(s);}catch(e){return fail(request,reply,e);}
   });
   app.get(root+'/menu-review',read,async(request,reply)=>{
     const p=path.safeParse(request.params);
