@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {authorizeFoodCatering,FoodCateringError} from './food-catering.js';
@@ -27,7 +28,8 @@ export async function findBrief(tx:Tx,s:Scope,write:boolean){
   `)).rows[0];
   if(!row)throw refuse('CATERING_PREP_UNAVAILABLE');
   const approval=cateringApproval.parse({requestId:row.commandId,prepDueAt:iso(row.dueAt),lines:row.lines,managerApproved:true});
-  return {serviceAt:iso(row.serviceAt),dueAt:approval.prepDueAt,headcount:row.headcount,
+  const matchCode=createHash('sha256').update('operatoros:approved-catering-prep-match:v1:').update(row.commandId).digest('hex').slice(0,12);
+  return {serviceAt:iso(row.serviceAt),dueAt:approval.prepDueAt,headcount:row.headcount,matchCode,
     lines:approval.lines.map(({item,quantity,lane},index)=>({lineNo:index+1,item,quantity,lane}))};
 }
 export async function readCateringReadiness(s:Scope){

@@ -131,6 +131,23 @@ export async function registerFoodCateringRoutes(app:FastifyInstance){
       return handoffEnabled?{...report,internalHandoffEnabled:true}:report;
     }catch(e){return fail(request,reply,e);}
   });
+  app.get(prepPath+'/lane-sheet/:lane',guard,async(request,reply)=>{
+    const s=scope(request);if(!s)return forbidden(reply);
+    const path=readiness.extend({lane:z.enum(['hot','cold','pack'])}).safeParse(request.params);
+    if(!path.success||!empty.safeParse(request.query).success)return invalid(reply);
+    const {id,quoteId,lane}=path.data;
+    try{
+      const report=await readCateringReadiness({...s,inquiry:id,quote:quoteId});
+      const lines=report.lines.filter(line=>line.lane===lane).map(({lineNo,quantity,review})=>{
+        const shortfall=review?.state==='shortage'&&Number.isInteger(review.shortfall)&&review.shortfall!==null&&
+          review.shortfall>0&&review.shortfall<=quantity?review.shortfall:null;
+        const state=review?.state==='ready'?'ready':shortfall!==null?'shortage':'needs_review';
+        return {lineNo,quantity,state,shortfall};
+      });
+      if(!lines.length)throw new CateringReadinessError('CATERING_PREP_UNAVAILABLE');
+      return {lane,matchCode:report.matchCode,dueAt:report.dueAt,serviceAt:report.serviceAt,lines};
+    }catch(e){return fail(request,reply,e);}
+  });
   app.put(prepPath+'/:lineNo/:commandId',guard,async(request,reply)=>{
     const s=scope(request);if(!s)return forbidden(reply);
     const path=readinessAction.safeParse(request.params),body=cateringReadiness.safeParse(request.body);

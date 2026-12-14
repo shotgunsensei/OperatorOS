@@ -1,13 +1,14 @@
 'use client';
 
 import {useEffect,useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
+import {getActiveTenantId,foodRegisterApi as api,type FoodCateringPrepAction,type FoodCateringReadiness,type FoodCateringHandoff,type FoodRegisterStation} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
 const selectedButton={...button,...buttonStyles.primary,minHeight:46};
 const labels={hot:'Hot prep',cold:'Cold prep',pack:'Packing'} as const;
+const matchPattern=/^[a-f0-9]{12}$/;
 const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
 type Work=()=>Promise<void>;
 type Line=FoodCateringReadiness['lines'][number];
@@ -41,6 +42,43 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   const [error,setError]=useState('');
   const lock=useRef(false);
   const disabled=busy||!!pending;
+  const activeDownload=useRef<AbortController|null>(null);
+  useEffect(()=>()=>activeDownload.current?.abort(),[]);
+  const downloadLane=async()=>{
+    if(lane==='all'||!report||!report.matchCode||!matchPattern.test(report.matchCode)||!forLane(report.lines,lane).length)return;
+    const ctrl=new AbortController();activeDownload.current=ctrl;
+    try{
+      const current=await api.cateringLaneSheet(tenant,inquiry,quote,lane,ctrl.signal);
+      if(ctrl.signal.aborted||getActiveTenantId()!==tenant)return;
+      if(current.matchCode!==report.matchCode)
+        throw new Error('The tally does not match the loaded approved prep brief. Refresh prep readiness.');
+      const exactUtc=(value:string)=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+      if(current.lane!==lane||!exactUtc(current.dueAt)||!exactUtc(current.serviceAt)||current.dueAt>=current.serviceAt||
+        !Array.isArray(current.lines)||!current.lines.length||current.lines.length>20||
+        new Set(current.lines.map(row=>row.lineNo)).size!==current.lines.length)
+        throw new Error('Could not verify the selected prep lane.');
+      const rows=current.lines.map(row=>{
+        if(!Number.isInteger(row.lineNo)||row.lineNo<1||row.lineNo>20||
+          !Number.isInteger(row.quantity)||row.quantity<1||row.quantity>5000)
+          throw new Error('Could not verify the selected prep lane.');
+        const shortage=row.state==='shortage'&&row.shortfall!==null&&Number.isInteger(row.shortfall)&&row.shortfall>0&&row.shortfall<=row.quantity;
+        if(!shortage&&(!['ready','needs_review'].includes(row.state)||row.shortfall!==null))
+          throw new Error('Could not verify the selected prep lane.');
+        const status=shortage?'Shortage: '+row.shortfall+' missing':row.state==='ready'?'Ready':'Needs review';
+        return 'Approved line #'+row.lineNo+' | Planned '+row.quantity+' | '+status;
+      });
+      const sheet=['Internal catering prep tally | '+labels[lane],'Approved prep match code: '+current.matchCode,'Prep due '+utc(current.dueAt),'Service '+utc(current.serviceAt),
+        'Use only beside the original approved prep brief. This tally omits item names and may go stale.',
+        'This does not dispatch work or change readiness.','',...rows,''].join('\n');
+      const url=URL.createObjectURL(new Blob([sheet],{type:'text/plain;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download='catering-prep-'+lane+'.txt';
+      document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+    }catch(e){
+      if(ctrl.signal.aborted)return;
+      if(e&&typeof e==='object'&&'error' in e&&typeof e.error==='string')throw new Error(e.error);
+      throw e;
+    }finally{if(activeDownload.current===ctrl)activeDownload.current=null;}
+  };
   const refresh=async()=>{
     setTriage(null);setHandoffs(null);
     try{
@@ -121,17 +159,21 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     {report&&<>
       {report.internalHandoffEnabled&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(loadHandoffs)}>Load private handoff receipts</button>}
       {handoffs&&<p>Internal handoff only. A different manager must record the receiving station. It does not mark anything sent.</p>}
+      {report.matchCode&&matchPattern.test(report.matchCode)&&<p>Approved prep match code: {report.matchCode}</p>}
       <p>Prep due {utc(report.dueAt)} · Service {utc(report.serviceAt)} · {report.headcount} guests</p>
       <div role="group" aria-label="Prep lanes" style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         {lanes.map(value=><button key={value} type="button" style={lane===value?selectedButton:button} aria-pressed={lane===value}
           disabled={disabled} onClick={()=>{setLane(value);setTriage(null);}}>{laneLabel(value)}</button>)}
       </div>
+      {lane!=='all'&&visibleLines.length>0&&<>
+        <p>The lane tally omits item names. Use it only beside the original approved prep brief and match the approved line numbers.</p>
+        <button type="button" style={button} disabled={disabled||!report.matchCode||!matchPattern.test(report.matchCode)} onClick={()=>void run(downloadLane)}>Download selected lane tally</button></>}
       <p>{visibleLines.length} prep {visibleLines.length===1?'line':'lines'}: {readyCount} ready, {shortageCount} {shortageCount===1?'shortage':'shortages'}, {unknownCount} {unknownCount===1?'needs':'need'} review.</p>
       {visibleLines.length===0&&<p>No approved prep lines in this lane.</p>}
       {visibleLines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
         <h5 tabIndex={-1} style={{margin:0}} ref={node=>{
           if(node)headings.current.set(line.lineNo,node);else headings.current.delete(line.lineNo);
-        }}>{line.item}</h5><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
+        }}>{line.item}</h5><p>Approved line #{line.lineNo}</p><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
         <p>{line.review?.state==='ready'?'Ready':shortfall(line)!==null?'Shortage: '+shortfall(line)+' missing':'Needs review'}
           {line.review&&<> · Revision {line.review.revision}</>}</p>
         <button type="button" style={button} disabled={disabled||line.review?.state==='ready'}

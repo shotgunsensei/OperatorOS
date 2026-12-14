@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createHash,generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import test from 'node:test';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
@@ -291,9 +291,19 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       lines:[{item:'Bean trays',lane:'hot',quantity:3},{item:'Iced tea carafes',lane:'cold',quantity:2}]});
     const readinessPath=catPath+'/quotes/'+approval.requestId+'/prep-readiness', shortRef=readinessPath+'/2/'+randomUUID();
     const shortInput={state:'shortage',shortfall:1,revision:0};
+    const matchCode=createHash('sha256').update('operatoros:approved-catering-prep-match:v1:'+approval.requestId).digest('hex').slice(0,12);
+    const sheetPath=readinessPath+'/lane-sheet/cold';
+    check(await call('GET',sheetPath,cashier),403);
+    check(await call('GET',sheetPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',readinessPath+'/lane-sheet/all',manager),400);
+    check(await call('GET',readinessPath+'/lane-sheet/pack',manager),404);
+    assert.deepEqual(check(await call('GET',sheetPath,manager),200),{lane:'cold',matchCode,dueAt:approval.prepDueAt,serviceAt:inq.serviceAt,
+      lines:[{lineNo:2,quantity:2,state:'needs_review',shortfall:null}]});
+
     const unreviewedFood=check(await call('GET',readinessPath,manager),200);
-    assert.deepEqual(unreviewedFood,{serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,headcount:48,internalHandoffEnabled:true,
+    assert.deepEqual(unreviewedFood,{matchCode,serviceAt:inq.serviceAt,dueAt:approval.prepDueAt,headcount:48,internalHandoffEnabled:true,
       lines:[{lineNo:1,item:'Bean trays',lane:'hot',quantity:3,review:null},{lineNo:2,item:'Iced tea carafes',lane:'cold',quantity:2,review:null}]});
+    assert.notEqual(matchCode,approval.requestId);
     check(await call('GET',readinessPath,cashier),403);
     check(await call('PUT',shortRef,cashier,shortInput),403);
     check(await call('GET',readinessPath,outsider,undefined,outsider.currentTenantId),404);
@@ -301,6 +311,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',shortRef,manager,{...shortInput,shortfall:3}),409);
     check(await call('PUT',shortRef,manager,{...shortInput,reason:'Do not carry contact info'}),400);
     const shortRace=await Promise.all([call('PUT',shortRef,manager,shortInput),call('PUT',shortRef,manager,shortInput)]);
+    assert.deepEqual(check(await call('GET',sheetPath,manager),200).lines,[{lineNo:2,quantity:2,state:'shortage',shortfall:1}]);
     assert.deepEqual(shortRace.map(r=>r.statusCode).sort(),[200,201]);
     assert.deepEqual(shortRace[0].json(),shortRace[1].json());
     assert.equal('actorId' in shortRace[0].json(),false);
