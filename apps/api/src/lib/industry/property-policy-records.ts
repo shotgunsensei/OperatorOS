@@ -153,6 +153,12 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return found.rows[0]??null;
   }
+  async function verifiedRequestSource(db:Query,tenant:string,r:Req){
+    const d=await document(db,tenant,r.document_id);
+    const original=await version(db,tenant,r.document_id,r.requested_revision);
+    if(!original||digest(d,original)!==r.requested_digest)throw conflict();
+    return {d,original};
+  }
   function allowed(r:Req,actor:PropertyActor,isOfficer:boolean){return r.requester_id===actor.userId||r.officer_id===actor.userId&&isOfficer;}
   return{
     overview(actor:PropertyActor){
@@ -169,6 +175,22 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
             AND (requester_id=$2 OR ($3::boolean AND officer_id=$2))
           ORDER BY opened_at DESC,request_id LIMIT 100
         `,[actor.tenantId,actor.userId,isOfficer]);
+        const assigned=isOfficer?(await db.query<Req & Doc & Version & {latest_revision:number}>(`
+          SELECT r.*,d.title,d.created_by,v.revision,v.version_id,v.source_ref,v.note,v.created_at,latest.revision AS latest_revision
+          FROM hoa_internal_record_requests r
+          JOIN hoa_policy_index d ON d.tenant_id=r.tenant_id AND d.document_id=r.document_id
+          JOIN hoa_policy_versions v ON v.tenant_id=r.tenant_id AND v.document_id=r.document_id AND v.revision=r.requested_revision
+          JOIN LATERAL(SELECT pv.revision FROM hoa_policy_versions pv WHERE pv.tenant_id=r.tenant_id AND pv.document_id=r.document_id
+            ORDER BY pv.revision DESC LIMIT 1) latest ON true
+          WHERE r.tenant_id=$1 AND r.officer_id=$2 AND r.requester_id<>$2 AND r.state IN ('open','working')
+          ORDER BY (r.state='working') DESC,r.opened_at,r.request_id LIMIT 101
+        `,[actor.tenantId,actor.userId])).rows:[];
+        const bounded=assigned.slice(0,100);
+        const preparationQueue=bounded.filter(row=>digest(row,row)===row.requested_digest).map(row=>({
+          id:row.request_id,documentId:row.document_id,title:row.title,requestedRevision:row.requested_revision,
+          requestedDigest:row.requested_digest,state:row.state,version:row.version,
+          superseded:row.latest_revision>row.requested_revision,
+        }));
         const officers=await db.query<{id:string;name:string}>(`
           SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
           WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active' AND u.id<>$2
@@ -176,7 +198,8 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           ORDER BY u.name,u.id LIMIT 100
         `,[actor.tenantId,actor.userId]);
         return {documents:index.rows.map(d=>({...documentView(d,d),canSupersede:d.created_by===actor.userId})),
-          requests:requests.rows.map(requestView),officers:officers.rows};
+          requests:requests.rows.map(requestView),officers:officers.rows,preparationQueue,
+          queueWithheld:bounded.length-preparationQueue.length>0,moreAssigned:assigned.length>100};
       });
     },
     document(actor:PropertyActor,id:string){
@@ -239,10 +262,10 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const events=await db.query<Event>(`
           SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 ORDER BY expected_version
         `,[actor.tenantId,id]);
-        const d=await document(db,actor.tenantId,r.document_id);
-        const original=await version(db,actor.tenantId,r.document_id,r.requested_revision);
-        if(!original)throw missing();
+        const {d,original}=await verifiedRequestSource(db,actor.tenantId,r);
+        const latest=await version(db,actor.tenantId,r.document_id);
         return {request:requestView(r),document:documentView(d,original),events:events.rows.map(eventView),
+          requestedVersionSuperseded:Boolean(latest&&latest.revision>original.revision),
           canStart:isOfficer&&r.state==='open',canClose:isOfficer&&r.state==='working',
           canWithdraw:r.requester_id===actor.userId&&(r.state==='open'||r.state==='working')};
       });
@@ -252,6 +275,7 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
         const r=await getReq(db,actor.tenantId,id,'write');
         const isOfficer=Boolean(r?.officer_id===actor.userId&&await officer(db,actor.tenantId,actor.userId));
         if(!r||!allowed(r,actor,isOfficer))throw missing();
+        await verifiedRequestSource(db,actor.tenantId,r);
         const existing=await db.query<Event>(`
           SELECT ${eventFields} FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2 AND event_id=$3
         `,[actor.tenantId,id,key]);

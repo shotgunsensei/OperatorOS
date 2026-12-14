@@ -96,6 +96,15 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(stillOld.statusCode,200,stillOld.body);
     assert.equal(stillOld.json().document.revision,1);
     assert.equal(stillOld.json().document.sourceRef,'PRIVATE-RECORD-100');
+    assert.equal(stillOld.json().requestedVersionSuperseded,true);
+    const queue=await call('GET','',reviewer);
+    assert.equal(queue.statusCode,200,queue.body);
+    assert.deepEqual(queue.json().preparationQueue,[{id:firstRequest,documentId,title:body.title,requestedRevision:1,
+      requestedDigest:first.json().digest,state:'open',version:1,superseded:true}]);
+    assert.doesNotMatch(JSON.stringify(queue.json().preparationQueue),/purpose|responseRef|sourceRef|officerId|requesterId/);
+    assert.deepEqual((await call('GET','',resident)).json().preparationQueue,[]);
+    assert.deepEqual((await call('GET','',manager)).json().preparationQueue,[]);
+    assert.deepEqual((await call('GET','',outsider,undefined,outsider.currentTenantId)).json().preparationQueue,[]);
     const state=(id:string,key:string,actor:FixtureUser,detail:Record<string,unknown>)=>call('PUT',req(id)+'/events/'+key,actor,detail);
     const start={expectedVersion:1,state:'working',note:'Began internal preparation.',responseRef:null};
     const startKey=randomUUID();
@@ -103,6 +112,7 @@ test('HOA private policy index supersedes versions and distinct people control r
     const started=await state(firstRequest,startKey,reviewer,start);
     assert.equal(started.statusCode,201,started.body);
     assert.deepEqual((await state(firstRequest,startKey,reviewer,start)).json(),started.json());
+    assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue.map((row:{state:string;version:number})=>[row.state,row.version]),[['working',2]]);
     const withdraw={expectedVersion:2,state:'withdrawn',note:'Internal follow-up is no longer needed.',responseRef:null};
     assert.equal((await state(firstRequest,randomUUID(),reviewer,withdraw)).statusCode,409);
     const withdrawn=await state(firstRequest,randomUUID(),manager,withdraw);
@@ -117,6 +127,19 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(closed.request.state,'closed');
     assert.equal(closed.document.revision,2);
     assert.equal(closed.events[1].responseRef,'PREPARED-RECORD-2');
+    assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue,[]);
+    const corrupt=randomUUID();
+    assert.equal((await call('PUT',req(corrupt),manager,open)).statusCode,201);
+    await databasePool.query('UPDATE hoa_internal_record_requests SET requested_digest=$3 WHERE tenant_id=$1 AND request_id=$2',
+      [tenant,corrupt,'f'.repeat(64)]);
+    const unable=await call('GET','',reviewer);
+    assert.equal(unable.json().queueWithheld,true);
+    assert.deepEqual(unable.json().preparationQueue,[]);
+    assert.equal((await call('GET',req(corrupt),reviewer)).statusCode,409);
+    const noActions=await Promise.all([state(corrupt,randomUUID(),reviewer,start),state(corrupt,randomUUID(),reviewer,start)]);
+    assert.deepEqual(noActions.map(reply=>reply.statusCode),[409,409]);
+    const count=await databasePool.query<{count:number}>('SELECT count(*)::int FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2',[tenant,corrupt]);
+    assert.equal(count.rows[0].count,0);
   } finally {
     await app?.close();
     if(tenants.length){
