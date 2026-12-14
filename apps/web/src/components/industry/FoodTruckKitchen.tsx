@@ -1,0 +1,258 @@
+'use client';
+
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { foodRegisterApi as api, type FoodKitchenLane, type FoodKitchenCursor, type FoodKitchenAssignment, type FoodKitchenState, type FoodKitchenCommand, type FoodKitchenTicket } from '@/lib/auth';
+import FoodTruckKitchenExpedite from './FoodTruckKitchenExpedite';
+import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
+
+const panel={...cardStyle,minWidth:0,display:'grid',gap:12,padding:'clamp(12px, 3vw, 20px)'} satisfies CSSProperties;
+const button={...buttonStyles.secondary,minHeight:46} satisfies CSSProperties;
+const input={boxSizing:'border-box',width:'100%',minHeight:46,border:'1px solid '+semantic.border,
+  borderRadius:6,padding:8,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
+const exactIdentity=(ticket:FoodKitchenTicket)=>[ticket.drawerId,ticket.orderId,ticket.revision].join(':');
+const team=(lane:FoodKitchenLane['lane'])=>lane==='hot'?'Hot prep':'Cold prep';
+const key=(lane:FoodKitchenLane)=>lane.stationId+':'+lane.lane;
+const errorCode=(error:unknown)=>error&&typeof error==='object'&&'code' in error?error.code:null;
+const responseText=(error:unknown,fallback:string)=>error&&typeof error==='object'&&'error' in error&&typeof error.error==='string'?error.error:fallback;
+
+export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canManage:boolean}) {
+  const [lobby,setLobby]=useState<Awaited<ReturnType<typeof api.kitchenLanes>>|null>(null);
+  const [after,setAfter]=useState<string>();
+  const [selected,setSelected]=useState('');
+  const [revision,setRevision]=useState(0);
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    const c=new AbortController();
+    void api.kitchenLanes(tenant,after,c.signal).then(result=>{
+      if(!c.signal.aborted)setLobby(result);
+    }).catch(e=>{if(!c.signal.aborted){setLobby(null);setError(responseText(e,'Could not load available prep lanes.'));}});
+    return ()=>c.abort();
+  },[tenant,after,revision]);
+  const active=lobby?.lanes.find(row=>key(row)===selected);
+  const load=(cursor?:string)=>{
+    setAfter(cursor);setLobby(null);setSelected('');setError('');setRevision(v=>v+1);
+  };
+  return <section aria-label="Kitchen" style={panel}>
+    <header><h2 style={{margin:0}}>Kitchen</h2><p>Only paid tickets appear here. Choose a prep lane to see its work.</p></header>
+    {error&&<p role="alert">{error}</p>}
+    {!lobby&&!error&&<p role="status">Loading prep lanes…</p>}
+    {lobby?.lanes.length===0&&<p>No prep lanes are available to your account on this page.</p>}
+    {lobby&&lobby.lanes.length>0&&<label>Prep lane<select style={input} value={active?selected:''} onChange={e=>setSelected(e.currentTarget.value)}>
+      <option value="">Choose a prep lane</option>
+      {lobby.lanes.map(lane=><option key={key(lane)} value={key(lane)}>{lane.label} · {team(lane.lane)}</option>)}
+    </select></label>}
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <button type="button" style={button} onClick={()=>load()}>Refresh prep lanes</button>
+      {lobby?.nextCursor&&<button type="button" style={button} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
+    </div>
+    {active&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}/>}
+  </section>;
+}
+
+function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;canManage:boolean}) {
+  const [state,setState]=useState<FoodKitchenState>('active');
+  const [after,setAfter]=useState<FoodKitchenCursor|null>(null);
+  const [view,setView]=useState<Awaited<ReturnType<typeof api.kitchenQueue>>|null>(null);
+  const [error,setError]=useState('');
+  const [refresh,setRefresh]=useState(0);
+  const [offline,setOffline]=useState(false);
+  const [viewGeneration,setViewGeneration]=useState<number|null>(null);
+  const fresh=useRef(false);
+  const [pending,setPending]=useState<{ticket:FoodKitchenCursor;command:FoodKitchenCommand}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [actionError,setActionError]=useState('');
+  const [status,setStatus]=useState('');
+  const writing=useRef(false);
+  const generation=useRef(0);
+  const focusRequest=useRef<number|null>(null);
+  const firstHeading=useRef<HTMLHeadingElement|null>(null);
+  const [focusTarget,setFocusTarget]=useState<string|null>(null);
+  const currentView=viewGeneration===refresh&&!offline;
+  const isCurrent=()=>fresh.current&&navigator.onLine;
+  const first=view?.tickets[0];
+  const firstKey=first?exactIdentity(first):null;
+  useEffect(()=>{
+    if(focusTarget===null)return;
+    if(focusTarget===firstKey&&state==='active'&&!after)firstHeading.current?.focus();
+    setFocusTarget(null);
+  },[focusTarget,firstKey,state,after]);
+  useEffect(()=>{
+    const requireFresh=(disconnected:boolean)=>{
+      fresh.current=false;
+      const next=++generation.current;
+      focusRequest.current=null;setFocusTarget(null);setView(null);setViewGeneration(null);
+      setError('');setAfter(null);setOffline(disconnected);setRefresh(next);
+    };
+    const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
+    window.addEventListener('offline',lost);window.addEventListener('online',restored);
+    if(!navigator.onLine)lost();
+    return()=>{fresh.current=false;window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+  },[]);
+  useEffect(()=>{
+    if(offline)return;
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    const poll=async()=>{
+      try {
+        const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal);
+        if(!controller.signal.aborted&&generation.current===refresh){
+          fresh.current=true;setViewGeneration(refresh);setView(response);setError('');
+          if(focusRequest.current===refresh){
+            focusRequest.current=null;
+            const next=response.tickets[0];
+            setFocusTarget(next&&state==='active'&&!after?exactIdentity(next):null);
+          }
+        }
+      }catch(e){
+        if(!controller.signal.aborted&&generation.current===refresh){
+          if(focusRequest.current===refresh)focusRequest.current=null;
+          fresh.current=false;setViewGeneration(null);setFocusTarget(null);setView(null);setError(responseText(e,'Could not refresh this prep queue.'));
+        }
+      }finally{
+        if(!controller.signal.aborted)timer=setTimeout(()=>void poll(),5000);
+      }
+    };
+    void poll();
+    return ()=>{controller.abort();clearTimeout(timer);};
+  },[tenant,active.stationId,active.lane,state,after,refresh,offline]);
+  const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false)=>{
+    fresh.current=false;
+    const next=++generation.current;
+    focusRequest.current=focusNext?next:null;
+    setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
+  };
+  const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
+  async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action']){
+    if(writing.current||!fresh.current||!navigator.onLine)return;
+    if(ticket&&pending)return;
+    const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
+      command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
+    if(!request)return;
+    writing.current=true;setBusy(true);setPending(request);setActionError('');setStatus('');
+    try{
+      await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
+      setPending(null);
+      setStatus({
+        ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',
+        'send-offline-to-prep':'Offline ticket sent to active prep.',
+        'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
+      }[request.command.action]);
+      go(null);
+    }catch(e){
+      const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
+        'TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(String(errorCode(e)));
+      setActionError(known?responseText(e,'This action is no longer available.'):'Could not confirm the ticket change. Retry the original action.');
+      if(known){setPending(null);go(null);}
+    }finally{writing.current=false;setBusy(false);}
+  }
+  return <section aria-label={team(active.lane)+' queue'} style={panel}>
+    <header><h3 style={{margin:0}}>{team(active.lane)} queue</h3><span>{active.label}</span></header>
+    {canManage&&<PrepAssignment tenant={tenant} active={active}/>}
+    <div role="group" aria-label="Ticket status" style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <button type="button" style={state==='active'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='active'} onClick={()=>pick('active')}>Active tickets</button>
+      <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
+      <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
+    </div>
+    {state==='active'&&<button type="button" style={button} disabled={!!pending||busy||offline}
+      onClick={()=>go(null,true)}>Go to next prep ticket</button>}
+    {status&&<p role="status">{status}</p>}
+    {actionError&&<p role="alert">{actionError}</p>}
+    {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={()=>void act()}>Retry ticket action</button>}
+    {error&&<p role="alert">{error}</p>}
+    {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
+      !view&&!error&&<p role="status">Loading paid tickets…</p>}
+    {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
+    {view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
+      'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
+    {view?.tickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
+      <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticket.orderId.slice(-6).toUpperCase()}</h4>
+      {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
+      <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>
+      {ticket.readyAt&&<time dateTime={ticket.readyAt}>Ready {new Date(ticket.readyAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>}
+      <ul style={{margin:0,paddingInlineStart:20}}>{ticket.lines.map((line,index)=><li key={index} style={{overflowWrap:'anywhere',marginBlockEnd:8}}>
+        <strong>{line.quantity} × {line.name}</strong> · {line.variantName}
+        {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
+        {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
+      </li>)}</ul>
+      {canManage&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+        tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
+        refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
+      {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
+      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket)}>
+        {ticket.readyAt?'Recall to prep':'Mark ready'}
+      </button>}
+    </article>)}
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <button type="button" style={button} onClick={()=>go(null)}>{after?'Back to first page':'Refresh tickets'}</button>
+      {view?.next&&<button type="button" style={button} onClick={()=>go(view.next)}>Next tickets</button>}
+    </div>
+  </section>;
+}
+
+function PrepAssignment({tenant,active}:{tenant:string;active:FoodKitchenLane}) {
+  const [basis,setBasis]=useState<FoodKitchenAssignment|null>(null);
+  const [staff,setStaff]=useState('');
+  const [list,setList]=useState<{id:string;name:string}[]>([]);
+  const [cursor,setCursor]=useState<string|null>(null);
+  const [start,setStart]=useState<number|null>(null);
+  const [pending,setPending]=useState<(FoodKitchenAssignment & {commandId:string})|null>(null);
+  const [busy,setBusy]=useState(false);
+  const writing=useRef(false);
+  const appendLock=useRef(false);
+  const [message,setMessage]=useState('');
+  const [failure,setFailure]=useState('');
+  useEffect(()=>{
+    if(start===null)return;
+    const c=new AbortController();
+    void Promise.all([api.kitchenAssignment(tenant,active.stationId,active.lane,c.signal),api.cashiers(tenant,undefined,c.signal)])
+      .then(([assignment,eligible])=>{if(!c.signal.aborted){
+        setBasis(assignment);setStaff(assignment.staffId??'');setList(eligible.cashiers);setCursor(eligible.nextCursor);
+      }}).catch(e=>{if(!c.signal.aborted)setFailure(responseText(e,'Could not load lane assignment.'));});
+    return ()=>c.abort();
+  },[tenant,active.stationId,active.lane,start]);
+  const reload=()=>{
+    setBasis(null);setPending(null);setFailure('');setMessage('');setStart(v=>(v??0)+1);
+  };
+  async function more(){
+    if(!cursor||appendLock.current)return;
+    appendLock.current=true;
+    try{
+      const result=await api.cashiers(tenant,cursor);
+      setList(prev=>[...prev,...result.cashiers.filter(candidate=>!prev.some(staff=>staff.id===candidate.id))]);
+      setCursor(result.nextCursor);
+    }catch(e){setFailure(responseText(e,'Could not load more eligible staff.'));}
+    finally{appendLock.current=false;}
+  }
+  async function save(event:FormEvent){
+    event.preventDefault();
+    if(!basis||writing.current)return;
+    const command=pending??{staffId:staff||null,revision:basis.revision,commandId:crypto.randomUUID()};
+    writing.current=true;setBusy(true);setPending(command);setFailure('');setMessage('');
+    try{
+      const result=await api.assignKitchen(tenant,active.stationId,active.lane,command);
+      setBasis(result);setStaff(result.staffId??'');setPending(null);
+      setMessage(result.staffId?'Prep staff assigned.':'Prep staff removed.');
+    }catch(e){
+      setFailure(responseText(e,'Could not confirm the change. Retry the same assignment or reload.'));
+      if(errorCode(e)==='KITCHEN_ASSIGNMENT_CHANGED'){setBasis(null);setPending(null);}
+      else if(errorCode(e)==='KITCHEN_STAFF_NOT_AVAILABLE')setPending(null);
+    }finally{writing.current=false;setBusy(false);}
+  }
+  if(start===null)return <button type="button" style={button} onClick={reload}>Manage lane staff</button>;
+  return <form aria-label="Lane staff assignment" style={panel} onSubmit={e=>void save(e)}>
+    {failure&&<p role="alert">{failure}</p>}{message&&<p role="status">{message}</p>}
+    {!basis&&!failure&&<p role="status">Loading lane staff…</p>}
+    {basis&&<label>Assigned prep staff<select style={input} disabled={busy||!!pending} value={staff} onChange={e=>setStaff(e.currentTarget.value)}>
+      <option value="">Unassigned</option>
+      {basis.staffId&&!list.some(person=>person.id===basis.staffId)&&<option value={basis.staffId}>Current assignment</option>}
+      {list.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+    </select></label>}
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      {cursor&&basis&&<button type="button" style={button} disabled={busy||!!pending} onClick={()=>void more()}>More eligible staff</button>}
+      {basis&&<button type="submit" style={button} disabled={busy||(!pending&&(staff||null)===basis.staffId)}>{pending?'Retry assignment':'Save assignment'}</button>}
+      <button type="button" style={button} disabled={busy} onClick={reload}>Reload assignment</button>
+    </div>
+  </form>;
+}
