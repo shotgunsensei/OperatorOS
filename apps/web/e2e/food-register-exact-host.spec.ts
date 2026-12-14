@@ -822,11 +822,39 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   expect(sealedShift?.drawerId).toMatch(/^[a-f0-9-]{36}$/i);
   const sealedDrawer=sealedShift!.drawerId;
   await expect(history.getByText('Counted $10.50 · Expected $10.50 · Balanced')).toBeVisible();
-  await history.getByRole('button',{name:'View cash movement audit'}).click();
+  const [movementRead]=await Promise.all([page.waitForResponse(r=>r.request().method()==='GET'&&
+    new URL(r.url()).pathname===station+'/history/'+sealedDrawer+'/movements'),
+    history.getByRole('button',{name:'View cash movement audit'}).click()]);
+  expect(movementRead.status()).toBe(200);
   const audit=history.getByRole('region',{name:'Cash movement audit'});
   await expect(audit.getByText('Safe drop · $1.00',{exact:true})).toBeVisible();
   await expect(audit.getByText('Deposited in shift safe',{exact:true})).toBeVisible();
   await expect(audit.getByText(/^By Disposable Food Register Operator · /)).toBeVisible();
+  await test.step('Open exactly the audited safe drop with one fresh read and no write',async()=>{
+    const {movements}=await movementRead.json() as {movements:{id:string;kind:string;amountCents:number;movedAt:string}[]};
+    const original=movements.find(move=>move.kind==='drop'&&move.amountCents===100);
+    expect(original?.id).toMatch(/^[a-f0-9-]{36}$/i);
+    const writes:string[]=[];
+    const watch=(r:import('@playwright/test').Request)=>{if(r.method()!=='GET'&&new URL(r.url()).pathname.includes('/safe-drops'))writes.push(r.method());};
+    page.on('request',watch);
+    try{
+      const read=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname===station+'/history/'+sealedDrawer+'/safe-drops'&&
+        new URL(r.url()).searchParams.get('movementId')===original?.id);
+      await audit.getByRole('listitem').filter({hasText:'Deposited in shift safe'}).getByRole('button',{name:'Review this exact safe drop'}).click();
+      const fresh=await read;
+      expect(fresh.status()).toBe(200);
+      expect(fresh.headers()['cache-control']).toContain('no-store');
+      expect(await fresh.json()).toEqual({drops:[{id:original?.id,amountCents:100,movedAt:original?.movedAt,evidence:null,canAccept:false}],nextCursor:null});
+      const targeted=audit.getByRole('region',{name:'Selected safe-drop handoff'});
+      await expect(targeted.getByRole('heading',{name:'Selected safe drop'})).toBeFocused();
+      await expect(targeted.getByText(/Recorded drop \$1\.00/)).toBeVisible();
+      await expect(targeted.getByRole('form')).toHaveCount(0);
+      expect(writes).toHaveLength(0);
+      await targeted.getByRole('button',{name:'Back to cash movements'}).click();
+      await expect(targeted).toHaveCount(0);
+    }finally{page.off('request',watch);}
+  });
+
   await history.getByText('Safe-drop handoff',{exact:true}).click();
   const drops=history.getByRole('region',{name:'Safe-drop handoff',exact:true});
   await drops.getByRole('button',{name:'Load recorded safe drops',exact:true}).click();

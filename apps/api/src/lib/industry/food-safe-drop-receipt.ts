@@ -61,7 +61,7 @@ async function authorize(tx:Tx,s:Scope){
   return row;
 }
 type Item={id:string;amountCents:number;movedAt:Date|string;actor:string|null;sealedAt:Date|string;sourceRef:string|null;acceptedAt:Date|string|null};
-export async function listFoodSafeDrops(s:Scope,after?:string){
+export async function listFoodSafeDrops(s:Scope,after?:string,movement?:string){
   return db.transaction(async tx=>{
     const {cashier}=await authorize(tx,s);
     const rows=(await tx.execute<Item>(sql`SELECT m.operation_id AS id,m.amount_cents AS "amountCents",m.moved_at AS "movedAt",
@@ -69,7 +69,9 @@ export async function listFoodSafeDrops(s:Scope,after?:string){
       FROM food_register_movements m JOIN food_register_closes c ON c.tenant_id=m.tenant_id AND c.drawer_id=m.drawer_id
       LEFT JOIN food_safe_drop_receipts r ON r.tenant_id=m.tenant_id AND r.drawer_id=m.drawer_id AND r.movement_id=m.operation_id
       WHERE m.tenant_id=${s.tenant} AND m.drawer_id=${s.drawer} AND m.kind='drop' AND m.moved_at<=c.closed_at
-      AND (${after??null}::uuid IS NULL OR m.operation_id>${after??null}::uuid) ORDER BY m.operation_id LIMIT 26`)).rows;
+      AND (${after??null}::uuid IS NULL OR m.operation_id>${after??null}::uuid)
+      AND (${movement??null}::uuid IS NULL OR m.operation_id=${movement??null}::uuid) ORDER BY m.operation_id LIMIT 26`)).rows;
+    if(movement&&rows.length!==1)throw missing();
     const drops=rows.slice(0,25).map(({actor,sealedAt:_,sourceRef,acceptedAt,...drop})=>({...drop,movedAt:iso(drop.movedAt),
       evidence:acceptedAt?{sourceRef,acceptedAt:iso(acceptedAt)}:null,
       canAccept:s.manager&&actor!==null&&cashier!==null&&s.actor!==actor&&s.actor!==cashier&&!acceptedAt}));

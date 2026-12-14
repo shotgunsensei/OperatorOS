@@ -1,3 +1,7 @@
+## 2026-12-14 - Food Truck exact safe-drop handoff from audit
+
+A manager can open a selected sealed safe drop directly from a native cash movement audit row. The authenticated read keeps tenant, station and drawer scope, and the phone UI verifies exact movement ID, amount and timestamp before showing the original handoff status. The existing explicitly reviewed independent receipt is unchanged; opening the selected drop does not accept it or move cash.
+
 ## 2026-12-14 - Consignment validates retained drawer recounts
 
 Existing Consignment recounts are revalidated when read or retried against the exact close version/digest, initial reviewer, independent manager and recomputed cash comparisons. A rejected refresh does not leave the old receipt or an entry form visible. Two signed disposable API/pure checks and two 390px component checks passed. No existing close, cash balance, settlement, payout, or finance adjustment changes.

@@ -1390,6 +1390,25 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',audit,outsider,undefined,outsider.currentTenantId),404);
     check(await call('GET',auditPath(second,d),manager),404);
     check(await call('GET',auditPath(spot,nextDrawer),manager),404);
+    {
+      const nativeDrops=auditItems.movements.filter((movement:{kind:string})=>movement.kind==='drop');
+      assert.equal(nativeDrops.length,2);
+      const target=nativeDrops[1],dropsPath=spot+'/history/'+d+'/safe-drops',exactDrop=dropsPath+'?movementId='+target.id;
+      const list=check(await call('GET',dropsPath,manager),200);
+      assert.equal(list.drops.length,2);
+      const exact=await call('GET',exactDrop,manager);
+      assert.match(String(exact.headers['cache-control']),/no-store/);
+      assert.deepEqual(check(exact,200),{drops:list.drops.filter((entry:{id:string})=>entry.id===target.id),nextCursor:null});
+      assert.deepEqual(check(await call('GET',exactDrop,cashier),200),{drops:[{
+        id:target.id,amountCents:target.amountCents,movedAt:target.movedAt,evidence:null,canAccept:false,
+      }],nextCursor:null});
+      check(await call('GET',exactDrop+'&after='+nativeDrops[0].id,manager),400);
+      check(await call('GET',dropsPath+'?movementId='+moveId,manager),404);
+      check(await call('GET',exactDrop,coworker),404);
+      check(await call('GET',exactDrop,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',second+'/history/'+d+'/safe-drops?movementId='+target.id,manager),404);
+      check(await call('GET',dropsPath+'?movementId='+randomUUID(),manager),404);
+    }
     const contestedId = randomUUID(), contested = '/drawers/'+nextDrawer+'/orders/'+contestedId;
     check(await call('PUT',contested,cashier,{...orderInput,expectedMenuId:next}),201);
     const [voidAttempt,cashAttempt] = await Promise.all([

@@ -3686,6 +3686,9 @@ export const foodRegisterApi = {
       '/void-review/'+encodeURIComponent(order)+'/'+encodeURIComponent(id),'PUT',input),
   safeDrops:(tenant:string,station:string,drawer:string,after?:string)=>
     foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+'/safe-drops'+registerParams(after)),
+  exactSafeDrop:(tenant:string,station:string,drawer:string,movement:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{drops:FoodSafeDrop[];nextCursor:string|null}>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
+      '/safe-drops?movementId='+encodeURIComponent(movement),'GET',undefined,signal),
   acceptSafeDrop:(tenant:string,station:string,drawer:string,movement:string,command:string,input:FoodSafeDropInput)=>
     foodRegisterFetch<NonNullable<FoodSafeDrop['evidence']>>(tenant,'/stations/'+encodeURIComponent(station)+'/history/'+encodeURIComponent(drawer)+
       '/safe-drops/'+encodeURIComponent(movement)+'/'+encodeURIComponent(command),'PUT',input),

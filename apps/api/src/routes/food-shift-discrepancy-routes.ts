@@ -67,10 +67,10 @@ export async function registerFoodShiftDiscrepancyRoutes(app:FastifyInstance){
       return reply.code(out.created?201:200).send(out.value);}catch(e){return fail(request,reply,e);}
   });
   app.get(drops,read,async(request,reply)=>{
-    const p=base.safeParse(request.params),q=empty.extend({after:id.optional()}).safeParse(request.query);
-    if(!p.success||!q.success)return invalid(reply);
+    const p=base.safeParse(request.params),q=empty.extend({after:id.optional(),movementId:id.optional()}).safeParse(request.query);
+    if(!p.success||!q.success||q.data.after&&q.data.movementId)return invalid(reply);
     const s=scope(request,p.data.stationId,p.data.drawerId);if(!s)return fail(request,reply,new SafeDropError('DROP_NOT_FOUND'));
-    try{return await listFoodSafeDrops(s,q.data.after);}catch(e){return fail(request,reply,e);}
+    try{return await listFoodSafeDrops(s,q.data.after,q.data.movementId);}catch(e){return fail(request,reply,e);}
   });
   app.put(drops+'/:movementId/:commandId',write,async(request,reply)=>{
     const p=dropCommand.safeParse(request.params),body=safeDropInput.safeParse(request.body);

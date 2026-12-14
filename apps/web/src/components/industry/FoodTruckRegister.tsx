@@ -143,6 +143,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
   const original=found?.receipt;
   const refund=found?.cashRefund;
   const [audit,setAudit]=useState<{drawer:string;movements:FoodRegisterMovementAudit[];nextCursor:string|null}|null>(null);
+  const [selectedDrop,setSelectedDrop]=useState<{drawer:string;movement:FoodRegisterMovementAudit}|null>(null);
   const historyRequest=useRef(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -166,7 +167,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
     try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60_000);}
   });
   const loadAudit=(drawer:string,after?:string)=>void run(async()=>{
-    if(!after)setAudit(null);
+    if(!after){setAudit(null);setSelectedDrop(null);}
     const page=await api.closedShiftMovements(tenant,station,drawer,after);
     setAudit(prior=>({drawer,nextCursor:page.nextCursor,
       movements:after&&prior?.drawer===drawer?[...prior.movements,...page.movements]:page.movements}));
@@ -271,7 +272,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         </section>}
         <button style={button} disabled={busy} onClick={()=>downloadClose(shift.drawerId)}>Download drawer close CSV</button>
         {canManage&&<button style={button} disabled={busy} aria-expanded={audit?.drawer===shift.drawerId}
-          onClick={()=>audit?.drawer===shift.drawerId?setAudit(null):loadAudit(shift.drawerId)}>
+          onClick={()=>{if(audit?.drawer===shift.drawerId){setAudit(null);setSelectedDrop(null);}else loadAudit(shift.drawerId);}}>
           {audit?.drawer===shift.drawerId?'Hide cash movement audit':'View cash movement audit'}
         </button>}
         {canManage&&audit?.drawer===shift.drawerId&&<section aria-label="Cash movement audit" style={{overflowWrap:'anywhere'}}>
@@ -281,6 +282,14 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
             <p>{movementLabel[move.kind]} · {usd(move.amountCents)}</p>
             <p>{move.reason}</p>
             <p>By {move.actorName??'Former or unavailable operator'} · <time dateTime={move.movedAt}>{new Date(move.movedAt).toLocaleString()}</time></p>
+            {move.kind==='drop'&&<div>
+              <button id={'open-food-safe-drop-'+move.id} type="button" style={button}
+                aria-expanded={selectedDrop?.drawer===shift.drawerId&&selectedDrop.movement.id===move.id}
+                disabled={busy} onClick={()=>setSelectedDrop({drawer:shift.drawerId,movement:move})}>Review this exact safe drop</button>
+              {selectedDrop?.drawer===shift.drawerId&&selectedDrop.movement.id===move.id&&
+                <FoodTruckSafeDrops key={tenant+':'+station+':'+shift.drawerId+':'+move.id} tenant={tenant} station={station} drawer={shift.drawerId}
+                  selected={selectedDrop.movement} onReturn={()=>{setSelectedDrop(null);document.getElementById('open-food-safe-drop-'+move.id)?.focus();}}/>}
+            </div>}
           </li>)}</ul>
           {audit.nextCursor&&<button style={button} disabled={busy} onClick={()=>loadAudit(shift.drawerId,audit.nextCursor??undefined)}>Load more cash movements</button>}
         </section>}

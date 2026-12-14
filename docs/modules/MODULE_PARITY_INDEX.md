@@ -1,3 +1,7 @@
+## 2026-12-14 - Food Truck exact safe-drop handoff from audit
+
+The existing Food Truck drawer handoff now supports one exact safe drop selected from the sealed audit. No change to physical custody, cashier blind count or bank deposit evidence.
+
 ## 2026-12-14 - Consignment validates retained drawer recounts
 
 The signed Consignment drawer workflow now withholds an inconsistent retained recount on read or retry. Valid independent recounts still compare the immutable original and expected counts. CS-05 remains partial; no adjustment or finance clearance.
