@@ -140,7 +140,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    if(path==='drawers/drawer-one/orders')return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
    if(method==='GET'&&ticket&&path==='drawers/drawer-one/orders/'+ticket.id){
      resumeReads++;
-     return r.fulfill({json:ticket});
+     return r.fulfill({json:resumeReads===1?{...ticket,version:0}:ticket});
    }
    if(path.includes('/orders/')&&method==='PUT'){
      expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
@@ -183,9 +183,22 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  await expect(page.getByRole('button',{name:/Resume.*5.67/})).toBeVisible();
  await page.reload();await page.addScriptTag({content:bundle});
  await page.getByRole('button',{name:'Open register'}).click();
- await page.getByRole('button',{name:/Resume.*5.67/}).click();
+ const resume=page.getByRole('button',{name:/Resume.*5.67/});
+ await resume.focus();
+ await expect(resume).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(page.getByText(/Could not verify this exact held ticket/)).toBeVisible();
+ await expect(page.getByLabel('Cash received')).toHaveCount(0);
+ expect(commands.size).toBe(0);
+ await resume.focus();
+ await page.keyboard.press('Enter');
+ await expect(page.getByRole('heading',{name:'Balance due $5.67',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Balance due $5.67',exact:true})).toBeFocused();
+ expect(commands.size).toBe(0);
+ await page.keyboard.press('Tab');
+ await expect(page.getByLabel('Cash received')).toBeFocused();
  await page.getByLabel('Cash received').fill('2.00');
- expect(resumeReads).toBe(1);
+ expect(resumeReads).toBe(2);
  await page.getByRole('button',{name:'Record cash'}).click();
  await expect(page.getByText('Balance due $3.67')).toBeVisible();
  await page.getByLabel('Cash received').fill('5.00');
