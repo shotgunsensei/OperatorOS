@@ -166,12 +166,18 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await page.getByRole('button', { name: 'Checkout', exact: true }).click();
     const checkout = page.getByRole('region', { name: 'Recorded tender checkout' });
     await expect(checkout.getByText('Listed item proceeds:', { exact: false })).toContainText('$31.01');
-    await checkout.getByRole('combobox', { name: 'Already accepted tender' }).selectOption('cash');
+    // Returning to Checkout remounts the drawer. Wait for the restored shift ID
+    // before editing its quote-bound form so attestation does not target the loading form.
+    const linkToDrawer=checkout.getByRole('checkbox',{name:/Link this already accepted cash/});
+    await expect(linkToDrawer).toBeVisible();
+    const tenderMethod=checkout.getByRole('combobox', { name: 'Already accepted tender' });
+    await tenderMethod.selectOption('cash');
     await checkout.getByRole('textbox', { name: 'External receipt or unique cash drawer reference' }).fill(reference);
     await checkout.getByRole('textbox', { name: 'Tax charged externally (USD)' }).fill('1.25');
     await checkout.getByRole('textbox', { name: 'Full tender already accepted (USD)' }).fill('32.26');
-    await checkout.getByRole('checkbox',{name:/Link this already accepted cash/}).check();
+    await linkToDrawer.check();
     await checkout.getByRole('checkbox', { name: /verified every held item/ }).check();
+    await expect(tenderMethod).toHaveValue('cash');
     const posted = page.waitForResponse(res => new URL(res.url()).origin === appOrigin &&
       new URL(res.url()).pathname === operationsPath && res.request().method() === 'POST');
     await checkout.getByRole('button', { name: 'Record checkout and create receipt' }).click();
@@ -185,13 +191,27 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     const blind=checkout.getByRole('form',{name:'Blind close cash shift'});
     if(!(await blind.isVisible()))await checkout.getByText('My cash drawer shift',{exact:true}).click();
     await expect(checkout.getByText('Expected: $42.26',{exact:true})).toHaveCount(0);
-    await blind.getByLabel('Independently counted drawer (USD)').fill('42.20');
+    const drawerClosePath=/\/cash-shift\/[^/]+\/close$/;
+    const closePosts:unknown[]=[];
+    page.on('request',req=>{
+      if(req.method()==='POST'&&drawerClosePath.test(new URL(req.url()).pathname))closePosts.push(req.postDataJSON());
+    });
+    await blind.getByText('Count bills and coins',{exact:true}).click();
+    await blind.getByLabel('$20 bills',{exact:true}).fill('2');
+    await blind.getByLabel('$1 bills',{exact:true}).fill('2');
+    await blind.getByLabel('10¢ coins',{exact:true}).fill('2');
+    await blind.getByRole('button',{name:'Use physically counted total'}).click();
+    await expect(blind.getByLabel('Independently counted drawer (USD)')).toHaveValue('42.20');
+    await expect(checkout.getByText('Expected: $42.26',{exact:true})).toHaveCount(0);
     await blind.getByLabel('Count note').fill('Synthetic exact blind cash count.');
+    await blind.getByRole('button',{name:'Seal blind cash count'}).click();
+    expect(closePosts).toEqual([]);
     await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
     await blind.getByRole('button',{name:'Seal blind cash count'}).click();
     const sealed=checkout.getByRole('region',{name:'Last sealed cash close'});
     await expect(sealed.getByText('Expected: $42.26',{exact:true})).toBeVisible();
     await expect(sealed.getByText('Variance: -$0.06',{exact:true})).toBeVisible();
+    expect(closePosts).toEqual([{countedCents:4220,note:'Synthetic exact blind cash count.',verified:true}]);
 
     await page.reload();
     await page.getByRole('button', { name: 'Checkout', exact: true }).click();
