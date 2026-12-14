@@ -25,6 +25,8 @@ const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended'
 export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
+  const [attendanceScope,setAttendanceScope]=useState('');
+  useEffect(()=>{setAttendanceScope('');},[tenantId,selected]);
   const [elapsedTarget,setElapsedTarget]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number;deadline:string}|null>(null);
   const elapsedFocus=useRef<HTMLDivElement>(null);
   const [review,setReview]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number}|null>(null);
@@ -122,6 +124,11 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         roster.some(row=>row.tenantId===tenantId&&row.id===id&&row.version===version&&row.status==='reserved'));
       const rosterId=(id:string)=>'pet-class-reservation-'+session.id+'-'+id;
       const used=roster.filter(row=>row.status!=='cancelled').length;
+      const unresolved=roster.filter(row=>row.status==='reserved');
+      const closeout=Boolean(store.canManage&&tenantId===session.tenantId&&session.status==='open'&&!store.loading&&!store.error&&!store.refreshRequired);
+      const closeoutKey=tenantId+':'+session.id;
+      const onlyUnresolved=closeout&&attendanceScope===closeoutKey;
+      const visibleRoster=onlyUnresolved?unresolved:roster;
       const waiting=waitlist.filter(row=>row.data.classId===session.id)
         .sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition));
       const elapsedOffers=mayLookUp&&session.tenantId===tenantId&&session.status==='open'?
@@ -227,7 +234,14 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             })}
           </section>}
           {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
-          {roster.map(row=><div style={css.row} key={row.id} id={rosterId(row.id)} tabIndex={-1} role="group"
+          {closeout&&roster.length>0&&<section aria-label="Attendance closeout" style={css.panel}>
+            <strong>Attendance closeout</strong>
+            <p style={css.help}>{unresolved.length} unresolved · {roster.filter(row=>row.status==='attended').length} attended · {roster.filter(row=>row.status==='no_show').length} no-show · {roster.length-used} released</p>
+            <label><input type="checkbox" checked={onlyUnresolved} onChange={event=>setAttendanceScope(event.target.checked?closeoutKey:'')}/> Show only unresolved reservations</label>
+            {onlyUnresolved&&!unresolved.length&&<p role="status" style={css.help}>No unresolved reservations in the loaded roster.</p>}
+            <p style={css.help}>Filtering does not record attendance or close the class. Class completion rechecks the roster on the server.</p>
+          </section>}
+          {visibleRoster.map(row=><div style={css.row} key={row.id} id={rosterId(row.id)} tabIndex={-1} role="group"
             aria-label={(pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable')+' reservation'}>
             {review?.tenantId===tenantId&&review?.classId===session.id&&review?.classVersion===session.version&&
               review?.id===row.id&&review?.version===row.version&&canReview(row.id,row.version)&&
@@ -242,7 +256,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             </>}
           </div>)}
           {store.canManage&&canWrite&&session.status==='open'&&<div style={css.row}>
-            <button type="button" disabled={!ready||roster.some(row=>row.status==='reserved')} style={buttonStyles.secondary} onClick={()=>change(session,'completed')}>Complete class</button>
+            <button type="button" disabled={!ready||unresolved.length>0} style={buttonStyles.secondary} onClick={()=>change(session,'completed')}>Complete class</button>
             <button type="button" disabled={!ready||used!==0} style={buttonStyles.secondary}
               onClick={()=>{if(window.confirm('Cancel this class?'))change(session,'cancelled');}}>Cancel class</button>
           </div>}

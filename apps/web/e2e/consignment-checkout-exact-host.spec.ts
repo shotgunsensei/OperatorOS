@@ -12,7 +12,7 @@ type InventoryRecord = { id: string; version: number; status: string };
 
 test('Consignment exact-host cashier records scanned basket and reopens persisted receipt', async ({ page, context, request, browser }) => {
   test.setTimeout(90_000);
-  const { database, apiUrl, rootUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  const { database, apiUrl, rootUrl, webUrl } = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
   const suffix = randomUUID().slice(0, 12);
   const ownerEmail = 'consignment-owner-' + suffix + '@example.test';
   const cashierEmail = 'consignment-cashier-' + suffix + '@example.test';
@@ -207,11 +207,48 @@ test('Consignment exact-host cashier records scanned basket and reopens persiste
     await blind.getByRole('button',{name:'Seal blind cash count'}).click();
     expect(closePosts).toEqual([]);
     await blind.getByRole('checkbox',{name:/counted the drawer independently/}).check();
+    await page.route(drawerClosePath,async route=>{
+      if(new URL(route.request().url()).origin!==appOrigin||route.request().method()!=='POST')return route.fallback();
+      return route.fulfill({status:400,json:{error:'Record the independently counted drawer and add a count note.'}});
+    });
+    await blind.getByRole('button',{name:'Seal blind cash count'}).click();
+    await expect(checkout.getByRole('alert').filter({hasText:'Record the independently counted drawer and add a count note.'})).toBeVisible();
+    await expect(checkout.getByRole('button',{name:'Check original sealed count'})).toHaveCount(0);
+    await expect(blind.getByLabel('Independently counted drawer (USD)')).toHaveValue('42.20');
+    expect(closePosts).toHaveLength(1);
+    await page.unroute(drawerClosePath);
+    let closeId='';
+    await page.route(drawerClosePath,async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==appOrigin||route.request().method()!=='POST')return route.fallback();
+      const posted=await route.fetch({url:webUrl+url.pathname,maxRedirects:0,headers:{
+        ...await route.request().allHeaders(),host:'app.operatoros.net',
+        'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      expect(posted.status()).toBe(201);
+      closeId=(await posted.json()).id;
+      return route.abort('failed');
+    });
     await blind.getByRole('button',{name:'Seal blind cash count'}).click();
     const sealed=checkout.getByRole('region',{name:'Last sealed cash close'});
+    const verifyClose=checkout.getByRole('button',{name:'Check original sealed count'});
+    await expect(verifyClose).toBeVisible();
+    await expect(blind).toHaveCount(0);
+    await expect(sealed).toHaveCount(0);
+    await page.context().setOffline(true);
+    try{
+      await verifyClose.click();
+      await expect(checkout.getByRole('alert').filter({hasText:'Could not confirm this exact blind count'})).toBeVisible();
+      await expect(sealed).toHaveCount(0);
+    }finally{await page.context().setOffline(false);}
+    await verifyClose.click();
+    await expect(checkout.getByRole('status').filter({hasText:'Verified the original sealed cash count.'})).toBeVisible();
+    await expect(sealed.getByText('Close '+closeId,{exact:true})).toBeVisible();
+    await page.unroute(drawerClosePath);
     await expect(sealed.getByText('Expected: $42.26',{exact:true})).toBeVisible();
     await expect(sealed.getByText('Variance: -$0.06',{exact:true})).toBeVisible();
-    expect(closePosts).toEqual([{countedCents:4220,note:'Synthetic exact blind cash count.',verified:true}]);
+    const submittedBlindCount={countedCents:4220,note:'Synthetic exact blind cash count.',verified:true};
+    expect(closePosts).toEqual([submittedBlindCount,submittedBlindCount]);
 
     await page.reload();
     await page.getByRole('button', { name: 'Checkout', exact: true }).click();

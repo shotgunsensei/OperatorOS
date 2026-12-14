@@ -507,10 +507,13 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   const [reload,setReload]=useState(0);
   const [preventiveOrder,setPreventiveOrder]=useState<PreventiveNativeOrder|null>(null);
   const [view,setView]=useState<'operations'|'routing'|'review'|'dispatch'|'preventive'|'ownership'|'assessment'|'board-minutes'|'vendor-closeout'|'arc'|'issue-cure'|'board-followthrough'|'policy-records'>('operations');
+  const [moreOpen,setMoreOpen]=useState(false);
+  const secondaryId=useId();
+  const secondaryLabel: string|undefined=({'routing':'Private case routing','ownership':'Primary ownership','assessment':'Assessment review','board-minutes':'Board minutes','vendor-closeout':'Vendor closeout review','arc':'Architectural review','issue-cure':'Issue and cure review','board-followthrough':'Board follow-through','policy-records':'Policy and records','dispatch':'Dispatch vendor work','review':'Assigned private reviews'} as Partial<Record<typeof view,string>>)[view];
 
   useEffect(()=>{
     const controller=new AbortController();
-    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setView('operations');
+    setAccess(null);setError('');setDirectoryError('');setChoices(null);setPreventiveOrder(null);setView('operations');setMoreOpen(false);
     void request<CaseAccess>(tenantId,'/access',controller.signal)
       .then(data=>{if(!controller.signal.aborted)setAccess(data);})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof CaseError?reason.message:fallback);});
@@ -532,20 +535,36 @@ function WorkspaceEntry({tenantId,canWrite,renderLegacy}:EntryProps) {
   </section>;
   if(access.portalOnly)return <PropertyResidentPortal tenantId={tenantId}/>;
   return <section style={{display:'grid',gap:space.md}} aria-label="Property workspace">
-    {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+    {(access.canRoute||access.canReview||access.canDispatchVendorWork)&&<nav aria-label="Property workspaces" className="hoa-workspaces">
+      <style>{`
+        .hoa-workspaces {display:flex;gap:8px;flex-wrap:wrap;align-items:start}
+        .hoa-workspaces .hoa-more-button,.hoa-workspaces .hoa-secondary-current {display:none}
+        .hoa-workspaces .hoa-secondary-actions {display:contents}
+        @media(max-width:600px) {
+          .hoa-workspaces .hoa-more-button {display:inline-flex;align-items:center}
+          .hoa-workspaces .hoa-secondary-current {display:block;flex-basis:100%;font-size:.875rem}
+          .hoa-workspaces .hoa-secondary-actions {display:none}
+          .hoa-workspaces .hoa-secondary-actions[data-expanded='true'] {display:flex;flex-basis:100%;gap:8px;flex-wrap:wrap}
+        }
+      `}</style>
       <button type="button" style={buttonStyles.secondary} aria-pressed={view==='operations'} onClick={()=>{setPreventiveOrder(null);setView('operations');}}>Property operations</button>
-      {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
       {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='preventive'} onClick={()=>setView('preventive')}>Preventive maintenance</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='assessment'} onClick={()=>setView('assessment')}>Assessment review</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='board-minutes'} onClick={()=>setView('board-minutes')}>Board minutes</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='vendor-closeout'} onClick={()=>setView('vendor-closeout')}>Vendor closeout review</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='arc'} onClick={()=>setView('arc')}>Architectural review</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='issue-cure'} onClick={()=>setView('issue-cure')}>Issue and cure review</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='board-followthrough'} onClick={()=>setView('board-followthrough')}>Board follow-through</button>}
-      {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='policy-records'} onClick={()=>setView('policy-records')}>Policy and records</button>}
-      {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
-      {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
+      <button type="button" className="hoa-more-button" style={{...buttonStyles.secondary,display:undefined}}
+        aria-expanded={moreOpen} aria-controls={secondaryId} onClick={()=>setMoreOpen(open=>!open)}>More property tools</button>
+      {!moreOpen&&secondaryLabel&&<span className="hoa-secondary-current">Current: {secondaryLabel}</span>}
+      <div id={secondaryId} className="hoa-secondary-actions" data-expanded={moreOpen}>
+        {access.canRoute&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='routing'} onClick={()=>{setDirectoryError('');setView('routing');}}>Private case routing</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='ownership'} onClick={()=>setView('ownership')}>Primary ownership</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='assessment'} onClick={()=>setView('assessment')}>Assessment review</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='board-minutes'} onClick={()=>setView('board-minutes')}>Board minutes</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='vendor-closeout'} onClick={()=>setView('vendor-closeout')}>Vendor closeout review</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='arc'} onClick={()=>setView('arc')}>Architectural review</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='issue-cure'} onClick={()=>setView('issue-cure')}>Issue and cure review</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='board-followthrough'} onClick={()=>setView('board-followthrough')}>Board follow-through</button>}
+        {access.canRoute&&canWrite&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='policy-records'} onClick={()=>setView('policy-records')}>Policy and records</button>}
+        {access.canDispatchVendorWork&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='dispatch'} onClick={()=>setView('dispatch')}>Dispatch vendor work</button>}
+        {access.canReview&&<button type="button" style={buttonStyles.secondary} aria-pressed={view==='review'} onClick={()=>setView('review')}>Assigned private reviews</button>}
+      </div>
     </nav>}
     {access.canRoute&&canWrite&&<PropertyAdvisoryPollEntry key={'advisory:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}
     {access.canRoute&&canWrite&&<PropertyGovernanceBudgetEntry key={'budget:'+tenantId} tenantId={tenantId} managerDeskAdmitted={access.canRoute&&canWrite}/>}

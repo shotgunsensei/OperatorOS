@@ -71,6 +71,27 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
           }else await card.click();
           await expect(page).toHaveURL(app+'/app/apps/'+slug);
           await expect(page.getByRole('heading',{name:heading,exact:true}),slug).toBeVisible();
+          const header=page.getByTestId(slug+'-ecosystem-header');
+          const details=header.locator('details').filter({has:page.locator('summary').getByText(/^Organization:/)});
+          if(viewport.width===390){
+            const summary=details.locator('summary');
+            await expect(summary).toBeVisible();
+            await expect(details.locator('p')).toBeHidden();
+            const bounds=await summary.boundingBox();
+            expect(bounds?.height??0).toBeGreaterThanOrEqual(44);
+            if(slug==='food-truck-ops'){
+              await summary.focus();
+              await page.keyboard.press('Enter');
+              await expect(details.locator('p')).toBeVisible();
+              await expect(details.locator('p')).toContainText('Signed in as Synthetic Six App Manager');
+              await page.keyboard.press('Enter');
+              await expect(details.locator('p')).toBeHidden();
+              await expect(summary).toBeFocused();
+            }
+          } else {
+            await expect(details).toBeHidden();
+            await expect(header.getByText(/Signed in as Synthetic Six App Manager/).first()).toBeVisible();
+          }
           await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),
             {message:'Native industry desk should fit after opening '+slug}).toBeLessThanOrEqual(1);
         });

@@ -3,6 +3,11 @@ import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+async function revealPropertyTools(page:import('@playwright/test').Page){
+ const more=page.getByRole('button',{name:'More property tools',expanded:false});
+ if(await more.isVisible())await more.click();
+}
+
 
 const slug='hoa-property-management';
 const app='https://app.operatoros.net';
@@ -76,6 +81,7 @@ test('HOA exact-host resident uses private receipts without opening the general 
     const clockEnabled=process.env.OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED==='1';
     if(clockEnabled){
       await page.goto(app+'/app/apps/'+slug);
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
       const ownership=page.getByRole('region',{name:'Private property ownership desk'});
       await ownership.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.body.id);

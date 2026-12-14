@@ -3,6 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
+async function revealPropertyTools(page:import('@playwright/test').Page){
+ const more=page.getByRole('button',{name:'More property tools',expanded:false});
+ if(await more.isVisible())await more.click();
+}
+
 
 const slug='hoa-property-management';
 const app='https://app.operatoros.net';
@@ -112,6 +117,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await asset.getByRole('button',{name:'View completed inspections',exact:true}).click();
     await expect(asset.getByText(observation,{exact:false})).toBeVisible();
     // Manager records an internal designation, not a change to the account's access.
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
     const ownerDesk=page.getByRole('region',{name:'Private property ownership desk'});
     await ownerDesk.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(unit.body.id);
@@ -126,6 +132,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await expect(ownerDesk.getByRole('region',{name:'Ownership on selected date'}).getByText(/Synthetic Manager/)).toBeVisible();
 
     // Explicitly review a synthetic amount; neither this operation nor export bills anyone.
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Assessment review',exact:true}).click();
     const assessment=page.getByRole('region',{name:'Internal HOA assessment reviews'});
     await assessment.getByRole('textbox',{name:'Review title',exact:true}).fill('Synthetic internal assessment review');
@@ -152,6 +159,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       const second=await requestJson(page,tenant,operational,'POST',{kind:'unit',status:'active',
         title:'Synthetic source test unit',data:{propertyName:'Synthetic Oaks',unitCode:'TEST-2'}});
       expect(second.status,JSON.stringify(second.body)).toBe(201);
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Primary ownership',exact:true}).click();
       await ownerDesk.getByRole('combobox',{name:'Property unit',exact:true}).selectOption(second.body.id);
       await ownerDesk.getByLabel('Ownership as of',{exact:true}).fill(today);
@@ -162,6 +170,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       await ownerDesk.getByRole('checkbox',{name:/I verified the unit, designated owner and effective date/}).check();
       await ownerDesk.getByRole('button',{name:'Record verified designation',exact:true}).click();
       await expect(ownerDesk.getByRole('heading',{name:'Transfer recorded',exact:true})).toBeVisible();
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Assessment review',exact:true}).click();
       await assessment.getByRole('textbox',{name:'Review title',exact:true}).fill('Synthetic historical assessment evidence');
       await assessment.locator('input[name="effective"]').fill(today);
@@ -190,6 +199,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
         const independent=await independentContext.newPage();
         await login(independent,rootUrl,reviewerEmail,password);
         await independent.goto(app+'/app/apps/'+slug);
+        await revealPropertyTools(independent);
         await independent.getByRole('button',{name:'Assessment review',exact:true}).click();
         await independent.getByText('Open a saved review',{exact:true}).click();
         await independent.getByLabel('Review reference',{exact:true}).fill(approvedReviewId);
@@ -211,6 +221,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     const dispatch=await requestJson(page,tenant,vendorRoute+'/'+id,'PUT',{unitId:unit.body.id,vendorId:vendor.id,instructions});
     expect(dispatch.status,JSON.stringify(dispatch.body)).toBe(201);
 
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
     await page.getByRole('combobox',{name:'Existing work assignment',exact:true}).selectOption(id);
     const quote='Synthetic quote '+id.slice(0,8);
@@ -243,6 +254,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       const zone=await requestJson(page,tenant,'/api/modules/'+slug+'/managed-unit-time-zones/'+unit.body.id+'/declarations/'+randomUUID(),
         'PUT',{zone:'America/New_York',expectedPreviousHash:null,locationZoneConfirmed:true});
       expect(zone.status,JSON.stringify(zone.body)).toBe(201);
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
       await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
       await page.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(id);
@@ -264,6 +276,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       expect((await requestJson(vendorPage,tenant,pilotPath)).status).toBe(403);
       await expect(vendorPage.getByText('Internal vendor visit planning',{exact:true})).toHaveCount(0);
       await expect(vendorPage.getByRole('region',{name:'My scoped vendor offers'}).getByText(instructions,{exact:true})).toBeVisible();
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
       await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Quote recorded'});
     }
@@ -271,6 +284,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await vendorPage.getByLabel('Completion proof',{exact:true}).fill(proof);
     await vendorPage.getByRole('button',{name:'Submit completion proof',exact:true}).click();
     await expect(vendorPage.getByText('Completion proof saved.')).toBeVisible();
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
     const workCard=page.getByRole('article',{name:'Work '+id,exact:true});
     await expect(workCard.getByText(proof,{exact:false})).toBeVisible();
@@ -284,6 +298,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(acceptedResult.status()).toBe(200);
     expect(await acceptedResult.json()).toMatchObject({state:'accepted',proof,proofDigest:acceptedInput.proofDigest});
     await expect(workCard.getByText('Accepted',{exact:true})).toBeVisible();
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
     await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Quote recorded'});
     await page.getByLabel('Invoice reference',{exact:true}).fill('Synthetic invoice '+id.slice(0,8));
@@ -295,12 +310,14 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     const reviewerPage=await reviewerContext.newPage();
     await login(reviewerPage,rootUrl,reviewerEmail,password);
     await reviewerPage.goto(app+'/app/apps/'+slug);
+    await revealPropertyTools(reviewerPage);
     await reviewerPage.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
     await reviewerPage.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Actual recorded'});
     await reviewerPage.getByRole('checkbox',{name:/I independently verified/}).check();
     await reviewerPage.getByRole('button',{name:'Confirm internal review',exact:true}).click();
     await expect(reviewerPage.getByText('Independent internal review recorded. No funds were moved.',{exact:true})).toBeVisible();
     await expect(reviewerPage.getByRole('heading',{name:'Internally reviewed',exact:true})).toBeVisible();
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Architectural review',exact:true}).click();
     await page.getByRole('button',{name:'Create request draft',exact:true}).click();
     await page.getByRole('combobox',{name:'Exact property unit',exact:true}).selectOption(unit.body.id);
@@ -311,6 +328,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await page.getByRole('button',{name:'Assign reviewer',exact:true}).click();
     await expect(page.getByText('Reviewer assigned privately.',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Record internal decision',exact:true})).toHaveCount(0);
+    await revealPropertyTools(reviewerPage);
     await reviewerPage.getByRole('button',{name:'Architectural review',exact:true}).click();
     await reviewerPage.getByRole('combobox',{name:'Open request',exact:true}).selectOption({label:'Synthetic porch review · Assigned'});
     await reviewerPage.getByRole('combobox',{name:'Internal outcome',exact:true}).selectOption('recommended');
@@ -321,6 +339,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/architectural-review')).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Architectural review',exact:true})).toHaveCount(0);
 
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Issue and cure review',exact:true}).click();
     await page.getByRole('button',{name:'Open internal issue',exact:true}).click();
     await page.getByRole('combobox',{name:'Exact property unit',exact:true}).selectOption(unit.body.id);
@@ -337,6 +356,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await page.getByRole('button',{name:'Record evidence reference',exact:true}).click();
     await expect(page.getByText('The synthetic guard rail passed the documented recheck.',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Record internal resolution',exact:true})).toHaveCount(0);
+    await revealPropertyTools(reviewerPage);
     await reviewerPage.getByRole('button',{name:'Issue and cure review',exact:true}).click();
     await reviewerPage.getByRole('combobox',{name:'Open existing issue',exact:true}).selectOption({label:'Synthetic guard rail observation · Assigned for review'});
     await reviewerPage.getByRole('combobox',{name:'Internal resolution',exact:true}).selectOption('cure_recorded');
@@ -347,6 +367,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/issue-cure')).toMatchObject({status:403});
     await expect(vendorPage.getByRole('button',{name:'Issue and cure review',exact:true})).toHaveCount(0);
 
+    await revealPropertyTools(page);
     await page.getByRole('button',{name:'Board follow-through',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Signed board action follow-through',exact:true})).toBeVisible();
     expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/board-followthrough')).toMatchObject({status:403});
@@ -417,6 +438,7 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       await expect(vendorPage.getByText(secondScope,{exact:true})).toHaveCount(0);
       expect(await requestJson(vendorPage,tenant,vendorRoute+'/'+secondId+'/proof','PUT',{proof})).toMatchObject({status:404});
       expect(await requestJson(vendorPage,tenant,'/api/modules/'+slug+'/vendor-offers/manager/access')).toMatchObject({status:403});
+      await revealPropertyTools(page);
       await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
       await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
       const routing=page.getByRole('region',{name:'Internal vendor offer routing'});

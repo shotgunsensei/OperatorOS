@@ -2,6 +2,11 @@ import {expect,test,type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
+async function revealPropertyTools(page:import('@playwright/test').Page){
+ const more=page.getByRole('button',{name:'More property tools',expanded:false});
+ if(await more.isVisible())await more.click();
+}
+
 
 const {Client}=createRequire(import.meta.url)('pg') as {Client:new(options:{connectionString:string})=>{
  connect():Promise<void>; end():Promise<void>;
@@ -120,6 +125,7 @@ test('HOA vendor acknowledges an exact real proposed window and manager sees its
   await expect(vendorDesk).toContainText('No scoped visit window is available.');
 
   await page.goto(product+modulePath);
+  await revealPropertyTools(page);
   await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
   await page.getByRole('button',{name:'Vendor assignment offers',exact:true}).click();
   await page.getByRole('combobox',{name:'Open offer routing record',exact:true}).selectOption(job);

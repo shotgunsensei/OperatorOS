@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import CashDenominationCounter from './CashDenominationCounter';
 import {getActiveTenantId} from '@/lib/auth';
@@ -7,7 +7,25 @@ import {getActiveTenantId} from '@/lib/auth';
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
 const path='/api/modules/consignment/industry-operations/cash-shift';
 type Open={id:string;shiftOn:string;openingCents:number};
-type Close={id:string;shiftId:string;shiftOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string};
+type Close={id:string;shiftId:string;shiftOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string;receiptDigest:string};
+type CloseAttempt={tenantId:string;shift:Open;countedCents:number;note:string};
+type Ledger={active:Open|null;lastClose:Close|null};
+class CloseRejected extends Error {
+  constructor(readonly kind:'validation'|'access',message:string){super(message);}
+}
+const closeAccessCodes=new Set([
+  'SESSION_TENANT_MISMATCH','SESSION_MODULE_MISMATCH','TENANT_SUSPENDED','TENANT_WRITE_ACCESS_REQUIRED',
+  'TENANT_ROLE_INSUFFICIENT','TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_DENIED',
+]);
+function matchesClose(row:Close|null,attempt:CloseAttempt){
+  const safe=(n:number)=>Number.isSafeInteger(n)&&n>=0;
+  return !!row&&row.shiftId===attempt.shift.id&&row.shiftOn===attempt.shift.shiftOn&&
+    row.openingCents===attempt.shift.openingCents&&row.countedCents===attempt.countedCents&&row.note===attempt.note&&
+    typeof row.id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id)&&
+    typeof row.receiptDigest==='string'&&/^[a-f0-9]{64}$/.test(row.receiptDigest)&&
+    [row.receiptCount,row.recordedCashCents,row.expectedCents].every(safe)&&
+    row.expectedCents===row.openingCents+row.recordedCashCents&&row.varianceCents===row.countedCents-row.expectedCents;
+}
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),money=(n:number)=>usd.format(n/100);
 const utcDay=()=>new Date().toISOString().slice(0,10);
 function parseCents(raw:string){
@@ -22,7 +40,16 @@ async function api<T>(tenantId:string,suffix:string,data?:object,signal?:AbortSi
     headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},body:data?JSON.stringify(data):undefined});
   const result=await response.json();
   if(getActiveTenantId()!==tenantId)throw new Error('The shop changed. Reopen checkout.');
-  if(!response.ok)throw new Error(typeof result?.error==='string'?result.error:'The cash action could not be confirmed.');
+  if(!response.ok){
+    const detail=typeof result?.error==='string'?result.error:'The cash action could not be confirmed.';
+    if(data&&suffix.endsWith('/close')){
+      if(response.status===400&&detail==='Record the independently counted drawer and add a count note.')
+        throw new CloseRejected('validation',detail);
+      if(response.status===403&&typeof result?.error==='string'&&closeAccessCodes.has(result.code))
+        throw new CloseRejected('access',detail);
+    }
+    throw new Error(detail);
+  }
   return result as T;
 }
 export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
@@ -32,6 +59,28 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   const [pending,setPending]=useState(false),[loaded,setLoaded]=useState(false),[error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
   const [blindCount,setBlindCount]=useState('');
+  const [uncertain,setUncertain]=useState<CloseAttempt|null>(null),[checkStatus,setCheckStatus]=useState('');
+  const check=useRef<AbortController|null>(null),closing=useRef(false);
+  useEffect(()=>()=>check.current?.abort(),[tenantId]);
+  async function verifyClose(){
+    if(!uncertain||uncertain.tenantId!==tenantId||check.current||getActiveTenantId()!==tenantId)return;
+    const ctl=new AbortController();check.current=ctl;setPending(true);setError('');setCheckStatus('');
+    try{
+      const {active,lastClose:row}=await api<Ledger>(tenantId,'',undefined,ctl.signal);
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(!row||active?.id===uncertain.shift.id||!matchesClose(row,uncertain)){
+        setError('Could not confirm this exact blind count. Do not repeat the count submission based on this check.');return;
+      }
+      setRecent(row);setShift(active);setActive(active?.shiftOn===utcDay()?{tenantId,id:active.id}:null);
+      setBlindCount('');setUncertain(null);setLoaded(true);
+      setCheckStatus('Verified the original sealed cash count. No new count was submitted.');
+    }catch{
+      if(!ctl.signal.aborted)setError('Could not confirm this exact blind count. Do not repeat the count submission based on this check.');
+    }finally{
+      if(check.current===ctl)check.current=null;
+      if(!ctl.signal.aborted)setPending(false);
+    }
+  }
   useEffect(()=>{
     const ctl=new AbortController();
     setLoaded(false);setError('');setActive(null);setBlindCount('');
@@ -60,23 +109,42 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
   }
   async function close(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');
-    if(!shift)return;
+    if(!shift||!canEdit||!loaded||pending||uncertain||closing.current||getActiveTenantId()!==tenantId)return;
     const form=new FormData(event.currentTarget);
     setPending(true);
+    let attempt:CloseAttempt|undefined;
     try{
       const countedCents=parseCents(String(form.get('counted')??''));
-      const result=await api<Close>(tenantId,'/'+encodeURIComponent(shift.id)+'/close',{
-        countedCents,note:String(form.get('note')??''),verified:form.get('verified')==='on',
-      });
+      const note=String(form.get('note')??'').trim();
+      if(form.get('verified')!=='on'||note.length<5||note.length>180||countedCents>4_500_099_954_999)
+        throw new Error('Confirm the independent count and enter a supported amount and count note.');
+      attempt={tenantId,shift,countedCents,note};closing.current=true;setCheckStatus('');
+      const result=await api<Close>(tenantId,'/'+encodeURIComponent(shift.id)+'/close',{countedCents,note,verified:true});
+      if(!matchesClose(result,attempt))throw new Error('The sealed result did not match this blind count.');
       setRecent(result);setShift(null);setActive(null);setBlindCount('');
-    }catch(err){recover(err);}finally{setPending(false);}
+    }catch(err){
+      if(getActiveTenantId()!==tenantId){
+        setLoaded(false);setActive(null);setRecent(null);
+        setError('The shop changed. Reopen checkout in the correct shop.');
+      }else if(err instanceof CloseRejected){
+        if(err.kind==='access'){
+          setLoaded(false);setActive(null);setRecent(null);
+          setError(err.message+' Access must be restored before reopening this drawer.');
+        }else setError(err.message);
+      }else if(attempt){
+        setUncertain(attempt);setLoaded(false);setActive(null);setRecent(null);
+        setError('Could not confirm the submission. Check the original sealed count before continuing.');
+      }else setError(err instanceof Error?err.message:'Check count details.');
+    }finally{closing.current=false;setPending(false);}
   }
   return <details style={panel}>
     <summary>My cash drawer shift</summary>
     <p>Record-only: use one physical drawer with no cash drops, refunds, or other movements in this scope. Only cash checkout receipts you explicitly link to this shift count.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={pending} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
+    <button type="button" style={buttonStyles.secondary} disabled={pending||!!uncertain} onClick={()=>setRefresh(n=>n+1)}>Reload my cash shift</button>
+    {uncertain&&<button type="button" style={buttonStyles.secondary} disabled={pending} onClick={verifyClose}>Check original sealed count</button>}
     {error&&<p role="alert">{error}</p>}
-    {!error&&!loaded&&<p role="status">Reading your cash shift.</p>}
+    {checkStatus&&<p role="status">{checkStatus}</p>}
+    {!error&&!loaded&&!uncertain&&<p role="status">Reading your cash shift.</p>}
     {loaded&&!shift&&<form onSubmit={open} aria-label="Open cash shift" style={panel}>
       <label>Opening float counted (USD) <input name="float" inputMode="decimal" required maxLength={14}/></label>
       <label><input type="checkbox" name="verified" required/> I counted this drawer opening float.</label>

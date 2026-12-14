@@ -445,6 +445,25 @@ test('pet manager opens a room and the front desk reserves its capacity by room 
 });
 
 
+test('Pet phone opens on daily work before administration and keeps the existing booking flow',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page,'pet',[
+    row('house','household','Synthetic household','active',{}),
+    row('pet','pet_profile','Synthetic pet','active',{householdId:'house',species:'Dog'}),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
+  const dispatch=page.getByText('Visit dispatch',{exact:true});
+  const book=page.getByRole('button',{name:'Book service',exact:true});
+  await expect(agenda).toBeInViewport();
+  await expect(book).toBeInViewport();
+  expect((await agenda.boundingBox())!.y).toBeLessThan((await dispatch.boundingBox())!.y);
+  await book.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('form',{name:'Book service',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Book service',exact:true})).toHaveCount(1);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('pet class desk schedules a group session, reserves a seat and closes recorded attendance',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{handoff:''}),
@@ -2846,4 +2865,37 @@ test('Pet manager can close a changed dispatch as history but cannot offer a sta
   expect(writeBodies).toEqual([expect.objectContaining({status:'closed_no_change',data:{
     resolutionNote:'Appointment already changed separately.',replacementQualificationId:null}})]);
   expect(moved.version).toBe(2);
+});
+
+test('Pet manager closes a mixed attendance roster one unresolved reservation at a time on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house','household','Synthetic household','active',{}),
+    row('class','group_class','Mixed attendance','open',{classLabel:'Mixed attendance',date:'2027-08-02',startTime:'10:00',duration:30,capacity:8}),
+    ...['Moss','Pine','Oak','Birch','Elm'].flatMap((name,index)=>[
+      row('pet-'+index,'pet_profile',name,'active',{householdId:'house',species:'Dog'}),
+      row('seat-'+index,'class_enrollment','Class reservation',
+        ['reserved','attended','reserved','no_show','cancelled'][index],{classId:'class',petId:'pet-'+index}),
+    ])];
+  await openFixture(page,'pet',records);
+  const writes:string[]=[];
+  page.on('request',req=>{if(req.method()==='PATCH')writes.push(new URL(req.url()).pathname.split('/').at(-1)!);});
+  const roster=page.getByRole('article',{name:'Mixed attendance',exact:true});
+  await roster.getByRole('button',{name:'Show class roster'}).click();
+  const closeout=roster.getByRole('region',{name:'Attendance closeout'});
+  await expect(closeout.getByText('2 unresolved · 1 attended · 1 no-show · 1 released')).toBeVisible();
+  await closeout.getByLabel('Show only unresolved reservations').check();
+  expect(writes).toEqual([]);
+  await expect(roster.getByRole('group',{name:'Pine reservation'})).toHaveCount(0);
+  await expect(roster.getByRole('button',{name:'Complete class'})).toBeDisabled();
+  await roster.getByRole('group',{name:'Moss reservation'}).getByRole('button',{name:'Mark attended'}).click();
+  await expect(roster.getByRole('group',{name:'Moss reservation'})).toHaveCount(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await roster.getByRole('group',{name:'Oak reservation'}).getByRole('button',{name:'Mark no-show'}).click();
+  await expect(closeout.getByText('0 unresolved · 2 attended · 2 no-show · 1 released')).toBeVisible();
+  await expect(closeout.getByText('No unresolved reservations in the loaded roster.')).toBeVisible();
+  expect(writes).toEqual(['seat-0','seat-2']);
+  await roster.getByRole('button',{name:'Complete class'}).click();
+  await expect(roster.getByText('Completed',{exact:true})).toBeVisible();
+  await expect(roster.getByRole('group',{name:'Pine reservation'})).toContainText('Attended');
+  expect(writes).toEqual(['seat-0','seat-2','class']);
 });

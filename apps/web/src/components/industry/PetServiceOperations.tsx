@@ -373,29 +373,6 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
-    <PetHomeworkHandoff key={'homework-handoff:' + tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
-    <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
-    {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
-    <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
-    <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
-      store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
-      target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
-    <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
-    <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
-    <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
-    <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
-    <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
-    <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
-    <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
-    <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
-    <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
-    <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
-    <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
-    <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
-    <PetVisitTimeReview store={store} defaultDay={day} canWrite={canWrite}/>
-    <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
-    <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
-    <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
     <div style={css.row}>
       {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??'');setBookingDate(day);setBookingService('');setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
       <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
@@ -632,5 +609,31 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         </> : <p style={css.quiet}>No households recorded.</p>}
       </section>
     </div>
+    <section aria-label="Additional service tools" style={css.shell}>
+      <h2 style={{margin:0}}>Additional service tools</h2>
+      <PetHomeworkHandoff key={'homework-handoff:' + tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
+      <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
+      {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
+      <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
+        store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
+        target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
+      <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
+      <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
+      <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
+      <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
+      <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
+      <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
+      <PetVisitTimeReview store={store} defaultDay={day} canWrite={canWrite}/>
+      <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
+      <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
+    </section>
   </section>;
 }
