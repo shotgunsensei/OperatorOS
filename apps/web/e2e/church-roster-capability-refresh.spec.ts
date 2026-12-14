@@ -46,9 +46,12 @@ test('Phone Church roster refresh clears revoked manager desks and keeps one coo
   await form.getByLabel('New registration limit').fill('3');
   await form.getByLabel('Reason for increasing').selectOption('seating-plan-reviewed');
   await form.getByRole('checkbox').check();
-  await form.getByRole('button',{name:'Confirm registration limit increase'}).click();
-  await expect(page.getByRole('status').filter({hasText:'fixture-capacity-receipt'})).toHaveCount(1);
+  await Promise.all([
+    page.waitForResponse(response=>new URL(response.url()).pathname===api&&response.request().method()==='GET'),
+    form.getByRole('button',{name:'Confirm registration limit increase'}).click(),
+  ]);
   for(const desk of desks)await expect(page.getByText(desk,{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('status').filter({hasText:'fixture-capacity-receipt'})).toHaveCount(0);
   expect(writes).toBe(1);
   manager=true;
   await page.getByRole('button',{name:'Refresh',exact:true}).click();

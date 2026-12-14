@@ -1023,8 +1023,15 @@ test('independent manager records a missing-item recount without stock changes a
  await counts.getByText('COUNT-SELF · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
  await expect(counts.getByText('A different manager must independently review this missing item.')).toBeVisible();
  await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
- await counts.getByText('Record independent recount',{exact:true}).click();
+ const lookup=counts.getByRole('form',{name:'Find missing item in this sealed count'}).last();
+ const tag=lookup.getByLabel('Scan a missing-item tag');
+ await tag.fill('RECOUNT');await tag.press('Enter');
+ await expect(counts.getByText('No single missing item matches in this sealed count.')).toBeVisible();
+ expect(rows.filter(r=>r.kind==='cycle_discrepancy_review')).toHaveLength(0);
+ await tag.fill('recount-dish');await tag.press('Enter');
  const review=counts.getByRole('form',{name:'Review missing item RECOUNT-DISH'});
+ await expect(review).toBeVisible();
+ expect(rows.filter(r=>r.kind==='cycle_discrepancy_review')).toHaveLength(0);
  await review.getByLabel('Recount result').selectOption('still_missing');
  await review.getByLabel('Recount evidence reference').fill('RECOUNT-PHONE-001');
  await review.getByLabel('What did you verify?').fill('Checked both floor bins and the fitting-room shelf.');
@@ -1041,6 +1048,29 @@ test('independent manager records a missing-item recount without stock changes a
  await expect(review).toHaveCount(0);
  expect(rows.filter(record=>record.kind==='cycle_discrepancy_review')).toHaveLength(1);
  expect(rows.filter(record=>record.kind!=='cycle_discrepancy_review')).toEqual(originalRows);
+});
+
+test('sealed count rejects stale stock and tags matching two current stock rows on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const stale={...row('stale','stock_item','Moved only in live records','on_floor',{sku:'STALE-DISH',askingPriceCents:2500,consignorShareBps:6000}),version:2};
+ const match=row('match','stock_item','Original missing vase','on_floor',{sku:'SHARED-VASE',askingPriceCents:4200,consignorShareBps:6000});
+ const other=row('other','stock_item','Different current vase','on_floor',{sku:'shared-vase',askingPriceCents:1200,consignorShareBps:5000});
+ const lines=[stale,match].map(entry=>({id:entry.id,sku:entry.data.sku,title:entry.title,version:1,observation:'missing'}));
+ const rows=[stale,match,other,row('sealed','cycle_count','Frozen count','recorded',{
+  reference:'COUNT-MIXED',expectedCount:2,seenCount:0,missingCount:2,lines:JSON.stringify(lines),sealedByMe:false,
+ })];
+ const unchanged=structuredClone(rows);
+ await start(page,'missing-recount-stale',rows);
+ await page.getByRole('button',{name:'Cycle count',exact:true}).click();
+ const counts=page.getByRole('region',{name:'Sealed cycle counts'});
+ await counts.getByText('COUNT-MIXED · Expected 2 · Present 0 · Missing 2',{exact:true}).click();
+ const tag=counts.getByLabel('Scan a missing-item tag');
+ for(const sku of ['STALE-DISH','SHARED-VASE']){
+  await tag.fill(sku);await tag.press('Enter');
+  await expect(counts.getByRole('status')).toContainText('This stock tag is stale or ambiguous. No review was opened.');
+  await expect(counts.getByRole('form',{name:/Review missing item/})).toHaveCount(0);
+ }
+ expect(rows).toEqual(unchanged);
 });
 
 test('manager seals a phone spot count with exact scan and a missing-item correction reference',async({page})=>{

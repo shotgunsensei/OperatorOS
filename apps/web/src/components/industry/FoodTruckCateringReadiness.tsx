@@ -6,12 +6,23 @@ import {buttonStyles,cardStyle} from '@/lib/design-tokens';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:'clamp(10px,3vw,18px)',overflowWrap:'anywhere'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
+const selectedButton={...button,...buttonStyles.primary,minHeight:46};
 const labels={hot:'Hot prep',cold:'Cold prep',pack:'Packing'} as const;
 const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
 type Work=()=>Promise<void>;
 type Line=FoodCateringReadiness['lines'][number];
+type Lane=Line['lane']|'all';
+const lanes:readonly Lane[]=['all','hot','cold','pack'];
+const laneLabel=(lane:Lane)=>lane==='all'?'All lanes':labels[lane];
+const forLane=(lines:Line[],lane:Lane)=>lane==='all'?lines:lines.filter(line=>line.lane===lane);
+function shortfall(line:Line){
+  const review=line.review;
+  return review?.state==='shortage'&&review.shortfall!==null&&Number.isInteger(review.shortfall)&&
+    review.shortfall>0&&review.shortfall<=line.quantity?review.shortfall:null;
+}
 
 export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenant:string;inquiry:string;quote:string}){
+  const [lane,setLane]=useState<Lane>('all');
   const [report,setReport]=useState<FoodCateringReadiness|null>(null);
   const [handoffs,setHandoffs]=useState<{handoffs:FoodCateringHandoff[];eligible:number[]}|null>(null);
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
@@ -40,8 +51,7 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
   };
   const reviewShortage=async()=>{
     const latest=await refresh();
-    const line=latest.lines.find(row=>row.review?.state==='shortage'&&row.review.shortfall!==null&&
-      Number.isInteger(row.review.shortfall)&&row.review.shortfall>0&&row.review.shortfall<=row.quantity)??null;
+    const line=forLane(latest.lines,lane).find(row=>shortfall(row)!==null)??null;
     setTriage({report:latest,line});
   };
   const run=async(work:Work)=>{
@@ -93,6 +103,10 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     }
     save(line,{state:'shortage',revision:line.review?.revision??0,shortfall:Number(raw)});
   }
+  const visibleLines=report?forLane(report.lines,lane):[];
+  const readyCount=visibleLines.filter(line=>line.review?.state==='ready').length;
+  const shortageCount=visibleLines.filter(line=>shortfall(line)!==null).length;
+  const unknownCount=visibleLines.length-readyCount-shortageCount;
   return <section aria-label="Manager prep readiness" style={panel}>
     <h4>Manager prep readiness</h4>
     <p>Review the frozen approved quantities. These statuses stay with managers; they do not dispatch kitchen work or notify staff.</p>
@@ -102,17 +116,23 @@ export default function FoodTruckCateringReadiness({tenant,inquiry,quote}:{tenan
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(async()=>{await refresh();})}>{report?'Refresh prep readiness':'Load prep readiness'}</button>
     <button type="button" style={button} disabled={disabled} onClick={()=>void run(reviewShortage)}>Review next shortage</button>
     {triage&&triage.report===report&&<p role="status">{triage.line?
-      'First recorded shortage in quote order. Check the physical count before updating readiness.':
-      'No recorded shortages on this quote. Lines needing review are not confirmed ready.'}</p>}
+      (lane==='all'?'First recorded shortage in quote order.':'First recorded shortage in '+laneLabel(lane)+'.')+' Check the physical count before updating readiness.':
+      (lane==='all'?'No recorded shortages on this quote.':'No recorded shortages in '+laneLabel(lane)+'.')+' Lines needing review are not confirmed ready.'}</p>}
     {report&&<>
       {report.internalHandoffEnabled&&<button type="button" style={button} disabled={disabled} onClick={()=>void run(loadHandoffs)}>Load private handoff receipts</button>}
       {handoffs&&<p>Internal handoff only. A different manager must record the receiving station. It does not mark anything sent.</p>}
       <p>Prep due {utc(report.dueAt)} · Service {utc(report.serviceAt)} · {report.headcount} guests</p>
-      {report.lines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
+      <div role="group" aria-label="Prep lanes" style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+        {lanes.map(value=><button key={value} type="button" style={lane===value?selectedButton:button} aria-pressed={lane===value}
+          disabled={disabled} onClick={()=>{setLane(value);setTriage(null);}}>{laneLabel(value)}</button>)}
+      </div>
+      <p>{visibleLines.length} prep {visibleLines.length===1?'line':'lines'}: {readyCount} ready, {shortageCount} {shortageCount===1?'shortage':'shortages'}, {unknownCount} {unknownCount===1?'needs':'need'} review.</p>
+      {visibleLines.length===0&&<p>No approved prep lines in this lane.</p>}
+      {visibleLines.map(line=><article key={line.lineNo+':'+(line.review?.revision??0)} aria-label={line.item+' prep readiness'} style={panel}>
         <h5 tabIndex={-1} style={{margin:0}} ref={node=>{
           if(node)headings.current.set(line.lineNo,node);else headings.current.delete(line.lineNo);
         }}>{line.item}</h5><p>{labels[line.lane]} · Planned quantity {line.quantity}</p>
-        <p>{line.review?.state==='ready'?'Ready':line.review?.state==='shortage'?'Shortage: '+line.review.shortfall+' missing':'Needs review'}
+        <p>{line.review?.state==='ready'?'Ready':shortfall(line)!==null?'Shortage: '+shortfall(line)+' missing':'Needs review'}
           {line.review&&<> · Revision {line.review.revision}</>}</p>
         <button type="button" style={button} disabled={disabled||line.review?.state==='ready'}
           onClick={()=>save(line,{state:'ready',revision:line.review?.revision??0})}>Mark ready</button>

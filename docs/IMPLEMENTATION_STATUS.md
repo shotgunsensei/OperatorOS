@@ -1,3 +1,11 @@
+## 2026-12-14 - Exact declined roles and sealed count items are easier to reopen
+
+The Church schedule can open a replacement shortlist for an exact current signed decline, with zero writes and no assignment; manager revocation, obsolete or duplicate receipts, and generic releases do not qualify. Consignment managers can scan an original exact missing tag inside a sealed count; duplicate current stock tags, changed stock versions, and malformed sealed rows fail closed. Recount submission remains a separate action, and reopening does not change stock, original count or prior receipt. Three synthetic 390px browser cases passed. No public contact, staffing, bookkeeping or production change.
+
+## 2026-12-14 - Catering managers can focus one prep lane
+
+Hot prep, Cold prep and Packing each show the frozen approved lines, with separate counts for ready, shortage, and needs review. The next-shortage shortcut rereads the current report and focuses the first valid shortage in the selected lane, not an earlier line in another lane. A synthetic 390px regression confirms the GET-only workflow, exact focus, and no false readiness for an unreviewed line. No changes to kitchen dispatch, quotes, payments or manager authority.
+
 ## 2026-12-14 - HOA opens older preventive orders by exact date
 
 A manager can find an original UTC due date outside the 100 most recent work receipts. The existing guarded read verifies the selected date and current native record; a revoked, unavailable or mismatched record does not open. Changing the date cancels the pending lookup, and the current-occurrence write cannot compete with it. Two isolated 390px browser cases passed, including the original create/open and new archive use. Signed disposable PostgreSQL confirmed the original receipt survives cadence advance, rejects vendor and foreign-tenant reads, and creates no extra activity. No custody, schedule, renewal, dispatch or notice change; no production acceptance.
@@ -12,7 +20,7 @@ A 390px routed browser regression reproduced duplicate job-exception actions whe
 
 ## 2026-12-14 - Church roster clears revoked manager panels on refresh
 
-Distinct tenant-scoped keys prevent old manager controls from surviving the roster permission refresh. A synthetic 390px Chromium test verifies one recorded event-capacity receipt, all manager panels hidden while access is unavailable, and one fresh panel per action after access is restored. The test is registered in the ordinary browser release suite. There is no change to backend authorization or notifications; no production acceptance.
+Distinct tenant-scoped keys prevent old manager controls from surviving the roster permission refresh. A synthetic 390px Chromium test verifies one recorded event-capacity receipt, all manager panels and the private capacity receipt hidden while access is unavailable, and one fresh panel per action with the receipt visible after access is restored. The test is registered in the ordinary browser release suite. There is no change to backend authorization or notifications; no production acceptance.
 
 ## 2026-12-14 - Pet agenda separates same-name assignments
 

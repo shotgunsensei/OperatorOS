@@ -5,14 +5,14 @@ import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 type CountLine={id:string;sku:string;title:string;version:number;observation:string};
-export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit}:{
-  count:IndustryRecord;line:CountLine;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;
+export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit,initiallyOpen}:{
+  count:IndustryRecord;line:CountLine;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;initiallyOpen?:boolean;
 }){
   const [error,setError]=useState('');
   if(line.observation!=='missing')return null;
   const current=ops.records.find(row=>row.kind==='stock_item'&&row.id===line.id);
   const saved=ops.records.find(row=>row.kind==='cycle_discrepancy_review'&&row.data.countId===count.id&&row.data.stockId===line.id);
-  if(saved)return <details style={panel}>
+  if(saved)return <details style={panel} open={initiallyOpen||undefined}>
     <summary>{saved.data.outcome==='located'?'Independent recount: located':'Independent recount: still missing, stock-control review needed'}</summary>
     <p>Evidence {String(saved.data.reference)} · {String(saved.data.reason)}</p>
     <p>Reviewer account {String(saved.data.reviewerId)} · Review {saved.id}</p>
@@ -31,7 +31,7 @@ export default function ConsignmentDiscrepancyReview({count,line,ops,canEdit}:{
       }});
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the independent recount.');}
   }
-  return <details style={panel}>
+  return <details style={panel} open={initiallyOpen||undefined}>
     <summary>Record independent recount</summary>
     <form aria-label={'Review missing item '+line.sku} style={{display:'grid',gap:space.sm}} onSubmit={review}>
       <label>Recount result <select name="outcome" defaultValue="" required>

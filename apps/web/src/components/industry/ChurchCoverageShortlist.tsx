@@ -1,5 +1,5 @@
 'use client';
-import { useRef,useState } from 'react';
+import { useEffect,useRef,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
 
@@ -15,13 +15,22 @@ async function request<T>(tenant:string,path:string,body:unknown):Promise<T>{
   if(!response.ok)throw Error(typeof payload.error==='string'?payload.error:'The exact staffing change could not be confirmed.');
   return payload as T;
 }
-export default function ChurchCoverageShortlist({service,slot,tenantId,roster,disabled,onAssigned}:{
-  service:IndustryRecord;slot:IndustryRecord;tenantId:string;roster:readonly IndustryRecord[];disabled:boolean;onAssigned:(receiptId:string)=>void;
+export default function ChurchCoverageShortlist({service,slot,tenantId,roster,disabled,onAssigned,focusRequest}:{
+  service:IndustryRecord;slot:IndustryRecord;tenantId:string;roster:readonly IndustryRecord[];disabled:boolean;focusRequest?:string;onAssigned:(receiptId:string)=>void;
 }){
   const [ids,setIds]=useState<string[]>([]),[filter,setFilter]=useState(''),[results,setResults]=useState<Result[]|null>(null);
   const [chosen,setChosen]=useState<Extract<Result,{eligible:true}>|null>(null),[adult,setAdult]=useState(false);
   const [working,setWorking]=useState(false),[error,setError]=useState('');
   const busy=useRef(false);
+  const details=useRef<HTMLDetailsElement>(null),summary=useRef<HTMLElement>(null);
+  const handledFocus=useRef<string>();
+  useEffect(()=>{
+    if(focusRequest&&focusRequest!==handledFocus.current&&details.current&&summary.current&&!disabled){
+      handledFocus.current=focusRequest;
+      details.current.open=true;
+      summary.current.focus();
+    }
+  },[focusRequest,disabled]);
   const basis={serviceId:service.id,serviceVersion:service.version,coverageId:slot.id,coverageVersion:slot.version};
   const selected=roster.filter(person=>ids.includes(person.id));
   const matches=roster.filter(person=>!ids.includes(person.id)&&person.title.toLowerCase().includes(filter.trim().toLowerCase()));
@@ -54,7 +63,7 @@ export default function ChurchCoverageShortlist({service,slot,tenantId,roster,di
       {person.title}
     </label>;
   }
-  return <details><summary>Compare eligible volunteers</summary>
+  return <details ref={details}><summary ref={summary}>Compare eligible volunteers</summary>
     <p>Pick up to four known adult candidates. The check uses the exact campus hours, availability, existing duties and role qualification. It does not hold a role or send a message.</p>
     <label>Filter active roster <input type="search" value={filter} onChange={e=>setFilter(e.target.value)} maxLength={80}/></label>
     <fieldset><legend>Candidates</legend>

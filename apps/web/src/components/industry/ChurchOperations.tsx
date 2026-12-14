@@ -3,7 +3,7 @@ import ChurchStaffingCloseout from './ChurchStaffingCloseout';
 import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect,useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
@@ -46,6 +46,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
+  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
@@ -81,6 +82,33 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     id:template.id, name:template.title, time:String(template.data.time), location:String(template.data.location), date:'',
   } : null);
   const editingTemplate = templateEditor && templateEditor !== 'new' ? templateEditor : null;
+  useEffect(()=>{if(!canManage||!canWrite)setReplacementJump(null);},[canManage,canWrite,tenantId]);
+  const declineCounts=new Map<string,number>();
+  const openDeclined=new Map<string,IndustryRecord[]>();
+  if(canWrite&&canManage){
+    for(const receipt of records){
+      if(receipt.kind!=='coverage_receipt'||receipt.status!=='recorded'||receipt.data.toStatus!=='open'||
+        receipt.data.source!=='volunteer-self-decline')continue;
+      const key=JSON.stringify([receipt.data.serviceId,receipt.data.coverageId,receipt.data.version]);
+      declineCounts.set(key,(declineCounts.get(key)??0)+1);
+    }
+    for(const role of records){
+      const serviceId=role.data.serviceId;
+      if(role.kind!=='coverage'||role.status!=='open'||role.data.volunteerId||typeof serviceId!=='string'||
+        declineCounts.get(JSON.stringify([serviceId,role.id,role.version]))!==1)continue;
+      const roles=openDeclined.get(serviceId)??[];
+      roles.push(role);
+      openDeclined.set(serviceId,roles);
+    }
+  }
+  function reopenedRoles(service:IndustryRecord) {
+    if(service.status!=='planned'||!openDeclined.has(service.id))return [];
+    const campus=records.find(row=>row.kind==='church_campus'&&row.id===service.data.recurringCampusId&&row.status==='active');
+    if(typeof campus?.data.timeZone!=='string')return [];
+    const window=churchVolunteerWindow(service.data,campus.data.timeZone);
+    return window?.knownZone&&window.duration&&window.instant>Date.now()?(openDeclined.get(service.id)??[]):[];
+  }
+  const selectedDeclines=selected?reopenedRoles(selected):[];
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
   const blackouts=records.filter(row=>row.kind==='volunteer_blackout'&&row.status==='blocked');
   const scheduleConflicts=selected ? churchScheduleConflicts(selected,records) : new Map<string,ChurchScheduleConflict>();
@@ -293,10 +321,15 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
           {visibleServices.length === 0 ? <p>{loading ? 'Loading schedule…' : 'No service plans in this view.'}</p> : visibleServices.map(entry => <article key={entry.id} style={{ marginBlock: space.sm }}>
-            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => setServiceId(entry.id)}>
+            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => {setReplacementJump(null);setServiceId(entry.id);}}>
               {String(entry.data.date)} · {String(entry.data.time)} · {entry.title}
             </button>
             <p style={muted}>{String(entry.data.location)} · {entry.status}</p>
+            {reopenedRoles(entry).map(role=><button key={role.id} type="button" style={buttonStyles.secondary}
+              disabled={disabled||!!error} onClick={()=>{
+                setServiceId(entry.id);
+                setReplacementJump({tenantId,roleId:role.id,roleVersion:role.version,serviceVersion:entry.version,requestId:crypto.randomUUID()});
+              }}>Find replacement for {role.title}</button>)}
             {entry.status === 'planned' && <p style={muted}>{!coverage.get(entry.id)?.total ? 'No roles added yet' : coverage.get(entry.id)?.pending ? coverage.get(entry.id)?.pending + ' roles need confirmation' : 'All roles confirmed'}</p>}
           </article>)}
         </section>
@@ -404,6 +437,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&typeof selected.data.recurringCampusId==='string'&&
               <ChurchCoverageShortlist key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot}
                 tenantId={tenantId} roster={activeVolunteers} disabled={disabled||!!error}
+                focusRequest={replacementJump?.tenantId===tenantId&&replacementJump.roleId===slot.id&&
+                  replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version&&
+                  selectedDeclines.some(role=>role.id===slot.id)?replacementJump.requestId:undefined}
                 onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
             {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
