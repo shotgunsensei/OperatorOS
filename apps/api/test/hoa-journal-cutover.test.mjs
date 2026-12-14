@@ -1,0 +1,70 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {reviewFixtureJournal} from './fixtures/hoa-journal-review.mjs';
+import {previewSyntheticHoaJournal} from './fixtures/hoa-journal-import-preview.mjs';
+import {sealSyntheticPriorClose,assertSyntheticOpening,previewSyntheticClosingContinuity} from './fixtures/hoa-journal-cutover.mjs';
+const people=['FIX-MAKER','FIX-WITNESS','FIX-CLOSER','FIX-OPEN','FIX-REVIEW'];
+const context={scope:'FIX-ASSOCIATION-A',fund:'operating'};
+const csvHeader='period,entry_ref,source_ref,actor,fund,account,side,cents,line';
+const source=(period,id,fund,cents)=>{
+ const config={fixtureOnly:true,period,approvers:people};
+ const expectedSources=['FIX-SOURCE-'+id],ref='FIX-ENTRY-'+id;
+ const lines=fund==='operating'?['operating-cash','operating-income']:['reserve-cash','reserve-contribution'];
+ const csv=[csvHeader,...lines.map((account,index)=>
+  [period,ref,expectedSources[0],people[0],fund,account,index?'credit':'debit',cents,index+1].join(','))].join('\n');
+ const preview=previewSyntheticHoaJournal(config,csv);
+ const events=[...preview.events,{type:'approve',entry:ref,reviewRef:'FIX-WITNESS-'+id,actor:people[1],expected:preview.proposalHashes[0].expected}];
+ return {config,events,expectedSources};
+};
+const prior=source('2026-06','PREVIOUS','operating',10001);
+const July=source('2026-07','JULY','operating',503);
+const sealed=sealSyntheticPriorClose(context,prior,people[2]);
+const opening=assertSyntheticOpening(context,prior,sealed,July.config,people[3],sealed.closing,sealed.closeFingerprint);
+const reviewer={actor:people[4],expectedAssertionHash:opening.assertionHash};
+const reconcile=(current=July, reviewedBy=reviewer, o=opening, p=prior, s=sealed,c=context)=>previewSyntheticClosingContinuity(c,p,s,o,current,reviewedBy);
+test('Approved prior close and independent exact opening preserve same-chart exact-cent continuity',()=>{
+ const result=reconcile();
+ assert.equal(result.debitCents,10504);
+ assert.equal(result.creditCents,10504);
+ assert.deepEqual(result.closing.filter(([,cents])=>cents),[['operating-cash',10504],['operating-income',-10504]]);
+ assert.deepEqual(result,reconcile());
+ assert.equal(result.priorCloseFingerprint,sealed.closeFingerprint);
+ assert.equal(result.openingAssertionHash,opening.assertionHash);
+ assert.equal(result.financialAuthority,'unverified');
+ assert.equal(result.bookkeeperApproval,'not provided');
+ assert.equal(result.posting,'not available');
+ assert.equal(reviewFixtureJournal(July.config,July.events).trials[0].debitCents,503);
+ assert.throws(()=>{result.closing[0][1]=3000;},TypeError);
+});
+test('Missing independent signoff, stale fingerprint, source tamper and crossed funding fail closed',()=>{
+ assert.throws(()=>sealSyntheticPriorClose(context,prior,people[1]),/Independent prior close/);
+ assert.throws(()=>reconcile(July,null),/Independent opening reviewer/);
+ assert.throws(()=>reconcile(July,{...reviewer,actor:people[3]}),/Independent opening reviewer/);
+ assert.throws(()=>reconcile(July,{...reviewer,actor:people[2]}),/Independent opening reviewer/);
+ assert.throws(()=>reconcile(July,{...reviewer,expectedAssertionHash:'0'.repeat(64)}),/assertion changed/);
+ const replacement=source('2026-06','PREVIOUS','operating',10002);
+ assert.throws(()=>reconcile(July,reviewer,opening,replacement),/fingerprint mismatch/);
+ assert.throws(()=>reconcile(July,reviewer,opening,prior,{...sealed,closeFingerprint:'0'.repeat(64)}),/fingerprint mismatch/);
+ assert.throws(()=>reconcile(source('2026-07','OTHER-FUND','reserve',503)),/crosses/);
+ assert.throws(()=>reconcile(July,reviewer,opening,prior,sealed,{...context,scope:'FIX-OUTSIDE'}),/fingerprint mismatch/);
+ assert.throws(()=>assertSyntheticOpening(context,prior,sealed,July.config,people[3],sealed.closing.map(([a,v])=>[a,-v]),sealed.closeFingerprint),/exact prior closing/);
+});
+test('Incomplete imports or a cutover period gap do not produce a closing report',()=>{
+ assert.throws(()=>reconcile({...July,events:July.events.slice(0,1)}),/Complete independent/);
+ assert.throws(()=>reconcile({...July,expectedSources:[...July.expectedSources,'FIX-OMITTED']}),/Complete independent/);
+ assert.throws(()=>reconcile(source('2026-08','AUGUST','operating',503)),/adjacent synthetic cutover/);
+ const malformed={...July,events:[{...July.events[0],lines:July.events[0].lines.map((line,index)=>({...line,cents:line.cents+index}))},July.events[1]]};
+ assert.throws(()=>reconcile(malformed),/balance/);
+});
+test('Reserve cutover independently carries reserve balances and never synthesizes operating accounts',()=>{
+ const scoped={...context,fund:'reserve'};
+ const earlier=source('2026-11','RESERVE-FIRST','reserve',251);
+ const next=source('2026-12','RESERVE-NEXT','reserve',149);
+ const priorSeal=sealSyntheticPriorClose(scoped,earlier,people[2]);
+ const reserveOpen=assertSyntheticOpening(scoped,earlier,priorSeal,next.config,people[3],priorSeal.closing,priorSeal.closeFingerprint);
+ const close=previewSyntheticClosingContinuity(scoped,earlier,priorSeal,reserveOpen,next,{...reviewer,expectedAssertionHash:reserveOpen.assertionHash});
+ assert.equal(close.debitCents,400);
+ assert.equal(close.creditCents,400);
+ assert.ok(close.closing.every(([account])=>account.startsWith('reserve-')));
+ assert.notEqual(close.chartHash,opening.chartHash);
+});
