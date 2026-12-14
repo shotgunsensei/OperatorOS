@@ -256,8 +256,9 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         const investigator=r.investigator_id===actor.userId&&await officer(db,actor.tenantId,actor.userId);
         const reviewer=r.reviewer_id===actor.userId&&await reviewerEligible(db,actor.tenantId,r,actor.userId);
         const evidence=author||investigator||reviewer?await history(db,actor.tenantId,id):null;
-        const result={current:evidence?full(r,evidence):small(r),canRoute:author&&!r.reviewer_id&&!r.investigator_id&&!r.resolved_at,
-          canAdd:(author||investigator)&&!r.resolved_at,canResolve:reviewer&&!r.resolved_at&&Boolean(evidence?.length)};
+        const writable=(author||investigator||reviewer)&&!r.resolved_at&&await activeUnit(db,actor.tenantId,r.unit_id,false);
+        const result={current:evidence?full(r,evidence):small(r),canRoute:writable&&author&&!r.reviewer_id&&!r.investigator_id,
+          canAdd:writable&&(author||investigator),canResolve:writable&&reviewer&&Boolean(evidence?.length)};
         if(!author||!evidence)return result;
         const links=await lineage(db,actor.tenantId,id,true);
         const prior=links.incoming&&matchesSuccessor(r,links.incoming)?await issue(db,actor.tenantId,links.incoming.priorIssueId,'plain'):null;
@@ -321,16 +322,18 @@ export function propertyIssueCureService(pool:Pick<Pool,'connect'>){
         return small(result.rows[0]);
       });
     },
-    addEvidence(actor:PropertyActor,id:string,key:string,input:{kind:Evidence['kind'];sourceRef:string;notes:string}){
+    addEvidence(actor:PropertyActor,id:string,key:string,input:{kind:Evidence['kind'];sourceRef:string;notes:string;revision?:number}){
       return managed(actor,async db=>{
         const r=await issue(db,actor.tenantId,id,'write');
         if(!r||!(r.author_id===actor.userId||r.investigator_id===actor.userId&&await officer(db,actor.tenantId,actor.userId)))throw missing();
         const before=await history(db,actor.tenantId,id),previous=before.find(e=>e.evidence_id===key);
         if(previous){
+          // A retry can recover this exact immutable receipt but never writes into a newer or retired issue.
           if(previous.author_id!==actor.userId||previous.kind!==input.kind||previous.source_ref!==input.sourceRef||previous.notes!==input.notes)throw conflict();
           return {created:false,issue:small(r),evidence:evidenceView(previous)};
         }
-        if(r.resolved_at||before.length>=50)throw conflict();
+        if(r.resolved_at||before.length>=50||(input.revision!==undefined&&r.revision!==input.revision))throw conflict();
+        await unit(db,actor.tenantId,r.unit_id);
         const inserted=await db.query<Evidence>(`
           INSERT INTO hoa_internal_issue_evidence(tenant_id,issue_id,evidence_id,author_id,ordinal,kind,source_ref,notes)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${evidenceFields}

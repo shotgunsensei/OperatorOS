@@ -3,6 +3,7 @@
 import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
+import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import {getActiveTenantId} from '@/lib/auth';
@@ -499,6 +500,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                   <option value="">Keep current location</option>
                   {roomChoices.filter(room=>room.id!==row.data.roomId).map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
                 </select></Field>}
+                {store.canManage&&roomChoices.length>0&&<PetRescheduleRoomCheck key={tenantId+':'+row.id+':'+row.version}
+                  tenantId={tenantId} id={row.id} version={row.version} currentRoom={typeof row.data.roomId==='string'?row.data.roomId:undefined}
+                  ready={ready&&!store.refreshRequired}/>}
                 {store.canManage&&workerChoices.length>0&&<Field label="Replace with qualified worker"><select name="workerReplacement" style={css.input}>
                   <option value="">Keep current assignment</option>
                   {workerChoices.filter(worker=>worker.id!==row.data.workerQualificationId).map(worker=><option value={worker.id} key={worker.id}>{worker.title}</option>)}

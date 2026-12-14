@@ -90,6 +90,7 @@ import { assertConsignmentBatchReferenceUnused, createConsignmentPayoutWorksheet
 import { foodContract } from '../lib/industry/food.js';
 import { propertyContract } from '../lib/industry/property.js';
 import { petContract } from '../lib/industry/pet.js';
+import {enforcePetRoomCapacity} from '../lib/industry/pet-room-capacity.js';
 import {enforcePetVisitSchedule} from '../lib/industry/pet-visit-schedule.js';
 import { activePetWorker, enforcePetWorker } from '../lib/industry/pet-workers.js';
 import { enforceFoodPetIntegrity } from '../lib/industry/food-pet-integrity.js';
@@ -441,6 +442,45 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         }catch{
           request.log.error('Pet visit-time snapshot export unavailable');
           return reply.code(503).send({error:'Current download scope could not be verified.'});
+        }
+      });
+      app.get(path+'/reschedule-room-check',{preHandler:readGuards},async(request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        const hidden={error:'Exact room check not found.'};
+        if(!hasManagerAccess(request))return reply.code(404).send(hidden);
+        const numeric=(max:number)=>z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(z.number().int().max(max));
+        const parsed=z.object({visitId:idSchema,expectedVersion:numeric(2147483646),roomId:idSchema,date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          startTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),duration:numeric(480).refine(n=>n>=5)}).strict()
+          .refine(({date})=>Number.isFinite(Date.parse(date+'T00:00:00Z'))&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date)
+          .safeParse(request.query);
+        if(!parsed.success)return reply.code(400).send({error:'Select an exact managed room and valid date, time and duration.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const input=parsed.data;
+        class RoomConflict extends Error{}
+        try{
+          const result=await db.transaction(async tx=>{
+            const [visit]=await tx.select().from(items).where(and(...scope(tenantId,slug),eq(items.itemType,typeName('service_booking')),
+              eq(items.id,input.visitId),eq(items.version,input.expectedVersion),eq(items.status,'booked'))).limit(1);
+            const [room]=await tx.select({data:items.data}).from(items).where(and(...scope(tenantId,slug),eq(items.itemType,typeName('pet_room')),
+              eq(items.id,input.roomId),eq(items.status,'available'))).limit(1);
+            if(!visit||!room||typeof room.data.roomLabel!=='string')return null;
+            const data={...visit.data,roomId:input.roomId,location:room.data.roomLabel,date:input.date,
+              startTime:input.startTime,duration:input.duration};
+            try{
+              await enforcePetRoomCapacity({tx,tenantId,kind:'service_booking',current:visit,next:{status:'booked',data},
+                badState:message=>new RoomConflict(message),notFound:()=>new RoomConflict()});
+              return {...input,state:'fits_recorded_capacity'};
+            }catch(error){
+              if(!(error instanceof RoomConflict))throw error;
+              const state=error.message.includes('is at capacity')?'at_capacity':
+                error.message.includes('must fit on the same calendar day')?'does_not_fit_day':'unverified_room';
+              return {...input,state};
+            }
+          },{isolationLevel:'repeatable read',accessMode:'read only'});
+          return result??reply.code(404).send(hidden);
+        }catch{
+          request.log.error('Pet reschedule room check unavailable');
+          return reply.code(503).send({error:'Recorded room capacity could not be checked.'});
         }
       });
       app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {

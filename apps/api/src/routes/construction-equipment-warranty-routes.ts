@@ -7,6 +7,7 @@ import {activityFeed,moduleWorkflowItems as items} from '../schema.js';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
 import {constructionEquipmentEditionDigest,constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
 import {registerConstructionWarrantyEvidenceReview} from './construction-warranty-evidence-review-routes.js';
+import {registerConstructionEquipmentExpiryFollowupRoutes} from './construction-equipment-expiry-followup-routes.js';
 import {ConstructionCloseoutError,isCurrentCloseoutInTransaction,readConstructionCloseout} from '../lib/industry/construction-closeout-store.js';
 
 const slug='permit-warranty',itemType=constructionEquipmentWarrantyEditionType;
@@ -39,6 +40,7 @@ const missing=(reply:FastifyReply)=>reject(reply,404,'Job or signed turnover sou
 export function registerConstructionEquipmentWarrantyRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   registerConstructionWarrantyEvidenceReview(app,manager);
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  registerConstructionEquipmentExpiryFollowupRoutes(app,manager,read,write);
   for(const method of ['GET','POST'] as const) app.route({method,url:path,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:8192}:{}),handler:async(r,reply)=>{
       const parsed=params.safeParse(r.params),body=method==='POST'?cmd.safeParse(r.body):null;

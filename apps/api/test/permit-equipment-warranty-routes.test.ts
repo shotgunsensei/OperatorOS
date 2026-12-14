@@ -17,6 +17,7 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
   type Actor=Awaited<ReturnType<typeof createTestUser>>;
   const actors:Actor[]=[];
   let membership:{tenantId:string;userId:string}|undefined;
+  let secondMembership:typeof membership;
   let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
   const base='/v1/modules/permit-warranty';
   const auth=(u:Actor)=>({
@@ -40,6 +41,11 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     })));
     await db.insert(tenantUsers).values({...membership,role:'member'});
     await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    const secondAccount=await createTestUser();actors.push(secondAccount);
+    const second={...secondAccount,currentTenantId:owner.currentTenantId};
+    secondMembership={tenantId:owner.currentTenantId,userId:second.id};
+    await db.insert(tenantUsers).values({...secondMembership,role:'member'});
+    await db.insert(tenantUserModuleAccess).values({...secondMembership,moduleId:fixtureModule.id,accessLevel:'manager'});
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     // The root registration passes its existing effective manager resolver.
@@ -121,11 +127,48 @@ test('signed equipment warranty dates bind an exact turnover source and retain p
     assert.deepEqual([rebound.data.startsOn,rebound.data.endsOn],[amended.data.startsOn,amended.data.endsOn]);
     assert.equal(expectStatus(await call(owner,'POST',register,cmd),200).edition.id,edition.id);
     assert.deepEqual(expectStatus(await call(owner,'GET',register),200).editions.find((v:{id:string})=>v.id===amended.id),amended);
+    const relDay=(n:number)=>new Date(Date.now()+n*86400_000).toISOString().slice(0,10);
+    const near=expectStatus(await call(owner,'POST',register,{...cmd,requestId:randomUUID(),expectedVersion:0,assetTag:'AHU-NEAR',
+      startsOn:relDay(-5),endsOn:relDay(10),sourceId:successor.id,sourceSha256:successor.digest}),201).edition;
+    const follow=register+'/'+near.id+'/expiry-followup';
+    const cmdPlan={action:'plan',requestId:randomUUID(),expectedEditionSha256:near.data.editionSha256,
+      expectedEndsOn:near.data.endsOn,expectedSourceSha256:near.data.sourceSha256,reviewOn:relDay(3)};
+    assert.equal(expectStatus(await call(owner,'GET',follow),200).state,'unplanned');
+    expectStatus(await call(staff,'POST',follow,cmdPlan),403);
+    expectStatus(await call(other,'GET',follow),404);
+    expectStatus(await call(owner,'POST',follow,{...cmdPlan,reviewOn:relDay(11)}),409);
+    expectStatus(await call(owner,'POST',follow,{...cmdPlan,expectedSourceSha256:first.digest}),409);
+    const plans=await Promise.all([call(owner,'POST',follow,cmdPlan),call(owner,'POST',follow,cmdPlan)]);
+    assert.deepEqual(plans.map(r=>r.statusCode).sort(),[200,201]);
+    const planId=plans[0].json().receipt.id;
+    assert.equal(planId,plans[1].json().receipt.id);
+    const nextRead=await call(second,'GET',follow);
+    assert.equal(nextRead.headers['cache-control'],'private, no-store');
+    const awaiting=expectStatus(nextRead,200);
+    assert.equal(awaiting.state,'planned');
+    assert.equal(awaiting.canComplete,false);
+    assert.doesNotMatch(nextRead.body,new RegExp(owner.id));
+    const done={action:'reviewed',requestId:randomUUID(),expectedEditionSha256:near.data.editionSha256,
+      expectedEndsOn:near.data.endsOn,expectedSourceSha256:near.data.sourceSha256,planId};
+    expectStatus(await call(second,'POST',follow,done),403);
+    expectStatus(await call(owner,'POST',follow,done),201);
+    assert.equal(expectStatus(await call(owner,'GET',follow),200).state,'reviewed');
+    const nextEdition=expectStatus(await call(owner,'POST',register,{...cmd,requestId:randomUUID(),expectedVersion:1,assetTag:'AHU-NEAR',
+      startsOn:relDay(-5),endsOn:relDay(12),sourceId:successor.id,sourceSha256:successor.digest}),201).edition;
+    expectStatus(await call(owner,'POST',follow,{...done,requestId:randomUUID()}),409);
+    assert.equal(expectStatus(await call(owner,'POST',follow,done),200).replayed,true);
+    assert.equal(expectStatus(await call(owner,'GET',follow),200).state,'historical');
+    assert.equal(expectStatus(await call(owner,'GET',register+'/'+nextEdition.id+'/expiry-followup'),200).state,'unplanned');
     const list=expectStatus(await call(owner,'GET',register),200);
+    assert.deepEqual(list.editions.find((v:{id:string})=>v.id===near.id),near);
     assert.deepEqual(list.editions.find((v:{id:string})=>v.id===edition.id),edition);
     assert.equal(list.editions.find((v:{id:string})=>v.id===amended.id).data.endsOn,'2028-12-23');
   }finally{
     await app.close();
+    if(secondMembership){
+      await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,secondMembership.tenantId),eq(tenantUserModuleAccess.userId,secondMembership.userId)));
+      await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,secondMembership.tenantId),eq(tenantUsers.userId,secondMembership.userId)));
+    }
     if(membership){
       await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
       await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));

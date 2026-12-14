@@ -30,6 +30,10 @@ test('Staffed adult service door prevents concurrent overfill and retains exact 
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
     await app.register((await import('@fastify/cookie')).default);
+    let sentDoor201=false;
+    app.addHook('onSend',async(request,reply)=>{
+      if(request.method==='POST'&&request.url.startsWith(base+'/adult-service-door/')&&reply.statusCode===201)sentDoor201=true;
+    });
     await registerIndustryOperationsRoutes(app);
     await app.ready();
     const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
@@ -56,7 +60,37 @@ test('Staffed adult service door prevents concurrent overfill and retains exact 
     check(await api(outsider,route),403);
     const startDoor={action:'open',serviceVersion:service.version,capacity:1,requestId:randomUUID()};
     check(await api(owner,route,{...startDoor,capacity:301}),400);
-    const opened=check(await api(owner,route,startDoor),201).receipt;
+    // Hold the real Drizzle callback after its writes and before the transaction wrapper can commit.
+    const originalTransaction=db.transaction;
+    type Transaction=Parameters<Parameters<typeof originalTransaction>[0]>[0];
+    let reached!:()=>void,release!:()=>void;
+    const held=new Promise<void>(resolve=>{reached=resolve;});
+    const wait=new Promise<void>(resolve=>{release=resolve;});
+    db.transaction=function<T>(this:typeof db,work:(tx:Transaction)=>Promise<T>,
+      options?:Parameters<typeof originalTransaction>[1]):Promise<T>{
+      return originalTransaction.call(this,async tx=>{
+        const response=await work(tx);
+        reached();await wait;
+        return response;
+      },options) as Promise<T>;
+    };
+    let settled=false;
+    const opening=Promise.resolve(api(owner,route,startDoor)).then(response=>{settled=true;return response;});
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await Promise.race([held,new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error('Door transaction did not reach held commit.')),5000);
+      })]);
+      assert.equal(sentDoor201,false,'HTTP 201 entered Fastify send while real door COMMIT was held.');
+      assert.equal(settled,false,'Door response resolved before real COMMIT.');
+    }finally{
+      clearTimeout(timer);release();
+      await Promise.allSettled([opening]);db.transaction=originalTransaction;
+    }
+    const opened=check(await opening,201).receipt;
+    const [durable]=await db.select({id:moduleWorkflowItems.id}).from(moduleWorkflowItems)
+      .where(eq(moduleWorkflowItems.id,opened.id)).limit(1);
+    assert.equal(durable?.id,opened.id);
     const first=check(await api(owner,route),200);
     assert.equal(first.desk.capacity,1);
     assert.equal(first.linked.length,2);

@@ -73,7 +73,7 @@ test('390px issue desk pins verified owner receipt, adds cure evidence and recor
       return {status:200,body:state};
     }
     if(method==='PUT'&&path.includes('/evidence/')&&state){
-      expect(body).toEqual({kind:'cure_check',sourceRef:'SYNTHETIC-CHECK-1',notes:'Fictional observation after the recheck.'});
+      expect(body).toEqual({revision:2,kind:'cure_check',sourceRef:'SYNTHETIC-CHECK-1',notes:'Fictional observation after the recheck.'});
       const evidence={id:path.split('/').at(-1),order:1,kind:'cure_check',sourceRef:'SYNTHETIC-CHECK-1',notes:'Fictional observation after the recheck.'};
       state={...state,revision:3,evidence:[evidence],digest:'a'.repeat(64)};
       return {status:201,body:{issue:state,evidence}};
@@ -167,5 +167,52 @@ test('390px author starts one exact reinspection after insufficient evidence and
  await expect(timeline.getByRole('button',{name:'Open the linked internal reinspection'})).toBeVisible();
  await expect(start).toHaveCount(0);
  expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px issue evidence refuses stale input and reloads the same active timeline without resubmitting',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const issueId=randomUUID(),unitId=randomUUID();
+ const issue={id:issueId,unitId,title:'Synthetic inspection observation',dueOn:'2026-12-31',revision:2,status:'routed'};
+ const concurrent={id:randomUUID(),order:1,kind:'observation',sourceRef:'SYNTHETIC-OTHER',notes:'Separately recorded observation.'};
+ const staged={kind:'cure_check',sourceRef:'SYNTHETIC-OLD',notes:'Entered while the issue was at version two.'};
+ let writes=0,reads=0,fresh=false,archived=false;
+ await installBundle(context,({path,method,body,headers})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/routing-options')return {status:200,body:{units:[],officers:[]}};
+  if(path==='')return {status:200,body:{issues:[issue]}};
+  if(method==='GET'&&path==='/'+issueId){
+   reads++;
+   return {status:200,body:{current:{...issue,revision:fresh?3:2,evidence:fresh?[concurrent]:[]},
+    canRoute:false,canAdd:!archived,canResolve:false}};
+  }
+  if(method==='PUT'&&path.startsWith('/'+issueId+'/evidence/')){
+   writes++;
+   expect(body).toEqual({revision:2,...staged});
+   fresh=true;return {status:409};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByRole('combobox',{name:'Open existing issue'}).selectOption(issueId);
+ const timeline=page.getByRole('region',{name:'Selected issue timeline'});
+ await timeline.getByLabel('Evidence type').selectOption(staged.kind);
+ await timeline.getByLabel('Evidence reference').fill(staged.sourceRef);
+ await timeline.getByLabel('Evidence notes').fill(staged.notes);
+ await timeline.getByRole('button',{name:'Record evidence reference'}).click();
+ await expect(page.getByRole('alert')).toContainText('No new evidence was recorded.');
+ await expect(timeline).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Retry the same evidence'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Reload issue before adding evidence'}).click();
+ await expect(timeline).toContainText('Version 3');
+ await expect(timeline).toContainText(concurrent.sourceRef);
+ await expect(timeline.getByLabel('Evidence reference')).toHaveValue('');
+ expect(reads).toBe(2);
+ expect(writes).toBe(1);
+ archived=true;
+ await timeline.getByRole('button',{name:'Reload selected issue'}).click();
+ await expect(timeline).toContainText(concurrent.sourceRef);
+ await expect(timeline.getByRole('button',{name:'Record evidence reference'})).toHaveCount(0);
+ expect(writes).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

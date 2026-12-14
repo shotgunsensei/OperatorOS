@@ -53,9 +53,15 @@ export default function ChurchAdultServiceDoor({tenantId,serviceId,disabled}:{
     if(!pending||pending.body.action==='admit'&&!adult)return;
     try{
       const result=await api<{receipt:Receipt}>(tenantId,serviceId,pending.body);
-      if(!result.receipt.id)throw new Error('Door receipt could not be verified. Retry the same action.');
-      setNotice(names[pending.body.action]+' saved. Receipt '+result.receipt.id+'.');
-      setPending(null);setCandidate('');setAdult(false);await load();
+      const sent=pending.body,receipt=result.receipt;
+      const expectedVersion=sent.action==='open'?1:sent.deskVersion+1;
+      const matches=!!receipt?.id&&receipt.action===sent.action&&receipt.resultVersion===expectedVersion&&
+        (sent.action==='admit'?receipt.rosterId===sent.rosterId&&!!receipt.presenceId:
+          sent.action==='depart'?receipt.presenceId===sent.presenceId&&!!receipt.rosterId:
+          receipt.presenceId===null&&receipt.rosterId===null);
+      if(!matches)throw new Error('The exact door receipt could not be verified. Retry this same action before relying on the headcount.');
+      setNotice(names[sent.action]+' saved. Receipt '+receipt.id+'.');
+      setPending(null);setCandidate('');setAdult(false);setView(null);await load();
     }catch(e) {
       if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setPending(null);setView(null);}
       throw e;

@@ -291,7 +291,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
     <nav aria-label="Consignment work areas" style={row}>{tabs.filter(name=>ops.canManage||(name!=='POS review'&&name!=='Cycle count'&&name!=='Markdowns'&&name!=='Stock bins'&&name!=='Stock report'&&name!=='Payable proof'&&name!=='Pickup queue'&&name!=='Batch intake'&&name!=='Drawer reviews'&&name!=='Store credit')).map(name=><button key={name} type="button" aria-pressed={tab===name} style={tab===name?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setTab(name);setFormError('');setSelected(null)}}>{name}</button>)}<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Store credit'&&<ConsignmentStoreCredit key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Drawer reviews'&&<ConsignmentDrawerReview key={tenantId} tenantId={tenantId} canEdit={canEdit}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} ops={ops} canEdit={canEdit}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Batch intake'&&<ConsignmentBatchIntake key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}
       notice={batchNotice} onNotice={setBatchNotice} onOpenMatched={(batch,review,expected)=>{
         if(!ops.canManage||!canEdit||ops.refreshRequired||getActiveTenantId()!==tenantId)return;
         const exact=nextMatchedIntakeStock(tenantId,batch.id,batch.version,review.id,review.version,ops.records);

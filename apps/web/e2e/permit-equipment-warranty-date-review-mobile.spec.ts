@@ -9,11 +9,12 @@ const host='http://127.0.0.1:41987';
 const tenant='synthetic-permit-date-review';
 const base='/api/modules/permit-warranty/projects/synthetic-job';
 const digest='a'.repeat(64);
+const editionDigest='b'.repeat(64);
 const attestedAt='2026-12-10T16:00:00Z';
 const day=(offset:number)=>new Date(Date.UTC(2026,11,13+offset)).toISOString().slice(0,10);
 const edition={id:'asset-2',recordedAt:'2026-12-12T16:00:00Z',data:{
   assetTag:'PUMP-7',equipment:'Synthetic water pump',startsOn:day(-300),endsOn:day(14),warrantyReference:'SYN-WRITTEN-2',
-  reviewNote:'Exact dates reviewed by synthetic manager',edition:2,sourceId:'turnover-2',sourceSerial:2,sourceAttestedAt:attestedAt,sourceSha256:digest,
+  reviewNote:'Exact dates reviewed by synthetic manager',edition:2,sourceId:'turnover-2',sourceSerial:2,sourceAttestedAt:attestedAt,sourceSha256:digest,editionSha256:editionDigest,
 }};
 const prior={...edition,id:'asset-1',data:{...edition.data,edition:1,endsOn:day(1),warrantyReference:'SYN-OLD-1'}};
 const endpoint=base+'/equipment-warranty-register';
@@ -37,16 +38,30 @@ test('equipment date review opens the exact written source and withholds stale t
   });
   const requests:string[]=[];
   let sourceState:'current'|'superseded'='current';
+  const follow=endpoint+'/asset-2/expiry-followup',writes:string[]=[];
+  const plan={id:'plan-1',action:'plan',recordedAt:'2026-12-13T15:00:00Z',reviewOn:day(3)};
+  const checked={id:'checked-1',action:'reviewed',recordedAt:'2026-12-14T16:00:00Z',planId:plan.id};
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==host)return route.abort();
     if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',
       body:'<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main id="root"></main></body></html>'});
+    if(url.pathname===follow&&req.method()==='POST'){
+      expect(req.headers()['x-tenant-id']).toBe(tenant);
+      const action=writes.length?'reviewed':'plan';
+      expect(req.postDataJSON()).toEqual({action,requestId:expect.any(String),expectedEditionSha256:editionDigest,
+        expectedEndsOn:day(14),expectedSourceSha256:digest,...(action==='plan'?{reviewOn:day(3)}:{planId:plan.id})});
+      writes.push(action);
+      return route.fulfill({status:201,json:{receipt:action==='plan'?plan:checked}});
+    }
     expect(req.method()).toBe('GET');
     expect(req.headers()['x-tenant-id']).toBe(tenant);
     const address=url.pathname+url.search;
     requests.push(address);
     if(address===endpoint)return route.fulfill({json:{editions:[edition,prior]}});
+    if(address===follow)return route.fulfill({json:{state:writes.length>1?'reviewed':writes.length?'planned':'unplanned',editionId:edition.id,
+      endsOn:day(14),today:day(0),editionSha256:editionDigest,sourceSha256:digest,canPlan:!writes.length,canComplete:writes.length===1,
+      plan:writes.length?plan:null,review:writes.length>1?checked:null}});
     if(address===packetList)return route.fulfill({json:{packets:[{id:'turnover-2',digest,serial:2,attestedAt,format:'operatoros-permit-closeout-v2'}]}});
     if(address===exactSource)return route.fulfill({json:{state:sourceState,version:2,digest,attestedAt,
       summary:sourceState==='current'?{internalRecordCount:3,originalFilesIncluded:0}:null}});
@@ -66,13 +81,29 @@ test('equipment date review opens the exact written source and withholds stale t
   await expect(page.getByRole('status')).toContainText('Turnover version 2 verified for asset edition 2. Written date source: SYN-WRITTEN-2.');
   expect(requests.slice(2)).toEqual([exactSource,endpoint]);
 
+  const followup=page.getByRole('region',{name:'Internal warranty date follow-up'});
+  await followup.getByRole('button',{name:'Open internal date check'}).click();
+  await followup.getByLabel('Check dates by').fill(day(3));
+  expect(writes).toHaveLength(0);
+  await followup.getByRole('button',{name:'Take responsibility for checking dates'}).click();
+  await expect(followup.getByText('Internal check planned for '+day(3)+' UTC.',{exact:true})).toBeVisible();
+  await followup.getByRole('button',{name:'Reload date check follow-up'}).click();
+  await expect(followup.getByText('Internal check planned for '+day(3)+' UTC.',{exact:true})).toBeVisible();
+  expect(writes).toEqual(['plan']);
+  await followup.getByRole('checkbox',{name:/I checked the exact written dates/}).check();
+  await followup.getByRole('button',{name:'Record that I checked the dates'}).click();
+  await expect(followup.getByText('Written dates checked '+day(1)+' UTC.',{exact:true})).toBeVisible();
+  expect(writes).toEqual(['plan','reviewed']);
+  await expect(page.getByText('Stated dates '+day(-300)+' to '+day(14)+' · Edition 2',{exact:true})).toBeVisible();
+
   sourceState='superseded';
   await review.click();
   await expect(page.getByRole('status')).toContainText('This exact asset edition or its current turnover source could not be confirmed.');
   await expect(page.getByText(/Turnover version 2 verified for/)).toHaveCount(0);
   await expect(page.getByText('Stated dates '+day(-300)+' to '+day(14)+' · Edition 2',{exact:true})).toBeVisible();
   await expect(review).toBeVisible();
-  expect(requests.slice(2)).toEqual([exactSource,endpoint,exactSource,endpoint]);
+  await expect(followup).toHaveCount(0);
+  expect(requests.slice(2)).toEqual([exactSource,endpoint,follow,follow,follow,follow,exactSource,endpoint]);
 });
 
 test('equipment manager keeps entered dates while deliberately rebinding to a current turnover packet',async({page})=>{

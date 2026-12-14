@@ -3677,7 +3677,7 @@ export const foodRegisterApi = {
   discountAudit:(tenant:string,drawer:string,order:string)=>
     foodRegisterFetch<FoodRegisterDiscountAudit>(tenant,registerOrder(drawer,order)+'/discount'),
   order:(tenant:string,drawer:string,order:string,signal?:AbortSignal)=>
-    foodRegisterFetch<FoodRegisterOrder>(tenant,registerOrder(drawer,order),'GET',undefined,signal),
+    foodRegisterFetch<FoodRegisterOrder&{drawerId:string;stationId:string;menuId:string;note:string}>(tenant,registerOrder(drawer,order),'GET',undefined,signal),
   orders: (tenant: string,drawer: string,after?: string,signal?: AbortSignal) =>
     foodRegisterFetch<{orders:FoodRegisterOrder[];nextCursor:string|null}>(tenant,registerDrawer(drawer)+'/orders'+registerParams(after),'GET',undefined,signal),
   create: (tenant: string, drawer: string, id: string, order: FoodRegisterOrderInput) =>

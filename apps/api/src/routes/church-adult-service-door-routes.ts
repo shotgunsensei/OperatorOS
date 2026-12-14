@@ -118,14 +118,14 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
     try {
       manager(request);
       const actor=auth(request),{serviceId}=params.parse(request.params),input=command.parse(request.body);
-      return await db.transaction(async tx=>{
+      const result=await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
         const [prior]=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(items.createdByUserId,actor.userId),
           eq(field('requestId'),input.requestId))).limit(1);
         if(prior){
           if(prior.data.serviceId!==serviceId||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
             throw conflict('This desk action reference was already used.');
-          return {receipt:projectReceipt(prior)};
+          return {created:false,receipt:projectReceipt(prior)};
         }
         const service=await source(tx,actor,serviceId);
         const [live]=await tx.select().from(items).where(and(...scope(actor,deskKind),eq(field('serviceId'),serviceId),eq(items.status,'open'))).limit(1);
@@ -167,8 +167,9 @@ export async function registerChurchAdultServiceDoorRoutes(app:FastifyInstance,h
           itemType:'industry_v1:'+receiptKind,title:'Private adult door action receipt',status:'recorded',
           data:{...input,serviceId,deskId:desk.id,resultVersion:desk.version,resultRosterId:presence?.data.rosterId??null,
             resultPresenceId:presence?.id??null}}).returning();
-        return reply.code(201).send({receipt:projectReceipt(saved)});
+        return {created:true,receipt:projectReceipt(saved)};
       });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
 }

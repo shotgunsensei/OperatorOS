@@ -2118,6 +2118,37 @@ test('Pet worker acknowledges the exact booked handoff on a phone without advanc
   expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
+test('Pet manager checks exact room capacity while moving a visit without reserving on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-06-10';
+  const records=[row('room','pet_room','Indoor room','available',{roomLabel:'Indoor room',capacity:1,turnaroundMinutes:15}),
+    row('target','service_booking','Room precheck visit','booked',{date,startTime:'10:00',duration:30,roomId:'room',location:'Indoor room'})];
+  await openFixture(page,'pet',records,{userId:'manager',manager:true});
+  const writes:unknown[]=[],checked:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.postDataJSON());});
+  await page.route('**/reschedule-room-check?*',async r=>{
+    const q=new URL(r.request().url()).searchParams;
+    const startTime=q.get('startTime')!;
+    checked.push(startTime);
+    await r.fulfill({json:{visitId:q.get('visitId'),expectedVersion:Number(q.get('expectedVersion')),roomId:q.get('roomId'),
+      date:q.get('date'),startTime,duration:Number(q.get('duration')),state:startTime==='10:00'?'at_capacity':'fits_recorded_capacity'}});
+  });
+  await page.getByLabel('Agenda date').fill(date);
+  const target=page.getByRole('article',{name:'Room precheck visit'});
+  await target.getByRole('button',{name:'Reschedule'}).click();
+  const form=target.getByRole('form',{name:'Reschedule visit'});
+  await form.getByRole('button',{name:'Check selected room capacity'}).click();
+  await expect(form.getByRole('status')).toContainText('room is at recorded capacity');
+  await form.getByLabel('New local time').fill('10:45');
+  await expect(form.getByRole('status')).toHaveCount(0);
+  await form.getByRole('button',{name:'Check selected room capacity'}).click();
+  await expect(form.getByRole('status')).toContainText('This is not a reservation');
+  expect(checked).toEqual(['10:00','10:45']);
+  expect(writes).toEqual([]);
+  expect(records[1]).toMatchObject({version:1,status:'booked',data:{startTime:'10:00'}});
+  expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('Pet manager opens an exact agenda dispatch incident without changing the visit on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-06-10';

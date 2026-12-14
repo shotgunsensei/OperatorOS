@@ -32,11 +32,16 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
     if(url.pathname===path&&route.request().method()==='GET')return route.fulfill({json:{service,desk,linked,inside,receipts}});
     if(url.pathname===path){
       const body=route.request().postDataJSON();commands.push(body);
+      if(body.action==='admit'&&commands.length===2){
+        return route.fulfill({status:200,json:{receipt:receipts[0]}});
+      }
       if(body.action==='admit')inside.push({id:'presence',version:1,rosterId:'roster',title:linked[0].name});
       if(body.action==='depart')inside.pop();
-      const receipt={id:'receipt-'+commands.length,action:body.action,resultVersion:++desk.version,rosterId:'roster',
+      const receipt={id:'receipt-'+(body.action==='admit'?1:2),action:body.action,resultVersion:++desk.version,rosterId:'roster',
         presenceId:'presence',at:'2027-12-05T09:15:00.000Z'};
-      receipts.unshift(receipt);return route.fulfill({status:201,json:{receipt}});
+      receipts.unshift(receipt);
+      if(body.action==='admit')return route.fulfill({status:201,json:{receipt:{...receipt,rosterId:'other'}}});
+      return route.fulfill({status:201,json:{receipt}});
     }
     return route.abort();
   });
@@ -54,6 +59,10 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(arrival).toBeDisabled();
   await page.getByRole('checkbox',{name:'I verified this exact roster member is an adult and physically present for this service.',exact:true}).check();
   await arrival.click();
+  await expect(page.getByRole('alert')).toContainText('Retry this same action');
+  await expect(page.getByText(/Record adult arrival saved/)).toHaveCount(0);
+  await expect(page.getByText('0 of 1 adults inside',{exact:true})).toBeVisible();
+  await arrival.click();
   await expect(page.getByText('1 of 1 adults inside',{exact:true})).toBeVisible();
   await roster.selectOption('second');
   await expect(page.getByRole('button',{name:'Review adult arrival',exact:true})).toBeDisabled();
@@ -62,7 +71,8 @@ test('Phone adult door checks one exact linked attendee, enforces full roster, a
   await expect(page.getByText('0 of 1 adults inside',{exact:true})).toBeVisible();
   await expect(page.getByRole('list',{name:'Recent immutable adult door receipts'})).toContainText('receipt-1');
   await expect(page.getByRole('list',{name:'Recent immutable adult door receipts'})).toContainText('receipt-2');
-  expect(commands).toEqual([{deskId:'door',deskVersion:1,action:'admit',accountId:'account',rosterId:'roster',
+  expect(commands[1]).toEqual(commands[0]);
+  expect([commands[0],commands[2]]).toEqual([{deskId:'door',deskVersion:1,action:'admit',accountId:'account',rosterId:'roster',
     adultPresentVerified:true,requestId:expect.any(String)},
     {deskId:'door',deskVersion:2,action:'depart',presenceId:'presence',presenceVersion:1,requestId:expect.any(String)}]);
 });

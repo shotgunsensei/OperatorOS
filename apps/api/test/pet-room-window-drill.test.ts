@@ -48,6 +48,18 @@ test('signed managed room booking evidence agrees with exact turnaround rejectio
     const adjacent=check(await req('POST',ops,manager,payload(secondPet.id,'09:45','Exactly adjacent after buffer')),201);
     const omitted=check(await req('POST',ops,manager,payload(firstPet.id,'10:45','Cancelled booking')),201);
     await patch(omitted,{status:'cancelled'});
+    const roomCheck=(startTime:string,extra:Record<string,string>={},actor=manager,workspace=tenantId)=>req('GET',
+      ops+'/reschedule-room-check?'+new URLSearchParams({visitId:visit.id,expectedVersion:String(visit.version),
+        roomId:room.id,date:day,startTime,duration:'30',...extra}),actor,undefined,workspace);
+    const fitting=await roomCheck('10:30');
+    assert.equal(fitting.headers['cache-control'],'private, no-store');
+    assert.equal(check(fitting,200).state,'fits_recorded_capacity');
+    assert.doesNotMatch(fitting.body,/PRIVATE|Worker|petId|household|note|location|package|title/);
+    assert.equal(check(await roomCheck('09:40'),200).state,'at_capacity');
+    assert.equal(check(await roomCheck('23:40'),200).state,'does_not_fit_day');
+    check(await roomCheck('09:00',{expectedVersion:'999'}),404);
+    check(await roomCheck('09:00',{},viewer),404);
+    check(await roomCheck('09:00',{},otherManager,otherManager.currentTenantId),404);
     const own=check(await req('GET',ops),200);
     assert.equal(own.capabilities.manager,true);
     const {days}=buildPetRoomUsage(room,own.records,{from:day,through:day,start:'09:30',end:'10:00'});

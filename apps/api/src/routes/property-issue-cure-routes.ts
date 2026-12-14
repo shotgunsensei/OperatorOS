@@ -24,7 +24,8 @@ const revision=z.number().int().min(1).max(1000);
 const open=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),summary:z.string().trim().min(10).max(1500),dueOn:dateOnly(),
   representation:z.object({asOf:dateOnly(),receiptId:uuid,confirmed:z.literal(true)}).strict().nullable()}).strict();
 const routing=z.object({revision,investigatorId:uuid,reviewerId:uuid}).strict();
-const evidence=z.object({kind:z.enum(['observation','cure_check','appeal_record']),
+// Older authorized clients can still append to an active issue. The native desk sends its exact observed revision.
+const evidence=z.object({revision:revision.optional(),kind:z.enum(['observation','cure_check','appeal_record']),
   sourceRef:z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/),notes:z.string().trim().min(5).max(600)}).strict();
 const resolution=z.object({revision,digest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.enum(['cure_recorded','insufficient_evidence']),
   reason:z.string().trim().min(5).max(600),internalOnlyConfirmed:z.literal(true)}).strict();

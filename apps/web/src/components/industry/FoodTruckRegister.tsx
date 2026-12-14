@@ -528,6 +528,39 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     setDraftMenuId(menu.id);
     setCart(value=>[...value,{line,label:item.name}]);setChoice(null);
   }
+  function clearHeldDraft() {
+    setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
+  }
+  function checkOriginalHold() {
+    const attempt=saveAttempt;
+    if(!attempt||operation.current||recovery.command||recovery.unreadable||closing||closePending!==null)return;
+    setNotice('');
+    void run(async()=>{
+      let recorded:Awaited<ReturnType<typeof api.order>>;
+      try {recorded=await api.order(tenant,drawer.id,attempt.id);}
+      catch(error){
+        if(code(error)==='REGISTER_ORDER_NOT_FOUND'){
+          throw new Error('Not confirmed yet. Keep this draft and retry only the original hold.');
+        }
+        throw error;
+      }
+      const {order}=attempt,quote=recorded?.quote;
+      if(getActiveTenantId()!==tenant||recorded?.id!==attempt.id||recorded.drawerId!==drawer.id||recorded.stationId!==stationId||
+        recorded.menuId!==order.expectedMenuId||recorded.channel!==order.channel||recorded.note!==order.note.trim()||
+        !Number.isSafeInteger(recorded.version)||recorded.version<1||!Number.isSafeInteger(recorded.remainingCents)||recorded.remainingCents<0||
+        (recorded.voidedAt!==null&&(typeof recorded.voidedAt!=='string'||!Number.isFinite(Date.parse(recorded.voidedAt))))||
+        !quote||!Number.isSafeInteger(quote.totalCents)||quote.totalCents<recorded.remainingCents||quote.tipCents!==order.tipCents||
+        !Array.isArray(quote.lines)||quote.lines.length!==order.lines.length||
+        quote.lines.some((line,i)=>!line||line.quantity!==order.lines[i].quantity)){
+        throw new Error('Could not verify this exact held ticket. Keep the original draft and check again.');
+      }
+      const isStillHeld=!recorded.voidedAt&&recorded.remainingCents>0;
+      setOrders(value=>isStillHeld?[recorded,...value.filter(o=>o.id!==attempt.id)]:value.filter(o=>o.id!==attempt.id));
+      clearHeldDraft();
+      setNotice(isStillHeld?'Original ticket confirmed in Held tickets. No cash was recorded.':
+        'The original ticket is no longer payable. Checking it did not record cash.');
+    });
+  }
   async function hold() {
     if(!menu||!cart.length||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
@@ -538,7 +571,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       try {
         const order=await api.create(tenant,drawer.id,attempt.id,attempt.order);
         setOrders(value=>[order,...value.filter(o=>o.id!==order.id)]);
-        setCart([]);setDraftMenuId(null);setChoice(null);setSaveAttempt(null);setNote('');setCashTip('');
+        clearHeldDraft();
       } catch(error) {
         const reason=code(error);
         if(reason==='REGISTER_MENU_CHANGED'||reason==='REGISTER_INVALID_ORDER'||reason==='REGISTER_ITEM_SOLD_OUT')setSaveAttempt(null);
@@ -850,7 +883,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
           value={cashTip} disabled={busy||!!saveAttempt} onChange={e=>setCashTip(e.currentTarget.value)}/></label>
         <p>Enter a cash tip only if the customer requests it. Leave blank for no tip. The tip is separate from tax; holding the ticket does not record cash.</p>
         <label>Ticket note<input style={input} maxLength={300} value={note} disabled={busy||!!saveAttempt} onChange={e=>setNote(e.target.value)}/></label>
-        <div><button style={primary} disabled={busy||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button></div>
+        {saveAttempt&&<p role="status">The hold is unconfirmed. Check for the original ticket before ringing it again.</p>}
+        <div style={row}>
+          {saveAttempt&&<button type="button" style={button} disabled={busy} onClick={checkOriginalHold}>Check original hold</button>}
+          <button style={primary} disabled={busy||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button>
+        </div>
       </section>}
     </div>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>

@@ -101,9 +101,15 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const evidence={kind:'observation',sourceRef:'SYNTHETIC-LOG-1',notes:'Initial observation only, not a completion check.'};
     assert.equal((await call('PUT',ev,reviewer,evidence)).statusCode,404);
     assert.equal((await call('PUT',ev,alternate,{...evidence,sourceRef:'https://example.test/private'})).statusCode,400);
-    const recorded=await call('PUT',ev,alternate,evidence);
+    const pinned={...evidence,revision:routed.json().revision};
+    assert.equal((await call('PUT',ev,alternate,{...pinned,revision:1})).statusCode,409);
+    assert.equal((await call('PUT',ev,reviewer,pinned)).statusCode,404);
+    assert.equal((await call('PUT',ev,outsider,pinned,outsider.currentTenantId)).statusCode,404);
+    const recorded=await call('PUT',ev,alternate,pinned);
     assert.equal(recorded.statusCode,201,recorded.body);
-    assert.deepEqual((await call('PUT',ev,alternate,evidence)).json(),recorded.json());
+    const replay=await call('PUT',ev,alternate,pinned);
+    assert.equal(replay.statusCode,200,replay.body);
+    assert.deepEqual(replay.json(),recorded.json());
     assert.equal((await call('PUT',ev,alternate,{...evidence,notes:'Attempt to overwrite observation notes.'})).statusCode,409);
     const before=(await call('GET',path,reviewer)).json().current;
     const close={revision:before.revision,digest:before.digest,outcome:'cure_recorded',reason:'The fictional unit was rechecked.',internalOnlyConfirmed:true};
@@ -189,8 +195,31 @@ test('HOA insufficient evidence leads to one exact new internal reinspection and
     const genericEdit=await api.inject({method:'PATCH',url:'/v1/modules/'+slug+'/industry-operations/'+links.rows[0].id,
       headers:signed(manager),payload:{expectedVersion:1,title:'Do not alter private lineage'}});
     assert.equal(genericEdit.statusCode,404,genericEdit.body);
+    const active='/'+randomUUID();
+    assert.equal((await call('PUT',active,manager,body)).statusCode,201);
+    assert.equal((await call('PUT',active+'/route',manager,route)).statusCode,200);
+    const fromTwoSources=[1,2].map(number=>({target:active+'/evidence/'+randomUUID(),
+      observation:{...evidence,revision:2,sourceRef:'SYNTHETIC-CROSSOVER-'+number}}));
+    const attempts=await Promise.all(fromTwoSources.map(({target,observation})=>call('PUT',target,alternate,observation)));
+    assert.deepEqual(attempts.map(response=>response.statusCode).sort(),[201,409]);
+    const winner=fromTwoSources[attempts.findIndex(response=>response.statusCode===201)];
+    const beforeArchive=(await call('GET',active,alternate)).json();
+    assert.equal(beforeArchive.current.revision,3);
+    assert.equal(beforeArchive.current.evidence.length,1);
+    assert.equal(beforeArchive.canAdd,true);
     await databasePool.query("UPDATE module_workflow_items SET status='archived' WHERE tenant_id=$1 AND id=$2",[tenant,unit.id]);
     assert.equal((await call('PUT',command,manager,plan)).statusCode,404);
+    const inactive=(await call('GET',active,alternate)).json();
+    assert.equal(inactive.canAdd,false);
+    assert.deepEqual(inactive.current,beforeArchive.current);
+    const unrelatedReceipt=active+'/evidence/'+randomUUID();
+    assert.equal((await call('PUT',unrelatedReceipt,alternate,{...evidence,revision:3})).statusCode,404);
+    assert.equal((await call('PUT',unrelatedReceipt,alternate,evidence)).statusCode,404);
+    const saved=await call('PUT',winner.target,alternate,winner.observation);
+    assert.equal(saved.statusCode,200,saved.body);
+    assert.equal(saved.json().evidence.sourceRef,winner.observation.sourceRef);
+    assert.equal((await call('PUT',winner.target,alternate,{...winner.observation,sourceRef:'SYNTHETIC-CHANGED'})).statusCode,409);
+    assert.deepEqual((await call('GET',active,alternate)).json().current,inactive.current);
 
   } finally {
     await app?.close();

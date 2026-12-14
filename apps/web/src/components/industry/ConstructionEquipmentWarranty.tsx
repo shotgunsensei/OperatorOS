@@ -4,10 +4,11 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {dueWarrantyDateReviews,isCurrentWarrantyDateReview,latestWarrantyEditions} from './construction-warranty-date-review';
+import {EquipmentExpiryFollowup} from './EquipmentExpiryFollowup';
 
 type Packet={id:string;digest:string;serial:number;attestedAt:string;format:string};
 type Edition={id:string;recordedAt:string;data:{assetTag:string;equipment:string;startsOn:string;endsOn:string;
-  warrantyReference:string;reviewNote:string;edition:number;sourceId:string;sourceSerial:number;sourceAttestedAt:string;sourceSha256:string}};
+  warrantyReference:string;reviewNote:string;edition:number;sourceId:string;sourceSerial:number;sourceAttestedAt:string;sourceSha256:string;editionSha256?:string}};
 class EquipmentRequestError extends Error{constructor(readonly status:number,message:string){super(message);}}
 type Choice={id:string;digest:string;serial:number;key:string;state:'checking'|'current'|'unavailable'};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
@@ -162,6 +163,10 @@ export function ConstructionEquipmentWarranty({tenantId,projectId,canWrite}:{ten
         Turnover version {entry.data.sourceSerial} verified for asset edition {entry.data.edition}. Written date source: {entry.data.warrantyReference}.
       </p>}
       <p>Stated dates {entry.data.startsOn} to {entry.data.endsOn} · Edition {entry.data.edition}</p>
+      {sourceReview?.id===entry.id&&sourceReview.state==='current'&&entry.data.editionSha256&&
+        <EquipmentExpiryFollowup key={[tenantId,projectId,entry.id,entry.data.editionSha256].join(':')} tenantId={tenantId}
+          projectId={projectId} editionId={entry.id} editionSha256={entry.data.editionSha256} sourceSha256={entry.data.sourceSha256}
+          endsOn={entry.data.endsOn} canWrite={canWrite}/>}
       {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>{clearDraftSource();setCurrent(entry);}}>Correct {entry.data.assetTag}</button>}
       <details><summary>Reviewed editions for {entry.data.assetTag}</summary>
         <ol>{editions.filter(e=>e.data.assetTag===entry.data.assetTag).sort((a,b)=>b.data.edition-a.data.edition).map(e=><li key={e.id}>

@@ -2,6 +2,7 @@
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
+import ConsignmentIntakeIssueAgenda from './ConsignmentIntakeIssueAgenda';
 import ConsignmentIntakeReview from './ConsignmentIntakeReview';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -21,8 +22,8 @@ function decimal(raw:string,maximum:number,min:number){
   if(n<min||n>maximum)throw new Error('A price or split is outside the supported range.');
   return n;
 }
-export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice,onOpenMatched}:{
-  ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;
+export default function ConsignmentBatchIntake({tenantId,ops,canEdit,notice,onNotice,onOpenMatched}:{
+  tenantId:string;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;notice:string;onNotice:(text:string)=>void;
   onOpenMatched?:(batch:IndustryRecord,review:IndustryRecord,exact:IndustryRecord)=>void;
 }){
   const [rows,setRows]=useState<Draft[]>([blank()]),[consignor,setConsignor]=useState(''),[error,setError]=useState('');
@@ -79,6 +80,7 @@ export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice,onOp
       <label><input name="verified" type="checkbox" required/> I reviewed the physical items, tags, condition, prices, and consignor. This records intake only.</label>
       <button style={buttonStyles.primary} disabled={!canEdit||!parties.length}>Seal reviewed batch intake</button>
     </form>
+    <ConsignmentIntakeIssueAgenda key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit}/>
     <section aria-label="Batch intake receipts" style={panel}>
       <h3>Batch intake receipts</h3>
       {!receipts.length&&<p>No reviewed batches are recorded.</p>}

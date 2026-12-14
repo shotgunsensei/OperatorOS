@@ -20,7 +20,7 @@ const labels={unrouted:'Awaiting internal assignment',routed:'Assigned for revie
   observation:'Observation',cure_check:'Cure check',appeal_record:'Recorded appeal reference'};
 const errors:Record<number,string>={400:'Check the required issue fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'The issue or unit is no longer available.',409:'The evidence or designation changed, or the actor is ineligible. Reload the issue before reviewing.'};
-class IssueError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
+class IssueError extends Error{constructor(readonly status:number,message?:string){super(message??errors[status]??'Could not confirm the operation.');}}
 async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new IssueError(403);
   const response=await fetch(root+path,{method:body===undefined?'GET':'PUT',cache:'no-store',credentials:'same-origin',redirect:'error',signal,
@@ -48,6 +48,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [error,setError]=useState('');
   const [note,setNote]=useState('');
   const [retry,setRetry]=useState<Pending|null>(null);
+  const [reloadEvidenceIssueId,setReloadEvidenceIssueId]=useState<string|null>(null);
   const active=useRef<AbortController|null>(null);
   const pending=useRef<Pending|null>(null);
   const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -57,7 +58,7 @@ function Desk({tenantId}:{tenantId:string}){
     catch(cause){
       if(!controller.signal.aborted){
         if(cause instanceof IssueError&&[401,403].includes(cause.status)){
-          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);pending.current=null;
+          setChoices(null);setList([]);setDetails(null);setCreating(false);setPin(null);setRetry(null);setReloadEvidenceIssueId(null);pending.current=null;
         }
         setError(cause instanceof IssueError?cause.message:'Could not confirm the operation. Retry the same request.');
       }
@@ -71,9 +72,13 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
     const data=await request<Detail>(tenantId,ref(id),signal);
+    if(!data.current||data.current.id!==id)throw Error('Unconfirmed issue timeline');
     if(!signal.aborted)setDetails(data);
   }
-  function choose(id:string){setDetails(null);setCreating(false);if(id)void run(signal=>read(id,signal));}
+  function choose(id:string){
+    setDetails(null);setCreating(false);setReloadEvidenceIssueId(null);
+    if(id)void run(signal=>read(id,signal));
+  }
   function loadPin(){
     if(!unitId||!asOf)return;
     setPin(null);
@@ -83,6 +88,7 @@ function Desk({tenantId}:{tenantId:string}){
     });
   }
   function save(draft:Pending){
+    setReloadEvidenceIssueId(null);
     pending.current=draft;
     void run(async signal=>{
       let result:Row|{issue:Row};
@@ -99,6 +105,11 @@ function Desk({tenantId}:{tenantId:string}){
             pending.current=null;setRetry(null);
             if([404,409].includes(cause.status)&&draft.kind!=='open')setDetails(null);
             if(cause.status===409&&draft.kind==='open')setPin(null);
+            if(draft.kind==='evidence'&&[404,409].includes(cause.status)){
+              setReloadEvidenceIssueId(draft.id);
+              const prefix=retry?'This retry could not confirm whether the earlier evidence was saved.':'No new evidence was recorded.';
+              throw new IssueError(cause.status,prefix+' The selected issue or unit changed or is no longer available.');
+            }
           }else setRetry(draft);
         }
         throw cause;
@@ -132,7 +143,7 @@ function Desk({tenantId}:{tenantId:string}){
     const data=new FormData(event.currentTarget),value=(key:string)=>String(data.get(key)??'').trim();
     if(kind==='resolve'&&(!current.digest||data.get('internal')!=='on'))return;
     const body=kind==='route'?{revision:current.revision,investigatorId:value('investigator'),reviewerId:value('reviewer')}:
-      kind==='evidence'?{kind:value('kind'),sourceRef:value('ref'),notes:value('notes')}:
+      kind==='evidence'?{revision:current.revision,kind:value('kind'),sourceRef:value('ref'),notes:value('notes')}:
       {revision:current.revision,digest:current.digest,outcome:value('outcome'),reason:value('reason'),internalOnlyConfirmed:true};
     save({id:current.id,path:ref(current.id)+'/'+kind+(kind==='evidence'?ref(crypto.randomUUID()):''),kind,body});
   }
@@ -141,9 +152,14 @@ function Desk({tenantId}:{tenantId:string}){
     <p>This is an internal timeline only. It does not send notices, decide a legal violation, assess a fine or create a lien.</p>
     {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
     {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>Retry the same {retry.kind}</button>}
+    {reloadEvidenceIssueId&&<button type="button" style={buttonStyles.secondary} disabled={locked}
+      onClick={()=>void run(async signal=>{
+        await read(reloadEvidenceIssueId,signal);
+        if(!signal.aborted)setReloadEvidenceIssueId(null);
+      })}>Reload issue before adding evidence</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Refresh issue queue</button>
     <button type="button" style={buttonStyles.secondary} disabled={locked||!choices?.units.length}
-      onClick={()=>{setDetails(null);setPin(null);setUnitId('');setAsOf('');setRepresent(false);setCreating(true);}}>Open internal issue</button>
+      onClick={()=>{setDetails(null);setReloadEvidenceIssueId(null);setPin(null);setUnitId('');setAsOf('');setRepresent(false);setCreating(true);}}>Open internal issue</button>
     <label style={field}>Open existing issue<select style={{width:'100%',minWidth:0}} value={current?.id??''} onChange={e=>choose(e.target.value)} disabled={locked}>
       <option value="">Select an issue</option>{list.map(row=><option key={row.id} value={row.id}>{row.title} · {labels[row.status]}</option>)}
     </select></label>
