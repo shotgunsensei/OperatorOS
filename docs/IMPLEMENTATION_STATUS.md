@@ -1,3 +1,7 @@
+## 2026-12-14 - Pet agenda separates same-name assignments
+
+At the front desk, selecting an assigned account filters visits and the next booked day without confusing namesakes, even after a qualification renewal. Name-only or unverifiable assignments stay separate. In an isolated Node 24 and Chromium 149 fixture, two unit and four 390px component cases passed with zero skips, including a same-name/next-day scenario that made no write requests. Web typecheck and scoped ESLint passed. A separate 390px test caught duplicate staff-review and contact sections after a booking refresh. Distinct tenant-scoped component keys now leave one of each section and show the immutable timing move receipt. The three focused regressions (credit reservation, renewal, exact timing receipt) passed without changing appointment or package authority. No changes to scheduling conflicts, qualifications, clearance, or access; no hosted or production acceptance.
+
 ## 2026-12-14 - HOA checks native work-order preventive origin
 
 A manager can verify which original due occurrence created a current native property work order. The opted-in signed read binds the exact work order version, plan, receipt and active unit. It withholds unavailable or stale sources and returns no private asset notes. Signed disposable API and 390px component cases passed; no scheduling, dispatch, notice or inspection completion.

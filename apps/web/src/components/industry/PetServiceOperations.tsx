@@ -7,6 +7,7 @@ import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import {getActiveTenantId} from '@/lib/auth';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
+import { buildPetAgendaStaff } from './pet-agenda-staff';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
@@ -259,10 +260,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
-  const staffKey = (row: Row) => s(row, 'staff').trim().replace(/\s+/g, ' ').toLowerCase();
-  const staffOptions = [...new Map(bookings.filter(row => staffKey(row)).map(row => [staffKey(row), s(row, 'staff')])).entries()]
-    .sort((a, b) => a[1].localeCompare(b[1]));
-  const selectedStaff = staffOptions.some(([key]) => key === agendaStaff) ? agendaStaff : '';
+  const { keyFor: staffKey, options: staffOptions, labels: agendaStaffLabels } = buildPetAgendaStaff(
+    bookings, store.records.filter(row => row.kind === 'worker_qualification'),
+  );
+  const selectedStaff = agendaStaff;
+  const staffFilterUnavailable = Boolean(selectedStaff && !agendaStaffLabels.has(selectedStaff));
   const activeVisits = bookings.filter(row => ['booked', 'arrived'].includes(row.status));
   const nextVisit = activeVisits.filter(row => s(row, 'date') > day && (!selectedStaff || staffKey(row) === selectedStaff))
     .sort((a, b) => s(a, 'date').localeCompare(s(b, 'date')))[0];
@@ -369,15 +371,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
-    <PetHomeworkHandoff key={tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
+    <PetHomeworkHandoff key={'homework-handoff:' + tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
-    {store.canManage&&canWrite&&<PetContactManager key={tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
+    {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
     <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
       store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
       target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
-    <PetStaffRequestIntake key={tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
-    <PetWorkerCoverage key={tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
+    <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
+    <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
     <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
     <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
@@ -433,8 +435,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
           <Field label="Agenda date"><input style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
-          {staffOptions.length > 0 && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
-            <option value="">All staff</option>{staffOptions.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          {(staffOptions.length > 0 || staffFilterUnavailable) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
+            <option value="">All staff</option>
+            {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
+            {staffOptions.map(({key,label}) => <option key={key} value={key}>{label}</option>)}
           </select></Field>}
         </div>
         <div style={css.row}>
@@ -450,7 +454,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             return <article key={row.id} id={'pet-agenda-booking-'+row.id} tabIndex={-1} style={css.appointment} aria-label={row.title}>
               <div style={css.row}><strong>{s(row, 'startTime')} · {row.title}</strong><span style={css.badge}>{visitState[row.status]}</span></div>
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
-              <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
+              <p style={css.quiet}>{agendaStaffLabels.get(staffKey(row)) ?? 'Unassigned staff'} · {s(row, 'location')}</p>
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
               {row.data.visitSeriesId&&<p style={css.quiet}>Weekly series occurrence · originally {row.data.seriesOriginalDate}</p>}
               {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}

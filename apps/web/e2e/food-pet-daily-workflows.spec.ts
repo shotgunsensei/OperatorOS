@@ -62,11 +62,11 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'})]);
  await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
  await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
- await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByText('Studio pass',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByRole('region',{name:'Pet visit packages'}).getByRole('article').getByText('Studio pass',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Book service'}).click();
  const f=page.getByRole('form',{name:'Book service'});
- await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
  await f.getByLabel('Service',{exact:true}).fill('Leash skills');await f.getByLabel('Visit date').fill('2026-12-06');
+ await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
  await f.getByLabel('Local start time').fill('14:00');await f.getByLabel('Assigned staff member').fill('Jules');await f.getByLabel('Service location').fill('Blue studio');
  await f.getByRole('button',{name:'Save appointment'}).click();await expect(page.getByText('Studio pass · Credit reserved')).toBeVisible();
  await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
@@ -103,7 +103,7 @@ test('pet front desk can isolate a staff agenda and jump past days with no activ
   const agenda=page.getByRole('region',{name:'Visit agenda'});
   await agenda.getByLabel('Agenda date').fill('2026-12-06');
   await expect(agenda.getByRole('article')).toHaveCount(2);
-  await agenda.getByLabel('Assigned staff filter').selectOption('nina');
+  await agenda.getByLabel('Assigned staff filter').selectOption({label:'Nina (name only)'});
   await expect(agenda.getByRole('article')).toHaveCount(1);
   await expect(agenda.getByRole('article',{name:'Group lesson'})).toBeVisible();
   await agenda.getByRole('button',{name:'Next booked day: 2026-12-09'}).click();
@@ -126,6 +126,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  let ticket:{id:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
  const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number}>();
  let lost=false;
+ let resumeReads=0;
  await page.route('**/api/modules/food-truck-ops/register/**',async r=>{
    const path=new URL(r.request().url()).pathname.split('/register/')[1];
    const method=r.request().method();
@@ -137,6 +138,10 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
      return r.fulfill({status:201,json:drawer});
    }
    if(path==='drawers/drawer-one/orders')return r.fulfill({json:{orders:ticket&&ticket.remainingCents>0?[ticket]:[],nextCursor:null}});
+   if(method==='GET'&&ticket&&path==='drawers/drawer-one/orders/'+ticket.id){
+     resumeReads++;
+     return r.fulfill({json:ticket});
+   }
    if(path.includes('/orders/')&&method==='PUT'){
      expect(r.request().postDataJSON()).toMatchObject({expectedMenuId:'menu-one',lines:[{itemId:'taco',variantId:'regular',quantity:1,modifierIds:['beans']}]});
      ticket={id:path.split('/').at(-1)!,version:1,remainingCents:567,quote,channel:'walk-up',voidedAt:null};
@@ -180,6 +185,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  await page.getByRole('button',{name:'Open register'}).click();
  await page.getByRole('button',{name:/Resume.*5.67/}).click();
  await page.getByLabel('Cash received').fill('2.00');
+ expect(resumeReads).toBe(1);
  await page.getByRole('button',{name:'Record cash'}).click();
  await expect(page.getByText('Balance due $3.67')).toBeVisible();
  await page.getByLabel('Cash received').fill('5.00');

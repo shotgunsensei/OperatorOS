@@ -1,3 +1,7 @@
+## 2026-12-14 - Pet agenda separates same-name assignments
+
+The Pet visit agenda uses the existing scoped worker links to filter appointments and find the next booked day. Workers with the same name stay separate, renewals for the same linked account remain together, and historical name-only entries are labeled separately. PET-02 remains partial; no appointment, qualification or access changes.
+
 ## 2026-12-14 - HOA checks native work-order preventive origin
 
 HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. HOA-05 remains partial.

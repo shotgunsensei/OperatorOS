@@ -308,11 +308,11 @@ test('pet issuer and booking desk reflect one credit across reservation, complet
  await openFixture(page,'pet',[row('house','household','Willow household','active',{handoff:''}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog',handling:'Use a quiet entrance.'}),row('goal','training_goal','Staff tracking goal','working',{petId:'pet',goalLabel:'Staff tracking goal',targetPercent:80,minimumTrials:5})]);
  await page.getByRole('button',{name:'Issue visit package'}).click();await page.getByLabel('Package name').fill('Studio pass');
  await page.getByLabel('Number of visits').fill('2');await page.getByLabel('If the pet does not show').selectOption('release');
- await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByText('Studio pass',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Issue credits to Moss'}).click();await expect(page.getByRole('region',{name:'Pet visit packages'}).getByRole('article').getByText('Studio pass',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Book service'}).click();
  const f=page.getByRole('form',{name:'Book service'});
- await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
  await f.getByLabel('Service',{exact:true}).fill('Leash skills');await f.getByLabel('Visit date').fill('2026-12-06');
+ await f.getByLabel('Use a visit package').selectOption({label:'Studio pass · 2 available'});
  await f.getByLabel('Local start time').fill('14:00');await f.getByLabel('Assigned staff member').fill('Jules');await f.getByLabel('Service location').fill('Blue studio');
  await f.getByRole('button',{name:'Save appointment'}).click();await expect(page.getByText('Studio pass · Credit reserved')).toBeVisible();
  await page.getByRole('button',{name:'Check in'}).click();await page.getByRole('button',{name:'Record completion'}).click();
@@ -416,7 +416,7 @@ test('pet manager opens a room and the front desk reserves its capacity by room 
   await f.getByLabel('Assigned staff member').fill('Morgan');
   await f.getByLabel('Reserve room').selectOption({label:'Quiet Room'});
   await f.getByRole('button',{name:'Save appointment'}).click();
-  await expect(page.getByText('Morgan · Quiet Room',{exact:true})).toBeVisible();
+  await expect(page.getByText('Morgan (name only) · Quiet Room',{exact:true})).toBeVisible();
   expect(records.find(r=>r.kind==='service_booking')?.data).toMatchObject({
     roomId:records.find(r=>r.kind==='pet_room')?.id,location:'Quiet Room',
   });
@@ -1249,8 +1249,8 @@ test('pet manager explicitly issues one next package cycle with no credit rollov
   expect(records.filter(item=>item.kind==='visit_package')).toHaveLength(1);
   page.once('dialog',dialog=>void dialog.accept());
   await summary.getByRole('button',{name:'Approve and issue successor'}).click();
-  await expect(wallet.getByText('August cycle',{exact:true})).toBeVisible();
-  await expect(wallet.getByText('July cycle',{exact:true})).toBeVisible();
+  await expect(wallet.getByRole('article').getByText('August cycle',{exact:true})).toBeVisible();
+  await expect(wallet.getByRole('article').getByText('July cycle',{exact:true})).toBeVisible();
   expect(records.filter(item=>item.kind==='visit_package').map(item=>[item.title,item.data.credits]))
     .toEqual([['July cycle',3],['August cycle',2]]);
   expect(records.find(item=>item.kind==='package_renewal')?.status).toBe('approved');
@@ -2001,6 +2001,8 @@ test('Pet manager explicitly applies one exact reviewed timing option on a phone
   expect(actions).toEqual([]);
   await choice.getByRole('button',{name:'Apply internal appointment move'}).click();
   await expect(check.getByText(/Internal move recorded: 2027-06-10 at 09:00 → 2027-06-12 at 14:00/)).toBeVisible();
+  await expect(desk).toHaveCount(1);
+  await expect(page.getByLabel('Private visit contact authorizations')).toHaveCount(1);
   await expect(check.getByRole('button',{name:'Apply internal appointment move'})).toHaveCount(0);
   expect(actions).toEqual([{method:'PATCH',data:{expectedVersion:1,data:{
     date:'2027-06-12',startTime:'14:00',applyRequestReviewId:'review',applyRequestReviewVersion:1}}}]);
@@ -2446,4 +2448,40 @@ test('Pet staff pre-visit request opens only its current eligibility evidence on
   await expect(requests.getByText('This request no longer matches one current booked visit.')).toHaveCount(2);
   expect(mutations).toHaveLength(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('Pet agenda filters same-name workers and next dates by exact assigned account on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const mutations:string[]=[];
+  page.on('request',request=>{if(request.url().includes('/industry-operations')&&request.method()!=='GET')mutations.push(request.method());});
+  const visit=(id:string,title:string,date:string,qualification?:string)=>row(id,'service_booking',title,'booked',{
+    staff:'Morgan Lee',date,startTime:'09:00',duration:30,location:'Studio',
+    ...(qualification?{workerQualificationId:qualification}:{}),
+  });
+  const qualified=(id:string,workerId:string)=>row(id,'worker_qualification','Morgan Lee','qualified',{
+    workerId,effectiveFrom:'2027-01-01',validThrough:'2027-12-31',
+  });
+  await openFixture(page,'pet',[
+    qualified('first','worker-a'),qualified('renewal','worker-a'),qualified('second','worker-b'),
+    visit('first-visit','First worker visit','2027-12-10','first'),
+    visit('second-visit','Different worker visit','2027-12-10','second'),
+    visit('different-next','Different worker early day','2027-12-11','second'),
+    visit('renewed-visit','Renewed worker visit','2027-12-12','renewal'),
+    visit('legacy-visit','Legacy visit','2027-12-10'),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  const filter=agenda.getByLabel('Assigned staff filter');
+  await agenda.getByLabel('Agenda date').fill('2027-12-10');
+  await filter.selectOption({label:'Morgan Lee (linked staff 1)'});
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toBeVisible();
+  await expect(agenda.getByRole('article',{name:'Different worker visit'})).toHaveCount(0);
+  await expect(agenda.getByRole('article',{name:'Legacy visit'})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Next booked day: 2027-12-12'}).click();
+  await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toBeVisible();
+  await agenda.getByLabel('Agenda date').fill('2027-12-10');
+  await filter.selectOption({label:'Morgan Lee (name only)'});
+  await expect(agenda.getByRole('article',{name:'Legacy visit'})).toBeVisible();
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toHaveCount(0);
+  await expect(agenda.getByRole('button',{name:/Next booked day/})).toHaveCount(0);
+  expect(mutations).toEqual([]);
 });
