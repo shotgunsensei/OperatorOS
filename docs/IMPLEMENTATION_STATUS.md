@@ -1,3 +1,7 @@
+## 2026-12-14 - Read and verify exact next work before opening
+
+Food compares the next reviewable pickup stop against the current exact plan revision and window, then focuses the existing approval form without confirming it. Permit refreshes the exact verified correction and current manager ability before focusing its linked recorded passing visit; revoked manager ability and stale corrections do not open it. HOA refreshes the exact order and active unit before opening current work awaiting acceptance, without displaying the assignee on the agenda or accepting anything. The six isolated phone cases passed, and the signed disposable Permit desk regression confirmed manager/worker capability distinction and foreign-workspace denial. No actual menu publication, work acceptance, inspection submission or scheduling.
+
 ## 2026-12-14 - Open a named elapsed Pet Services offer inside its own class
 
 The class card opens and focuses the selected pet's exact offered row only when its canonical UTC deadline has elapsed. It verifies active organization, current manager capability, class and offer versions, and shows no shortcut for a live or invalid deadline. The 390px synthetic workflow covered two distinct elapsed names, switching workspaces, a different class and zero writes. The existing explicit expiry record and authoritative seat checks remain unchanged; no reservation, notification, or release.

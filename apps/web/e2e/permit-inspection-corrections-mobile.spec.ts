@@ -20,12 +20,15 @@ async function exercise(browser:Browser) {
       const style=document.createElement('style');style.textContent=':root{'+brandCssVariables+'}';document.head.append(style);
       localStorage.setItem('activeTenantId', '${tenant}');
       const actor=location.pathname.split('/').at(-1);
+      const visit=document.createElement('h3');visit.tabIndex=-1;visit.textContent='Recorded authority visit AUTH-12';document.body.append(visit);
       createRoot(document.getElementById('root')).render(<ConstructionInspectionCorrections
-        tenantId="${tenant}" projectId="site-a" canManage={actor==='assigner'||actor==='reviewer'} canWrite={actor!=='viewer'}
+        openRecordedVisit={(inspection,attempt,version)=>{
+          if(inspection==='inspection-a'&&attempt==='result'&&version===1)visit.focus();
+        }} tenantId="${tenant}" projectId="site-a" canManage={actor==='assigner'||actor==='reviewer'} canWrite={actor!=='viewer'}
         attempts={[
           {id:'failure',title:'Equipment bracket failed',data:{inspectionId:'inspection-a',occurred:'2026-12-10',outcome:'corrections_required'}},
           {id:'older-pass',title:'Earlier inspection pass',data:{inspectionId:'inspection-a',occurred:'2026-12-09',outcome:'passed',reference:'AUTH-OLD'}},
-          {id:'result',title:'Equipment bracket reinspected',data:{inspectionId:'inspection-a',occurred:'2026-12-12',outcome:'passed',reference:'AUTH-12'}},
+          {id:'result',version:1,title:'Equipment bracket reinspected',data:{inspectionId:'inspection-a',occurred:'2026-12-12',outcome:'passed',reference:'AUTH-12'}},
           {id:'other-pass',title:'Unrelated equipment pass',data:{inspectionId:'inspection-b',occurred:'2026-12-13',outcome:'passed',reference:'AUTH-OTHER'}}]}
         evidence={[
           {id:'field-note',title:'Private field note, not repair proof',data:{inspectionId:'inspection-a',observed:'2026-12-11',category:'field_note',reference:'NOTE'}},
@@ -41,7 +44,7 @@ async function exercise(browser:Browser) {
   const js=fixture.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
   const css=fixture.outputFiles.find(file=>file.path.endsWith('.css'))!.text;
   type Correction={id:string;status:string;version:number;data:Record<string,string>};
-  let record:Correction|undefined;
+  let record:Correction|undefined, staleVisit=false;
   type Actor='assigner'|'worker'|'reviewer'|'unassigned'|'viewer';
   const writes:{actor:Actor;body:unknown}[]=[];
   const rosters:Actor[]=[];
@@ -69,8 +72,8 @@ async function exercise(browser:Browser) {
       }
       if(method==='GET'&&url.pathname===routeBase){
         seen.push(actor);
-        if(!record||(!isManager&&actor!=='worker'))return route.fulfill({json:{records:[]}});
-        return route.fulfill({json:{records:[{...record,canSubmit:actor==='worker'&&record.status==='assigned'}]}});
+        if(!record||(!isManager&&actor!=='worker'))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
+        return route.fulfill({json:{records:[{...record,version:staleVisit?record.version+1:record.version,canSubmit:actor==='worker'&&record.status==='assigned'}],capabilities:{manager:isManager}}});
       }
       const body=request.postDataJSON();
       writes.push({actor,body});
@@ -156,6 +159,14 @@ async function exercise(browser:Browser) {
     await expect(review.getByRole('status')).toHaveText('Correction verified against the recorded reinspection.');
     await expect(review.getByText(/verified .*equipment bracket reinspected/i)).toBeVisible();
     await expect(review.getByRole('button',{name:'Verify repair & reinspection'})).toHaveCount(0);
+    const openVisit=review.getByRole('button',{name:'Open recorded passing visit',exact:true});
+    await expect(openVisit).toBeVisible({timeout:4000});
+    await openVisit.click();
+    await expect(reviewer.getByRole('heading',{name:'Recorded authority visit AUTH-12'})).toBeFocused();
+    staleVisit=true;
+    await openVisit.click();
+    await expect(review.getByRole('alert')).toContainText('The exact verified correction or visit changed');
+    await expect(reviewer.getByRole('heading',{name:'Recorded authority visit AUTH-12'})).not.toBeFocused();
     await expect.poll(()=>reviewer.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
     expect(writes.map(value=>value.actor)).toEqual(['assigner','worker','reviewer']);
     expect(rosters.sort()).toEqual(['assigner','reviewer']);

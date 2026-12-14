@@ -23,11 +23,13 @@ const messages:Record<FoodPickupMenuReview['status'],string>={
 type Save=()=>Promise<void>;
 const utc=(value:string)=>value.slice(0,16).replace('T',' ')+' UTC';
 
-export default function FoodTruckPickupMenu({tenant,stop,station,revision,canManage,onConfirmed}:{tenant:string;stop:string;station:string;revision:number;canManage:boolean;onConfirmed?:()=>void}){
+export default function FoodTruckPickupMenu({tenant,stop,station,revision,canManage,onConfirmed,initialReview}:{tenant:string;stop:string;station:string;revision:number;canManage:boolean;onConfirmed?:()=>void;initialReview?:FoodPickupMenuReview}){
   const [board,setBoard]=useState<PickupMenuBoard|null>(null);
   const boardLoad=useRef<AbortController|null>(null);
   useEffect(()=>{setBoard(null);return()=>boardLoad.current?.abort();},[tenant,stop,station,revision]);
-  const [report,setReport]=useState<FoodPickupMenuReview|null>(null);
+  const [report,setReport]=useState<FoodPickupMenuReview|null>(()=>initialReview?.planRevision===revision?initialReview:null);
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{if(initialReview?.planRevision===revision)heading.current?.focus();},[initialReview,revision]);
   const [pending,setPending]=useState<Save|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -69,7 +71,7 @@ export default function FoodTruckPickupMenu({tenant,stop,station,revision,canMan
     void run(async()=>{setPending(()=>work);await work();});
   }
   return <section aria-label="Pickup menu review" style={panel}>
-    <h4>Pickup menu review</h4>
+    <h4 ref={heading} tabIndex={-1}>Pickup menu review</h4>
     <p>Private planning against the published station schedule. Not a stock check, menu activation, or public offer.</p>
     {error&&<p role="alert">{error}</p>}
     {pending&&<div><p role="status">Review unconfirmed. Retry the same review before submitting another.</p>

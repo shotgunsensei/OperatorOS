@@ -122,6 +122,15 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     const pass=expectStatus(await add(owner,'inspection_attempt','Passing reinspection',{...c.failure.data,occurred:'2026-12-11',
       outcome:'passed',findings:'Verified synthetic repair',correctionDue:'',reference:'PASS-1'}),201);
     expectStatus(await call(owner,'PATCH',c.baseCorrection+'/'+c.c.id,{action:'verify',reinspectionId:pass.id,expectedVersion:submitted.version}),200);
+    const verifiedManager=await call(owner,'GET',c.baseCorrection);
+    assert.equal(verifiedManager.headers['cache-control'],'private, no-store');
+    const verifiedRead=expectStatus(verifiedManager,200);
+    assert.deepEqual(verifiedRead.capabilities,{manager:true});
+    assert.equal(verifiedRead.records.find((row:{id:string})=>row.id===c.c.id)?.data.reinspectionId,pass.id);
+    const workerRead=expectStatus(await call(staff,'GET',c.baseCorrection),200);
+    assert.deepEqual(workerRead.capabilities,{manager:false});
+    assert.deepEqual(workerRead.records.map((row:{id:string})=>row.id),[c.c.id]);
+    expectStatus(await call(other,'GET',c.baseCorrection),404);
     assert.deepEqual(expectStatus(await call(staff,'GET',endpoint),200).rows,[]);
     const current=expectStatus(await call(owner,'GET',endpoint),200);
     assert.equal(current.rows.length,3);

@@ -33,7 +33,10 @@ export function registerConstructionCorrectionRoutes(app:FastifyInstance,manager
   app.get(base,{onRequest,preHandler:read},async(r,reply)=>{
     const p=project.safeParse(r.params);
     if(!p.success||!query.safeParse(r.query).success)return bad(reply);
-    try{return reply.send({records:await listConstructionCorrections(scope(r,p.data.projectId))});}
+    try{
+      const audience=scope(r,p.data.projectId);
+      return reply.send({records:await listConstructionCorrections(audience),capabilities:{manager:audience.manager}});
+    }
     catch(err){return failure(reply,err);}
   });
   app.get(base+'/team',{onRequest,preHandler:read},async(r,reply)=>{

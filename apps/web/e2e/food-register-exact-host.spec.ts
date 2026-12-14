@@ -424,9 +424,9 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await menuDesk.getByLabel('Last station-local service date').fill('2090-10-19');
   await menuDesk.getByRole('button',{name:'Compare station menus'}).click();
   await expect(menuDesk.getByText('One published version fits, but it has not been reviewed.')).toBeVisible();
-  await menuDesk.getByRole('button',{name:'Open menu review for Exact phone pickup stop'}).click();
+  await menuDesk.getByRole('button',{name:'Check next menu to review',exact:true}).click();
   const scheduledInline=menuDesk.getByRole('region',{name:'Pickup menu review'});
-  await scheduledInline.getByRole('button',{name:'Check scheduled pickup menu'}).click();
+  await expect(scheduledInline.getByRole('heading',{name:'Pickup menu review',exact:true})).toBeFocused();
   await expect(scheduledInline.getByText('Future pickup lemonade · Standard',{exact:true})).toBeVisible();
   const scheduleConfirm=scheduledInline.getByRole('form',{name:'Confirm pickup menu'});
   await scheduleConfirm.getByRole('checkbox').check();

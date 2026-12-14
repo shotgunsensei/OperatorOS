@@ -62,6 +62,14 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [jump, setJump] = useState<{id:string}>();
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
+  const [recordedVisit,setRecordedVisit]=useState<{tenantId:string;projectId:string;inspectionId:string;attemptId:string;version:number}>();
+  const recordedVisitTarget=useRef<HTMLLIElement>(null);
+  useEffect(()=>{
+    if(!recordedVisit)return;
+    const node=recordedVisitTarget.current,details=node?.closest('details');
+    if(node&&details){details.open=true;node.focus();}
+    setRecordedVisit(undefined);
+  },[recordedVisit]);
   const evidenceTarget=useRef<HTMLInputElement>(null);
   const [readinessJump,setReadinessJump]=useState<{tenantId:string;projectId:string;inspectionId:string;correction:{id:string;version:number}}>();
   useEffect(()=>{
@@ -385,6 +393,15 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               setSelectedPermit(String(inspection.data.permitId));
               setEvidenceJump({tenantId,projectId:selected.id,inspectionId});
             }}
+            openRecordedVisit={(inspectionId,attemptId,version)=>{
+              const inspection=inspections.find(source=>source.id===inspectionId);
+              const linked=history.attempts.filter(attempt=>attempt.id===attemptId&&attempt.version===version&&
+                attempt.data.inspectionId===inspectionId&&attempt.data.outcome==='passed'&&!!attempt.data.reference);
+              if(!canManage||!inspection||linked.length!==1)return;
+              setJump(undefined);
+              setSelectedPermit(String(inspection.data.permitId));
+              setRecordedVisit({tenantId,projectId:selected.id,inspectionId,attemptId,version});
+            }}
             openReadiness={(inspectionId,correction)=>{
               const inspection=inspections.find(source=>source.id===inspectionId);
               if(!canManage||!inspection)return;
@@ -413,7 +430,9 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
             <details className={bench.history} open={jump?.id === item.id || undefined}>
               <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
               <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>
-              <ol>{history?.attempts.filter(a => a.data.inspectionId === item.id).map(a => <li key={a.id}>
+              <ol>{history?.attempts.filter(a => a.data.inspectionId === item.id).map(a => <li key={a.id} tabIndex={-1}
+                ref={canManage&&recordedVisit?.tenantId===tenantId&&recordedVisit.projectId===selected.id&&recordedVisit.inspectionId===item.id&&
+                  recordedVisit.attemptId===a.id&&recordedVisit.version===a.version?recordedVisitTarget:null}>
                 <strong>{String(a.data.occurred)} · {a.title} · {a.data.outcome === 'passed' ? 'Passed' : 'Corrections needed'}</strong>
                 <p>{String(a.data.inspector)} · {String(a.data.findings)}</p>
                 {a.data.correctionDue && <p>Corrections due {String(a.data.correctionDue)}</p>}

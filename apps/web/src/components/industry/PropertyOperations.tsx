@@ -6,6 +6,7 @@ import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
 import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyHandoff from './PropertyHandoff';
+import {getActiveTenantId} from '@/lib/auth';
 import { useIndustryRecords } from './useIndustryRecords';
 
 const panel:CSSProperties = {...cardStyle,padding:space.md,display:'grid',gap:space.sm,alignContent:'start',minWidth:0};
@@ -28,6 +29,20 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const [filter,setFilter]=useState('all');
   const [unitFilter,setUnitFilter]=useState('all');
   const [selected,setSelected]=useState('');
+  const [reviewTarget,setReviewTarget]=useState<{tenantId:string;id:string;unitId:string;version:number}|null>(null);
+  const [reviewUnavailable,setReviewUnavailable]=useState(false);
+  useEffect(()=>{
+    if(!reviewTarget)return;
+    if(mode!=='Visit agenda'||reviewTarget.tenantId!==tenantId||getActiveTenantId()!==tenantId){setReviewTarget(null);return;}
+    if(ops.loading)return;
+    setReviewTarget(null);
+    const activeUnit=ops.records.some(r=>r.tenantId===tenantId&&r.kind==='unit'&&r.id===reviewTarget.unitId&&r.status==='active');
+    const exact=activeUnit&&!ops.error&&!ops.refreshRequired&&ops.canManage&&ops.records.find(r=>
+      r.tenantId===tenantId&&r.kind==='maintenance'&&r.id===reviewTarget.id&&r.version===reviewTarget.version&&
+      r.data.unitId===reviewTarget.unitId&&r.status==='awaiting_acceptance');
+    if(!exact){setReviewUnavailable(true);return;}
+    setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(exact.id);
+  },[reviewTarget,mode,tenantId,ops.loading,ops.error,ops.refreshRequired,ops.canManage,ops.records]);
   useEffect(()=>{ if(selected) document.getElementById('property-work-order-detail')?.focus(); },[selected,mode]);
   const [formError,setFormError]=useState('');
   const [handoffError,setHandoffError]=useState(false);
@@ -68,6 +83,12 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     .sort((a,b)=>String(a.data.dueDate).localeCompare(String(b.data.dueDate))||a.title.localeCompare(b.title));
   function openOrder(id:string){
     setMode('Work orders');setFilter('all');setUnitFilter('all');setFormError('');setSelected(id);
+  }
+  function reviewCurrent(r:typeof requests[number]){
+    if(reviewTarget||!ops.canManage||ops.loading||ops.working||ops.error||ops.refreshRequired||r.tenantId!==tenantId||
+       getActiveTenantId()!==tenantId||r.status!=='awaiting_acceptance'||typeof r.data.unitId!=='string')return;
+    setReviewUnavailable(false);
+    setReviewTarget({tenantId,id:r.id,version:r.version,unitId:r.data.unitId});ops.reload();
   }
   const record=open.find(r=>r.id===selected);
   const canEdit=canWrite&&!ops.loading&&!ops.working&&!ops.error&&!ops.refreshRequired;
@@ -181,6 +202,8 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
         </form>}
       </div>
     </div>}
+    {mode==='Visit agenda'&&reviewTarget&&<p role="status">Checking the current work order and managed unit…</p>}
+    {mode==='Visit agenda'&&reviewUnavailable&&<p role="alert">This exact work order changed, its unit is unavailable, or it is no longer awaiting manager acceptance. Review the refreshed agenda.</p>}
     {!ops.loading&&!ops.error&&mode==='Visit agenda'&&<section style={panel} aria-label="Maintenance visit agenda">
       <header><h2 style={{margin:0}}>Maintenance visit agenda</h2><p style={{marginBottom:0,color:semantic.textMuted}}>See scheduled visits by work date, then review completed work. A visit date is separate from the deadline.</p></header>
       <div style={split}>
@@ -195,9 +218,9 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
             {items.map(r=><li key={r.id} style={{...panel,borderInlineStart:'3px solid '+(label==='Past scheduled date'?'#d97706':'#0f766e')}}>
               <strong>{r.title}</strong>
               <span>{unitLabel(r.data.unitId)}</span>
-              <span>Owner: {String(r.data.assignee??'Unassigned')}</span>
+              {r.status!=='awaiting_acceptance'&&<span>Owner: {String(r.data.assignee??'Unassigned')}</span>}
               <small>Scheduled: {String(r.data.scheduledDate)} · Due: {String(r.data.dueDate)}</small>
-              <button type="button" style={buttonStyles.secondary} onClick={()=>openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
+              <button type="button" style={buttonStyles.secondary} disabled={r.status==='awaiting_acceptance'&&(!ops.canManage||ops.working||ops.refreshRequired||!!reviewTarget)} onClick={()=>r.status==='awaiting_acceptance'?reviewCurrent(r):openOrder(r.id)}>{r.status==='awaiting_acceptance'?'Review work':'Open visit'}<span className="sr-only">: {r.title}</span></button>
             </li>)}
           </ul>}
         </section>)}
