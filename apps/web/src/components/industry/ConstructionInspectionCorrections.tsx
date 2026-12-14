@@ -29,8 +29,9 @@ function endpoint(tenantId:string,projectId:string) {
 const statusLabels={assigned:'Assigned',submitted:'Proof submitted',verified:'Verified'};
 const field=(f:FormData,key:string)=>String(f.get(key)??'');
 
-export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence}:{
+export function ConstructionInspectionCorrections({tenantId,projectId,canManage,canWrite,attempts,evidence,focusId,openEvidence,openReadiness}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;attempts:Source[];evidence:Source[];focusId?:string;openEvidence?:(inspectionId:string)=>void;
+  openReadiness?:(inspectionId:string,correction:{id:string;version:number})=>void;
 }){
   const [corrections,setCorrections]=useState<Correction[]>();
   const [team,setTeam]=useState<Member[]>();
@@ -143,6 +144,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           {evidence.find(e=>e.id===r.evidenceId)?.title??'Earlier repair proof'} · v{r.evidenceVersion} · {r.reason}
         </li>)}</ol></details>}
         {item.status==='assigned'&&item.data.lastReturnId&&<p>Record a new evidence reference for this assignment. The returned proof is preserved in history.</p>}
+        {canManage&&item.status==='submitted'&&typeof fail?.data.inspectionId==='string'&&openReadiness&&
+          <button type="button" disabled={working} style={buttonStyles.secondary}
+            onClick={()=>openReadiness(String(fail.data.inspectionId),{id:item.id,version:item.version})}>Review this repair for reinspection</button>}
         {canWrite&&canManage&&item.status==='submitted'&&proof&&proof.version!==undefined&&<details><summary>Return submitted proof for correction</summary>
           <form style={formStyle} onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>returnProof(f,item,proof.id,proof.version!),
             'Proof returned to the assigned worker. No authority record or deadline changed.')}>

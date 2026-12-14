@@ -241,9 +241,10 @@ test('signed Permit worker replaces returned exact inspection proof while author
     const original=await recordAndSubmit('Synthetic old proof', 'SYN-PROOF-ORIGINAL',assigned.version,true);
     const managerRead=async ()=>{
       await useManager();
-      await board(page);
+      const corrections=await board(page);
+      await corrections.getByRole('button',{name:'Review this repair for reinspection',exact:true}).click();
       const panel=visibleInspection(page).locator('details').filter({has:page.getByText('Internal reinspection readiness',{exact:true})});
-      await panel.locator('summary').click();
+      await expect(panel.locator('summary')).toBeFocused();
       return panel;
     };
     async function signPreview(reference:string,note:string){

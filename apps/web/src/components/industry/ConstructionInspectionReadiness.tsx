@@ -6,7 +6,8 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Ref={reference:string;date:string;detail:string};
 type Receipt={id:string;reviewedAt:string;note:string;proofReference:string};
-type Preview={state:string;sha256:string|null;failure:Ref|null;proof:Ref|null;assignment:{instructions:string}|null;
+type CorrectionTarget={id:string;version:number};
+type Preview={state:string;sha256:string|null;failure:Ref|null;proof:Ref|null;assignment:({instructions:string}&CorrectionTarget)|null;
   current:Receipt|null;history:Receipt[]};
 const messages:Record<string,string>={
   no_failure:'No failed authority visit is recorded for this inspection.',
@@ -17,14 +18,25 @@ const messages:Record<string,string>={
   independent_reviewer_required:'A different Permit manager must review this proof.',
   reviewable:'The named worker submitted proof. Review all three checks before signing.',
 };
-export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId,canWrite}:{
-  tenantId:string;projectId:string;inspectionId:string;canWrite:boolean;
+export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId,canWrite,target,clearTarget}:{
+  tenantId:string;projectId:string;inspectionId:string;canWrite:boolean;target?:CorrectionTarget;clearTarget?:()=>void;
 }){
   const [opened,setOpened]=useState(false),[loading,setLoading]=useState(false),[working,setWorking]=useState(false);
-  const [review,setReview]=useState<Preview>(),[error,setError]=useState(''),[message,setMessage]=useState('');
+  const [loaded,setLoaded]=useState<{value:Preview;target?:CorrectionTarget}>(),[error,setError]=useState(''),[message,setMessage]=useState('');
   const [seq,setSeq]=useState(0);
   const pending=useRef<{id:string;key:string}>();
   const busy=useRef(false);
+  const panel=useRef<HTMLDetailsElement>(null);
+  const heading=useRef<HTMLElement>(null);
+  const review=loaded&&loaded.target===target?loaded.value:undefined;
+  const stale=!!review&&!!target&&(review.assignment?.id!==target.id||review.assignment?.version!==target.version);
+  useEffect(()=>{
+    if(target&&panel.current){
+      panel.current.open=true;
+      setOpened(true);
+      heading.current?.focus();
+    }
+  },[target]);
   const url='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/internal-readiness';
   async function api<T>(options:RequestInit={}):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the inspection.');
@@ -36,15 +48,15 @@ export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId
   }
   useEffect(()=>{
     if(!opened)return;
-    const ctrl=new AbortController();setLoading(true);setError('');setReview(undefined);
-    void api<Preview>({signal:ctrl.signal}).then(value=>{if(!ctrl.signal.aborted)setReview(value);})
+    const ctrl=new AbortController();setLoading(true);setError('');setLoaded(undefined);
+    void api<Preview>({signal:ctrl.signal}).then(value=>{if(!ctrl.signal.aborted)setLoaded({value,target});})
       .catch(err=>{if(!ctrl.signal.aborted)setError(err instanceof Error?err.message:'Readiness did not load.');})
       .finally(()=>{if(!ctrl.signal.aborted)setLoading(false);});
     return ()=>ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[opened,seq,url,tenantId]);
+  },[opened,seq,url,tenantId,target]);
   async function sign(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(!canWrite||busy.current||!review?.sha256||review.state!=='reviewable'||review.current)return;
+    e.preventDefault();if(!canWrite||busy.current||stale||!review?.sha256||review.state!=='reviewable'||review.current)return;
     const form=new FormData(e.currentTarget),note=String(form.get('note')??'').trim();
     const checks={failureScope:form.has('failureScope'),proofMatches:form.has('proofMatches'),correctionAddressed:form.has('correctionAddressed')};
     if(Object.values(checks).some(value=>!value))return;
@@ -59,13 +71,18 @@ export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the review. Reload or retry the same request.');}
     finally{busy.current=false;setWorking(false);}
   }
-  return <details style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
-    <summary>Internal reinspection readiness</summary>
+  return <details ref={panel} style={{...cardStyle,padding:space.sm,overflowWrap:'anywhere'}} onToggle={e=>setOpened(e.currentTarget.open)}>
+    <summary ref={heading}>Internal reinspection readiness</summary>
     <p>This review does not book a visit, close the correction or record that an authority passed it.</p>
     <button type="button" style={buttonStyles.secondary} disabled={working||loading} onClick={()=>setSeq(n=>n+1)}>Reload readiness</button>
     {loading&&<p>Checking the named correction and submitted proof…</p>}
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    {review&&<>
+    {stale&&<>
+      <p role="status">This exact correction changed or is no longer current. Nothing was signed.</p>
+      {clearTarget&&<button type="button" style={buttonStyles.secondary} disabled={working}
+        onClick={clearTarget}>Open the current inspection review instead</button>}
+    </>}
+    {review&&!stale&&<>
       <p>{review.current?'An independent manager signed the current internal source.':messages[review.state]}</p>
       {review.failure&&<p><strong>Latest failed visit:</strong> {review.failure.date} · {review.failure.reference} · {review.failure.detail}</p>}
       {review.assignment&&<p><strong>Assigned correction:</strong> {review.assignment.instructions}</p>}

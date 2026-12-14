@@ -63,6 +63,7 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   const [jump, setJump] = useState<{id:string}>();
   const [evidenceJump,setEvidenceJump]=useState<{tenantId:string;projectId:string;inspectionId:string}>();
   const evidenceTarget=useRef<HTMLInputElement>(null);
+  const [readinessJump,setReadinessJump]=useState<{tenantId:string;projectId:string;inspectionId:string;correction:{id:string;version:number}}>();
   useEffect(()=>{
     if(evidenceJump&&evidenceTarget.current){
       const details=evidenceTarget.current.closest('details');
@@ -383,6 +384,12 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
               if(!canWrite||!inspection)return;
               setSelectedPermit(String(inspection.data.permitId));
               setEvidenceJump({tenantId,projectId:selected.id,inspectionId});
+            }}
+            openReadiness={(inspectionId,correction)=>{
+              const inspection=inspections.find(source=>source.id===inspectionId);
+              if(!canManage||!inspection)return;
+              setSelectedPermit(String(inspection.data.permitId));
+              setReadinessJump({tenantId,projectId:selected.id,inspectionId,correction});
             }}/>}
           {selected&&history&&<ConstructionPunchList key={'punch:'+tenantId+':'+selected.id}
             tenantId={tenantId} projectId={selected.id} canWrite={canWrite} canManage={canManage} evidence={history.evidence} focusId={jump?.id}/>}
@@ -399,7 +406,10 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
                 ? inspectionMove.notice:undefined}
               onSaved={confirmed=>{setInspectionMove({...confirmed,tenant:tenantId,project:selected.id,inspection:item.id});void reload();}}
               onClose={()=>setInspectionMove(current=>current?.tenant===tenantId&&current.project===selected.id&&current.inspection===item.id?undefined:current)}/>}
-            {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}/>}
+            {canManage&&<ConstructionInspectionReadiness key={tenantId+':'+item.id} tenantId={tenantId} projectId={selected.id} inspectionId={item.id} canWrite={canWrite}
+              target={readinessJump?.tenantId===tenantId&&readinessJump.projectId===selected.id&&readinessJump.inspectionId===item.id
+                ?readinessJump.correction:undefined}
+              clearTarget={()=>setReadinessJump(undefined)}/>}
             <details className={bench.history} open={jump?.id === item.id || undefined}>
               <summary>Inspection attempt history ({history?.attempts.filter(a => a.data.inspectionId === item.id).length ?? 0})</summary>
               <p>Record a completed authority visit without replacing an earlier result. This does not book a visit or change the calendar status.</p>
