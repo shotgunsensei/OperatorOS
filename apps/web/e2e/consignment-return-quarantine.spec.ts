@@ -12,7 +12,7 @@ test('different manager seals received quarantine handoff on phone',async({page}
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let saved=false;
+ let saved=false, unavailable=false;
  const ref='00000000-0000-4000-8000-000000000003',day=new Date().toISOString().slice(0,10);
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
@@ -22,6 +22,7 @@ test('different manager seals received quarantine handoff on phone',async({page}
   if(route.request().method()==='POST'){
     expect(route.request().postDataJSON()).toMatchObject({reference:ref,returnVersion:1,stockVersion:2,handoffOn:day,reviewed:true});saved=true;
   }
+  if(unavailable)return route.fulfill({status:409,json:{error:'Return evidence changed. Review the current return before retrying.'}});
   return route.fulfill({json:{returnVersion:1,stockVersion:2,returnedOn:day,canRecord:!saved,
    handoff:saved?{id:'witnessed-1',reference:ref,handoffOn:day}:null}});
  });
@@ -35,5 +36,12 @@ test('different manager seals received quarantine handoff on phone',async({page}
  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Seal verified handoff'}).click();
  await expect(page.getByRole('status')).toContainText('Physical handoff to original consignor recorded');
  await open();await expect(page.getByRole('status')).toContainText(ref);
+ unavailable=true;
+ await page.getByRole('button',{name:'Load quarantine custody'}).click();
+ await expect(page.getByRole('alert')).toContainText('Return evidence changed');
+ await expect(page.getByText(/Physical handoff to original consignor recorded/)).toHaveCount(0);
+ unavailable=false;
+ await page.getByRole('button',{name:'Load quarantine custody'}).click();
+ await expect(page.getByRole('status')).toContainText(ref);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

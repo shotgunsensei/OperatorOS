@@ -14,6 +14,8 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
    if(request.current||event&&(!state||!canEdit||!state.canRecord||state.handoff))return;
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
    const form=event?.currentTarget,fields=form?new FormData(form):null;
+   // A previous review is not evidence that the current source still agrees.
+   setState(null);
    try{
      if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before reviewing return custody evidence.');
      const response=await fetch('/api/modules/consignment/industry-operations/return-quarantine/'+encodeURIComponent(returnId),
@@ -31,6 +33,7 @@ export default function ConsignmentReturnQuarantine({tenantId,returnId,canEdit}:
    <summary>Complete quarantine custody record</summary>
    <p>Record an already-completed physical handoff to the original verified consignor. This does not release stock for sale, authorize pickup, or change the refund or payable.</p>
    <button type="button" style={buttonStyles.secondary} onClick={()=>void load()} disabled={busy}>Load quarantine custody</button>
+   {busy&&<p role="status">Checking current custody evidence…</p>}
    {error&&<p role="alert">{error}</p>}
    {state?.handoff?<p role="status">Physical handoff to original consignor recorded · {state.handoff.handoffOn} UTC · {state.handoff.reference}</p>:
     state&&!state.canRecord?<p>A different manager must verify the completed handoff.</p>:

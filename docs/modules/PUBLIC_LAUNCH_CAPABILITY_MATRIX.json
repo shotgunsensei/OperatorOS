@@ -36639,7 +36639,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentReturnQuarantine.tsx",
-      "line": 18,
+      "line": 20,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36647,7 +36647,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentReturnQuarantine.tsx",
-      "line": 25,
+      "line": 27,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36655,7 +36655,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentReturnQuarantine.tsx",
-      "line": 33,
+      "line": 35,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -36663,7 +36663,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentReturnQuarantine.tsx",
-      "line": 41,
+      "line": 44,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

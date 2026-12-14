@@ -258,6 +258,18 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     await reopened.getByText('Complete quarantine custody record',{exact:true}).click();
     await reopened.getByRole('button',{name:'Load quarantine custody'}).click();
     await expect(reopened.getByText(/Physical handoff to original consignor recorded/)).toContainText(custodyReference);
+    await witnessPage.context().setOffline(true);
+    try {
+      await reopened.getByRole('button',{name:'Load quarantine custody'}).click();
+      await expect(reopened.getByRole('alert')).toBeVisible();
+      await expect(reopened.getByText(/Physical handoff to original consignor recorded/)).toHaveCount(0);
+      await expect(reopened.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+    } finally {
+      await witnessPage.context().setOffline(false);
+    }
+    await reopened.getByRole('button',{name:'Load quarantine custody'}).click();
+    await expect(reopened.getByText(/Physical handoff to original consignor recorded/)).toContainText(custodyReference);
+    expect(await native(handoffId,'consignment-quarantine-custody-private')).toEqual(saved);
     expect(await witnessPage.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
     await witnessPage.context().close();
