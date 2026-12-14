@@ -43,11 +43,11 @@ const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashte
 async function currentMembers(tx:Tx,tenantId:string,userIds:string[]){
   const [tenant]=await tx.select({status:tenants.status}).from(tenants).where(eq(tenants.id,tenantId)).limit(1).for('share');
   if(tenant?.status!=='active')throw missing();
-  const rows=await tx.select({id:tenantUsers.userId,membershipId:tenantUsers.id}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+  const rows=await tx.select({id:tenantUsers.userId,membershipId:tenantUsers.id,tokenVersion:users.tokenVersion}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
     .where(and(eq(tenantUsers.tenantId,tenantId),inArray(tenantUsers.userId,userIds),inArray(tenantUsers.role,['owner','admin','member']),
       eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).for('share');
   if(rows.length!==new Set(userIds).size||new Set(rows.map(row=>row.id)).size!==rows.length)throw missing();
-  return new Map(rows.map(row=>[row.id,row.membershipId]));
+  return new Map(rows.map(row=>[row.id,row]));
 }
 async function readHeader(tx:Tx,who:Actor,id:string,when:number){
   const [h]=await tx.select().from(items).where(and(...churchScope(who.tenantId,headerKind),eq(items.id,id))).limit(1);
@@ -56,10 +56,27 @@ async function readHeader(tx:Tx,who:Actor,id:string,when:number){
   if(principal!==who.userId)throw missing();
   const membership=await currentMembers(tx,who.tenantId,[who.userId]);
   const pin=who.role==='adult'?h.data.adultMembershipId:who.role==='steward'?h.data.stewardMembershipId:h.data.witnessMembershipId;
-  if(!pin||membership.get(who.userId)!==pin)throw missing();
+  if(!pin||membership.get(who.userId)?.membershipId!==pin)throw missing();
   return h;
 }
 const allowed=(h:Row,when:number)=>h.data.consent==='granted'&&h.status!=='transfer-awaiting-consent'&&typeof h.data.consentEpoch==='number'&&when<h.data.consentEpoch;
+// Consent is one exact adult-and-recipients authorization, not permission inferred from the requester alone.
+async function currentConsentBasis(tx:Tx,who:Actor,h:Row,replacement?:{id:string;membership:unknown}) {
+  const adult=asUuid(h.data.adultId),steward=replacement?.id??asUuid(h.data.stewardId),witness=asUuid(h.data.witnessId);
+  const members=await currentMembers(tx,who.tenantId,[adult,steward,witness]);
+  const self=members.get(adult),care=members.get(steward),review=members.get(witness);
+  if(!self||!care||!review||self.membershipId!==h.data.adultMembershipId||
+    care.membershipId!==(replacement?replacement.membership:h.data.stewardMembershipId)||review.membershipId!==h.data.witnessMembershipId)
+    throw missing();
+  return {adultConsentToken:self.tokenVersion,stewardConsentToken:care.tokenVersion,witnessConsentToken:review.tokenVersion};
+}
+async function requireCurrentConsent(tx:Tx,who:Actor,h:Row,when:number){
+  if(!allowed(h,when))throw missing();
+  const basis=await currentConsentBasis(tx,who,h);
+  if(basis.adultConsentToken!==h.data.adultConsentToken||basis.stewardConsentToken!==h.data.stewardConsentToken||
+    basis.witnessConsentToken!==h.data.witnessConsentToken)throw missing();
+}
+
 const identity=(h:Row)=>({id:h.id,version:h.version,consent:h.data.consent,consentExpiresAt:new Date(Number(h.data.consentEpoch)).toISOString()});
 async function update(tx:Tx,who:Actor,prior:Row,status:string,data:Row['data']){
   const [next]=await tx.update(items).set({status,data,version:prior.version+1,updatedAt:new Date()}).where(and(
@@ -130,8 +147,8 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
         const [saved]=await tx.insert(items).values({tenantId:who.tenantId,createdByUserId:who.userId,moduleSlug:privateNamespace,
           itemType:'industry_v1:'+headerKind,title:'Synthetic private adult invitation',status:'invited',
           data:{adultId:input.adultId,stewardId:input.stewardId,witnessId:input.witnessId,consent:'invited',consentEpoch,eraseEpoch,
-            adultMembershipId:members.get(input.adultId)!,stewardMembershipId:members.get(input.stewardId)!,
-            witnessMembershipId:members.get(input.witnessId)!,coordinatorMembershipId:members.get(who.userId)!}}).returning();
+            adultMembershipId:members.get(input.adultId)!.membershipId,stewardMembershipId:members.get(input.stewardId)!.membershipId,
+            witnessMembershipId:members.get(input.witnessId)!.membershipId,coordinatorMembershipId:members.get(who.userId)!.membershipId}}).returning();
         return reply.code(201).send({envelope:identity(saved)});
       });
     }catch(e){return refuse(reply,e);}
@@ -147,7 +164,7 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
           stewardId:h.data.stewardId,witnessId:h.data.witnessId,
           pendingTransfer:h.status==='transfer-awaiting-consent'?{id:h.data.pendingTransferId,stewardId:h.data.pendingStewardId}:null,
         }}};
-        if(!allowed(h,at))throw missing();
+        await requireCurrentConsent(tx,who,h,at);
         const disposition=await currentDisposition(tx,who,h);
         return {envelope:{...identity(h),status:h.status,disposition}};
       });
@@ -163,7 +180,8 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
         if(input.decision==='withdraw'?h.data.consent!=='granted':h.data.consent!=='invited'||at>=Number(h.data.consentEpoch))throw changed();
         if(input.decision==='grant'&&(input.stewardId!==h.data.stewardId||input.witnessId!==h.data.witnessId))throw changed();
         const choice=input.decision==='grant'?'granted':input.decision==='decline'?'declined':'withdrawn';
-        const saved=await update(tx,who,h,choice==='granted'?'assigned':choice,{...h.data,consent:choice});
+        const basis=choice==='granted'?await currentConsentBasis(tx,who,h):{};
+        const saved=await update(tx,who,h,choice==='granted'?'assigned':choice,{...h.data,consent:choice,...basis});
         return {envelope:identity(saved)};
       });
     }catch(e){return refuse(reply,e);}
@@ -184,15 +202,15 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
         if(Number(h.data.transferCount??0)>=3)throw invalid('This rehearsal reached its transfer limit.');
         const adult=asUuid(h.data.adultId),witness=asUuid(h.data.witnessId);
         const members=await currentMembers(tx,who.tenantId,[who.userId,adult,witness,input.replacementStewardId]);
-        if(members.get(who.userId)!==h.data.coordinatorMembershipId||members.get(adult)!==h.data.adultMembershipId||
-          members.get(witness)!==h.data.witnessMembershipId)throw missing();
+        if(members.get(who.userId)?.membershipId!==h.data.coordinatorMembershipId||members.get(adult)?.membershipId!==h.data.adultMembershipId||
+          members.get(witness)?.membershipId!==h.data.witnessMembershipId)throw missing();
         const [event]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:privateNamespace,
           itemType:'industry_v1:'+transferKind,title:'Synthetic private sharing transition',status:'proposed',
           createdByUserId:who.userId,data:{inviteId:h.id,eraseEpoch:h.data.eraseEpoch,basedOnVersion:h.version,
             reason:input.reason,replacementStewardId:input.replacementStewardId}}).returning();
         const next=await update(tx,who,h,'transfer-awaiting-consent',{...h.data,activeDispositionId:null,
           pendingTransferId:event.id,pendingStewardId:input.replacementStewardId,
-          pendingMembershipId:members.get(input.replacementStewardId)!,transferCount:Number(h.data.transferCount??0)+1});
+          pendingMembershipId:members.get(input.replacementStewardId)!.membershipId,transferCount:Number(h.data.transferCount??0)+1});
         return reply.code(201).send({transferId:event.id,version:next.version,state:'awaiting-adult-consent'});
       });
     }catch(e){return refuse(reply,e);}
@@ -206,10 +224,10 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
         if(h.data.consent!=='granted'||typeof h.data.consentEpoch!=='number'||at>=h.data.consentEpoch)throw missing();
         if(h.version!==input.expectedVersion||h.status!=='transfer-awaiting-consent'||h.data.pendingTransferId!==input.transferId)throw changed();
         const pending=asUuid(h.data.pendingStewardId),witness=asUuid(h.data.witnessId);
+        let basis:Row['data']={};
         if(input.decision==='grant'){
           if(input.replacementStewardId!==pending||input.witnessId!==witness)throw changed();
-          const members=await currentMembers(tx,who.tenantId,[pending,witness]);
-          if(members.get(pending)!==h.data.pendingMembershipId||members.get(witness)!==h.data.witnessMembershipId)throw missing();
+          basis=await currentConsentBasis(tx,who,h,{id:pending,membership:h.data.pendingMembershipId});
         }
         const [event]=await tx.insert(items).values({tenantId:who.tenantId,moduleSlug:privateNamespace,
           itemType:'industry_v1:'+transferKind,title:'Synthetic private sharing transition',status:input.decision,
@@ -217,7 +235,7 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
             basedOnVersion:h.version}}).returning();
         const accepted=input.decision==='grant';
         const next=await update(tx,who,h,accepted?'assigned':'declined',{...h.data,
-          ...(accepted?{stewardId:pending,stewardMembershipId:h.data.pendingMembershipId}:{consent:'declined'}),
+          ...(accepted?{...basis,stewardId:pending,stewardMembershipId:h.data.pendingMembershipId}:{consent:'declined'}),
           pendingTransferId:null,pendingStewardId:null,pendingMembershipId:null});
         return {envelope:identity(next),receiptId:event.id,state:accepted?'new-steward':'sharing-ended'};
       });
@@ -229,7 +247,7 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
       return await db.transaction(async tx=>{
         await lock(tx,who.tenantId);await currentMembers(tx,who.tenantId,[who.userId]);
         const at=now(),h=await readHeader(tx,who,id,at);
-        if(!allowed(h,at))throw missing();
+        await requireCurrentConsent(tx,who,h,at);
         if(h.version!==input.expectedVersion||!['assigned','returned'].includes(h.status))throw changed();
         if(Number(h.data.dispositionCount??0)>=10)throw invalid('This rehearsal reached its review history limit.');
         const [disposition]=await tx.insert(items).values({tenantId:who.tenantId,createdByUserId:who.userId,moduleSlug:privateNamespace,
@@ -246,7 +264,7 @@ export async function registerChurchDurableCareRehearsal(app:FastifyInstance,raw
       return await db.transaction(async tx=>{
         await lock(tx,who.tenantId);await currentMembers(tx,who.tenantId,[who.userId]);
         const at=now(),h=await readHeader(tx,who,id,at);
-        if(!allowed(h,at))throw missing();
+        await requireCurrentConsent(tx,who,h,at);
         if(h.version!==input.expectedVersion||h.status!=='awaiting-witness'||h.data.activeDispositionId!==input.dispositionId)throw changed();
         const disposition=await currentDisposition(tx,who,h);
         if(!disposition||disposition.witness)throw changed();

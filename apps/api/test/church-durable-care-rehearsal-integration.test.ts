@@ -4,13 +4,13 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import { and,eq,inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { moduleWorkflowItems,tenantUsers } from '../src/schema.js';
+import { moduleWorkflowItems,tenantUsers,users } from '../src/schema.js';
 import { cleanupUser,createTestUser,ensureSchemaReady } from './_setup.js';
 import { registerChurchDurableCareRehearsal } from '../src/routes/church-durable-care-rehearsal-routes.js';
 
 const path='/v1/modules/church-ops/industry-operations/private-adult-care-rehearsal';
 type Account=Awaited<ReturnType<typeof createTestUser>>;
-test('Signed synthetic adult chooses the exact replacement steward; no previous disposition follows the handoff',async()=>{
+test('Signed synthetic care checks the exact original consent principals and fails closed across suspension, membership and identity changes',async()=>{
   await ensureSchemaReady();
   process.env.SESSION_SECRET ||= 'church-durable-care-dummy-disposable-only';
   const {signToken}=await import('../src/lib/auth.js');
@@ -136,6 +136,52 @@ test('Signed synthetic adult chooses the exact replacement steward; no previous 
     assert.equal(await maintenance.purgeExpired(),11);
     assert.deepEqual(await counted(),[]);
     check(await request(id,adult),404);
+
+    const originalDeadline=new Date(now+7_200_000).toISOString();
+    const freshUntil=new Date(now+3_600_000).toISOString();
+    async function freshConsent(){
+      const created=check(await request('/invite',coordinator,{...input,consentExpiresAt:freshUntil,eraseAt:originalDeadline}),201).envelope;
+      const path='/'+created.id;
+      const granted=check(await request(path+'/consent',adult,{expectedVersion:created.version,decision:'grant',
+        stewardId:steward.id,witnessId:witness.id,explicitSharing:true}),200).envelope;
+      return {path,granted};
+    }
+    const activeCase=await freshConsent();
+    check(await request(activeCase.path,steward),200);
+    check(await request(activeCase.path,witness),200);
+    await db.update(users).set({status:'suspended'}).where(eq(users.id,adult.id));
+    check(await request(activeCase.path,steward),404);
+    check(await request(activeCase.path,witness),404);
+    check(await request(activeCase.path+'/resolve',steward,{expectedVersion:activeCase.granted.version,code:'staff-review-finished'}),404);
+    await db.update(users).set({status:'active',tokenVersion:adult.tokenVersion+1}).where(eq(users.id,adult.id));
+    adult.tokenVersion++;
+    check(await request(activeCase.path,witness),404); // old consent does not return after a credential/security epoch change
+    const selfAfterReset=check(await request(activeCase.path,adult),200).envelope;
+    assert.equal(selfAfterReset.consentExpiresAt,freshUntil);
+    check(await request(activeCase.path+'/consent',adult,{expectedVersion:selfAfterReset.version,decision:'withdraw'}),200);
+
+    const witnessCase=await freshConsent();
+    const seen=check(await request(witnessCase.path+'/resolve',steward,{expectedVersion:witnessCase.granted.version,code:'closed-no-action'}),201).envelope;
+    assert.ok(seen.disposition.id);
+    await db.update(users).set({tokenVersion:witness.tokenVersion+1}).where(eq(users.id,witness.id));
+    witness.tokenVersion++;
+    check(await request(witnessCase.path,steward),404);
+    check(await request(witnessCase.path,witness),404);
+    check(await request(witnessCase.path+'/witness',witness,{expectedVersion:seen.version,
+      dispositionId:seen.disposition.id,decision:'accept',confirmed:true}),404);
+
+    const membershipCase=await freshConsent();
+    await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,coordinator.currentTenantId),eq(tenantUsers.userId,adult.id)));
+    check(await request(membershipCase.path,steward),404);
+    await db.insert(tenantUsers).values({tenantId:coordinator.currentTenantId,userId:adult.id,role:'member'});
+    check(await request(membershipCase.path,witness),404);
+    check(await request(membershipCase.path,adult),404);
+    assert.equal(await maintenance.purgeExpired(),0); // denial never rewrites or advances the retained evidence/deadline
+    assert.equal((await counted()).length,4);
+    now=Date.parse(originalDeadline);
+    assert.equal(await maintenance.purgeExpired(),4);
+    assert.equal(await maintenance.purgeExpired(),0);
+    assert.deepEqual(await counted(),[]);
   }finally{
     await app.close();await disabled.close();await overlap.close();
     if(tenant)await db.delete(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenant),
