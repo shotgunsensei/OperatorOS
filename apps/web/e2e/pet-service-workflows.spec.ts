@@ -1646,15 +1646,18 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   const reservation=row('blocked-seat','class_enrollment','Class reservation','reserved',{classId:'review-class',petId:'moss'});
   const decoy=row('other-seat','class_enrollment','Class reservation','reserved',{classId:'review-class',petId:'another'});
   const records=[row('review-class','group_class','Reserved training','open',{classLabel:'Reserved training',date,startTime:'09:00',duration:45,capacity:3}),
-    row('moss','pet_profile','Moss','active',{}),row('another','pet_profile','Moss','active',{}),reservation,decoy];
+    row('moss','pet_profile','Moss','active',{}),row('another','pet_profile','Moss','active',{}),reservation,decoy,row('makeup','class_makeup','Issued make-up','approved',{enrollmentId:'other-seat'})];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   let version=2;
+  let decoyBlocked=false;
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()==='PATCH')writes.push(new URL(request.url()).pathname);});
   await page.route('**/class-readiness?*',async route=>{
     const request=route.request();
     expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({classId:'review-class',expectedVersion:'1'});
     await route.fulfill({json:{state:'checked',version:1,time:{date,localTime:'09:00',timeZone:null},entries:[
       {reservationId:'blocked-seat',reservationVersion:version,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear']},
-      {reservationId:'other-seat',reservationVersion:1,pet:'Moss',verdict:'checks_passed',reasons:[]},
+      {reservationId:'other-seat',reservationVersion:1,pet:'Moss',verdict:decoyBlocked?'blocked':'checks_passed',reasons:[]},
     ]}});
   });
   const group=page.getByRole('article',{name:'Reserved training'});
@@ -1668,8 +1671,7 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   await readiness.getByRole('button',{name:'Review blocked reservation'}).click();
   const selected=group.getByRole('group',{name:'Moss reservation'}).filter({hasText:'Selected from the readiness check'});
   await expect(selected).toBeFocused();
-  const writes:string[]=[];
-  page.on('request',request=>{if(request.method()==='PATCH')writes.push(new URL(request.url()).pathname);});
+  expect(writes).toEqual([]);
   page.once('dialog',dialog=>void dialog.dismiss());
   await selected.getByRole('button',{name:'Release seat'}).click();
   expect(writes).toEqual([]);
@@ -1680,6 +1682,13 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   await expect(group.getByText('Moss · Cancelled',{exact:true})).toBeVisible();
   expect(writes).toHaveLength(1);
   expect(records.find(row=>row.id==='other-seat')).toEqual(decoy);
+  decoyBlocked=true;
+  await readiness.getByRole('button',{name:'Check reserved roster'}).click();
+  await readiness.getByRole('button',{name:'Review blocked reservation'}).click();
+  const makeup=group.getByRole('group',{name:'Moss reservation'}).filter({hasText:'Selected from the readiness check'});
+  await expect(makeup.getByText('Release this issued reservation from Group class makeups.')).toBeVisible();
+  await expect(makeup.getByRole('button',{name:'Release seat'})).toHaveCount(0);
+  expect(writes).toHaveLength(1);
 });
 
 test('Pet managers check exact pre-class readiness on a phone without attendance changes',async({page})=>{

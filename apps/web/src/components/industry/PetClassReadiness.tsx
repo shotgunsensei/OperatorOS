@@ -56,7 +56,8 @@ export function PetClassReadiness({classId,version,tenantId,ready,canReview,onRe
         <strong>{item.pet} · {verdict[item.verdict]}</strong>
         <small>Reservation version {item.reservationVersion}</small>
         {item.reasons.length>0&&<ul style={{marginBlock:0,paddingInlineStart:20}}>{item.reasons.map(reason=><li key={reason}>{reasons[reason]}</li>)}</ul>}
-        {item.verdict==='blocked'&&canReview?.(item.reservationId,item.reservationVersion)&&
+        {item.verdict==='blocked'&&result.entries.filter(entry=>entry.reservationId===item.reservationId).length===1&&
+          canReview?.(item.reservationId,item.reservationVersion)&&
           <button type="button" disabled={!ready||working} style={buttonStyles.secondary}
             onClick={()=>onReview?.(item.reservationId,item.reservationVersion)}>Review blocked reservation</button>}
       </article>)}

@@ -91,8 +91,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     {sessions.map(session=>{
       const roster=seats.filter(row=>row.data.classId===session.id);
       const canReview=(id:string,version:number)=>Boolean(store.canManage&&canWrite&&tenantId&&
-        session.tenantId===tenantId&&session.status==='open'&&roster.some(row=>
-          row.tenantId===tenantId&&row.id===id&&row.version===version&&row.status==='reserved'));
+        session.tenantId===tenantId&&session.status==='open'&&roster.filter(row=>row.tenantId===tenantId&&row.id===id).length===1&&
+        roster.some(row=>row.tenantId===tenantId&&row.id===id&&row.version===version&&row.status==='reserved'));
       const rosterId=(id:string)=>'pet-class-reservation-'+session.id+'-'+id;
       const used=roster.filter(row=>row.status!=='cancelled').length;
       const waiting=waitlist.filter(row=>row.data.classId===session.id)
