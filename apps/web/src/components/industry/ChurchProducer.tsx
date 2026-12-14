@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ChurchProducerCueMonitor from './ChurchProducerCueMonitor';
 import { useEffect,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
@@ -109,24 +110,25 @@ export default function ChurchProducer(){
   const {working,error,setError,notice,setNotice,run}=useProducerWork();
   const [tenant,setTenant]=useState(''),[services,setServices]=useState<Service[]|null>(null),[view,setView]=useState<View|null>(null);
   const [pending,setPending]=useState<{serviceId:string;step:Step}|null>(null);
+  const [monitorService,setMonitorService]=useState<string|null>(null);
   const [holdReason,setHoldReason]=useState<HoldReason|' '>(' ');
   const [resumeReason,setResumeReason]=useState<ResumeReason|' '>(' ');
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setTenant('');setServices(null);setView(null);setPending(null);setNotice('');
+      setTenant('');setServices(null);setView(null);setPending(null);setMonitorService(null);setNotice('');
       setError('Organization changed. Load producer services again.');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
   },[setError,setNotice]);
   async function load(){
-    const active=getActiveTenantId();setServices(null);setView(null);
+    const active=getActiveTenantId();setServices(null);setView(null);setMonitorService(null);
     if(!active)throw new Error('Sign in and select an organization first.');
     const result=await api<{services:Service[]}>(active,'/mine');setTenant(active);setServices(result.services);
   }
   async function open(id:string){
-    setView(null);setHoldReason(' ');setResumeReason(' ');setView(await api<View>(tenant,'/mine/'+id));
+    setView(null);setMonitorService(null);setHoldReason(' ');setResumeReason(' ');setView(await api<View>(tenant,'/mine/'+id));
   }
   function choose(action:'acknowledge'|'advance'|'hold'|'resume'){
     if(!view||(action!=='acknowledge'&&!view.current))return;
@@ -160,8 +162,13 @@ export default function ChurchProducer(){
     {services?.length===0&&<p>No planned producer services are assigned to this account.</p>}
     {services?.map(service=><p key={service.id}><button type="button" disabled={working||!!pending}
       onClick={()=>void run(()=>open(service.id))}>{service.title} · {service.date} at {service.time}</button></p>)}
+    {monitorService&&<ChurchProducerCueMonitor key={tenant+':'+monitorService} tenantId={tenant} serviceId={monitorService}
+      exit={()=>{setMonitorService(null);setView(null);}}/>}
     {view&&<section aria-label="Assigned run sheet">
       <h2>{view.service.title}</h2><p>{view.complete} of {view.total} cues completed · Control v{view.control.version}</p>
+      {view.control.status==='active'&&view.current&&<button type="button" disabled={working||!!pending} onClick={()=>{
+        setMonitorService(view.service.id);setView(null);setNotice('');
+      }}>Open private Now/Next monitor</button>}
       {view.control.status==='offered'?<button type="button" disabled={working||!!pending} onClick={()=>choose('acknowledge')}>Review handoff acknowledgement</button>:<>
         {view.current?<article aria-label="Current cue">
           <h3>Now: {view.current.title}</h3><p>{view.current.time} · {view.current.lead}</p><p>{view.current.instruction}</p>

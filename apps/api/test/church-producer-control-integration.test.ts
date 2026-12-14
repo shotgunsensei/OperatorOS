@@ -56,6 +56,7 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     check(await cue('Bypass cue edit','09:30'),409);
     check(await api(second,producer),404);
     check(await api(outsider,producer),404);
+    for(const actor of [first,second,outsider,owner])check(await api(actor,producer+'/monitor'),404);
     const waiting=check(await api(first,producer),200);
     assert.equal(waiting.current,null);
     assert.equal(waiting.next,null);
@@ -67,6 +68,15 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const active=check(await api(first,producer),200);
     assert.equal(active.current.id,one.id);
     assert.equal(active.next.id,two.id);
+    const originalHistory=check(await api(owner,manager),200).history;
+    const monitor=await api(first,producer+'/monitor');
+    assert.equal(monitor.headers['cache-control'],'no-store');
+    const view=check(monitor,200);
+    assert.deepEqual(view,{serviceId:service.id,serviceRevision:service.version,controlRevision:active.control.version,
+      verifiedAt:view.verifiedAt,current:{id:one.id,revision:one.version,title:'First cue'},
+      next:{id:two.id,revision:two.version,title:'Second cue'},held:false});
+    assert.equal(new Date(view.verifiedAt).toISOString(),view.verifiedAt);
+    assert.deepEqual(check(await api(owner,manager),200).history,originalHistory);
     check(await api(first,producer,request('advance',active.control.version,{cueId:two.id,cueVersion:two.version})),409);
     const progress=request('advance',active.control.version,{cueId:one.id,cueVersion:one.version});
     const race=await Promise.all([api(first,producer,progress),api(first,producer,progress)]);
@@ -74,10 +84,16 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     const after=check(await api(first,producer),200);
     assert.equal(after.current.id,two.id);
     assert.equal(after.complete,1);
+    const advancedMonitor=check(await api(first,producer+'/monitor'),200);
+    assert.equal(advancedMonitor.controlRevision,after.control.version);
+    assert.deepEqual(advancedMonitor.current,{id:two.id,revision:two.version,title:'Second cue'});
+    assert.equal(advancedMonitor.next,null);
     check(await api(first,producer,request('advance',active.control.version,{cueId:two.id,cueVersion:two.version})),409);
     check(await assign(second,active.control.version),409);
     const transfer=check(await assign(second,after.control.version),200).control;
     check(await api(first,producer),404);
+    check(await api(first,producer+'/monitor'),404);
+    check(await api(second,producer+'/monitor'),404); // offered successor must accept controlling the service first
     check(await api(first,producer,progress),404);
     assert.deepEqual(check(await api(first,'/mine'),200).services,[]);
     check(await api(second,producer,request('acknowledge',transfer.version)),200);
@@ -86,6 +102,7 @@ test('Only exact named producer advances first cue and stale devices cannot cros
     check(await api(second,producer,finish),200);
     const finished=check(await api(second,producer),200);
     assert.equal(finished.current,null);
+    check(await api(second,producer+'/monitor'),404); // no current source, no synthetic playback state
     assert.equal(finished.complete,2);
     const history=check(await api(owner,manager),200).history as Array<{id:string;action:string;cueTitle:string;operatorUserId:string}>;
     assert.deepEqual(history.filter(row=>row.action==='advance').map(row=>[row.cueTitle,row.operatorUserId]),
