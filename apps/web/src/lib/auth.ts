@@ -3624,8 +3624,12 @@ export const foodRegisterApi = {
   confirmStopLedger:(tenant:string,stop:string,id:string,command:{basisDigest:string;allCashDrawers:true;reason:string})=>
     foodRegisterFetch<{id:string;contributionCents:number}>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/reviews/'+
       encodeURIComponent(id),'PUT',command),
-  stockSaleUsage:(tenant:string,station:string,after?:string)=>
-    foodRegisterFetch<{entries:FoodSaleUsageEntry[];nextCursor:string|null}>(tenant,stockPath(station)+'/sale-usage'+registerParams(after)),
+  stockSaleUsage:(tenant:string,station:string,after?:string,outcome?:'exceptions')=>{
+    const query=new URLSearchParams();
+    if(after)query.set('after',after);
+    if(outcome)query.set('outcome',outcome);
+    return foodRegisterFetch<{entries:FoodSaleUsageEntry[];nextCursor:string|null}>(tenant,stockPath(station)+'/sale-usage'+(query.size?'?'+query:''));
+  },
   stockMovements:(tenant:string,station:string,ingredient:string,after?:string)=>
     foodRegisterFetch<{movements:FoodStockMovement[];nextCursor:string|null}>(tenant,
       stockIngredient(station,ingredient)+'/movements'+registerParams(after)),

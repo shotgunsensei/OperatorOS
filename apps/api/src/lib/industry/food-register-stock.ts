@@ -209,18 +209,19 @@ export async function listStockMovements(s:Scope,ingredient:string,after?:string
   return {movements,nextCursor:page.rows.length>25?movements.at(-1)?.id??null:null};
 }
 
-export async function listRegisterSaleUsage(s:Scope,after?:string){
+export async function listRegisterSaleUsage(s:Scope,after?:string,outcome?:'exceptions'){
   await authorize(db,s,false);
   const marker=after??null;
+  const eligible=outcome==='exceptions'?sql` AND status<>'deducted'`:sql``;
   const observed=await db.execute<{
     receiptId:string|null;status:SaleUsageStatus;recordedAt:Date|string;cursorOk:boolean;
   }>(sql`WITH anchor AS (
-    SELECT recorded_at,receipt_id FROM food_register_sale_stock_usage WHERE ${scoped(s)} AND receipt_id=${marker}
+    SELECT recorded_at,receipt_id FROM food_register_sale_stock_usage WHERE ${scoped(s)}${eligible} AND receipt_id=${marker}
   )
   SELECT page.*,(${marker}::varchar IS NULL OR EXISTS(SELECT 1 FROM anchor)) AS "cursorOk"
   FROM (SELECT 1) base LEFT JOIN LATERAL (
     SELECT receipt_id AS "receiptId",status,recorded_at AS "recordedAt"
-    FROM food_register_sale_stock_usage WHERE ${scoped(s)}
+    FROM food_register_sale_stock_usage WHERE ${scoped(s)}${eligible}
       AND (${marker}::varchar IS NULL OR (recorded_at,receipt_id)<(SELECT recorded_at,receipt_id FROM anchor))
     ORDER BY recorded_at DESC,receipt_id DESC LIMIT 26
   ) page ON true ORDER BY page."recordedAt" DESC,page."receiptId" DESC`);

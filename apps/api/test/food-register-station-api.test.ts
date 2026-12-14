@@ -807,6 +807,15 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const dryReceipt=check(await call('POST',dry+'/cash',cashier,{operationId:'usage-shortage',expectedVersion:1,receivedCents:400}),200).receiptId;
     const dryStatus=check(await call('GET',usageList,manager),200).entries.find((e:{receiptId:string})=>e.receiptId===dryReceipt);
     assert.equal(dryStatus.status,'insufficient_stock');
+    const reviewOnly=usageList+'?outcome=exceptions';
+    assert.deepEqual(check(await call('GET',reviewOnly,manager),200).entries.map(
+      ({receiptId,status}:{receiptId:string;status:string})=>[receiptId,status]),[[dryReceipt,'insufficient_stock']]);
+    check(await call('GET',reviewOnly+'&after='+usedReceipt,manager),404);
+    assert.deepEqual(check(await call('GET',reviewOnly+'&after='+dryReceipt,manager),200).entries,[]);
+    check(await call('GET',usageList+'?outcome=paid',manager),400);
+    check(await call('GET',reviewOnly,cashier),403);
+    check(await call('GET',reviewOnly,outsider,undefined,outsider.currentTenantId),404);
+
     const dryPurchase=usageStock+'/drawers/'+usageDrawer+'/receipts/'+dryReceipt+'/cost-evidence';
     assert.deepEqual(check(await call('GET',dryPurchase,manager),200),
       {status:'untracked',reason:'insufficient_stock',estimatedCents:null,components:[]});

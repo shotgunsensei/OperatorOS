@@ -52,6 +52,40 @@ test('signed handback closes once with separate witnesses, leaves original picku
     assert.equal((await call('PATCH',scope+'/'+caseId,{expectedVersion:1,title:'Rewrite'})).statusCode,404);
     const [unchanged]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,stock.id));
     assert.deepEqual(unchanged,stock);
+    const past=(days:number)=>new Date(Date.now()-days*86_400_000).toISOString().slice(0,10);
+    const consignorId=ref(40);
+    const [terms]=await db.insert(moduleWorkflowItems).values({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',
+      itemType:'industry_v1:custody_terms',title:'Synthetic dated donation terms',status:'recorded',
+      data:{consignorId,effectiveOn:past(7),saleWindowDays:2,minimumNoticeDays:1,donationAllowed:true,sourceReference:'SYNTH-TERMS'}}).returning();
+    const originalDonation={consignorId,sku:'SYNTH-DONATION',custodyCause:'expiry_reviewed',handoffOn:today,handoffReference:'SYNTH-ACTUAL-DONATION',
+      noticeSentOn:past(3),noticeReference:'SYNTH-ORIGINAL-NOTICE',pickupDueOn:past(1),donationAuthorization:'SYNTH-WRITTEN-AUTH',
+      custodyTermsId:terms.id,custodyTermsSnapshot:JSON.stringify({intakeOn:past(6),expiresOn:past(4),minimumNoticeDays:1,donationAllowed:true})};
+    const [donated,legacy,copied]=await db.insert(moduleWorkflowItems).values([
+      originalDonation,{...originalDonation,custodyTermsId:null,custodyTermsSnapshot:null},{...originalDonation,consignorId:ref(41)},
+    ].map(data=>({tenantId:tenant,createdByUserId:owner.id,moduleSlug:'consignment',itemType:'industry_v1:stock_item',
+      title:'Synthetic original completed donation',status:'donated',data}))).returning();
+    const donation=scope+'/physical-handbacks/'+donated.id;
+    const donationReport={...report,expectedVersion:donated.version,reference:ref(6),reason:'reported_donation_documentation_gap'};
+    assert.equal((await call('GET',scope+'/physical-handbacks/'+legacy.id)).statusCode,404);
+    assert.equal((await call('GET',scope+'/physical-handbacks/'+copied.id)).statusCode,404);
+    assert.equal((await call('GET',donation,undefined,staff)).statusCode,403);
+    assert.equal((await call('GET',donation,undefined,outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('POST',donation,{...donationReport,reason:'reported_physical_return'})).statusCode,409);
+    assert.equal((await call('POST',donation,{...donationReport,expectedVersion:donated.version+1})).statusCode,409);
+    const dReported=await call('POST',donation,donationReport);
+    assert.equal(dReported.statusCode,201,dReported.body);
+    assert.equal(dReported.json().stockId,donated.id);
+    assert.equal(dReported.json().stage,'donated');
+    assert.equal(dReported.json().report.canConfirm,false);
+    assert.doesNotMatch(dReported.body,/SYNTH-WRITTEN-AUTH|SYNTH-ORIGINAL-NOTICE/);
+    const dClose={...close,reportId:dReported.json().report.id,expectedVersion:donated.version,reason:'verified_donation_documentation',reference:ref(7)};
+    assert.equal((await call('POST',donation,dClose)).statusCode,409);
+    assert.equal((await call('POST',donation,{...dClose,reportId:caseId},reviewer)).statusCode,409);
+    const dClosed=await Promise.all([call('POST',donation,dClose,reviewer),call('POST',donation,dClose,reviewer)]);
+    assert.deepEqual(dClosed.map(result=>result.statusCode).sort(),[200,201]);
+    assert.equal(dClosed[0].json().closure.outcome,'verified_donation_documentation');
+    const [originalAfterReview]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,donated.id));
+    assert.deepEqual(originalAfterReview,donated);
   }finally{
     await app?.close();
     const ids=people.map(u=>u.currentTenantId);

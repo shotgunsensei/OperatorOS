@@ -215,6 +215,38 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(result.budgetLeftCents,21995);
     assert.equal(result.commitments[0].actualCents,90050);
     assert.equal(result.unapprovedPlans.length,0);
+    const spare=expectStatus(await call(owner,'POST',cost,{...commitment,requestId:randomUUID(),amountCents:10000,sourceReference:'PO-SYN-2'}),201).record;
+    const invoice=expectStatus(await call(owner,'POST',cost,{...incurred,requestId:randomUUID(),commitmentId:spare.id,
+      amountCents:2000,sourceReference:'INVOICE-SYN-2'}),201).record;
+    const beforeRelease=expectStatus(await call(owner,'GET',cost),200);
+    assert.equal(beforeRelease.exposureCents,100050);
+    const summaryId=beforeRelease.commitments.find((r:{id:string})=>r.id===spare.id).releaseSourceSha256;
+    const release={action:'release_commitment',requestId:randomUUID(),commitmentId:spare.id,expectedCommitmentVersion:spare.version,
+      sourceSha256:summaryId,sourceReference:'RELEASE-SYN-2',occurredOn:today,reason:'Remaining internal planned exposure was released.'};
+    expectStatus(await call(staff,'POST',cost,release),404);
+    expectStatus(await call(other,'POST',cost,release),404);
+    expectStatus(await call(owner,'POST',cost,{...release,expectedCommitmentVersion:spare.version+1}),409);
+    expectStatus(await call(owner,'POST',cost,{...release,sourceSha256:'f'.repeat(64)}),409);
+    const releaseRace=await Promise.all([call(owner,'POST',cost,release),call(owner,'POST',cost,release)]);
+    assert.deepEqual(releaseRace.map(r=>r.statusCode).sort(),[200,201]);
+    const releaseReceipt=releaseRace[0].json().record;
+    assert.equal(releaseReceipt.data.releasedCents,8000);
+    assert.equal(releaseReceipt.data.actualCentsAtReview,2000);
+    assert.deepEqual(releaseRace[1].json().record,releaseReceipt);
+    const afterward=expectStatus(await call(owner,'GET',cost),200);
+    assert.equal(afterward.committedCents,80000);
+    assert.equal(afterward.exposureCents,92050);
+    const spareCurrent=afterward.commitments.find((r:{id:string})=>r.id===spare.id);
+    assert.deepEqual(spareCurrent.data,spare.data);
+    assert.equal(spareCurrent.release.id,releaseReceipt.id);
+    const forecast=expectStatus(await call(owner,'GET',cost+'/cost-to-complete'),200).source;
+    assert.equal(forecast.commitments.find((r:{id:string})=>r.id===spare.id).minimumRemainingCents,0);
+    assert.ok(afterward.actual.some((r:{id:string})=>r.id===invoice.id));
+    expectStatus(await call(owner,'POST',cost,{...incurred,requestId:randomUUID(),commitmentId:spare.id,
+      amountCents:100,sourceReference:'LATE-SYN-1'}),201);
+    const late=expectStatus(await call(owner,'GET',cost),200);
+    assert.equal(late.exposureCents,92150);
+    assert.equal(late.commitments.find((r:{id:string})=>r.id===spare.id).release.id,releaseReceipt.id);
     const records=expectStatus(await call(owner,'GET','/industry-operations'),200).records as Array<{id:string;status:string;version:number}>;
     assert.equal(records.find(x=>x.id===estimate.id)?.version,estimate.version);
     assert.equal(records.find(x=>x.id===estimate.id)?.status,'accepted');

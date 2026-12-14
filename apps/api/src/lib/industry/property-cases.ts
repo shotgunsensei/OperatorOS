@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { isPropertyPortalOnly } from './property-case-fence.js';
 
@@ -10,6 +11,15 @@ type Row = {
 };
 type FollowupRow={followup_id:string;note:string;received_at:Date};
 const followupReceipt=(row:FollowupRow)=>({id:row.followup_id,note:row.note,receivedAt:row.received_at.toISOString()});
+const closureDigest=(actor:PropertyActor,row:Row,notes:FollowupRow[])=>createHash('sha256')
+  .update(JSON.stringify(['hoa-resident-thread-closure-v1',actor.tenantId,row.case_id,row.version,actor.userId,
+    notes.map(note=>[note.followup_id,note.received_at.toISOString(),note.note])])).digest('hex');
+async function caseFollowups(client:PoolClient,tenant:string,caseId:string){
+  return (await client.query<FollowupRow>(`
+    SELECT followup_id,note,received_at FROM hoa_case_followups
+    WHERE tenant_id=$1 AND case_id=$2 ORDER BY received_at,followup_id LIMIT 51
+  `,[tenant,caseId])).rows;
+}
 type Event = 'resident_granted' | 'resident_revoked' | 'submitted' | 'reviewer_assigned' | 'reviewer_removed' | 'review_updated';
 
 export class PropertyCaseError extends Error {
@@ -204,16 +214,17 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async readFollowups(actor:PropertyActor, caseId:string, reviewerAllowed:boolean) {
+    async readFollowups(actor:PropertyActor, caseId:string, reviewerAllowed:boolean, forClosure=false) {
       return transaction(actor,async client=>{
         const row=await find(client,actor.tenantId,caseId);
         const isReporter=row.reporter_id===actor.userId && await resident(client,actor.tenantId,row.unit_id,actor.userId);
-        if(!isReporter && !(reviewerAllowed && await canReview(client,actor,row))) throw absent();
-        const history=await client.query<FollowupRow>(`
-          SELECT followup_id,note,received_at FROM hoa_case_followups
-          WHERE tenant_id=$1 AND case_id=$2 ORDER BY received_at,followup_id LIMIT 50
-        `,[actor.tenantId,caseId]);
-        return {followups:history.rows.map(followupReceipt)};
+        if((forClosure||!isReporter)&&!(reviewerAllowed&&await canReview(client,actor,row)))throw absent();
+        const notes=await caseFollowups(client,actor.tenantId,caseId);
+        if(forClosure&&notes.length>50)throw conflict();
+        return {followups:notes.slice(0,50).map(followupReceipt),...(forClosure?{closureBasis:{
+          caseId:row.case_id,caseVersion:row.version,noteCount:notes.length,
+          digest:row.status==='under_review'&&notes.length?closureDigest(actor,row,notes):null,
+        }}:{})};
       });
     },
 
@@ -326,11 +337,21 @@ export function propertyCaseService(pool: Pick<Pool,'connect'>) {
       });
     },
 
-    async updateReview(actor: PropertyActor, id:string, expectedVersion:number, status:'under_review'|'closed', update:string, internalNote:string|null) {
+    async updateReview(actor: PropertyActor, id:string, expectedVersion:number, status:'under_review'|'closed', update:string, internalNote:string|null,
+      thread:{enabled?:boolean;reviewedDigest?:string}={}) {
       return transaction(actor,async client=>{
         const row = await find(client,actor.tenantId,id,true);
         if (!(await canReview(client,actor,row))) throw absent();
         if (row.version !== expectedVersion || row.status === 'closed' || (status==='closed' && row.status!=='under_review')) throw conflict();
+        if(status==='closed'){
+          // The same case row lock serializes new resident notes and closure.
+          // Do not silently bypass already durable notes if their UI is disabled.
+          const table=thread.enabled||(await client.query<{present:boolean}>(
+            "SELECT to_regclass('hoa_case_followups') IS NOT NULL AS present")).rows[0]?.present;
+          const notes=table?await caseFollowups(client,actor.tenantId,id):[];
+          if(notes.length>50||(notes.length?(!thread.enabled||thread.reviewedDigest!==closureDigest(actor,row,notes)):
+            thread.reviewedDigest!==undefined))throw conflict();
+        }else if(thread.reviewedDigest!==undefined)throw conflict();
         const { rows } = await client.query<Row>(`
           UPDATE hoa_private_cases SET status=$3,public_note=$4,internal_note=$5,version=version+1,updated_at=now()
           WHERE tenant_id=$1 AND case_id=$2 RETURNING case_id,status,version,public_note

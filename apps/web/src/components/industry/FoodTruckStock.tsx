@@ -43,6 +43,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [history,setHistory]=useState<Awaited<ReturnType<typeof api.stockMovements>>|null>(null);
   const [waste,setWaste]=useState<Awaited<ReturnType<typeof api.stockWasteReview>>|null>(null);
   const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
+  const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
@@ -90,8 +91,11 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     setWaste(null);
     setWaste(await api.stockWasteReview(tenant,station));
   });
-  const loadUsage=(after?:string)=>void run(async()=>{
-    const result=await api.stockSaleUsage(tenant,station,after);
+  const loadUsage=(after?:string,view=usageView)=>void run(async()=>{
+    if(!after){setUsage(null);setUsageView(view);}
+    const result=await api.stockSaleUsage(tenant,station,after,view==='exceptions'?'exceptions':undefined);
+    if(view==='exceptions'&&result.entries.some(entry=>entry.status==='deducted'))
+      throw new Error('The returned page was not a stock exception review. Refresh before using it.');
     setUsage(prev=>({...result,entries:after?[...(prev?.entries??[]),...result.entries]:result.entries}));
   });
   function create(e:FormEvent<HTMLFormElement>){
@@ -191,16 +195,18 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
       </section>
       <section style={panel} aria-label="Cash sale ingredient usage">
         <h3>Cash sale ingredient usage</h3>
-        <button type="button" style={button} disabled={disabled} onClick={()=>loadUsage()}>
-          {usage?'Refresh cash usage':'View cash sale usage'}
-        </button>
-        {usage?.entries.length===0&&<p>No tracked paid cash receipts in this station.</p>}
+        <div role="group" aria-label="Cash usage view" style={row}>
+          <button type="button" style={button} disabled={disabled} aria-pressed={usageView==='all'} onClick={()=>loadUsage(undefined,'all')}>{usageView==='exceptions'?'Show all paid receipts':usage?'Refresh cash usage':'View cash sale usage'}</button>
+          <button type="button" style={button} disabled={disabled} aria-pressed={usageView==='exceptions'} onClick={()=>loadUsage(undefined,'exceptions')}>Ingredient exceptions</button>
+        </div>
+        {usageView==='exceptions'&&<p>These receipts were already paid. Ingredients were not deducted. Use the reason to review stock or recipes; do not charge the customer again.</p>}
+        {usage?.entries.length===0&&<p>{usageView==='exceptions'?'No recorded ingredient exceptions in this station.':'No tracked paid cash receipts in this station.'}</p>}
         {usage&&<ul>{usage.entries.map(entry=><li key={entry.receiptId} style={{overflowWrap:'anywhere'}}>
           <strong>{usageLabels[entry.status]??'Ingredient usage could not be confirmed.'}</strong>
           <p>Receipt {entry.receiptId} · <time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time></p>
         </li>)}</ul>}
         {usage?.nextCursor&&<button type="button" style={button} disabled={disabled}
-          onClick={()=>loadUsage(usage.nextCursor??undefined)}>Older cash usage</button>}
+          onClick={()=>loadUsage(usage.nextCursor??undefined)}>{usageView==='exceptions'?'Older exceptions':'Older cash usage'}</button>}
       </section>
       {stock&&<>
         <form key={formEpoch} aria-label="New ingredient" style={panel} onSubmit={create}>

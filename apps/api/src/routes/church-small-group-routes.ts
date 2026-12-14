@@ -75,6 +75,24 @@ async function retainedReleaseHistory(tx:Tx,tenantId:string,groupId:string,meeti
     sequence:row.data.sequence,previousId:row.data.previousId,recordedAt:row.createdAt}));
 }
 
+async function selfReleaseApproval(tx:Tx,actor:Actor,approvalId:string) {
+  const [approval]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_join'),
+    eq(items.id,approvalId),eq(items.createdByUserId,actor.userId),eq(items.status,'approved'))).limit(1);
+  if(!approval||approval.data.adultAttested!==true)throw missing();
+  const rosterId=id.safeParse(approval.data.approvedRosterId);
+  if(!rosterId.success)throw missing();
+  const links=await tx.select({id:items.id,data:items.data}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),
+    eq(items.status,'active'),eq(sql<string>`${items.data} ->> 'userId'`,actor.userId))).limit(2);
+  if(links.length!==1||links[0].data.volunteerId!==rosterId.data)throw missing();
+  return approval;
+}
+async function selfReleaseGroup(tx:Tx,actor:Actor,groupId:string) {
+  const [group]=await tx.select({id:items.id,version:items.version}).from(items).where(and(...scope(actor.tenantId,'church_small_group'),
+    eq(items.id,groupId),eq(items.status,'active'))).limit(1);
+  if(!group)throw missing();
+  return group;
+}
+
 export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
   const gate=async (request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
@@ -152,17 +170,42 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
       });
     }catch(e){return fail(reply,e);}
   });
-  app.post(base+'/roster-release',opts,async(request,reply)=>{
+  app.get(base+'/self-roster-release/:approvalId',opts,async(request,reply)=>{
     try{
-      const actor=auth(request),input=release.parse(request.body);
+      const actor=auth(request),{approvalId}=z.object({approvalId:id}).parse(request.params);
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);await member(tx,actor);
-        const group=await assignedGroup(tx,actor,input.groupId);
+        const approval=await selfReleaseApproval(tx,actor,approvalId);
+        const group=await selfReleaseGroup(tx,actor,id.parse(approval.data.groupId));
+        const [roster]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
+          eq(field('groupId'),group.id),eq(items.id,id.parse(approval.data.approvedMembershipId)))).limit(1);
+        if(!roster||roster.data.volunteerId!==approval.data.approvedRosterId)throw missing();
+        if(roster.status==='removed'){
+          const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,releaseKind),eq(field('groupId'),group.id),
+            eq(field('memberId'),roster.id),eq(items.status,'recorded'),
+            eq(sql<string>`${items.data} ->> 'approvedRequestId'`,approval.id))).limit(1);
+          if(!prior)throw missing();
+          return {receipt:released(prior)};
+        }
+        if(roster.status!=='assigned')throw missing();
+        return {basis:{groupId:group.id,groupVersion:group.version,memberId:roster.id,memberVersion:roster.version,
+          approvedRequestId:approval.id,approvedRequestVersion:approval.version}};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  for(const selfRelease of [false,true])app.post(base+(selfRelease?'/self-roster-release':'/roster-release'),opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),input=release.parse(request.body);
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const own=selfRelease?await selfReleaseApproval(tx,actor,input.approvedRequestId):null;
+        if(own&&(own.data.groupId!==input.groupId||own.data.approvedMembershipId!==input.memberId||input.reason!=='member-request'))throw missing();
+        const group=selfRelease?await selfReleaseGroup(tx,actor,input.groupId):await assignedGroup(tx,actor,input.groupId);
         const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,releaseKind),
           eq(items.createdByUserId,actor.userId),eq(field('requestId'),input.requestId))).limit(1);
         if(prior){
           if(Object.entries(input).some(([key,value])=>prior.data[key]!==value))throw conflict('This exact roster release reference was already used.');
-          return {receipt:released(prior)};
+          return {created:false,receipt:released(prior)};
         }
         if(group.version!==input.groupVersion)throw conflict('The assigned group changed. Reload its exact roster.');
         const [roster]=await tx.select().from(items).where(and(...scope(actor.tenantId,'church_small_group_member'),
@@ -185,8 +228,9 @@ export async function registerChurchSmallGroupRoutes(app:FastifyInstance) {
         const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
           itemType:'industry_v1:'+releaseKind,title:'Private adult small-group membership release',status:'recorded',
           data:{...input,releasedMembershipVersion:saved.version}}).returning();
-        return reply.code(201).send({receipt:released(receipt)});
+        return {created:true,receipt:released(receipt)};
       });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
   app.post(base+'/record',opts,async(request,reply)=>{

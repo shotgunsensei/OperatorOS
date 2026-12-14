@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {db} from '../db.js';
 import {moduleWorkflowItems as items} from '../schema.js';
 import {activePetWorker} from '../lib/industry/pet-workers.js';
+import {petOwnerCareAddendum} from '../lib/industry/pet-care-owner-addendum.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 const slug='pet-service-manager',proposalType='industry_v1:private_care_correction',decisionType='industry_v1:private_care_correction_decision';
@@ -17,7 +18,7 @@ const options:Record<Field,readonly string[]>={
   activity:['completed','adapted','not_applicable'],
   condition:['settled','needs_followup','not_observed'],
 };
-const query=z.object({visitId:id,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version)}).strict();
+const query=z.object({visitId:id,expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version),ownerAddendumProposal:id.optional()}).strict();
 const exact={visitId:id,expectedVersion:version};
 const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('propose'),...exact,field:z.enum(fields),value:z.string().max(22),verified:z.literal(true)}).strict(),
@@ -71,9 +72,17 @@ export function registerPetCareCorrection(app:FastifyInstance,path:string,guards
         decision&&(!proposal||decision.data.proposalId!==proposal.id||decision.createdByUserId===completer.data||
           !['approved','declined'].includes(decision.status)||!observed(decision.data.recordedAt)||
           String(decision.data.recordedAt)<String(proposal.data.recordedAt)))return {status:409,body:changed};
+      const canDownload=(d:typeof decision|undefined)=>manager&&data.shareCareChecklist===true&&d?.status==='approved';
+      if('ownerAddendumProposal' in input&&input.ownerAddendumProposal){
+        if(!canDownload(decision)||!field.success||!proposal||proposal.id!==input.ownerAddendumProposal)
+          return {status:404,body:notFound};
+        const content=petOwnerCareAddendum(data.date,field.data,proposal.data.original,proposal.data.corrected);
+        if(!content)return {status:409,body:changed};
+        return {status:200,body:{visitId:visit.id,visitVersion:visit.version,proposalId:proposal.id,content}};
+      }
       const view=(p:typeof proposal|undefined,d?:typeof decision)=>({visitVersion:visit.version,original,
         state:d?.status??(p?'pending':'none'),canPropose:worker&&!p,canApprove:manager&&actorId!==completer.data&&eligible&&!!p&&!d,
-        canDecline:manager&&actorId!==completer.data&&!!p&&!d,
+        canDecline:manager&&actorId!==completer.data&&!!p&&!d,canDownloadOwnerAddendum:canDownload(d),
         proposal:p?{id:p.id,field:p.data.field,original:p.data.original,corrected:p.data.corrected}:null});
       if(!('action' in input))return {status:200,body:view(proposal,decision)};
       const recordedAt=new Date().toISOString();

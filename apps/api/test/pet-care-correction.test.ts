@@ -69,6 +69,9 @@ test('signed Pet completing worker proposes one exact internal correction and in
     assert.deepEqual(race[1].json(),pending);
     assert.deepEqual(pending.proposal,{id:proposalId,field:'activity',original:'completed',corrected:'adapted'});
     assert.equal(pending.canApprove,false);
+    const addendum=(id=proposalId,rev=done.version)=>endpoint+'?'+new URLSearchParams({
+      visitId:done.id,expectedVersion:String(rev),ownerAddendumProposal:id});
+    check(await req('GET',addendum()),404);
     const verification=check(await req('GET',url),200);
     assert.equal(verification.canApprove,true);assert.equal(verification.canPropose,false);
     const review={...args,action:'decide',proposalId,outcome:'approved'};
@@ -79,6 +82,17 @@ test('signed Pet completing worker proposes one exact internal correction and in
     check(await req('POST',endpoint,manager,{...review,outcome:'declined'}),409);
     check(await moduleWorker({...proposed,field:'condition',value:'needs_followup'}),409);
     assert.equal(check(await req('GET',url,workerAccount),200).state,'approved');
+    assert.equal(check(await req('GET',url),200).canDownloadOwnerAddendum,true);
+    check(await req('GET',addendum(),workerAccount),404);
+    check(await req('GET',addendum(),otherManager,undefined,otherManager.currentTenantId),404);
+    check(await req('GET',addendum(done.id)),404);
+    check(await req('GET',addendum(proposalId,arrived.version)),404);
+    const download=await req('GET',addendum());
+    assert.equal(download.headers['cache-control'],'private, no-store');
+    assert.deepEqual(check(download,200),{visitId:done.id,visitVersion:done.version,proposalId,content:
+      'Visit checklist correction\nVisit date: '+date+'\nPlanned activity: Completed → Adapted\n'+
+      'This addendum corrects one checklist observation. Keep the original visit report with it.\n'});
+    assert.doesNotMatch(download.body,/PRIVATE|Historical owner summary|workerId|household|notes/);
     const records=check(await req('GET',ops,manager),200).records;
     assert.equal(records.some((row:any)=>String(row.kind).startsWith('private_care_correction')),false);
     check(await req('PATCH',ops+'/'+proposalId,manager,{expectedVersion:1,title:'Unsafe edit'}),404);
@@ -88,6 +102,17 @@ test('signed Pet completing worker proposes one exact internal correction and in
     const saved=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,tenantId),
       inArray(moduleWorkflowItems.itemType,['industry_v1:private_care_correction','industry_v1:private_care_correction_decision'])));
     assert.equal(saved.length,2);assert.doesNotMatch(JSON.stringify(saved.map(row=>row.data)),/PRIVATE|Historical owner summary/);
+    const privateBooking=await post('service_booking','Synthetic unshared visit',{petId:pet.id,date,startTime:'10:00',duration:30,
+      staff:workerAccount.name,location:'PRIVATE address',instruction:'',followUp:'',workerQualificationId:worker.id});
+    const privateArrived=await patch(privateBooking,workerAccount,{status:'arrived'});
+    const privateDone=await patch(privateArrived,workerAccount,{status:'completed',data:{followUp:'No follow-up needed.',careWater:'offered',
+      careActivity:'completed',careCondition:'settled',shareCareChecklist:false}});
+    const privateArgs={visitId:privateDone.id,expectedVersion:privateDone.version};
+    const privateProposal=check(await moduleWorker({...proposed,...privateArgs}),201).proposal.id;
+    const privateApproved=check(await req('POST',endpoint,manager,{...review,...privateArgs,proposalId:privateProposal}),201);
+    assert.equal(privateApproved.canDownloadOwnerAddendum,false);
+    check(await req('GET',endpoint+'?'+new URLSearchParams({visitId:privateDone.id,
+      expectedVersion:String(privateDone.version),ownerAddendumProposal:privateProposal})),404);
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);

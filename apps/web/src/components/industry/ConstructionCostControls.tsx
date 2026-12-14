@@ -10,7 +10,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {estimateDollarsToCents} from './field-service-reports';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Entry={id:string;version?:number;title:string;data:Fields;actualCents?:number};
+type Entry={id:string;version?:number;title:string;data:Fields;actualCents?:number;release?:{id:string;data:Fields}|null;releaseSourceSha256?:string|null};
 type Plan={id:string;title:string;version:number;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
 type Comparison={sha256:string;estimate:{id:string;version:number;recordedAcceptanceDate:string;recordedAcceptanceReference:string};
   proposal:{id:string;version:number;title:string;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
@@ -118,7 +118,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
       <dl><dt>Locked accepted estimate</dt><dd>{money(ledger.baselineCents)}</dd>
         <dt>Written change-order impact</dt><dd>{money(ledger.changeCents)}</dd>
         <dt>Approved job budget</dt><dd>{money(ledger.budgetCents)}</dd>
-        <dt>Recorded trade commitments</dt><dd>{money(ledger.committedCents)}</dd>
+        <dt>Open recorded trade commitments</dt><dd>{money(ledger.committedCents)}</dd>
         <dt>Recorded incurred costs</dt><dd>{money(ledger.actualCents)}</dd>
         <dt>Cost exposure (higher of committed or incurred, per trade)</dt><dd>{money(ledger.exposureCents)}</dd>
         <dt>Budget left after cost exposure</dt><dd>{money(ledger.budgetLeftCents)}</dd>
@@ -180,7 +180,22 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
       {ledger.commitments.map(r=><article key={r.id} style={{...form,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
         <h6>{r.title}</h6>
         <p>{String(r.data.description)} · {String(r.data.sourceReference)}</p>
-        <p>Committed {money(Number(r.data.amountCents))} · Incurred {money(r.actualCents??0)}</p>
+        <p>Originally committed {money(Number(r.data.amountCents))} · Incurred {money(r.actualCents??0)}</p>
+        {r.release&&<p>Internal release: {money(Number(r.release.data.releasedCents))} released after {money(Number(r.release.data.actualCentsAtReview))}
+          {' '}recorded incurred at review · {String(r.release.data.sourceReference)}. Actual costs, including late receipts, remain in exposure.</p>}
+        {canWrite&&r.version!==undefined&&r.releaseSourceSha256&&!r.release&&Number(r.data.amountCents)>(r.actualCents??0)&&<details>
+          <summary>Release unused internal commitment</summary>
+          <form style={form} onSubmit={e=>save(e,f=>({action:'release_commitment',commitmentId:r.id,expectedCommitmentVersion:Number(r.version),
+            sourceSha256:String(r.releaseSourceSha256),sourceReference:field(f,'releaseRef'),occurredOn:field(f,'releaseOn'),reason:field(f,'releaseReason')}),
+            'Unused planned exposure was released. Original commitment and actual costs were kept.')}>
+            <p>Release {money(Number(r.data.amountCents)-(r.actualCents??0))} from this internal forecast only. This does not cancel a contract or PO or record a payment.</p>
+            <label>Documented release reference <input name="releaseRef" required minLength={2} maxLength={240}/></label>
+            <label>Internal release date <input name="releaseOn" type="date" defaultValue={today()} max={today()} required/></label>
+            <label>Reason for releasing unused exposure <textarea name="releaseReason" required minLength={6} maxLength={550}/></label>
+            <label><input type="checkbox" required/> I checked the source and exact recorded actuals for this internal release.</label>
+            <button style={buttonStyles.secondary} type="submit" disabled={working}>Record internal commitment release</button>
+          </form>
+        </details>}
         {!!r.actualCents&&r.actualCents>Number(r.data.amountCents)&&<p>Over commitment by {money(r.actualCents-Number(r.data.amountCents))}</p>}
         <ul>{ledger.actual.filter(a=>a.data.commitmentId===r.id).map(a=><li key={a.id}>{String(a.data.occurredOn)} · {String(a.data.sourceReference)}
           {' · '}{money(Number(a.data.amountCents))}</li>)}</ul>

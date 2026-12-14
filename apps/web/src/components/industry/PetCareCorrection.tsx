@@ -13,7 +13,7 @@ const options:Record<Field,Record<string,string>>={
 };
 const labels={none:'No correction recorded',pending:'Worker correction awaiting independent manager review',
   approved:'Internal correction approved',declined:'Internal correction declined'};
-type View={visitVersion:number;original:Record<Field,string>;state:keyof typeof labels;canPropose:boolean;canApprove:boolean;canDecline:boolean;
+type View={visitVersion:number;original:Record<Field,string>;state:keyof typeof labels;canPropose:boolean;canApprove:boolean;canDecline:boolean;canDownloadOwnerAddendum?:boolean;
   proposal:{id:string;field:Field;original:string;corrected:string}|null};
 type Command={action:'propose';field:Field;value:string;verified:true}|{action:'decide';proposalId:string;outcome:'approved'|'declined'};
 
@@ -41,6 +41,28 @@ export function PetCareCorrection({tenantId,visitId,version,ready}:{
     }catch(error){if(!controller.signal.aborted)setError(error instanceof Error?error.message:'Could not confirm correction.');}
     finally{if(!controller.signal.aborted){pending.current=null;setBusy(false);}}
   }
+  async function downloadOwnerAddendum(){
+    const proposalId=view?.proposal?.id;
+    if(!ready||pending.current||!view?.canDownloadOwnerAddendum||!proposalId||getActiveTenantId()!==tenantId)return;
+    const controller=new AbortController();pending.current=controller;
+    setBusy(true);setError('');
+    try{
+      const query=new URLSearchParams({visitId,expectedVersion:String(version),ownerAddendumProposal:proposalId});
+      const response=await fetch(endpoint+'?'+query,{credentials:'same-origin',cache:'no-store',
+        headers:{'X-Tenant-Id':tenantId},signal:controller.signal});
+      if(!response.ok)throw new Error('The approved addendum could not be verified. Check the exact completed visit again.');
+      const file=await response.json() as {visitId?:string;visitVersion?:number;proposalId?:string;content?:string};
+      if(file.visitId!==visitId||file.visitVersion!==version||file.proposalId!==proposalId||
+        typeof file.content!=='string'||!file.content.startsWith('Visit checklist correction\n')||file.content.length>320)
+        throw new Error('The addendum did not match this visit and correction.');
+      if(controller.signal.aborted||getActiveTenantId()!==tenantId)return;
+      const url=URL.createObjectURL(new Blob([file.content],{type:'text/plain;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download='visit-checklist-correction.txt';
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){
+      if(!controller.signal.aborted){setView(null);setError(error instanceof Error?error.message:'No addendum was downloaded.');}
+    }finally{if(!controller.signal.aborted){pending.current=null;setBusy(false);}}
+  }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(view?.canPropose&&Object.hasOwn(options[field],value)&&value!==view.original[field]&&new FormData(event.currentTarget).has('verified'))
@@ -48,7 +70,7 @@ export function PetCareCorrection({tenantId,visitId,version,ready}:{
   }
   return <section aria-label="Internal completed checklist correction" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>
     <strong>Correct a recorded checklist choice</strong>
-    <p style={{color:semantic.textMuted}}>The completing worker can propose one corrected choice for independent review. The original report and any shared copy remain unchanged.</p>
+    <p style={{color:semantic.textMuted}}>The completing worker can propose one corrected choice for independent review. The original report and any shared copy remain unchanged. A manager can separately download an approved addendum for a checklist already shared.</p>
     <button type="button" style={buttonStyles.secondary} disabled={!ready||busy} onClick={()=>void run()}>Check checklist correction</button>
     {error&&<p role="alert">{error}</p>}
     {view&&<><p role="status">{labels[view.state]}</p>
@@ -67,6 +89,8 @@ export function PetCareCorrection({tenantId,visitId,version,ready}:{
       </form>}
       {view.proposal&&view.canApprove&&<button type="button" style={buttonStyles.primary} disabled={!ready||busy}
         onClick={()=>void run({action:'decide',proposalId:view.proposal!.id,outcome:'approved'})}>Approve internal correction</button>}
+      {view.proposal&&view.canDownloadOwnerAddendum&&<button type="button" style={buttonStyles.secondary} disabled={!ready||busy}
+        onClick={()=>void downloadOwnerAddendum()}>Download owner checklist addendum</button>}
       {view.proposal&&view.canDecline&&<button type="button" style={buttonStyles.secondary} disabled={!ready||busy}
         onClick={()=>void run({action:'decide',proposalId:view.proposal!.id,outcome:'declined'})}>Decline internal correction</button>}
     </>}

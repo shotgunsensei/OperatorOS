@@ -272,6 +272,17 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     expect(approved.status()).toBe(201);
     expect(JSON.stringify(await approved.json())).not.toContain(privateFollowUp);
     await expect(managerCard.getByRole('status')).toHaveText('Internal correction approved');
+    const download=page.waitForEvent('download');
+    await managerCard.getByRole('button',{name:'Download owner checklist addendum',exact:true}).click();
+    const localAddendum=await (await download).path();
+    if(!localAddendum)throw new Error('Owner addendum download missing');
+    const addendum=await readFile(localAddendum,'utf8');
+    expect(addendum).toContain('Planned activity: Completed → Adapted');
+    expect(addendum).toContain('Keep the original visit report with it.');
+    expect(addendum).not.toContain(privateFollowUp);
+    expect(addendum).not.toContain(workerName);
+    expect(addendum).not.toContain(tenant);
+
     const replay=await sameOrigin(page,tenant,correctionPath,'POST',{...exact,action:'decide',outcome:'approved',proposalId:first.proposal.id});
     expect(replay.status).toBe(200);
     expect(replay.body.state).toBe('approved');

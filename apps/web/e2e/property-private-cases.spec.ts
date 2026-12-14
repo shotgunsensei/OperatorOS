@@ -10,7 +10,7 @@ const unit={id:randomUUID(),property:'Synthetic Pines',code:'B-17'};
 const description='A synthetic concern that must not enter the general HOA work list.';
 
 async function installBundle(context:BrowserContext, fixture:(request:{
-  path:string;method:string;headers:Record<string,string>;body:unknown;
+  path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
 })=>{status:number;body?:unknown;abort?:boolean}, target:'portal'|'entry'='portal') {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
@@ -35,7 +35,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
     if(!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
-    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
     if(result.abort)return route.abort('failed');
     return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
   });
@@ -151,4 +151,55 @@ test('resident retries a lost follow-up with its original key and sees just one 
   await expect(page.getByText(note,{exact:true})).toHaveCount(1);
   await expect(page.getByLabel('Follow-up note')).toHaveValue('');
   expect(calls).toBe(2);
+});
+
+test('390px closure explicitly confirms the exact resident follow-ups; changed notes force rereview',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),first='1'.repeat(64),second='2'.repeat(64),review='/'+id+'/review';
+  let version=4,closed=false,writes=0;
+  const reporting='Synthetic resident update after checking the repair.';
+  await installBundle(context,({path,method,body,query})=>{
+    const row={id,status:closed?'closed':'under_review',version,update:'Review started'};
+    if(path==='/access')return {status:200,body:{portalOnly:true,canReview:true,followups:true}};
+    if(path==='/mine')return {status:200,body:{units:[],reports:[]}};
+    if(path==='/assigned')return {status:200,body:{assigned:[row]}};
+    if(path===review&&method==='GET')return {status:200,body:{...row,description,internalNote:null}};
+    if(path==='/'+id+'/follow-ups'){
+      expect(query.get('forClosure')).toBe('1');
+      const followups=version===4?[{id:'first',note:'First resident follow-up.',receivedAt:'2026-12-13T00:00:00Z'}]:
+        [{id:'first',note:'First resident follow-up.',receivedAt:'2026-12-13T00:00:00Z'},{id:'second',note:'New resident concern before closure.',receivedAt:'2026-12-13T01:00:00Z'}];
+      return {status:200,body:{followups,closureBasis:{caseId:id,caseVersion:version,noteCount:followups.length,digest:version===4?first:second}}};
+    }
+    if(path===review&&method==='PATCH'){
+      writes++;
+      expect(body).toEqual({expectedVersion:version,status:'closed',residentUpdate:reporting,internalNote:null,
+        followupReview:{digest:version===4?first:second,confirmed:true}});
+      if(version===4){version=5;return {status:409};}
+      closed=true;version=6;return {status:200,body:{id,status:'closed',version,update:reporting}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('button',{name:'Assigned reviews'}).click();
+  const open=page.getByRole('button',{name:new RegExp(id)});
+  const save=page.getByRole('button',{name:'Save review'});
+  await open.click();
+  await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('closed');
+  await page.getByLabel('Update the resident will see').fill(reporting);
+  await expect(save).toBeDisabled();
+  expect(writes).toBe(0);
+  await page.getByRole('checkbox',{name:'I reviewed these exact resident follow-ups before closing.'}).check();
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('The report changed');
+  await open.click();
+  await expect(page.getByText('New resident concern before closure.')).toBeVisible();
+  await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('closed');
+  await page.getByLabel('Update the resident will see').fill(reporting);
+  await expect(save).toBeDisabled();
+  await page.getByRole('checkbox',{name:'I reviewed these exact resident follow-ups before closing.'}).check();
+  await save.click();
+  await expect(page.getByText('Review saved.')).toBeVisible();
+  await expect(open).toContainText('Closed');
+  expect(writes).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

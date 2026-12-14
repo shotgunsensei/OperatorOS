@@ -25,6 +25,7 @@ const costRoute=root+'/drawers/:drawerId/receipts/:receiptId/cost-evidence';
 const menu=station.extend({menuId:stockId});
 const recipe=menu.extend({recipeId:stockId});
 const page=z.object({after:stockId.optional()}).strict();
+const saleUsagePage=page.extend({outcome:z.literal('exceptions').optional()}).strict();
 const forRecipe=page.extend({itemId:recipeKey,variantId:recipeKey});
 const empty=z.object({}).strict();
 
@@ -158,9 +159,9 @@ export async function registerFoodRegisterStockRoutes(app:FastifyInstance) {
     }catch(error){return fail(request,reply,error);}
   });
   app.get(root+'/sale-usage',guard,async(request,reply)=>{
-    const path=station.safeParse(request.params),query=page.safeParse(request.query);
+    const path=station.safeParse(request.params),query=saleUsagePage.safeParse(request.query);
     if(!path.success||!query.success)return invalid(reply);
-    try{return await listRegisterSaleUsage(scope(request,path.data.stationId),query.data.after);}
+    try{return await listRegisterSaleUsage(scope(request,path.data.stationId),query.data.after,query.data.outcome);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(recipePath,guard,async(request,reply)=>{

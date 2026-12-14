@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { databasePool, db } from '../../src/db.js';
 import { moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess, users as accounts } from '../../src/schema.js';
 import { applyPropertyCasesSchema, applyPropertyCaseFollowupSchema, verifyPropertyCaseFollowupSchema } from '../../src/lib/industry/property-cases-db.js';
+import { applyPropertyVendorWorkSchema } from '../../src/lib/industry/property-vendor-work.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from '../_setup.js';
 
 const slug='hoa-property-management';
@@ -23,6 +24,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
   `,[dbTarget.pathname.slice(1)]);
   assert.equal(safety.rows[0]?.safe,true);
   await applyPropertyCasesSchema(databasePool);
+  await applyPropertyVendorWorkSchema(databasePool);
   await applyPropertyCaseFollowupSchema(databasePool);
   await applyPropertyCaseFollowupSchema(databasePool);
   await verifyPropertyCaseFollowupSchema(databasePool);
@@ -174,6 +176,33 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
     assert.equal((await call('PATCH','/'+id+'/review',reviewer,{
       expectedVersion:3,status:'closed',residentUpdate:'Did not read follow-up',internalNote:null,
     })).statusCode,409);
+    const closure='/'+id+'/review', closurePath=path+'?forClosure=1';
+    const proposed={expectedVersion:4,status:'closed',residentUpdate:'Synthetic repair reviewed.',internalNote:'Private close note.'};
+    assert.equal((await call('PATCH',closure,reviewer,proposed)).statusCode,409);
+    const firstRead=await call('GET',closurePath,reviewer);
+    assert.equal(firstRead.statusCode,200,firstRead.body);
+    assert.equal(firstRead.headers['cache-control'],'no-store');
+    const priorBasis=firstRead.json().closureBasis;
+    assert.deepEqual([priorBasis.caseId,priorBasis.caseVersion,priorBasis.noteCount],[id,4,1]);
+    assert.match(priorBasis.digest,/^[a-f0-9]{64}$/);
+    assert.equal((await call('GET',closurePath,resident)).statusCode,404);
+    assert.equal((await call('GET',closurePath,manager)).statusCode,404);
+    assert.equal((await call('GET',closurePath,vendor)).statusCode,404);
+    assert.equal((await call('GET',closurePath,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const later=await call('PUT',path+'/'+randomUUID(),resident,{note:'Synthetic later detail before the reviewer closes.'});
+    assert.equal(later.statusCode,201,later.body);
+    const confirm={...proposed,expectedVersion:5,followupReview:{digest:priorBasis.digest,confirmed:true}};
+    assert.equal((await call('PATCH',closure,reviewer,confirm)).statusCode,409);
+    const currentBasis=(await call('GET',closurePath,reviewer)).json().closureBasis;
+    assert.equal(currentBasis.noteCount,2);
+    assert.equal(currentBasis.caseVersion,5);
+    assert.notEqual(currentBasis.digest,priorBasis.digest);
+    assert.equal((await call('PATCH',closure,reviewer,{...confirm,followupReview:{digest:currentBasis.digest,confirmed:false}})).statusCode,400);
+    const closed=await call('PATCH',closure,reviewer,{...confirm,followupReview:{digest:currentBasis.digest,confirmed:true}});
+    assert.equal(closed.statusCode,200,closed.body);
+    assert.deepEqual((await call('GET','/'+id,resident)).json(),{id,status:'closed',version:6,update:'Synthetic repair reviewed.'});
+    assert.doesNotMatch(closed.body,/digest|Private close note/);
+    assert.equal((await call('GET',path,resident)).json().closureBasis,undefined);
     assert.equal((await call('PUT','/portal-only/'+reviewer.id,manager,{})).statusCode,200);
     assert.equal((await readGeneric(reviewer,'work-items')).json().code,'HOA_PORTAL_ONLY');
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(and(
@@ -186,7 +215,7 @@ test('private HOA case HTTP boundary rejects unrelated and revoked sessions and 
       expectedVersion:3,status:'closed',residentUpdate:'Not allowed',internalNote:null,
     })).statusCode,403);
     assert.equal((await call('GET',path,reviewer)).statusCode,404);
-    const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:4,reviewerId:null});
+    const removed=await call('PUT','/'+id+'/reviewer',manager,{expectedVersion:6,reviewerId:null});
     assert.equal(removed.statusCode,200,removed.body);
     assert.equal((await call('GET','/'+id+'/review',reviewer)).statusCode,404);
     assert.equal((await call('PUT','/residency/'+unit.id+'/'+resident.id,manager,{active:false})).statusCode,200);

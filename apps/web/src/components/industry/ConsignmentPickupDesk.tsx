@@ -41,7 +41,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
     <p>Original pickup deadline: {due??'Evidence missing'} UTC</p>
     <p>Recorded notice: {notice??'Evidence missing'} UTC · {String(item.data.noticeReference??'No reference')}</p>
     {complete&&<p>Actual handoff: {String(item.data.handoffOn??'Evidence missing')} UTC · {String(item.data.handoffReference??'No reference')}</p>}
-    {item.status==='picked_up'&&<ConsignmentPhysicalHandback key={item.id} tenantId={tenantId} stockId={item.id} canEdit={canEdit}/>}
+    {['picked_up','donated'].includes(item.status)&&<ConsignmentPhysicalHandback key={tenantId+':'+item.id+':'+item.version} tenantId={tenantId} stockId={item.id} canEdit={canEdit} donation={item.status==='donated'}/>}
     {latest&&!complete&&<p>Next internal check: {String(latest.data.nextCheckOn)} UTC · {outcome[String(latest.data.outcome)]}</p>}
     <button type="button" style={buttonStyles.secondary} onClick={()=>onOpen(item.id)}>Open original custody record</button>
     {!complete&&valid&&<form aria-label={'Review pickup '+String(item.data.sku)} style={panel} onSubmit={save}>

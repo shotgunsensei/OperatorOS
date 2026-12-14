@@ -31,6 +31,13 @@ type Choice={id:string;name:string};
 type Mode='resident'|'reviewer'|'manager';
 type Overview={units?:Unit[];reports?:Receipt[];assigned?:Receipt[];routing?:RouteItem[]};
 type Followup={id:string;note:string;receivedAt:string};
+type ClosureBasis={caseId:string;caseVersion:number;noteCount:number;digest:string|null};
+type Thread={caseId:string;notes:Followup[];closureBasis?:ClosureBasis};
+const reviewedThread=(item:Review,thread:Thread|null)=>{
+  const basis=thread?.closureBasis;
+  return thread?.caseId===item.id&&basis?.caseId===item.id&&basis.caseVersion===item.version&&basis.noteCount===thread.notes.length&&
+    typeof basis.digest==='string'&&/^[a-f0-9]{64}$/.test(basis.digest)?basis.digest:null;
+};
 type CaseAccess={portalOnly:boolean;canReview:boolean;canRoute?:boolean;followups?:boolean;canVendorWork?:boolean;canDispatchVendorWork?:boolean};
 type Props={tenantId:string;mode:Mode;followups?:boolean;reviewerChoices?:Choice[];unitChoices?:Choice[];residentChoices?:Choice[]};
 class CaseError extends Error {
@@ -73,7 +80,9 @@ export default function PropertyPrivateCases(props:Props) {
 function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],residentChoices=[]}:Props) {
   const [overview,setOverview]=useState<Overview|null>(null);
   const [selected,setSelected]=useState<Review|null>(null);
-  const [thread,setThread]=useState<{caseId:string;notes:Followup[]}|null>(null);
+  const [thread,setThread]=useState<Thread|null>(null);
+  const [reviewStatus,setReviewStatus]=useState<'under_review'|'closed'>('under_review');
+  const [threadConfirmed,setThreadConfirmed]=useState(false);
   const [retryFollowup,setRetryFollowup]=useState(false);
   const followupForm=useRef<HTMLFormElement|null>(null);
   const pendingFollowup=useRef<{caseId:string;id:string;note:string}|null>(null);
@@ -177,9 +186,9 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     });
   }
   const threadPath=(id:string)=>reference(id)+'/follow-ups';
-  async function readThread(id:string,signal:AbortSignal) {
-    const result=await request<{followups:Followup[]}>(tenantId,threadPath(id),signal);
-    if(!signal.aborted)setThread({caseId:id,notes:result.followups});
+  async function readThread(id:string,signal:AbortSignal,forClosure=false) {
+    const result=await request<{followups:Followup[];closureBasis?:ClosureBasis}>(tenantId,threadPath(id)+(forClosure?'?forClosure=1':''),signal);
+    if(!signal.aborted)setThread({caseId:id,notes:result.followups,closureBasis:result.closureBasis});
   }
   function openFollowups(id:string) {
     setThread(null);
@@ -214,19 +223,29 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
   </ul>:<p>No follow-ups yet.</p>;
 
   function openReview(id:string) {
-    setSelected(null);setThread(null);
+    setSelected(null);setThread(null);setReviewStatus('under_review');setThreadConfirmed(false);
     void run(async signal=>{
       const detail=await request<Review>(tenantId,reference(id)+'/review',signal);
-      if(followups)await readThread(id,signal);
+      if(followups)await readThread(id,signal,detail.status!=='closed');
       if(!signal.aborted)setSelected(detail);
     });
   }
   function saveReview(event:FormEvent<HTMLFormElement>,item:Review) {
-    event.preventDefault();const fields=new FormData(event.currentTarget);
+    event.preventDefault();const fields=new FormData(event.currentTarget),status=text(fields,'status');
+    const acknowledge=status==='closed'&&followups&&thread?.caseId===item.id&&thread.notes.length>0;
+    const digest=acknowledge?reviewedThread(item,thread):null;
+    if(acknowledge&&(!digest||!threadConfirmed)){setError('Review the current follow-ups before closing.');return;}
     void run(async signal=>{
-      const receipt=await request<Receipt>(tenantId,reference(item.id)+'/review',signal,'PATCH',{
-        expectedVersion:item.version,status:text(fields,'status'),residentUpdate:text(fields,'update'),internalNote:text(fields,'internal')||null,
-      });
+      let receipt:Receipt;
+      try{
+        receipt=await request<Receipt>(tenantId,reference(item.id)+'/review',signal,'PATCH',{
+          expectedVersion:item.version,status,residentUpdate:text(fields,'update'),internalNote:text(fields,'internal')||null,
+          ...(digest?{followupReview:{digest,confirmed:true}}:{}),
+        });
+      }catch(cause){
+        if(!signal.aborted&&cause instanceof CaseError&&cause.status===409){setSelected(null);setThread(null);setThreadConfirmed(false);}
+        throw cause;
+      }
       if(signal.aborted)return;
       setSelected(null);
       setOverview(current=>({...current,assigned:(current?.assigned??[]).map(row=>row.id===receipt.id?receipt:row)}));
@@ -234,6 +253,8 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
     });
   }
 
+  const closingWithNotes=reviewStatus==='closed'&&followups&&selected&&thread?.caseId===selected.id&&thread.notes.length>0;
+  const mayConfirm=Boolean(closingWithNotes&&selected&&reviewedThread(selected,thread));
   return <section style={{display:'grid',gap:space.md}} aria-label="Private property case workspace">
     <header style={card}>
       <h1 style={{margin:0}}>{mode==='resident'?'Private concerns':mode==='manager'?'Route private cases':'Assigned private reviews'}</h1>
@@ -332,14 +353,20 @@ function Cases({tenantId,mode,followups=false,reviewerChoices=[],unitChoices=[],
         {selected.status==='closed'?
           <><p>Case closed.</p>{selected.internalNote&&<p style={wrap}>{selected.internalNote}</p>}</>:
           <form style={label} onSubmit={event=>saveReview(event,selected)}>
-            <label style={label}>Status<select name="status" defaultValue="under_review" disabled={busy}>
+            <label style={label}>Status<select name="status" value={reviewStatus} onChange={event=>{
+              setReviewStatus(event.target.value==='closed'?'closed':'under_review');setThreadConfirmed(false);
+            }} disabled={busy}>
               <option value="under_review">Under review</option>{selected.status==='under_review'&&<option value="closed">Closed</option>}
             </select></label>
             <label style={label}>Update the resident will see<textarea name="update" required maxLength={300} rows={3}
               defaultValue={selected.update??''} disabled={busy}/></label>
             <label style={label}>Board-only note<textarea name="internal" maxLength={2000} rows={4}
               defaultValue={selected.internalNote??''} disabled={busy}/></label>
-            <button style={buttonStyles.primary} disabled={busy}>Save review</button>
+            {closingWithNotes&&(mayConfirm?
+              <label><input type="checkbox" checked={threadConfirmed} required disabled={busy}
+                onChange={event=>setThreadConfirmed(event.target.checked)}/> I reviewed these exact resident follow-ups before closing.</label>:
+              <p>Reopen this assigned report to refresh its exact follow-ups before closing.</p>)}
+            <button style={buttonStyles.primary} disabled={busy||Boolean(closingWithNotes&&(!mayConfirm||!threadConfirmed))}>Save review</button>
           </form>}
         <button type="button" style={buttonStyles.secondary} onClick={()=>setSelected(null)}>Close evidence view</button>
       </section>}

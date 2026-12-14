@@ -9,6 +9,7 @@ import {checkConstructionChangeOrderBaseline} from './construction-change-order.
 const slug='permit-warranty';
 const approvalType='construction_cost_change_approval_v1';
 const commitmentType='construction_trade_commitment_v1';
+const releaseType='construction_trade_commitment_release_v1';
 const costType='construction_actual_cost_v1';
 const maxCents=999_999_999;
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -17,7 +18,9 @@ type Scope={tenantId:string;projectId:string;estimateId:string;actorId:string};
 type Approval={action:'approve_change';planId:string;expectedPlanVersion:number;approvedBy:string;approvalReference:string;occurredOn:string;expectedComparisonSha256:string};
 type Commit={action:'commit_cost';trade:string;description:string;amountCents:number;sourceReference:string;occurredOn:string};
 type Incurred={action:'record_actual';commitmentId:string;amountCents:number;sourceReference:string;occurredOn:string};
-type Input=(Approval|Commit|Incurred)&{requestId:string};
+type Release={action:'release_commitment';commitmentId:string;expectedCommitmentVersion:number;sourceSha256:string;
+  sourceReference:string;occurredOn:string;reason:string};
+type Input=(Approval|Commit|Incurred|Release)&{requestId:string};
 export class ConstructionCostError extends Error{
   constructor(readonly status:404|409,message:string){super(message);}
 }
@@ -26,7 +29,7 @@ const blocked=(message:string)=>new ConstructionCostError(409,message);
 const base=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
 const scopes=(s:Scope)=>({projectId:s.projectId,estimateId:s.estimateId});
 const privateRows=(s:Scope)=>and(base(s),sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`,
-  sql`${items.itemType} in (${approvalType},${commitmentType},${costType})`);
+  sql`${items.itemType} in (${approvalType},${commitmentType},${costType},${releaseType})`);
 const lock=(tx:Tx,s:Scope)=>tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
 const safe=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value);
 const normalize=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
@@ -34,7 +37,7 @@ const digest=(input:unknown)=>createHash('sha256').update(JSON.stringify(input),
 const field=(r:Row,k:string)=>String(r.data[k]??'');
 function render(r:Row){
   const {requestId:_,inputDigest:__,normalizedReference:___,...data}=r.data;
-  return {id:r.id,version:r.version,title:r.title,kind:r.itemType===approvalType?'change_approval':r.itemType===commitmentType?'trade_commitment':'actual_cost',
+  return {id:r.id,version:r.version,title:r.title,kind:r.itemType===approvalType?'change_approval':r.itemType===commitmentType?'trade_commitment':r.itemType===releaseType?'commitment_release':'actual_cost',
     data,recordedBy:r.createdByUserId,recordedAt:r.createdAt.toISOString()};
 }
 async function accepted(tx:Tx,s:Scope){
@@ -54,6 +57,30 @@ async function ledgers(tx:Tx,s:Scope){
   if(rows.length>300)throw blocked('This cost ledger exceeds the supported review limit.');
   return rows;
 }
+function releaseBasis(commitment:Row,rows:Row[]){
+  const receipts=rows.filter(row=>row.itemType===costType&&row.data.commitmentId===commitment.id)
+    .map(row=>({id:row.id,version:row.version,amountCents:row.data.amountCents,date:row.data.occurredOn,reference:row.data.sourceReference}));
+  const cents=Number(commitment.data.amountCents);
+  if(!safe(commitment.data.amountCents)||cents<1||cents>maxCents||receipts.some(row=>!safe(row.amountCents)||Number(row.amountCents)<1||Number(row.amountCents)>maxCents))
+    throw blocked('The commitment and recorded actual costs could not be verified.');
+  const actual=receipts.reduce((total,row)=>total+Number(row.amountCents),0);
+  return {actual,sourceSha256:digest({id:commitment.id,version:commitment.version,cents,reference:commitment.data.sourceReference,
+    date:commitment.data.occurredOn,receipts})};
+}
+function releases(rows:Row[]){
+  const result=new Map<string,ReturnType<typeof render>>();
+  for(const row of rows.filter(r=>r.itemType===releaseType)){
+    const {commitmentId,commitmentVersion,originalCents,actualCentsAtReview,releasedCents,sourceSha256,occurredOn,reason,sourceReference}=row.data;
+    const facts={commitmentId,commitmentVersion,originalCents,actualCentsAtReview,releasedCents,sourceSha256,occurredOn,reason,sourceReference};
+    const source=rows.find(c=>c.itemType===commitmentType&&c.id===commitmentId);
+    if(!source||result.has(source.id)||row.status!=='recorded'||source.version!==commitmentVersion||source.data.amountCents!==originalCents||
+      !safe(originalCents)||!safe(actualCentsAtReview)||!safe(releasedCents)||Number(actualCentsAtReview)<0||
+      Number(releasedCents)<1||Number(originalCents)-Number(actualCentsAtReview)!==releasedCents||digest(facts)!==row.data.releaseSha256)
+      throw blocked('The recorded internal release could not be verified.');
+    result.set(source.id,render(row));
+  }
+  return result;
+}
 function totals(baselineCents:number,rows:Row[]){
   const approved=rows.filter(r=>r.itemType===approvalType);
   const committed=rows.filter(r=>r.itemType===commitmentType);
@@ -68,11 +95,13 @@ function totals(baselineCents:number,rows:Row[]){
     throw blocked('A cost record could not be reconciled.');
   const changeCents=approved.reduce((sum,r)=>sum+Number(r.data.costDeltaCents),0);
   const budgetCents=baselineCents+changeCents;
-  const committedCents=committed.reduce((sum,r)=>sum+Number(r.data.amountCents),0);
+  const released=releases(rows);
+  const committedCents=committed.reduce((sum,r)=>sum+(released.has(r.id)?0:Number(r.data.amountCents)),0);
   const actualCents=actual.reduce((sum,r)=>sum+Number(r.data.amountCents),0);
-  const exposureCents=committed.reduce((sum,r)=>sum+Math.max(Number(r.data.amountCents),actualFor.get(r.id)??0),0);
+  const exposureCents=committed.reduce((sum,r)=>sum+Math.max(released.has(r.id)?0:Number(r.data.amountCents),actualFor.get(r.id)??0),0);
   return {baselineCents,changeCents,budgetCents,committedCents,actualCents,exposureCents,budgetLeftCents:budgetCents-exposureCents,
-    approvals:approved.map(render),actual:actual.map(render),commitments:committed.map(r=>({...render(r),actualCents:actualFor.get(r.id)??0}))};
+    approvals:approved.map(render),actual:actual.map(render),commitments:committed.map(r=>({...render(r),actualCents:actualFor.get(r.id)??0,
+      release:released.get(r.id)??null,releaseSourceSha256:released.has(r.id)?null:releaseBasis(r,rows).sourceSha256}))};
 }
 export async function listConstructionCosts(s:Scope){
   return db.transaction(async tx=>{
@@ -200,6 +229,19 @@ export async function recordConstructionCost(s:Scope,c:Input){
     }else if(c.action==='commit_cost'){
       type=commitmentType;title=c.trade;
       data={trade:c.trade,description:c.description,amountCents:c.amountCents,sourceReference:c.sourceReference,occurredOn:c.occurredOn};
+    }else if(c.action==='release_commitment'){
+      const link=rows.find(row=>row.itemType===commitmentType&&row.id===c.commitmentId);
+      if(!link)throw missing();
+      const basis=releaseBasis(link,rows),originalCents=Number(link.data.amountCents);
+      if(link.version!==c.expectedCommitmentVersion||basis.sourceSha256!==c.sourceSha256||releases(rows).has(link.id))
+        throw blocked('The commitment or actual-cost evidence changed. Reload before recording a release.');
+      if(originalCents<=basis.actual||c.occurredOn<field(link,'occurredOn')||
+        rows.some(r=>r.itemType===costType&&r.data.commitmentId===link.id&&field(r,'occurredOn')>c.occurredOn))
+        throw blocked('Release only positive unused exposure after the current recorded costs.');
+      type=releaseType;title=link.title;
+      const facts={commitmentId:link.id,commitmentVersion:link.version,originalCents,actualCentsAtReview:basis.actual,
+        releasedCents:originalCents-basis.actual,sourceSha256:c.sourceSha256,occurredOn:c.occurredOn,reason:c.reason,sourceReference:c.sourceReference};
+      data={...facts,releaseSha256:digest(facts)};
     }else{
       const link=rows.find(row=>row.itemType===commitmentType&&row.id===c.commitmentId);
       if(!link)throw missing();
@@ -254,6 +296,7 @@ function worksheetSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
     approvals.push({...fact(row,ref,Number(row.data.costDeltaCents)),planId:field(row,'planId'),planVersion:Number(row.data.planVersion)});
   }
   if(budgetCents<1)issues.add('The accepted budget plus written changes is not a positive amount.');
+  const released=releases(rows);
   const commitments=committed.map(row=>{
     const ref=field(row,'sourceReference'),date=field(row,'occurredOn');
     const valid=eligible(row,ref,decidedOn)&&boundedCents(row.data.amountCents)&&distinct('commitment',ref);
@@ -268,7 +311,8 @@ function worksheetSource(s:Scope,estimate:Row,baselineCents:number,rows:Row[]){
     }
     const actualCents=receipts.reduce((a,r)=>addCents(a,r.amountCents),0),committedCents=valid?Number(row.data.amountCents):0;
     return {id:row.id,title:row.title,version:row.version,reference:ref,date,recordedBy:row.createdByUserId,recordedAt:row.createdAt.toISOString(),
-      committedCents,actualCents,minimumRemainingCents:Math.max(0,committedCents-actualCents),receipts};
+      committedCents,actualCents,minimumRemainingCents:released.has(row.id)?0:Math.max(0,committedCents-actualCents),receipts,
+      ...(released.has(row.id)?{release:released.get(row.id)!}:{} )};
   });
   findings.push(...issues);
   const inventory={projectId:s.projectId,estimateId:s.estimateId,estimateTitle:estimate.title,estimateVersion:estimate.version,decidedOn,
@@ -326,7 +370,7 @@ export async function reviewConstructionCostToComplete(s:Scope,input:WorksheetIn
       throw blocked('Review each exact trade commitment and its incurred references once.');
     const lines=source.commitments.map(c=>{
       const line=reviewMap.get(c.id);
-      if(!line||line.expectedVersion!==c.version||line.remainingCents<c.minimumRemainingCents)
+      if(!line||line.expectedVersion!==c.version||line.remainingCents<c.minimumRemainingCents||c.release&&line.remainingCents!==0)
         throw blocked('Review the exact commitment version. Remaining cost cannot be below its unconsumed commitment.');
       return {...c,remainingCents:line.remainingCents,receiptsReviewed:line.receiptsReviewed};
     });
@@ -390,7 +434,7 @@ export async function closeConstructionCostReview(s:Scope,c:CloseInput){
     const reviewed=worksheetSnapshot(worksheet);
     if(reviewed.sourceSha256!==source.sha256||reviewed.forecast?.costToCompleteCents!==0||
       reviewed.forecast?.remainingTradeCents!==0||reviewed.forecast?.uncommittedCents!==0||
-      source.commitments.some(x=>x.minimumRemainingCents!==0||!x.receipts.length))
+      source.commitments.some(x=>x.minimumRemainingCents!==0||!x.receipts.length&&!x.release))
       throw blocked('Every trade commitment must be reconciled and remaining work must be zero before closing this cost review.');
     const actualCents=source.commitments.reduce((a,x)=>addCents(a,x.actualCents),0),budgetCents=source.budgetCents;
     const varianceCents=addCents(budgetCents,-actualCents);

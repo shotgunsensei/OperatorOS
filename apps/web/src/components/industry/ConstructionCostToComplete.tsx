@@ -7,7 +7,7 @@ import {estimateDollarsToCents} from './field-service-reports';
 
 type Fact={id:string;version:number;reference:string;date:string;amountCents:number};
 type Commitment={id:string;title:string;version:number;reference:string;date:string;committedCents:number;minimumRemainingCents:number;
-  actualCents:number;receipts:Fact[]};
+  actualCents:number;receipts:Fact[];release?:{id:string}};
 type Facts={estimateVersion:number;estimateDecisionReference:string;asOf:string;sha256:string;findings:string[];
   budgetCents:number;commitments:Commitment[];approvals:Fact[]};
 type Forecast={actualCents:number;remainingTradeCents:number;uncommittedCents:number;costToCompleteCents:number;projectedFinalCents:number;budgetCents:number;varianceCents:number};
@@ -107,7 +107,9 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
           <p>{c.date} · {c.reference} · {money(c.committedCents)} committed</p>
           <p>Recorded actuals: {money(c.actualCents)} · Open commitment floor: {money(c.minimumRemainingCents)}</p>
           {c.receipts.length?<ul>{c.receipts.map(r=><li key={r.id}>{r.date} · {r.reference} · {money(r.amountCents)}</li>)}</ul>:<p>No actual receipt references recorded for this trade.</p>}
-          <label>Remaining dollars for {c.title} <input name={'balance:'+c.id} required inputMode="decimal" placeholder={exact(c.minimumRemainingCents)}/></label>
+          {c.release?<><p>The unused internal commitment was released. Keep actual receipts in this review.</p>
+            <input type="hidden" name={'balance:'+c.id} value="0.00"/></>:
+            <label>Remaining dollars for {c.title} <input name={'balance:'+c.id} required inputMode="decimal" placeholder={exact(c.minimumRemainingCents)}/></label>}
           <label><input name={'confirmed:'+c.id} type="checkbox" required/> I reconciled the {c.title} receipt references, including any absence of actuals.</label>
         </fieldset>)}
         <label>Additional uncommitted remaining dollars <input name="uncommitted" required inputMode="decimal" placeholder="Enter 0.00 only if none"/></label>
@@ -121,7 +123,7 @@ export function ConstructionCostToComplete({tenantId,projectId,estimateId,canWri
         {report.currentClose?<p><strong>Current seal:</strong> {money(report.currentClose.actualCents)} recorded against {money(report.currentClose.budgetCents)} · {variance(report.currentClose.varianceCents)}.</p>
           :report.closeHistory?.length?<p>Previous cost reviews are historical. Refresh and review the current commitment and receipt facts before closing again.</p>:null}
         {canWrite&&!report.currentClose&&report.current?.forecast.costToCompleteCents===0&&
-          report.source.commitments.every(c=>c.minimumRemainingCents===0&&c.receipts.length>0)&&
+          report.source.commitments.every(c=>c.minimumRemainingCents===0&&(c.receipts.length>0||!!c.release))&&
           <form style={formLayout} key={report.current.id} onSubmit={e=>void closeReview(e)}>
             <p>Recorded final variance: {variance(report.current.forecast.varianceCents)}.</p>
             <label>Variance explanation <textarea name="varianceReason" minLength={6} maxLength={550} required/></label>

@@ -11,6 +11,7 @@ const uuid = z.string().uuid().transform(s=>s.toLowerCase());
 const casePath = z.object({caseId:uuid}).strict();
 const followupPath=z.object({caseId:uuid,followupId:uuid}).strict();
 const followupBody=z.object({note:z.string().trim().min(1).max(1500)}).strict();
+const followupQuery=z.object({forClosure:z.literal('1').optional()}).strict();
 const principalPath=z.object({userId:uuid}).strict();
 const grantPath = z.object({unitId:uuid,userId:uuid}).strict();
 const version = z.number().int().min(1).max(2147483646);
@@ -19,7 +20,8 @@ const submit = z.object({unitId:uuid,description:z.string().trim().min(10).max(2
 const assignment = z.object({expectedVersion:version,reviewerId:uuid.nullable()}).strict();
 const grant = z.object({active:z.boolean()}).strict();
 const review = z.object({expectedVersion:version,status:z.enum(['under_review','closed']),
-  residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable()}).strict();
+  residentUpdate:z.string().trim().min(1).max(300),internalNote:z.string().trim().min(1).max(2000).nullable(),
+  followupReview:z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict().optional()}).strict();
 
 function actor(request: FastifyRequest): PropertyActor {
   const auth = request as FastifyRequest & { tenantContext: TenantContext; user:{id:string}; tenantModuleAccessLevel:string; hoaPortalOnly?:boolean };
@@ -64,10 +66,10 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   if(options.followups) {
     app.get(base+'/:caseId/follow-ups',read,async(request,reply)=>{
       try {
-        empty.parse(request.query);
+        const query=followupQuery.parse(request.query);
         const {caseId}=casePath.parse(request.params);
         const level=(request as FastifyRequest & {tenantModuleAccessLevel?:string}).tenantModuleAccessLevel;
-        return await service.readFollowups(actor(request),caseId,level==='user'||level==='manager');
+        return await service.readFollowups(actor(request),caseId,level==='user'||level==='manager',query.forClosure==='1');
       } catch(error){return respond(reply,request,error);}
     });
     app.put(base+'/:caseId/follow-ups/:followupId',write,async(request,reply)=>{
@@ -147,8 +149,9 @@ export function registerPropertyCaseRoutes(app:FastifyInstance, service=property
   app.patch(base+'/:caseId/review',write,async(request,reply)=>{
     try {
       empty.parse(request.query);
-      const {expectedVersion,status,residentUpdate,internalNote}=review.parse(request.body);
-      return await service.updateReview(actor(request),casePath.parse(request.params).caseId,expectedVersion,status,residentUpdate,internalNote);
+      const {expectedVersion,status,residentUpdate,internalNote,followupReview}=review.parse(request.body);
+      return await service.updateReview(actor(request),casePath.parse(request.params).caseId,expectedVersion,status,residentUpdate,internalNote,
+        {enabled:options.followups===true,reviewedDigest:followupReview?.digest});
     } catch(error){return respond(reply,request,error);}
   });
 }

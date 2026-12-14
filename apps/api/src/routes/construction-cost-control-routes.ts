@@ -20,6 +20,8 @@ const command=z.discriminatedUnion('action',[
     approvedBy:z.string().trim().min(2).max(120),occurredOn:date,expectedComparisonSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),
   z.object({action:z.literal('commit_cost'),requestId:uuid,trade:z.string().trim().min(1).max(120),description:z.string().trim().min(1).max(750),
     amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
+  z.object({action:z.literal('release_commitment'),requestId:uuid,commitmentId:uuid,expectedCommitmentVersion:version,
+    sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),sourceReference:reference,occurredOn:date,reason:z.string().trim().min(6).max(550)}).strict(),
   z.object({action:z.literal('record_actual'),requestId:uuid,commitmentId:uuid,amountCents:cents,sourceReference:reference,occurredOn:date}).strict(),
 ]);
 const worksheet=z.object({requestId:uuid,sourceSha256:z.string().regex(/^[a-f0-9]{64}$/),previousReviewId:uuid.nullable(),
