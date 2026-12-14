@@ -142,33 +142,43 @@ async function save(s:Scope,form:z.infer<typeof upload>){
   });
 }
 
+async function accessibleReceipt(tx:Tx,s:Scope,version:number,fileId?:string){
+  const {found,currentManager}=await correction(tx,s,version,false);
+  const assigned=found.data.assigneeId===s.userId;
+  const submitted=found.status==='submitted';
+  if(!assigned&&!currentManager)throw missing();
+  const rows=await tx.select().from(items).where(and(scoped(s,submitted?version-1:version),
+    fileId?eq(items.id,fileId):undefined)).limit(2);
+  const row=rows[0];
+  if(!row||rows.length!==1||row.createdByUserId!==found.data.assigneeId)throw missing();
+  if(!submitted&&!(found.status==='assigned'&&assigned))throw stale();
+  const evidenceId=uuid.safeParse(row.data.evidenceId),evidenceVersion=rev.safeParse(row.data.evidenceVersion);
+  if(!evidenceId.success||!evidenceVersion.success||
+    (submitted&&(found.data.evidenceId!==evidenceId.data||found.data.submittedBy!==found.data.assigneeId)))throw stale();
+  const lineage=await pinEvidence(tx,s,found,evidenceId.data,evidenceVersion.data);
+  if(row.data.inspectionId!==lineage.inspectionId||row.data.permitId!==lineage.permitId)throw stale();
+  const parsed=fileMime.safeParse(row.data.mime),size=row.data.size;
+  if(!parsed.success||typeof row.data.attachmentId!=='string'||typeof row.data.sha256!=='string'||
+    typeof size!=='number'||!Number.isSafeInteger(size)||size<1||size>maxBytes)throw stale();
+  const attachmentId=row.data.attachmentId;
+  const proof=await tx.execute<{scanStatus:string}>(sql`
+    SELECT scan_status AS "scanStatus" FROM shared_attachments WHERE id=${attachmentId}
+      AND tenant_id=${s.tenantId} AND module_id=${s.moduleId} AND object_type=${PERMIT_CORRECTION_FILE_KIND}
+      AND object_id=${row.id} AND deleted_at IS NULL AND retention_until>NOW()
+      AND sha256=${row.data.sha256} AND detected_mime_type=${parsed.data}
+    FOR SHARE`);
+  if(proof.rows.length!==1)throw stale();
+  const scan=proof.rows[0].scanStatus;
+  return {receipt:{id:row.id,mime:parsed.data,size,status:scan==='clean'?'clean':scan==='pending'?'pending':'withheld'},
+    attachmentId,sha256:row.data.sha256};
+}
 async function bytesFor(s:Scope,version:number,fileId:string){
   return db.transaction(async tx=>{
-    const {found,currentManager}=await correction(tx,s,version,false);
-    const assigned=found.data.assigneeId===s.userId;
-    const submitted=found.status==='submitted';
-    if(!assigned&&!currentManager)throw missing();
-    const [row]=await tx.select().from(items).where(and(scoped(s,submitted?version-1:version),eq(items.id,fileId))).limit(1);
-    if(!row||row.createdByUserId!==found.data.assigneeId)throw missing();
-    if(!submitted&&!(found.status==='assigned'&&assigned))throw stale();
-    const evidenceId=uuid.safeParse(row.data.evidenceId),evidenceVersion=rev.safeParse(row.data.evidenceVersion);
-    if(!evidenceId.success||!evidenceVersion.success||
-      (submitted&&(found.data.evidenceId!==evidenceId.data||found.data.submittedBy!==found.data.assigneeId)))throw stale();
-    const lineage=await pinEvidence(tx,s,found,evidenceId.data,evidenceVersion.data);
-    if(row.data.inspectionId!==lineage.inspectionId||row.data.permitId!==lineage.permitId)throw stale();
-    const parsed=fileMime.safeParse(row.data.mime);
-    if(!parsed.success||typeof row.data.attachmentId!=='string'||typeof row.data.sha256!=='string')throw stale();
-    const attachmentId=row.data.attachmentId;
-    const proof=await tx.execute(sql`
-      SELECT id FROM shared_attachments WHERE id=${attachmentId}
-        AND tenant_id=${s.tenantId} AND module_id=${s.moduleId} AND object_type=${PERMIT_CORRECTION_FILE_KIND}
-        AND object_id=${fileId} AND deleted_at IS NULL AND retention_until>NOW() AND scan_status='clean'
-        AND sha256=${row.data.sha256} AND detected_mime_type=${parsed.data}
-      FOR SHARE`);
-    if(proof.rows.length!==1)throw stale();
+    const {receipt,attachmentId,sha256}=await accessibleReceipt(tx,s,version,fileId);
+    if(receipt.status!=='clean')throw stale();
     const bytes=await getAttachmentStorageAdapter().get({tenantId:s.tenantId,attachmentId},tx);
-    if(!bytes||bytes.length!==row.data.size||bytes.length>maxBytes||digest(bytes)!==row.data.sha256)throw stale();
-    return {bytes,mime:parsed.data};
+    if(!bytes||bytes.length!==receipt.size||digest(bytes)!==sha256)throw stale();
+    return {bytes,mime:receipt.mime};
   });
 }
 
@@ -195,6 +205,15 @@ export async function mountPermitCorrectionFilePilot(app:FastifyInstance,tenantI
       if(!params.success||!form.success||!z.object({}).strict().safeParse(r.query).success)throw bad();
       const saved=await save({...params.data,...actor},form.data);
       return reply.code(saved.replayed?200:201).send(saved);
+    }catch(error){return fail(reply,error);}
+  });
+  app.get(base+'/receipt',opts,async(r,reply)=>{
+    try{
+      const actor=await audience(r,tenant.data);
+      const param=scopeParams.safeParse(r.params),query=readQuery.safeParse(r.query);
+      if(!param.success||!query.success)throw missing();
+      const s={...param.data,...actor};
+      return (await db.transaction(tx=>accessibleReceipt(tx,s,query.data.version))).receipt;
     }catch(error){return fail(reply,error);}
   });
   app.get(base+'/:fileId',opts,async(r,reply)=>{

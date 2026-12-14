@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
+import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { moduleWorkflowItems as items, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
@@ -21,7 +24,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
   const [manager,worker,inTenant,outsider]=await Promise.all([createTestUser(),createTestUser(),createTestUser(),createTestUser()]);
   const tenant=manager.currentTenantId;
   type Actor=typeof manager;
-  let finishScan:'clean'|'unavailable'='unavailable';
+  let finishScan:'clean'|'unavailable'|'infected'='unavailable';
   setAttachmentScannerForTests({name:'disposable-permit-fixture',configured:true,async scan(){return finishScan;}});
   try {
     await db.insert(tenantUsers).values([worker,inTenant].map(a=>({tenantId:tenant,userId:a.id,role:'member'})));
@@ -79,10 +82,73 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     assert.equal(same.statusCode,200,same.body);
     assert.deepEqual(same.json(),{...info,replayed:true});
     assert.equal((await call(worker,'POST',base,{...form,requestId:randomUUID()})).statusCode,409);
+    const workerStatus=base+'/receipt?version='+correction.version;
+    const pendingReceipt=await call(worker,'GET',workerStatus);
+    assert.equal(pendingReceipt.statusCode,200,pendingReceipt.body);
+    assert.deepEqual(pendingReceipt.json(),{id:info.id,mime:'image/png',size:bytes.length,status:'pending'});
+    assert.notEqual((await call(manager,'GET',workerStatus)).statusCode,200);
     const read=base+'/'+info.id+'?version='+correction.version;
     assert.equal((await call(manager,'GET',read)).statusCode,409); // pending
     await processSharedJobBatch({workerId:'synthetic-permit-worker'});
     assert.equal((await call(manager,'GET',read)).statusCode,409); // scanner unavailable
+    assert.equal((await call(worker,'GET',workerStatus)).json().status,'withheld');
+    assert.equal((await call(worker,'GET',read)).statusCode,409);
+    // A phone drives the same signed Fastify/PG routes. Browser traffic is
+    // intercepted locally; no browser request can leave the synthetic origin.
+    const chromiumPath=process.env.PERMIT_REHEARSAL_CHROMIUM;
+    if(chromiumPath){
+      const web=resolve(import.meta.dirname,'../../web');
+      const browserTools=createRequire(resolve(web,'package.json'))('@playwright/test') as typeof import('../../web/node_modules/@playwright/test');
+      const script=readFileSync(resolve(web,'e2e/fixtures/permit-private-file-rehearsal.js'),'utf8');
+      const browser=await browserTools.chromium.launch({executablePath:chromiumPath,args:['--disable-background-networking']});
+      const infectedCorrection=await add('construction_inspection_correction_v1',{projectId:project.id,assigneeId:worker.id,failureId:failure.id});
+      await db.update(items).set({status:'assigned'}).where(eq(items.id,infectedCorrection.id));
+      const infectedPath=base.replace(correction.id,infectedCorrection.id);
+      const openPage=async(actor:Actor,target:{path:string;version:number;assigned:boolean;evidenceId?:string;evidenceVersion?:number})=>{
+        const page=await browser.newPage({viewport:{width:390,height:844}});
+        const origin='https://permit-fixture.invalid';
+        await page.route('**/*',async route=>{
+          const req=route.request(),url=new URL(req.url());
+          if(url.origin!==origin)return route.abort();
+          if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+            <form id="stage"><label>Private proof file <input id="proof-file" type="file" accept="image/png,image/jpeg,application/pdf"></label>
+            <button id="upload">Stage private proof</button></form>
+            <button id="reload">Check exact receipt</button><button id="retry" hidden>Retry same upload</button>
+            <p id="status" role="status"></p><p id="receipt"></p><a id="download" hidden>Download clean file</a>`});
+          if(url.pathname!==target.path&&!url.pathname.startsWith(target.path+'/'))return route.abort();
+          if(!['GET','POST'].includes(req.method()))return route.abort();
+          const seen=await call(actor,req.method() as 'GET'|'POST',url.pathname+url.search,req.postDataJSON()??undefined);
+          return route.fulfill({status:seen.statusCode,headers:seen.headers as Record<string,string>,body:seen.rawPayload});
+        });
+        await page.goto(origin);
+        await page.evaluate(value=>Reflect.set(window,'permitFileFixture',value),target);
+        await page.addScriptTag({content:script});return page;
+      };
+      try{
+        const technician=await openPage(worker,{path:infectedPath,version:infectedCorrection.version,assigned:true,evidenceId:proof.id,evidenceVersion:proof.version});
+        await technician.getByLabel('Private proof file').setInputFiles({name:'synthetic-local-name.png',mimeType:'image/png',buffer:bytes});
+        await technician.getByRole('button',{name:'Stage private proof'}).click();
+        await browserTools.expect(technician.getByRole('status')).toContainText('Scan pending');
+        await browserTools.expect(technician.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+        const staged=await call(worker,'GET',infectedPath+'/receipt?version='+infectedCorrection.version);
+        assert.equal(staged.statusCode,200,staged.body);
+        assert.doesNotMatch(staged.body,/synthetic-local-name|SYNTHETIC-PROOF/);
+        finishScan='infected';
+        await processSharedJobBatch({workerId:'synthetic-permit-worker'});
+        await technician.getByRole('button',{name:'Check exact receipt'}).click();
+        await browserTools.expect(technician.getByRole('status')).toContainText('File withheld');
+        await browserTools.expect(technician.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+        assert.equal((await call(worker,'GET',infectedPath+'/'+staged.json().id+'?version='+infectedCorrection.version)).statusCode,409);
+        const submitted=await commandConstructionCorrection({tenantId:tenant,actorId:worker.id,projectId:project.id,manager:false},
+          infectedCorrection.id,{action:'submit',expectedVersion:infectedCorrection.version,evidenceId:proof.id});
+        const reviewer=await openPage(manager,{path:infectedPath,version:submitted.version,assigned:false});
+        await browserTools.expect(reviewer.getByRole('button',{name:'Stage private proof'})).toHaveCount(0);
+        await reviewer.getByRole('button',{name:'Check exact receipt'}).click();
+        await browserTools.expect(reviewer.getByText('Receipt '+staged.json().id,{exact:false})).toBeVisible();
+        await browserTools.expect(reviewer.getByRole('status')).toContainText('File withheld');
+        await browserTools.expect(reviewer.getByRole('link',{name:'Download clean file'})).toHaveCount(0);
+      }finally{await browser.close();}
+    }
     // Use a distinct still-active assignment, not a generic rescan or a
     // manually rewritten safety result, to exercise the clean path.
     finishScan='clean';
@@ -94,6 +160,11 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     assert.equal((await call(manager,'GET',second+'/'+secondUpload.json().id+'?version='+otherCorrection.version)).statusCode,409);
     const submitted=await commandConstructionCorrection(correctionScope,otherCorrection.id,{action:'submit',expectedVersion:otherCorrection.version,evidenceId:secondProof.id});
     const secondRead=second+'/'+secondUpload.json().id+'?version='+submitted.version;
+    const discovery=second+'/receipt?version='+submitted.version;
+    const reviewed=await call(manager,'GET',discovery);
+    assert.equal(reviewed.statusCode,200,reviewed.body);
+    assert.deepEqual(reviewed.json(),{id:secondUpload.json().id,mime:'image/png',size:bytes.length,status:'clean'});
+    assert.equal((await call(outsider,'GET',discovery)).statusCode,404);
     for(const actor of [manager,worker]){
       const download=await call(actor,'GET',secondRead);
       assert.equal(download.statusCode,200,download.body);
@@ -123,7 +194,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       WHERE tenant_id=${tenant} AND object_id=${secondUpload.json().id}`);
     assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
     const stored=await db.execute(sql`SELECT COUNT(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenant}`);
-    assert.equal(stored.rows[0]?.n,2,'one durable file per exact assignment version');
+    assert.equal(stored.rows[0]?.n,chromiumPath?3:2,'one durable file per exact assignment version');
 
   } finally {
     setAttachmentScannerForTests(null);
