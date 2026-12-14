@@ -3,6 +3,7 @@
 import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {foodRegisterApi as api,type FoodRegisterStation,type FoodStopComparison,type FoodStopComparisonFilter} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import FoodTruckStationPair from './FoodTruckStationPair';
 
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere',padding:'clamp(10px,3vw,18px)'} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
@@ -53,7 +54,7 @@ export default function FoodTruckStopComparison({tenant}:{tenant:string}){
     setReport(null);
     void run(async()=>{setReport(await api.compareFoodStops(tenant,filter,selected));});
   }
-  return <details><summary>Compare closed stops</summary>
+  return <><FoodTruckStationPair tenant={tenant}/><details><summary>Compare closed stops</summary>
     <section aria-label="Compare closed stops" style={panel}>
       <h3>Compare closed stops</h3>
       <p>Compare current reviewed cash closeouts from one truck register (station). Dates are the recorded local stop dates. This is register cash, not whole-stop profit or card revenue.</p>
@@ -112,5 +113,5 @@ export default function FoodTruckStopComparison({tenant}:{tenant:string}){
         </article>)}
       </>}
     </section>
-  </details>;
+  </details></>;
 }

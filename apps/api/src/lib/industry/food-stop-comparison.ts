@@ -1,7 +1,7 @@
 import {sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {authorizeFoodStopManager,readStopLedgerInTransaction,RegisterStopLedgerError,type FoodStopTraceScope} from './food-register-stop-ledger.js';
-import {compareSum,withheldOverlaps,type ComparisonFilter} from './food-stop-comparison-shape.js';
+import {authorizeFoodStopManager,readStopLedgerInTransaction,RegisterStopLedgerError,type FoodStopTraceScope,type FoodStopTraceTransaction} from './food-register-stop-ledger.js';
+import {compareSum,withheldOverlaps,pairIdentityFailure,type ComparisonFilter,type StationPairFilter} from './food-stop-comparison-shape.js';
 
 type Scope=Omit<FoodStopTraceScope,'stop'>;
 type Candidate={id:string;title:string;localDate:string};
@@ -15,7 +15,9 @@ const unavailable=()=>new RegisterStopLedgerError('REGISTER_STOP_LEDGER_NOT_FOUN
 const candidateLimit=50;
 
 export async function compareFoodStops(s:Scope,filter:ComparisonFilter){
-  return db.transaction(async tx=>{
+  return db.transaction(tx=>compareFoodStopsInTransaction(tx,s,filter));
+}
+async function compareFoodStopsInTransaction(tx:FoodStopTraceTransaction,s:Scope,filter:ComparisonFilter){
     await authorizeFoodStopManager(tx,s,false);
     const station=(await tx.execute<{id:string;label:string}>(sql`SELECT id,label FROM food_register_stations
       WHERE tenant_id=${s.tenant} AND id=${filter.stationId} FOR SHARE`)).rows[0];
@@ -78,5 +80,35 @@ export async function compareFoodStops(s:Scope,filter:ComparisonFilter){
       reviewedContributionCents:compareSum(rows.map(row=>row.reviewedContributionCents!)),
     }:null;
     return {state:ready?'reviewed' as const:'withheld' as const,station,window,candidates:[],truncated:false,rows,totals};
-  });
+}
+export async function compareFoodStationPair(s:Scope,input:StationPairFilter){
+  const window={from:input.from,through:input.through};
+  return db.transaction(async tx=>{
+    const left=await compareFoodStopsInTransaction(tx,s,{...window,stationId:input.left,stops:input.leftStops});
+    const right=await compareFoodStopsInTransaction(tx,s,{...window,stationId:input.right,stops:input.rightStops});
+    let identityFailure:'identity_conflict'|'receipt_limit'|null=null;
+    if(input.leftStops&&input.rightStops&&left.totals&&right.totals){
+      // Verify the physical drawer/receipt identities across both cohorts.
+      // Similar dates alone are expected across trucks; shared evidence is not.
+      const stops=JSON.stringify([
+        ...input.leftStops.map(id=>({id,side:'left'})),...input.rightStops.map(id=>({id,side:'right'})),
+      ]);
+      const found=(await tx.execute<{side:string;drawerId:string;receiptId:string|null}>(sql`
+        WITH picked AS(SELECT x.id,x.side FROM jsonb_to_recordset(${stops}::jsonb) x(id varchar,side varchar)),
+        current AS(SELECT DISTINCT ON(drawer_id) drawer_id,stop_id,action FROM food_register_stop_drawer_events
+          WHERE tenant_id=${s.tenant} ORDER BY drawer_id,revision DESC)
+        SELECT picked.side,d.id AS "drawerId",p.receipt_id AS "receiptId"
+        FROM picked JOIN current c ON c.stop_id=picked.id AND c.action='link'
+        JOIN food_register_drawers d ON d.tenant_id=${s.tenant} AND d.id=c.drawer_id AND d.closed_at IS NOT NULL
+        LEFT JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id AND p.receipt_id IS NOT NULL
+        ORDER BY picked.side,d.id,p.receipt_id LIMIT 401`)).rows;
+      identityFailure=pairIdentityFailure(found);
+    }
+    const state=!input.leftStops?'choose_stops' as const:
+      left.totals&&right.totals&&identityFailure===null?'reviewed' as const:'withheld' as const;
+    const column=(source:typeof left)=>({station:source.station,candidates:source.candidates,truncated:source.truncated,
+      rows:source.rows.map(({id,title,localDate,status,drawerCount})=>({id,title,localDate,status,drawerCount})),
+      totals:state==='reviewed'?source.totals:null});
+    return {state,window,identityFailure,left:column(left),right:column(right)};
+  },{isolationLevel:'repeatable read'});
 }

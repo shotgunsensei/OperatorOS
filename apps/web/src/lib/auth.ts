@@ -3416,6 +3416,11 @@ export type FoodStopItemTraceKey=Pick<FoodStopItemTrace['rows'][number],'station
 export type FoodStopItemEvidence={state:FoodStopItemTrace['state'];evidence:null|{
   key:FoodStopItemTraceKey;receiptCount:number;rows:{receiptId:string;quantity:number;beforeTaxTipsCents:string|null;
     ingredientCents:string|null;contributionCents:string|null}[]}};
+export type FoodStationPairInput={left:string;right:string;from:string;through:string};
+export type FoodStationPair={state:'choose_stops'|'reviewed'|'withheld';window:{from:string;through:string};
+  identityFailure:'identity_conflict'|'receipt_limit'|null;left:FoodStationPairColumn;right:FoodStationPairColumn};
+type FoodStationPairColumn={station:FoodStopComparison['station'];candidates:FoodStopComparison['candidates'];truncated:boolean;
+  rows:Pick<FoodStopComparison['rows'][number],'id'|'title'|'localDate'|'status'|'drawerCount'>[];totals:FoodStopComparison['totals']};
 export type FoodStopComparisonFilter={stationId:string;from:string;through:string};
 export type FoodStopCompareCandidate={id:string;title:string;localDate:string};
 type FoodStopCompareCash<T>={grossCents:T;refundCents:T;netAfterRefundsCents:T;beforeTaxAndTipsCents:T;taxCents:T;tipCents:T};
@@ -3597,6 +3602,9 @@ export const foodRegisterApi = {
   stopItemEvidence:(tenant:string,stop:string,key:FoodStopItemTraceKey)=>
     foodRegisterFetch<FoodStopItemEvidence>(tenant,'/stop-ledgers/'+encodeURIComponent(stop)+'/item-trace/evidence?'+
       new URLSearchParams(key).toString()),
+  compareFoodStationPair:(tenant:string,filter:FoodStationPairInput,stops?:{left:string[];right:string[]})=>
+    foodRegisterFetch<FoodStationPair>(tenant,'/station-pair-comparison?'+new URLSearchParams({
+      ...filter,...(stops?{leftStops:stops.left.join(','),rightStops:stops.right.join(',')}:{})}).toString()),
   compareFoodStops:(tenant:string,filter:FoodStopComparisonFilter,stops?:string[])=>
     foodRegisterFetch<FoodStopComparison>(tenant,'/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
   stopLedger:(tenant:string,stop:string)=>

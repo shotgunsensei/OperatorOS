@@ -2098,6 +2098,45 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE food_register_drawers SET opened_at=${compareOpening.openedAt}::timestamptz
       WHERE tenant_id=${t} AND id=${comparisonDrawer}`);
     assert.equal(check(await call('GET',comparePath,manager),200).state,'reviewed');
+    await(async()=>{
+      const truckStation=randomUUID(),truckStop=randomUUID(),truckDrawer=randomUUID(),truckMenu=randomUUID();
+      const register='/stations/'+truckStation,truckDetail='/stop-ledgers/'+truckStop;
+      await db.execute(sql`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
+        VALUES(${truckStop},${t},${manager.id},'food-truck-ops','industry_v1:service_event','Paired closed station','closed',${closedData}::jsonb),
+        (${randomUUID()},${t},${manager.id},'food-truck-ops','industry_v1:event_actuals','Paired direct costs','recorded',
+         ${JSON.stringify({eventId:truckStop,salesCents:999999,foodCents:100,laborCents:50,feesCents:10})}::jsonb)`);
+      check(await call('PUT',register,manager,{...setup,label:'Second truck for paired close'}),201);
+      check(await call('PUT',register+'/menus/'+truckMenu,manager,{...definition,taxBasisPoints:0}),201);
+      check(await call('PUT',register+'/drawers/'+truckDrawer,cashier,{floatCents:1000}),201);
+      const cash='/drawers/'+truckDrawer,tx=cash+'/orders/'+randomUUID();
+      const frozen=check(await call('PUT',tx,cashier,{...orderInput,expectedMenuId:truckMenu,tipCents:50}),201);
+      check(await call('POST',tx+'/cash',cashier,{operationId:'paired-truck-synthetic',expectedVersion:1,receivedCents:frozen.remainingCents}),200);
+      check(await call('PUT',cash+'/close',cashier,{countedCents:1000+frozen.remainingCents}),201);
+      check(await call('PUT',truckDetail+'/drawers/'+truckDrawer+'/'+randomUUID(),manager,link),201);
+      const query=new URLSearchParams({left:comparisonStation,right:truckStation,from:'2026-12-12',through:'2026-12-13'});
+      const path='/station-pair-comparison?'+query;
+      const exact=path+'&leftStops='+stopId+'&rightStops='+truckStop;
+      const discoveredPair=check(await call('GET',path,manager),200);
+      assert.equal(discoveredPair.state,'choose_stops');assert.deepEqual(discoveredPair.right.candidates.map((row:{id:string})=>row.id),[truckStop]);
+      check(await call('GET',exact,cashier),403);check(await call('GET',exact,outsider,undefined,outsider.currentTenantId),404);
+      check(await call('GET',exact.replace(truckStop,stopId),manager),400);
+      check(await call('GET',exact.replace(truckStop,comparisonStop),manager),404);
+      const held=check(await call('GET',exact,manager),200);
+      assert.equal(held.state,'withheld');assert.equal(held.left.totals,null);assert.equal(held.right.totals,null);
+      assert.equal(held.right.rows[0].status,'needs_review');
+      const digest=check(await call('GET',truckDetail,manager),200).basisDigest;
+      check(await call('PUT',truckDetail+'/reviews/'+randomUUID(),manager,{...confirm,basisDigest:digest}),201);
+      const pair=check(await call('GET',exact,manager),200);
+      assert.equal(pair.state,'reviewed');assert.equal('totals' in pair,false);
+      assert.equal(pair.left.totals.reviewedContributionCents,'1650');
+      assert.equal(pair.right.totals.reviewedContributionCents,String(frozen.remainingCents-50-160));
+      assert.equal(pair.right.totals.tipCents,'50');assert.equal(pair.right.totals.taxCents,'0');
+      assert.equal(pair.identityFailure,null);
+      const unknown=await call('GET',exact.replace(truckStation,randomUUID()),manager);
+      const foreign=await call('GET',exact.replace(truckStation,outsideDesk.split('/').at(-1)!),manager);
+      assert.deepEqual(check(unknown,404),check(foreign,404));
+      assert.ok(!unknown.body.includes('Second truck for paired close'));
+    })();
     await db.execute(sql`UPDATE module_workflow_items SET data=${JSON.stringify({...expenses,foodCents:201})}::jsonb,version=version+1
       WHERE tenant_id=${t} AND id=${actualsId}`);
     assert.equal(check(await call('GET',stopLedger,manager),200).state,'needs_review');

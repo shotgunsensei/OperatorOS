@@ -2,8 +2,8 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess,type TenantContext } from '../lib/tenant-auth.js';
 import {verifyFoodCashRefundSplit} from '../lib/industry/food-cash-refund-split.js';
-import { compareFoodStops } from '../lib/industry/food-stop-comparison.js';
-import { stopComparisonInput } from '../lib/industry/food-stop-comparison-shape.js';
+import { compareFoodStops,compareFoodStationPair } from '../lib/industry/food-stop-comparison.js';
+import { stopComparisonInput,stationPairInput } from '../lib/industry/food-stop-comparison-shape.js';
 import { readStopItemTrace } from '../lib/industry/food-stop-item-trace.js';
 import { listStopDrawerCandidates,readStopLedger,recordStopDrawer,reviewStopLedger,
   stopDrawerInput,stopReviewInput,RegisterStopLedgerError } from '../lib/industry/food-register-stop-ledger.js';
@@ -62,6 +62,14 @@ export async function registerFoodRegisterStopLedgerRoutes(app:FastifyInstance){
     if(!input.success)return reply.code(400).send({code:'REGISTER_STOP_COMPARISON_FILTER',
       error:'Use one station, a maximum 31-date period, and two to eight distinct closed stops.'});
     try{return await compareFoodStops(s,input.data);}
+    catch(error){return fail(request,reply,error);}
+  });
+  app.get('/v1/modules/'+slug+'/register/station-pair-comparison',guards,async(request,reply)=>{
+    const s=managerScope(request);if(!s)return forbidden(reply);
+    const input=stationPairInput.safeParse(request.query);
+    if(!input.success)return reply.code(400).send({code:'REGISTER_STOP_COMPARISON_FILTER',
+      error:'Choose two distinct stations, one 31-date window and one to four different stops per station.'});
+    try{return await compareFoodStationPair(s,input.data);}
     catch(error){return fail(request,reply,error);}
   });
   app.get(root,guards,async(request,reply)=>{

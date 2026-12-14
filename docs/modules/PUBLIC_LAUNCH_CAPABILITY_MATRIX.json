@@ -772,6 +772,7 @@
         "DELETE userId",
         "DELETE workspaceId",
         "GET '/v1/modules/'+slug+'/exception-desk'",
+        "GET '/v1/modules/'+slug+'/register/station-pair-comparison'",
         "GET '/v1/modules/'+slug+'/register/stations/:stationId/upcoming-stop-menus'",
         "GET '/v1/modules/'+slug+'/register/stop-comparison'",
         "GET /",
@@ -4317,6 +4318,13 @@
       "key": "GET '/v1/modules/'+slug+'/exception-desk'",
       "source": "apps/api/src/routes/construction-exception-desk-routes.ts",
       "line": 18,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET '/v1/modules/'+slug+'/register/station-pair-comparison'",
+      "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
+      "line": 67,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8768,7 +8776,7 @@
       "type": "apiRoute",
       "key": "GET root",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 67,
+      "line": 75,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8838,7 +8846,7 @@
       "type": "apiRoute",
       "key": "GET root+'/candidates'",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 88,
+      "line": 96,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8852,14 +8860,14 @@
       "type": "apiRoute",
       "key": "GET root+'/item-trace'",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 74,
+      "line": 82,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET root+'/item-trace/evidence'",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 81,
+      "line": 89,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15180,7 +15188,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/drawers/:drawerId/:operationId'",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 95,
+      "line": 103,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15229,7 +15237,7 @@
       "type": "apiRoute",
       "key": "PUT root+'/reviews/:reviewId'",
       "source": "apps/api/src/routes/food-register-stop-ledger-routes.ts",
-      "line": 104,
+      "line": 112,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -41406,6 +41414,78 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 54,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 65,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 75,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 78,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 81,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 82,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 83,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 93,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStationPair.tsx",
+      "line": 98,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
       "source": "apps/web/src/components/industry/FoodTruckStock.tsx",
       "line": 16,
       "term": "throw new Error",
@@ -41951,7 +42031,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 61,
+      "line": 62,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41959,7 +42039,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 63,
+      "line": 64,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41967,15 +42047,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 65,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 68,
+      "line": 66,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41999,7 +42071,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 79,
+      "line": 71,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42007,7 +42079,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
-      "line": 83,
+      "line": 80,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckStopComparison.tsx",
+      "line": 84,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -56527,7 +56607,7 @@
     },
     {
       "source": "apps/web/src/lib/auth.ts",
-      "line": 3459,
+      "line": 3464,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
