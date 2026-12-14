@@ -1883,6 +1883,45 @@ test('Pet eligibility queue records review without changing sample booking on a 
 });
 
 
+test('Pet manager recovers only the exact saved eligibility disposition after a lost reply',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-04-09',proof='a'.repeat(64);
+  const writes:unknown[]=[];
+  let phase='unreviewed';
+  await openFixture(page,'pet',[],{userId:'manager',manager:true});
+  await page.route('**/industry-operations',async route=>{
+    if(route.request().method()!=='POST')return route.fallback();
+    writes.push(route.request().postDataJSON());
+    phase='wrong-proof';
+    await route.abort('connectionreset');
+  });
+  await page.route('**/eligibility-desk?*',async route=>{
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().headers()['x-tenant-id']).toBe('tenant-sample');
+    await route.fulfill({json:{start:date,through:date,complete:true,items:[{
+      visitId:'exact-appointment',visitVersion:2,pet:'Synthetic Moss',date,localTime:'09:00',
+      code:'expiring_after_visit',proof:phase==='wrong-proof'?'b'.repeat(64):proof,validThrough:date,
+      reviewed:phase==='unreviewed'?null:{disposition:'monitor_expiry',recordedAt:'2027-04-09T12:00:00Z'},
+    }]}});
+  });
+  const desk=page.getByRole('region',{name:'Private service eligibility queue'});
+  await desk.getByLabel('Review from').fill(date);
+  await desk.getByRole('button',{name:'Scan booked visits'}).click();
+  const entry=desk.getByRole('article',{name:'Synthetic Moss eligibility'});
+  await entry.getByLabel('Manager disposition').selectOption('monitor_expiry');
+  await entry.getByRole('button',{name:'Record review'}).click();
+  const recovery=desk.getByRole('region',{name:'Eligibility review recovery'});
+  await expect(recovery).toContainText('The review response was not confirmed.');
+  const check=recovery.getByRole('button',{name:'Check exact saved review'});
+  await check.click();
+  await expect(recovery).toContainText('No matching current receipt could be verified.');
+  phase='exact';
+  await check.click();
+  await expect(recovery).toContainText('Current evidence confirms Monitor expiry was recorded for this exact visit.');
+  expect(writes).toEqual([expect.objectContaining({kind:'eligibility_desk_receipt',data:{
+    visitId:'exact-appointment',visitVersion:2,proof,disposition:'monitor_expiry'}})]);
+});
+
 test('Pet readiness hands a manager the exact blocked reservation for explicit release on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-08-08';

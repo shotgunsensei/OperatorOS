@@ -9,6 +9,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const menuItem=(id:string,name:string,number:number)=>({id,name,quickPickBadge:{kind:'number',value:number},
     variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]});
   const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat'};
+  const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
   let menuId='menu-one',soldOut=false,held:unknown;
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';import {createRoot} from 'react-dom/client';
@@ -29,7 +30,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
     if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
       {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
     if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:menuId,
-      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap],favoriteItemIds:[]}}});
+      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie],favoriteItemIds:[]}}});
     if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
     if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
       held=req.postDataJSON();
@@ -41,6 +42,20 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
   const quick=page.getByRole('searchbox',{name:'Find a menu item'});
   const draft=page.getByRole('region',{name:'Ticket draft'});
+  const menuTiles=page.getByRole('group',{name:'Menu tiles'});
+  const view=page.getByRole('group',{name:'Register menu view'});
+  const marks=view.getByRole('button',{name:'Quick picks only',exact:true});
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
+  await marks.click({timeout:3000});
+  await expect(marks).toHaveAttribute('aria-pressed','true');
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toHaveCount(0);
+  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea.*2.00/})).toBeVisible();
+  await quick.fill('cookie');
+  await expect(page.getByText('No matching quick picks. Show all items to search the full menu.')).toBeVisible();
+  await view.getByRole('button',{name:'All menu items',exact:true}).click();
+  await expect(quick).toHaveValue('cookie');
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
+  await marks.click();
   await quick.fill('7');await quick.press('Enter');
   const repeat=draft.getByRole('button',{name:'Add one more Sweet tea',exact:true});
   await expect(repeat).toBeEnabled({timeout:2500});
@@ -70,6 +85,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await quick.fill('7');await quick.press('Enter');
   menuId='menu-two';await page.clock.runFor(15_050);
   await expect(draft.getByText(/The menu changed/)).toBeVisible();
+  await expect(marks).toHaveAttribute('aria-pressed','false');
   await expect(repeat).toBeDisabled();
   await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled();
   await page.screenshot({path:test.info().outputPath('draft-repeat-stale-390px.png')});

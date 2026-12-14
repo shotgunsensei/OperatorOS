@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
@@ -31,6 +31,20 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
   const [selected,setSelected]=useState('');
   const [reviewTarget,setReviewTarget]=useState<{tenantId:string;id:string;unitId:string;version:number}|null>(null);
   const [reviewUnavailable,setReviewUnavailable]=useState(false);
+  const [dueTarget,setDueTarget]=useState<string|null>(null);
+  const [focusDue,setFocusDue]=useState(false);
+  const dueQueueId=useId();
+  useEffect(()=>{
+    if(!dueTarget||ops.loading)return;
+    setDueTarget(null);
+    if(dueTarget!==tenantId||getActiveTenantId()!==tenantId||ops.error||ops.refreshRequired)return;
+    setSelected('');setFormError('');setUnitFilter('all');setFilter('due');setMode('Work orders');setFocusDue(true);
+  },[dueTarget,tenantId,ops.loading,ops.error,ops.refreshRequired]);
+  useEffect(()=>{
+    if(!focusDue)return;
+    setFocusDue(false);
+    if(!ops.loading&&!ops.error&&mode==='Work orders')document.getElementById(dueQueueId)?.focus();
+  },[focusDue,ops.loading,ops.error,mode,dueQueueId]);
   useEffect(()=>{
     if(!reviewTarget)return;
     if(mode!=='Visit agenda'||reviewTarget.tenantId!==tenantId||getActiveTenantId()!==tenantId){setReviewTarget(null);return;}
@@ -111,8 +125,13 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
       <h1 id="property-operations" style={{margin:0}}>Property work orders</h1>
       <p style={{margin:0,color:semantic.textMuted}}>Give each issue an owner and a date. Review the work before marking it accepted.</p>
       {!ops.loading && !ops.error && <div style={cluster}><strong>{units.length} units</strong><span>·</span><strong>{open.length} open</strong><span>·</span><strong>{dueCount} due or overdue</strong></div>}
+      {!ops.loading&&!ops.error&&<button type="button" style={{...buttonStyles.secondary,justifySelf:'start'}}
+        disabled={ops.working||Boolean(reviewTarget)||Boolean(dueTarget)} onClick={()=>{
+          if(getActiveTenantId()!==tenantId||ops.working||dueTarget||reviewTarget)return;
+          setDueTarget(tenantId);ops.reload();
+        }}>Review due and overdue work</button>}
     </header>
-    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
+    <nav aria-label="Property work areas" style={cluster}>{modes.filter(x=>x!=='Successor handoff'||ops.canManage).map(x=><button type="button" key={x} aria-pressed={mode===x} style={mode===x?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setDueTarget(null);setMode(x);setFormError('')}}>{x}</button>)}<button type="button" style={buttonStyles.secondary} disabled={ops.loading||ops.working} onClick={()=>void ops.reload()}>Refresh records</button></nav>
     {!ops.loading&&!ops.error&&ops.canManage&&mode==='Successor handoff'&&<PropertyHandoff key={tenantId} ops={ops} canEdit={canEdit} today={today} onReview={openOrder}/>}
     {ops.loading&&<p role="status">Loading property records.</p>}
     {handoffError&&<p role="alert">The exact linked work order is no longer available in this workspace.</p>}
@@ -120,7 +139,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     {formError&&<p role="alert">{formError}</p>}
     {ops.refreshRequired&&<p role="status">Refresh records before saving another change.</p>}
     {!ops.loading&&!ops.error&&mode==='Work orders'&&<div style={split}>
-      <section style={panel} aria-label="Maintenance due queue">
+      <section style={panel} id={dueQueueId} tabIndex={-1} aria-label="Maintenance due queue">
         <h2 style={{margin:0}}>Maintenance due queue</h2>
         <div style={cluster}>
           <label style={field}>Queue view<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All open</option><option value="due">Due or overdue</option>{Object.entries(phases).filter(([k])=>k!=='accepted').map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>

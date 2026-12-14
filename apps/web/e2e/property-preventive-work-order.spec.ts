@@ -214,6 +214,44 @@ test('390px acceptance agenda refuses stale work version, then opens only the re
 });
 
 
+test('390px due queue jump refreshes current scoped records before showing only due work',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ let reads=0,deny=false;
+ const first=randomUUID(),next=randomUUID(),future=randomUUID();
+ await installBundle(context,({path,method})=>{
+  expect(method).toBe('GET');
+  if(path!=='/native')return {status:404};
+  reads++;
+  if(deny)return {status:403};
+  const item=(id:string,title:string,dueDate:string)=>({id,title,tenantId,kind:'maintenance',
+   status:'reported',version:1,data:{unitId,category:'other',priority:'standard',dueDate},
+   updatedAt:'2026-02-10T00:00:00.000Z'});
+  return {status:200,body:{capabilities:{manager:true},records:[
+   item(reads===1?first:next,reads===1?'Old due item removed by teammate':'Current overdue work','2020-02-10'),
+   item(future,'Future work stays out','2099-02-10')
+  ]}};
+ },true);
+ await page.goto(origin+'/portal');
+ await page.getByRole('button',{name:'Visit agenda',exact:true}).click();
+ const jump=page.getByRole('button',{name:'Review due and overdue work'});
+ await expect(jump).toBeVisible();
+ await jump.focus();
+ await page.keyboard.press('Enter');
+ const queue=page.getByRole('region',{name:'Maintenance due queue'});
+ await expect(queue).toBeFocused();
+ await expect(queue.getByRole('combobox',{name:'Queue view'})).toHaveValue('due');
+ await expect(queue.getByText('Current overdue work',{exact:true})).toBeVisible();
+ await expect(queue.getByText('Old due item removed by teammate',{exact:true})).toHaveCount(0);
+ await expect(queue.getByText('Future work stays out',{exact:true})).toHaveCount(0);
+ expect(reads).toBe(2);
+ deny=true;
+ await jump.click();
+ await expect(queue).toHaveCount(0);
+ await expect(jump).toHaveCount(0);
+ await expect(page.getByRole('alert').first()).toBeVisible();
+ expect(reads).toBe(3);
+});
+
 test('390px manager reviews exact due inspections and retries the same work-order batch',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const ids=[randomUUID(),randomUUID(),randomUUID()].sort();
