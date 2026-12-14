@@ -1,6 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
-import PropertyPreventiveWorkOrderDesk,{type PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
+import PropertyPreventiveWorkOrderDesk,{PropertyPreventiveCompletedCorrection,type PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import {getActiveTenantId} from '@/lib/auth';
 import PropertyPreventiveExceptions from './PropertyPreventiveExceptions';
 import PropertyPreventiveBatchDesk from './PropertyPreventiveBatchDesk';
@@ -42,6 +42,7 @@ function Desk({tenantId,onOpenOrder}:Props){
   const [orderPlan,setOrderPlan]=useState<string|null>(null);
   const [exceptionPlan,setExceptionPlan]=useState<string|null>(null);
   const [history,setHistory]=useState<{planId:string;checks:Check[]}|null>(null);
+  const [correction,setCorrection]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -122,7 +123,7 @@ function Desk({tenantId,onOpenOrder}:Props){
     save({kind:'complete',id:plan.id,dueOn:plan.nextDue,observation:String(data.get('observation')??'')});
   }
   function showHistory(id:string){
-    setHistory(null);
+    setCorrection(null);setHistory(null);
     void run(async signal=>{
       const result=await request<{checks:Check[]}>(tenantId,reference(id)+'/completions',signal);
       if(!signal.aborted)setHistory({planId:id,checks:result.checks});
@@ -159,6 +160,13 @@ function Desk({tenantId,onOpenOrder}:Props){
       {history?.planId===plan.id&&<section aria-label="Completed inspection archive">
         {!history.checks.length?<p>No completed inspections.</p>:<ul>{history.checks.map(check=><li key={check.dueOn} style={wrap}>
           <time dateTime={check.dueOn}>{check.dueOn}</time>: {check.observation}
+          {queue?.workOrderPilotAvailable===true&&plan.timing!=='blocked'&&plan.unitId&&<div>
+            <button type="button" style={buttonStyles.secondary} aria-expanded={correction===check.dueOn}
+              onClick={()=>setCorrection(value=>value===check.dueOn?null:check.dueOn)}>Review corrective work for {check.dueOn}</button>
+            {correction===check.dueOn&&<PropertyPreventiveCompletedCorrection key={plan.id+':'+check.dueOn+':'+check.completedAt}
+              tenantId={tenantId} planId={plan.id} unitId={plan.unitId} dueOn={check.dueOn}
+              completedAt={check.completedAt} observation={check.observation}/>}
+          </div>}
         </li>)}</ul>}
       </section>}
       {queue?.workOrderPilotAvailable===true&&<div>

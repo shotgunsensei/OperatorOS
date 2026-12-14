@@ -81,6 +81,9 @@ test('Exact named cue holds survive transfer, need independent safety clearance 
     assert.deepEqual(check(await api(first,producer,hold),200),held);
     const after=check(await now(first),200);
     assert.deepEqual(after.control.hold,{...exact,reason:'safety-check'});
+    assert.equal(after.control.holdReceipt.id,held.receiptId);
+    assert.equal(new Date(after.control.holdReceipt.recordedAt).toISOString(),after.control.holdReceipt.recordedAt);
+    assert.deepEqual(Object.keys(after.control.holdReceipt).sort(),['id','recordedAt']);
     assert.equal(after.current.id,one.id);
     assert.equal(after.next.id,two.id);
     assert.equal(after.complete,0);
@@ -95,14 +98,17 @@ test('Exact named cue holds survive transfer, need independent safety clearance 
     const transfer=check(await assign(second,after.control.version),200).control;
     check(await api(first,producer,hold),404);
     check(await now(first),404);
+    assert.equal(check(await now(second),200).control.holdReceipt,null);
     check(await ack(second,transfer.version),200);
     const onHand=check(await now(second),200);
     assert.equal(onHand.control.hold.reason,'safety-check');
+    assert.deepEqual(onHand.control.holdReceipt,after.control.holdReceipt);
     check(await api(second,producer,request('resume',onHand.control.version,{...exact,reason:'checks-complete'})),409);
     const verdict=await Promise.all([oversight(owner,onHand.control.version),oversight(owner,onHand.control.version)]);
     assert.deepEqual(verdict.map(r=>r.statusCode).sort(),[200,409]);
     const cleared=check(await now(second),200);
     assert.equal(cleared.control.hold,null);
+    assert.equal(cleared.control.holdReceipt,null);
     assert.equal(cleared.current.id,one.id);
     assert.equal(cleared.current.version,one.version);
     assert.equal(cleared.complete,0);
@@ -111,6 +117,7 @@ test('Exact named cue holds survive transfer, need independent safety clearance 
     const routine=check(await now(second),200);
     check(await api(second,producer,request('resume',routine.control.version,{...exact,reason:'checks-complete'})),200);
     const resumed=check(await now(second),200);
+    assert.equal(resumed.control.holdReceipt,null);
     assert.equal(resumed.current.version,one.version);
     assert.equal(resumed.complete,0);
     assert.equal((await visible()).find((row:{id:string})=>row.id===one.id).status,'waiting');

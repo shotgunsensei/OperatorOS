@@ -7,6 +7,11 @@ const slug='permit-warranty';
 const draftType='construction_submission_draft_v1';
 const readyType='construction_submission_ready_v1';
 const receiptType='construction_submission_receipt_v1';
+const deficiencyType='construction_submission_deficiency_v1';
+const responseType='construction_submission_deficiency_response_v1';
+type DeficiencyCommand={requestId:string;digest:string;receiptId:string}&(
+  {action:'report';requirementIndex:number;reportedOn:string;deficiency:'missing'|'unusable';reference:string}|
+  {action:'record_response';findingId:string;successorId:string;successorDigest:string;successorReceiptId:string});
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;permitId:string;actorId:string};
@@ -77,10 +82,12 @@ export async function getSubmissionDesk(s:Scope,before?:number){
     const p=await permit(tx,s),{draft,last}=await latest(tx,s);
     const rows=await tx.select().from(items).where(and(scoped(s,readyType),before===undefined?undefined:sql`${revision}<${before}`))
       .orderBy(desc(revision)).limit(21);
-    const results=await Promise.all(rows.slice(0,20).map(async row=>{
+    const results=[];
+    for(const row of rows.slice(0,20)){
       const [receipt]=await tx.select().from(items).where(and(scoped(s,receiptType),sql`${items.data}->>'packetId'=${row.id}`)).limit(1);
-      return {...packet(row),receipt:receipt?metaReceipt(receipt):null};
-    }));
+      results.push({...packet(row),receipt:receipt?metaReceipt(receipt):null,
+        ...(receipt?{deficiencies:await listDeficiencies(tx,s,row.id)}:{})});
+    }
     return {review:review(s,p,draft,last),packets:results,nextBefore:rows.length>20?results.at(-1)?.serial??null:null};
   });
 }
@@ -154,5 +161,88 @@ export async function logActualSubmission(s:Scope,id:string,c:ReceiptInput){
       title:'Recorded external submission receipt',status:'recorded',data:{...strand(s),packetId:id,packetDigest:snapshot.digest,...c}}).returning();
     await audit(tx,s,saved,'receipt_logged');
     return {receipt:metaReceipt(saved),replayed:false};
+  });
+}
+
+
+function displayFinding(row:Row){
+  const {requirementIndex,requirementLabel,reportedOn,deficiency,reference}=row.data;
+  return {id:row.id,requirementIndex,requirementLabel,reportedOn,deficiency,reference};
+}
+function displayResponse(row:Row){
+  const {findingId,successorSerial,submittedOn}=row.data;
+  return {id:row.id,findingId,successorSerial,submittedOn};
+}
+async function listDeficiencies(tx:Tx,s:Scope,packetId:string){
+  const records=await tx.select().from(items).where(and(base(s),
+    sql`${items.itemType} in (${deficiencyType},${responseType}) AND ${items.data}->>'projectId'=${s.projectId}
+      AND ${items.data}->>'permitId'=${s.permitId} AND ${items.data}->>'packetId'=${packetId}`)).orderBy(items.createdAt,items.id).limit(29);
+  if(records.length>28)throw blocked('The exact deficiency archive cannot be verified.');
+  return records.filter(row=>row.itemType===deficiencyType).map(row=>{
+    const answers=records.filter(answer=>answer.itemType===responseType&&answer.data.findingId===row.id);
+    if(answers.length>1)throw blocked('The exact deficiency response cannot be verified.');
+    return {...displayFinding(row),response:answers[0]?displayResponse(answers[0]):null};
+  });
+}
+const normalized=(value:string)=>value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
+function frozenDocs(value:unknown):Requirement[]{
+  if(!Array.isArray(value)||value.length>14||!value.length||value.some(r=>!r||typeof r.label!=='string'||typeof r.reference!=='string'||!r.reference.trim()))
+    throw blocked('The exact frozen checklist could not be verified.');
+  return value as Requirement[];
+}
+async function filedVersion(tx:Tx,s:Scope,id:string,digest:string,receiptId:string){
+  const [row]=await tx.select().from(items).where(and(scoped(s,readyType),eq(items.id,id))).limit(1);
+  if(!row)throw missing();
+  const snap=packet(row);
+  if(snap.digest!==digest)throw blocked('The selected exact packet fingerprint changed.');
+  const [receipt]=await tx.select().from(items).where(and(scoped(s,receiptType),eq(items.id,receiptId),
+    sql`${items.data}->>'packetId'=${id} AND ${items.data}->>'packetDigest'=${digest}`)).limit(1);
+  if(!receipt||typeof receipt.data.submittedOn!=='string')throw blocked('Choose the exact packet with its recorded actual-submission receipt.');
+  return {snap,submittedOn:receipt.data.submittedOn,docs:frozenDocs(snap.manifest.requirements)};
+}
+export async function recordSubmissionDeficiency(s:Scope,packetId:string,c:DeficiencyCommand){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    await permit(tx,s);
+    const original=await filedVersion(tx,s,packetId,c.digest,c.receiptId);
+    const kind=c.action==='report'?deficiencyType:responseType,inputDigest=checksum(JSON.stringify(c));
+    const [retry]=await tx.select().from(items).where(and(scoped(s,kind),
+      sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+    const display=c.action==='report'?displayFinding:displayResponse;
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputDigest!==inputDigest||retry.data.packetId!==packetId)
+        throw blocked('This request already recorded different deficiency evidence.');
+      return {record:display(retry),replayed:true};
+    }
+    let data:Row['data'];
+    if(c.action==='report'){
+      const requirement=original.docs[c.requirementIndex];
+      if(!requirement||c.reportedOn<original.submittedOn||c.reportedOn>new Date().toISOString().slice(0,10))
+        throw blocked('Select a frozen requirement and an observed deficiency date on or after actual submission.');
+      const [prior]=await tx.select().from(items).where(and(scoped(s,deficiencyType),
+        sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'requirementIndex'=${String(c.requirementIndex)}`)).limit(1);
+      if(prior)throw blocked('This frozen requirement already has a discrepancy record.');
+      data={...c,requirementLabel:requirement.label,frozenReference:requirement.reference};
+    }else{
+      const [finding]=await tx.select().from(items).where(and(scoped(s,deficiencyType),eq(items.id,c.findingId),
+        sql`${items.data}->>'packetId'=${packetId} AND ${items.data}->>'digest'=${c.digest} AND ${items.data}->>'receiptId'=${c.receiptId}`)).limit(1);
+      if(!finding)throw missing();
+      const [closed]=await tx.select().from(items).where(and(scoped(s,responseType),sql`${items.data}->>'findingId'=${finding.id}`)).limit(1);
+      if(closed)throw blocked('This deficiency already has a recorded response.');
+      const next=await filedVersion(tx,s,c.successorId,c.successorDigest,c.successorReceiptId);
+      const old=original.docs[Number(finding.data.requirementIndex)];
+      const label=typeof finding.data.requirementLabel==='string'?normalized(finding.data.requirementLabel):'';
+      const matches=next.docs.filter(r=>normalized(r.label)===label);
+      if(next.snap.serial<=original.snap.serial||typeof finding.data.reportedOn!=='string'||next.submittedOn<finding.data.reportedOn||
+        !old||old.label!==finding.data.requirementLabel||old.reference!==finding.data.frozenReference||
+        matches.length!==1||normalized(matches[0].reference)===normalized(old.reference))
+        throw blocked('Choose a newer actually submitted packet with a corrected reference for this same requirement.');
+      data={...c,successorSerial:next.snap.serial,submittedOn:next.submittedOn};
+    }
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:kind,createdByUserId:s.actorId,
+      title:c.action==='report'?'Recorded packet deficiency':'Recorded packet deficiency response',status:'recorded',
+      data:{...strand(s),...data,packetId,inputDigest}}).returning();
+    await audit(tx,s,saved,c.action==='report'?'deficiency_recorded':'deficiency_response_recorded');
+    return {record:display(saved),replayed:false};
   });
 }

@@ -78,7 +78,14 @@ test('signed manager renews exact expiring Pet eligibility without overriding ho
     assert.equal(intake.code,'intake_pending');
     assert.equal(intake.renewalEligible,false);
     check(await renew({...body,visitId:pendingVisit.id,visitVersion:pendingVisit.version,proof:intake.proof}),409);
-    const updated={...body,proof:refreshed.proof};
+    const request=check(await post('staff_request_intake',{householdId:h,petId:pet,visitId:visit.id,visitVersion:visit.version,
+      requestType:'previsit_safety_review',source:'existing_verified_request',preferredDate:null,preferredWindow:null,staffVerified:true}),201);
+    const unrelated=check(await post('staff_request_intake',{householdId:h,petId:pet,visitId:visit.id,visitVersion:visit.version,
+      requestType:'alternate_time',source:'existing_verified_request',preferredDate:date,preferredWindow:'any',staffVerified:true}),201);
+    const updated={...body,proof:refreshed.proof,requestScope:{id:request.id,version:request.version}};
+    check(await renew({...updated,requestScope:{id:request.id,version:request.version+1}}),409);
+    check(await renew({...updated,requestScope:{id:unrelated.id,version:unrelated.version}}),409);
+    check(await renew({...updated,requestScope:{id:visit.id,version:visit.version}}),409);
     const outcomes=await Promise.all([renew(updated),renew(updated)]);
     assert.deepEqual(outcomes.map(x=>x.statusCode).sort(),[200,201]);
     const saved=outcomes[0].json();
@@ -96,6 +103,11 @@ test('signed manager renews exact expiring Pet eligibility without overriding ho
     assert.deepEqual(prior.data,original.data);
     const [receipt]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,saved.receiptId));
     assert.equal(receipt.data.priorReviewId,original.id);
+    assert.deepEqual([receipt.data.requestId,receipt.data.requestVersion],[request.id,request.version]);
+    check(await req('PATCH',path+'/'+request.id,manager,{expectedVersion:request.version,status:'declined',
+      data:{reviewReason:'not_proceeding'}}),200);
+    check(await renew({...updated,source:'in_person_reviewed'}),409);
+    assert.deepEqual(check(await renew(updated),200),saved);
     assert.equal(receipt.data.source,'written_record_reviewed');
     check(await req('PATCH',path+'/'+saved.receiptId,manager,{expectedVersion:1,title:'Unexpected edit'}),404);
     check(await req('PATCH',path+'/'+visit.id,manager,{status:'arrived',expectedVersion:visit.version}),200);

@@ -6,8 +6,9 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Requirement={label:string;reference:string};
 type Review={requirements:Requirement[];draftVersion:number;missing:string[];readyForReview:boolean;alreadyReady:boolean;reviewToken:string|null;authority:string};
-type Receipt={externalReference:string;submittedOn:string;method:string};
-type Packet={id:string;serial:number;digest:string;recordedAt:string;manifest:{requirements:Requirement[]};receipt?:Receipt|null};
+type Receipt={id:string;externalReference:string;submittedOn:string;method:string};
+type Deficiency={id:string;requirementIndex:number;requirementLabel:string;reportedOn:string;deficiency:'missing'|'unusable';reference:string;response?:{id:string;successorSerial:number;submittedOn:string}|null};
+type Packet={id:string;serial:number;digest:string;recordedAt:string;manifest:{requirements:Requirement[]};receipt?:Receipt|null;deficiencies?:Deficiency[]};
 type Desk={review:Review;packets:Packet[];nextBefore:number|null};
 const stack={display:'grid',gap:space.sm};
 const panel={...cardStyle,padding:space.md,...stack};
@@ -111,6 +112,25 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
       if(!signal.aborted){setReceiptConfirmed(false);setNotice('Actual submission receipt recorded for version '+packet.serial+'. No authority status changed.');}
     });
   }
+  function deficiency(e:FormEvent<HTMLFormElement>,packet:Packet,finding?:Deficiency){
+    e.preventDefault();
+    if(!packet.receipt||!canWrite||!index||working)return;
+    const f=new FormData(e.currentTarget);
+    const successor=finding?index.packets.find(p=>p.id===value(f,'successor')):undefined;
+    if(finding&&(!successor?.receipt||successor.serial<=packet.serial))return;
+    const data=successor?.receipt&&finding?{action:'record_response',findingId:finding.id,successorId:successor.id,
+      successorDigest:successor.digest,successorReceiptId:successor.receipt.id}:
+      {action:'report',requirementIndex:Number(value(f,'requirement')),reportedOn:value(f,'reportedOn'),
+       deficiency:value(f,'deficiency'),reference:value(f,'deficiencyRef')};
+    const bound={...data,digest:packet.digest,receiptId:packet.receipt.id};
+    void run(async signal=>{
+      await request('/'+packet.id+'/deficiencies',{signal,method:'POST',
+        body:JSON.stringify({...bound,requestId:remember('deficiency:'+packet.id+':'+JSON.stringify(bound))})});
+      await refresh(signal);
+      if(!signal.aborted)setNotice(finding?'Recorded response evidence. No authority decision was recorded.':
+        'Recorded deficiency for this exact filing. The readiness manifest and authority status are unchanged.');
+    });
+  }
   async function download(packet:Packet,signal:AbortSignal){
     const content=JSON.stringify(packet.manifest);
     if(digested(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content)))!==packet.digest)
@@ -175,6 +195,36 @@ export function ConstructionSubmissionPacket({tenantId,projectId,permitId,canWri
             <label><input type="checkbox" checked={receiptConfirmed} onChange={e=>setReceiptConfirmed(e.target.checked)}/> I already submitted this exact version outside OperatorOS and have the authority receipt.</label>
             <button type="submit" style={buttonStyles.secondary} disabled={!receiptConfirmed||working}>Record actual submission receipt</button>
           </form>}
+        {packet.receipt&&<section aria-label="Recorded packet deficiencies" style={stack}>
+          <h5>Deficiencies and documented responses</h5>
+          <p>Record what was reported about this exact filing. A response links a corrected reference from a newer actually submitted packet, not an authority decision.</p>
+          {(packet.deficiencies??[]).map(row=><article key={row.id} style={stack}>
+            <strong>{row.requirementLabel} · {row.deficiency==='missing'?'Reported missing':'Reported unusable'}</strong>
+            <p>{row.reportedOn} UTC · {row.reference}</p>
+            {row.response?<p>Response documented: version {row.response.successorSerial} · submitted {row.response.submittedOn} UTC.</p>:
+              canWrite&&index.packets.some(p=>p.serial>packet.serial&&p.receipt)?<form onSubmit={e=>deficiency(e,packet,row)} style={stack}>
+                <label>Newer submitted packet <select name="successor" required defaultValue="">
+                  <option value="" disabled>Choose the corrected version</option>
+                  {index.packets.filter(p=>p.serial>packet.serial&&p.receipt).map(p=><option key={p.id} value={p.id}>Version {p.serial}</option>)}
+                </select></label>
+                <button style={buttonStyles.secondary} type="submit" disabled={working}>Record corrected submission evidence</button>
+              </form>:<p>Awaiting a newer recorded submission with the corrected reference.</p>}
+          </article>)}
+          {canWrite&&packet.manifest.requirements.some((_,i)=>!(packet.deficiencies??[]).some(r=>r.requirementIndex===i))&&
+            <details><summary>Record reported deficiency</summary>
+              <form onSubmit={e=>deficiency(e,packet)} style={stack}>
+                <label>Exact filed requirement <select name="requirement" required defaultValue="">
+                  <option value="" disabled>Choose a frozen requirement</option>
+                  {packet.manifest.requirements.map((row,i)=>(packet.deficiencies??[]).some(r=>r.requirementIndex===i)?null:
+                    <option key={row.label} value={i}>{row.label}</option>)}
+                </select></label>
+                <label>What was reported <select name="deficiency"><option value="missing">Missing</option><option value="unusable">Unusable reference</option></select></label>
+                <label>Date reported (UTC) <input name="reportedOn" type="date" min={packet.receipt.submittedOn} max={new Date().toISOString().slice(0,10)} required/></label>
+                <label>Reported deficiency reference <input name="deficiencyRef" required minLength={2} maxLength={120}/></label>
+                <button style={buttonStyles.secondary} disabled={working}>Record exact filed deficiency</button>
+              </form>
+            </details>}
+        </section>}
       </article>}
     </>}
   </section>;

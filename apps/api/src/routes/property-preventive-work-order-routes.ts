@@ -17,6 +17,9 @@ const day=z.string().regex(/^20\d\d-\d{2}-\d{2}$/).refine(value=>{
 });
 const path=z.object({planId:uuid,dueOn:day}).strict();
 const input=z.object({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),internalOrderConfirmed:z.literal(true)}).strict();
+const basis=z.object({basis:z.literal('completed-correction').optional()}).strict();
+const correction=z.object({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),correctionDue:day,
+ correctionRequiredConfirmed:z.literal(true)}).strict();
 const exactOccurrence=z.object({planId:uuid,dueOn:day}).strict();
 const occurrenceWithDigest=exactOccurrence.extend({sourceDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const unique=(rows:{planId:string}[])=>new Set(rows.map(row=>row.planId)).size===rows.length;
@@ -66,13 +69,17 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
  });
  const exact=base+'/:planId/occurrences/:dueOn';
  app.get(exact,read,async(request,reply)=>{
-  try{empty.parse(request.query);const a=path.parse(request.params);return await service.review(actor(request),a.planId,a.dueOn);}
+  try{
+   const a=path.parse(request.params),query=basis.parse(request.query);
+   return query.basis?await service.reviewCorrection(actor(request),a.planId,a.dueOn):await service.review(actor(request),a.planId,a.dueOn);
+  }
   catch(error){return sendError(reply,request,error);}
  });
  app.put(exact,{...read,bodyLimit:2048,preHandler:[...read.preHandler,requireTenantModuleWriteAccess]},async(request,reply)=>{
   try{
-   empty.parse(request.query);const a=path.parse(request.params);
-   const result=await service.create(actor(request),a.planId,a.dueOn,input.parse(request.body).sourceDigest);
+   const a=path.parse(request.params),query=basis.parse(request.query);
+   const result=query.basis?await service.createCorrection(actor(request),a.planId,a.dueOn,correction.parse(request.body)):
+     await service.create(actor(request),a.planId,a.dueOn,input.parse(request.body).sourceDigest);
    return reply.code(result.created?201:200).send(result.receipt);
   }catch(error){return sendError(reply,request,error);}
  });

@@ -115,3 +115,73 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
   </ul>{archive.more&&<p>Showing the most recent 100 receipts.</p>}</details>}
  </section>;
 }
+
+type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;canCreate:boolean};
+type CorrectionCommand={sourceDigest:string;correctionDue:string;correctionRequiredConfirmed:true};
+/** The source observation stays in the manager's existing inspection archive. */
+export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,dueOn,completedAt,observation}:{
+ tenantId:string;planId:string;unitId:string;dueOn:string;completedAt:string;observation:string;
+}){
+ const path='/api/modules/hoa-property-management/preventive-work-orders/'+encodeURIComponent(planId)+
+  '/occurrences/'+encodeURIComponent(dueOn)+'?basis=completed-correction';
+ const [review,setReview]=useState<CompletedReview|null>(null),[receipt,setReceipt]=useState<Row|null>(null);
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false),[retry,setRetry]=useState<CorrectionCommand|null>(null);
+ const active=useRef<AbortController|null>(null);
+ const verifiedReceipt=(r:Row|null)=>r?.dueOn===dueOn&&r.unitId===unitId&&
+  /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.workOrderId)&&/^[a-f0-9]{64}$/.test(r.sourceDigest);
+ async function run(command?:CorrectionCommand){
+  if(active.current)return;
+  const c=new AbortController();active.current=c;setBusy(true);setError('');
+  try{
+   if(getActiveTenantId()!==tenantId)throw 403;
+   const response=await fetch(path,{signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store',
+    method:command?'PUT':'GET',headers:{'X-Tenant-Id':tenantId,...(command?{'Content-Type':'application/json'}:{})},
+    ...(command?{body:JSON.stringify(command)}:{})});
+   if(!response.ok)throw response.status;
+   const body=await response.json();
+   if(c.signal.aborted)return;
+   if(getActiveTenantId()!==tenantId)throw 403;
+   if(command){
+    const r=body as Row;
+    if(!verifiedReceipt(r))throw new Error('Unconfirmed corrective receipt');
+    setRetry(null);setReview(null);setReceipt(r);
+   }else{
+    const data=body as CompletedReview;
+    if(data.status!=='completion-verified'||data.unitId!==unitId||data.dueOn!==dueOn||data.completedAt!==completedAt||data.observation!==observation||
+       !data.sourceDigest||!/^[a-f0-9]{64}$/.test(data.sourceDigest)||!/^20\d\d-\d\d-\d\d$/.test(data.today))throw 409;
+    if(data.receipt){
+     if(!verifiedReceipt(data.receipt)||data.canCreate)throw 409;
+     setReceipt(data.receipt);setReview(null);
+    }else if(data.canCreate){setReview(data);setReceipt(null);}
+    else throw 409;
+   }
+  }catch(cause){
+   if(c.signal.aborted)return;
+   setReview(null);setReceipt(null);
+   if(command&&![400,401,403,404,409].includes(Number(cause))){
+    setRetry(command);setError('The corrective work result is unconfirmed. Retry the same exact request.');
+   }else{
+    setRetry(null);setError('This exact completed inspection or corrective work could not be verified. Refresh the inspection history.');
+   }
+  }finally{
+   if(active.current===c){active.current=null;if(!c.signal.aborted)setBusy(false);}
+  }
+ }
+ useEffect(()=>{void run();return()=>{active.current?.abort();active.current=null;};},[path,tenantId,unitId,completedAt,observation]);
+ function confirm(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(!review?.sourceDigest||!review.canCreate||retry)return;
+  const form=new FormData(event.currentTarget),due=String(form.get('correctionDue')??'');
+  if(!/^20\d\d-\d\d-\d\d$/.test(due)||due<review.today||form.get('required')!=='on')return;
+  void run({sourceDigest:review.sourceDigest,correctionDue:due,correctionRequiredConfirmed:true});
+ }
+ return <section aria-label="Corrective work from completed inspection" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
+  {busy&&<p role="status">Checking the exact inspection…</p>}{error&&<p role="alert">{error}</p>}
+  {receipt&&<p role="status">An internal order is recorded for this exact inspection: {receipt.workOrderId}. No dispatch was made.</p>}
+  {retry&&<button type="button" disabled={busy} onClick={()=>void run(retry)}>Retry the same corrective work order</button>}
+  {review&&<form onSubmit={confirm} style={{display:'grid',gap:8}}>
+   <label>Internal correction due (UTC) <input type="date" name="correctionDue" min={review.today} max="2099-12-31" required disabled={busy}/></label>
+   <label><input type="checkbox" name="required" required disabled={busy}/> I reviewed the original observation and this inspection needs corrective work.</label>
+   <button type="submit" disabled={busy}>Record standard internal corrective work</button>
+  </form>}
+ </section>;
+}

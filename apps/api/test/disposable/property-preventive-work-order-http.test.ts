@@ -221,6 +221,55 @@ test('signed preventive action creates one ordinary internal work order with exa
     const retiredHistory=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});
     assert.deepEqual(retiredHistory.json().receipts,[{...receipt,workState:'work-order-unavailable'}]);
     assert.equal((await origin(manager)).statusCode,404);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    const correctivePlan=randomUUID(),correctiveDue=days(-1),followUpOn=days(4);
+    const existingCorrectionPath=path+'?basis=completed-correction';
+    const existingCorrective=await api.inject({method:'GET',url:existingCorrectionPath,headers:signed(manager)});
+    assert.equal(existingCorrective.json().canCreate,false);
+    assert.deepEqual(existingCorrective.json().receipt,receipt);
+    assert.equal((await api.inject({method:'PUT',url:existingCorrectionPath,headers:signed(manager),payload:{
+      sourceDigest:existingCorrective.json().sourceDigest,correctionDue:followUpOn,correctionRequiredConfirmed:true,
+    }})).statusCode,409);
+    assert.equal((await call('PUT','/'+correctivePlan,manager,{...seed,firstDue:correctiveDue})).statusCode,201);
+    const correctionPath='/v1/modules/'+slug+'/preventive-work-orders/'+correctivePlan+'/occurrences/'+correctiveDue+'?basis=completed-correction';
+    const correction=(method:'GET'|'PUT',who:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url:correctionPath,headers:signed(who,tenantId),payload});
+    assert.equal((await correction('GET',manager)).json().status,'completion-not-verified');
+    const observation='Synthetic private inspection observation for an asset that needs correction.';
+    assert.equal((await call('PUT','/'+correctivePlan+'/completions/'+correctiveDue,manager,{observation})).statusCode,201);
+    const completedReview=await correction('GET',manager);
+    assert.equal(completedReview.statusCode,200,completedReview.body);
+    assert.equal(completedReview.json().status,'completion-verified');
+    assert.match(completedReview.json().sourceDigest,/^[a-f0-9]{64}$/);
+    assert.ok(completedReview.json().completedAt);
+    assert.equal(completedReview.json().observation,observation); // This is the same authorized manager-only archive evidence.
+    const corrective={sourceDigest:completedReview.json().sourceDigest,correctionDue:followUpOn,correctionRequiredConfirmed:true};
+    assert.equal((await correction('GET',vendor)).statusCode,403);
+    assert.equal((await correction('GET',outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await correction('PUT',manager,{...corrective,correctionDue:days(-1)})).statusCode,409);
+    assert.equal((await correction('PUT',manager,{...corrective,sourceDigest:'f'.repeat(64)})).statusCode,409);
+    assert.equal((await correction('PUT',manager,{...corrective,correctionRequiredConfirmed:false})).statusCode,400);
+    await databasePool.query('UPDATE hoa_preventive_completions SET observation=$4 WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3',
+      [tenant,correctivePlan,correctiveDue,'Synthetic inconsistent replacement observation.']);
+    assert.equal((await correction('PUT',manager,corrective)).statusCode,409);
+    await databasePool.query('UPDATE hoa_preventive_completions SET observation=$4 WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3',
+      [tenant,correctivePlan,correctiveDue,observation]);
+    const submittedCorrection=await Promise.all([correction('PUT',manager,corrective),correction('PUT',reviewer,corrective)]);
+    assert.deepEqual(submittedCorrection.map(r=>r.statusCode).sort(),[200,201],submittedCorrection.map(r=>r.body).join('\n'));
+    assert.deepEqual(submittedCorrection[0].json(),submittedCorrection[1].json());
+    assert.equal((await correction('PUT',manager,{...corrective,correctionDue:days(5)})).statusCode,409);
+    const workId=submittedCorrection[0].json().workOrderId;
+    const work=(await databasePool.query('SELECT status,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,workId])).rows[0];
+    assert.deepEqual([work.status,work.data.priority,work.data.dueDate,work.data.assignee,work.data.scheduledDate],['reported','standard',followUpOn,null,null]);
+    assert.doesNotMatch(JSON.stringify(work),new RegExp(observation));
+    assert.equal((await call('GET','',manager)).json().plans.find((row:{id:string})=>row.id===correctivePlan).nextDue,days(13));
+    const oldCompletion=(await call('GET','/'+correctivePlan+'/completions',manager)).json().checks[0];
+    assert.equal(oldCompletion.observation,observation);
+    assert.equal(oldCompletion.completedAt,completedReview.json().completedAt);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
+    assert.equal((await correction('GET',manager)).json().canCreate,false);
+    assert.equal((await correction('PUT',manager,corrective)).statusCode,409);
+    await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
   } finally {
     await app?.close();
     if(tenants.length){

@@ -8,6 +8,8 @@ type Plan={unit_id:string|null;asset_label:string;check_scope:string;interval_da
 type Receipt={due_on:string;unit_key:string;source_digest:string;work_key:string;recorded_at:Date};
 type Occurrence={planId:string;dueOn:string};
 type PinnedOccurrence=Occurrence&{sourceDigest:string};
+type Completion={completed_at:Date;completed_by:string|null;observation:string};
+type Correction={sourceDigest:string;correctionDue:string};
 const privateBatchKind='private_hoa_preventive_order_batch_v1';
 function ordered<T extends Occurrence>(occurrences:T[]){
  if(occurrences.length<2||occurrences.length>8||new Set(occurrences.map(row=>row.planId)).size!==occurrences.length)throw conflict();
@@ -89,18 +91,31 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     AND data->>'unitId'=$4 AND deleted_at IS NULL`,[actor.tenantId,prior.work_key,propertyModuleSlug,prior.unit_key])).rows[0]:undefined;
   return {plan,prior,digest,status,work};
  }
- async function createOn(db:Query,actor:PropertyActor,planId:string,dueOn:string,v:Awaited<ReturnType<typeof inspect>>){
+ async function completedBasis(db:Query,actor:PropertyActor,planId:string,dueOn:string,v:Awaited<ReturnType<typeof inspect>>){
+  if(v.status==='unit-unavailable'||v.plan.next_due<=dueOn)return null;
+  const check=(await db.query<Completion>(`SELECT completed_at,completed_by,observation FROM hoa_preventive_completions
+    WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date FOR SHARE`,[actor.tenantId,planId,dueOn])).rows[0];
+  if(!check)return null;
+  const completedAt=check.completed_at.toISOString();
+  const sourceDigest=hash(['hoa-preventive-corrective-completion-v1',actor.tenantId,planId,dueOn,v.plan.unit_id,
+    v.plan.asset_label,v.plan.check_scope,v.plan.interval_days,v.plan.first_due,completedAt,check.completed_by,check.observation]);
+  return {completedAt,sourceDigest,observation:check.observation};
+ }
+ async function createOn(db:Query,actor:PropertyActor,planId:string,dueOn:string,v:Awaited<ReturnType<typeof inspect>>,
+   correction?:{dueDate:string;digest:string}){
     // Native property work-order contract validates the existing entity and reported stage.
     // The generic board never receives the private asset label, scope, plan key, or review notes.
     const contract=propertyContract.maintenance;
-    const data=contract.parse({unitId:v.plan.unit_id,category:'other',priority:'planned',
-      description:'Internal preventive inspection follow-up. Manager can verify the exact occurrence in the preventive schedule.',
-      dueDate:dueOn,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
+    const data=contract.parse({unitId:v.plan.unit_id,category:'other',priority:correction?'standard':'planned',
+      description:correction?'Internal corrective follow-up after a completed preventive inspection. Manager can verify the exact occurrence.':
+        'Internal preventive inspection follow-up. Manager can verify the exact occurrence in the preventive schedule.',
+      dueDate:correction?.dueDate??dueOn,assignee:null,scheduledDate:null,resolution:null,reviewNote:null});
     contract.validateState({status:contract.initial,data});
     const workId=randomUUID();
     await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
-       VALUES($1,$2,$3,$4,'industry_v1:maintenance','Preventive inspection work order',$5,$6::jsonb)`,
-       [workId,actor.tenantId,actor.userId,propertyModuleSlug,contract.initial,JSON.stringify(data)]);
+       VALUES($1,$2,$3,$4,'industry_v1:maintenance',$5,$6,$7::jsonb)`,
+       [workId,actor.tenantId,actor.userId,propertyModuleSlug,correction?'Preventive correction work order':'Preventive inspection work order',
+        contract.initial,JSON.stringify(data)]);
     await db.query(`INSERT INTO activity_feed(tenant_id,user_id,action,entity_type,entity_id,metadata)
       VALUES($1,$2,$3,'industry_v1:maintenance',$4,$5::jsonb)`,
       [actor.tenantId,actor.userId,propertyModuleSlug+'_industry_created',workId,
@@ -108,7 +123,7 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     const r=(await db.query<Receipt>(`INSERT INTO hoa_preventive_work_order_receipts
       (tenant_id,plan_id,due_on,unit_key,work_key,work_id,source_digest,recorded_by)
       VALUES($1,$2,$3::date,$4,$5,$5,$6,$7) RETURNING ${fields}`,
-      [actor.tenantId,planId,dueOn,v.plan.unit_id,workId,v.digest,actor.userId])).rows[0];
+      [actor.tenantId,planId,dueOn,v.plan.unit_id,workId,correction?.digest??v.digest,actor.userId])).rows[0];
     return view(r);
  }
  async function lockIndustry(db:Query,actor:PropertyActor){
@@ -154,6 +169,31 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     const v=await inspect(db,actor,planId,dueOn);
     return {status:v.status,sourceDigest:v.status==='eligible'?v.digest:null,receipt:v.prior?view(v.prior):null,
      workState:v.prior?(v.work?.status??'work-order-unavailable'):null,canCreate:v.status==='eligible'&&!v.prior};
+   });
+  },
+  reviewCorrection(actor:PropertyActor,planId:string,dueOn:string){
+   return managed(actor,async db=>{
+    const v=await inspect(db,actor,planId,dueOn);
+    const basis=await completedBasis(db,actor,planId,dueOn,v);
+    return {status:v.status==='unit-unavailable'?'unit-unavailable':basis?'completion-verified':'completion-not-verified',
+      dueOn,unitId:v.plan.unit_id,today:v.plan.today,completedAt:basis?.completedAt??null,observation:basis?.observation??null,
+      sourceDigest:basis?.sourceDigest??null,
+      receipt:v.prior?view(v.prior):null,canCreate:Boolean(basis&&!v.prior)};
+   });
+  },
+  createCorrection(actor:PropertyActor,planId:string,dueOn:string,input:Correction){
+   return managed(actor,async db=>{
+    await lockIndustry(db,actor);
+    const v=await inspect(db,actor,planId,dueOn);
+    const basis=await completedBasis(db,actor,planId,dueOn,v);
+    if(!basis||basis.sourceDigest!==input.sourceDigest||!v.plan.unit_id)throw conflict();
+    const digest=hash(['hoa-preventive-corrective-work-v1',basis.sourceDigest,input.correctionDue,'standard','reported']);
+    if(v.prior){
+     if(v.prior.source_digest!==digest||v.prior.unit_key!==v.plan.unit_id||!v.work)throw conflict();
+     return {created:false,receipt:view(v.prior)};
+    }
+    if(input.correctionDue<v.plan.today)throw conflict();
+    return {created:true,receipt:await createOn(db,actor,planId,dueOn,v,{digest,dueDate:input.correctionDue})};
    });
   },
   reviewBatch(actor:PropertyActor,occurrences:Occurrence[]){

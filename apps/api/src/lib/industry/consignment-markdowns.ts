@@ -1,4 +1,5 @@
-import {and,eq,inArray,isNull,or,sql} from 'drizzle-orm';
+import {and,eq,inArray,isNull,ne,notExists,or,sql} from 'drizzle-orm';
+import {alias} from 'drizzle-orm/pg-core';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 
@@ -117,6 +118,22 @@ export function markdownStockStillExact(plan:Data, stock:{status:string;version:
 const lane=(tenantId:string)=>[eq(items.tenantId,tenantId),eq(items.moduleSlug,moduleSlug),isNull(items.deletedAt)];
 const day=(now:Date)=>now.toISOString().slice(0,10);
 
+async function existingFloorMarkdown(tx:Tx,tenantId:string,version:Data,exceptId?:string){
+  const terminal=alias(items,'terminal_markdown_evidence');
+  const exists=tx.select({id:terminal.id}).from(terminal).where(and(
+    eq(terminal.tenantId,tenantId),eq(terminal.moduleSlug,moduleSlug),isNull(terminal.deletedAt),
+    inArray(terminal.itemType,[eventType,withdrawalType]),sql`${terminal.data}->>'planId' = ${items.id}::text`,
+  ));
+  const [other]=await tx.select({id:items.id}).from(items).where(and(
+    ...lane(tenantId),eq(items.itemType,planType),eq(items.status,'scheduled'),
+    sql`${items.data}->>'stockId' = ${String(version.stockId)}`,
+    sql`${items.data}->>'expectedVersion' = ${String(version.expectedVersion)}`,
+    sql`${items.data}->>'oldCents' = ${String(version.oldCents)}`,
+    exceptId?ne(items.id,exceptId):undefined,notExists(exists),
+  )).limit(1);
+  return Boolean(other);
+}
+
 /** Both commands are invoked under the existing tenant + Consignment advisory lock. */
 export async function scheduleConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,data:Data,badState:Failure,notFound:()=>Error){
   const scope=lane(tenantId);
@@ -132,6 +149,8 @@ export async function scheduleConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope
   const [stock]=await tx.select().from(items).where(and(...scope,eq(items.itemType,stockType),eq(items.id,String(data.stockId)))).limit(1);
   if(!stock)throw notFound();
   if(!markdownStockStillExact(data,stock))throw badState('Stock is no longer on the same floor price/version. Refresh before scheduling.');
+  if(await existingFloorMarkdown(tx,tenantId,data))
+    throw badState('An open markdown already covers this floor price/version. Review or withdraw it before scheduling another. No new price was recorded.');
   const [record]=await tx.insert(items).values({
     tenantId,createdByUserId:actorId,moduleSlug,itemType:planType,status:'scheduled',title:'Scheduled markdown',
     data:{...data,sku:String(stock.data.sku),stockTitle:stock.title},
@@ -161,6 +180,8 @@ export async function applyConsignmentMarkdown(tx:Tx,{tenantId,actorId}:Scope,da
   const newCents=plan.data.newCents;
   if(!markdownStockStillExact(plan.data,stock)||!count(newCents,99_999_999)||newCents>=Number(stock.data.askingPriceCents))
     throw badState('The original floor price/version is no longer eligible. No price was changed.');
+  if(await existingFloorMarkdown(tx,tenantId,plan.data,planId))
+    throw badState('Multiple open markdowns cover this floor price/version. Withdraw overlapping plans before applying any price.');
   const [changed]=await tx.update(items).set({
     data:{...stock.data,askingPriceCents:newCents},version:stock.version+1,updatedAt:now,
   }).where(and(...scope,eq(items.id,stockId),eq(items.itemType,stockType),eq(items.status,'on_floor'),eq(items.version,stock.version)))

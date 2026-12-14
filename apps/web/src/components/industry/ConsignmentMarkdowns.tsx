@@ -90,11 +90,17 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
   const plans=ops.records.filter(row=>row.kind==='markdown_plan');
   const events=ops.records.filter(row=>row.kind==='markdown_application');
   const withdrawals=ops.records.filter(row=>row.kind==='markdown_withdrawal');
+  const closedPlans=new Set([...events,...withdrawals].map(row=>row.data.planId));
+  const openPlans=plans.filter(plan=>plan.status==='scheduled'&&!closedPlans.has(plan.id));
+  function activeFloorPlans(stockId:string,version:number,price:unknown){
+    return openPlans.filter(plan=>plan.data.stockId===stockId&&plan.data.expectedVersion===version&&plan.data.oldCents===price);
+  }
+  const blockers=item?activeFloorPlans(item.id,item.version,item.data.askingPriceCents):[];
   const today=new Date().toISOString().slice(0,10);
   const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
   async function schedule(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');setNotice('');onAppliedNotice('');
-    if(!item)return;
+    if(!item||blockers.length)return;
     const form=event.currentTarget, data=new FormData(form);
     try{
       const newCents=inputMoney(String(data.get('price')??'').trim()),oldCents=Number(item.data.askingPriceCents);
@@ -138,12 +144,13 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
         {floor.map(row=><option key={row.id} value={row.id}>{String(row.data.sku)} · {row.title}</option>)}
       </select></label>
       {item&&<p>Current asking price: {money(item.data.askingPriceCents)}</p>}
+      {!!blockers.length&&<p>Current floor price already has {blockers.length===1?'an open markdown':'overlapping open markdowns'}. Review {blockers.map(plan=>String(plan.data.reference)).join(', ')} in Markdown history before scheduling another.</p>}
       <label>New lower price (USD) <input name="price" inputMode="decimal" maxLength={9} required/></label>
       <label>Effective date (UTC) <input name="due" type="date" min={tomorrow} required/></label>
       <label>Markdown reference <input name="reference" minLength={3} maxLength={80} required/></label>
       <label>Why mark this item down? <textarea name="reason" minLength={5} maxLength={180} required/></label>
       <label><input type="checkbox" name="reviewed" required/> I reviewed the original price, new price and effective date.</label>
-      <button style={buttonStyles.primary} disabled={!canEdit||!item}>Schedule reviewed markdown</button>
+      <button style={buttonStyles.primary} disabled={!canEdit||!item||blockers.length>0}>Schedule reviewed markdown</button>
     </form>
     {canEdit&&<BatchMarkdowns ops={ops} stock={stock} canEdit={canEdit} tomorrow={tomorrow}/>}
     <section aria-label="Markdown history">
@@ -155,6 +162,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
         const current=stock.find(row=>row.id===plan.data.stockId);
         const stale=current?.status!=='on_floor'||current?.version!==plan.data.expectedVersion||current?.data.askingPriceCents!==plan.data.oldCents;
         const due=String(plan.data.effectiveOn)<=today;
+        const overlap=current&&activeFloorPlans(current.id,current.version,current.data.askingPriceCents).some(other=>other.id!==plan.id);
         return <details key={plan.id} style={panel}>
           <summary>{String(plan.data.reference)} · {String(plan.data.sku)} · {money(plan.data.oldCents)} to {money(plan.data.newCents)}</summary>
           <p>{String(plan.data.stockTitle)} · Effective {String(plan.data.effectiveOn)} UTC</p>
@@ -162,6 +170,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
           {withdrawn?<p>Withdrawn {String(withdrawn.data.withdrawnOn)} UTC · {String(withdrawn.data.reference)} · {String(withdrawn.data.reason)} · Audit {withdrawn.id}</p>:
             applied?<p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>:
             stale?<p>Original floor price or version changed. This plan cannot be applied.</p>:
+            overlap?<p>Multiple open markdowns cover this floor price/version. Withdraw overlaps before applying any price.</p>:
             due?<form aria-label={'Apply markdown '+String(plan.data.reference)} onSubmit={event=>void apply(event,plan.id)}>
               <label><input type="checkbox" name="reviewed" required/> Apply the reviewed price to current on-floor stock.</label>{' '}
               <button style={buttonStyles.secondary} disabled={!canEdit}>Apply due markdown</button>

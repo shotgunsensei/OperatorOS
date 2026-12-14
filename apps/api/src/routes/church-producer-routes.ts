@@ -80,7 +80,17 @@ function storedHold(row:Row|undefined|null){
   return {cueId:cueId.data,cueVersion:cueVersion.data,reason:reason.data,actorId:actor.data};
 }
 const holdView=(held:ReturnType<typeof storedHold>)=>held?{cueId:held.cueId,cueVersion:held.cueVersion,reason:held.reason}:null;
-const clearData=(data:Row['data'])=>({...data,heldCueId:null,heldCueVersion:null,holdReason:null,heldByUserId:null});
+const clearData=(data:Row['data'])=>({...data,heldCueId:null,heldCueVersion:null,holdReason:null,heldByUserId:null,holdReceiptId:null});
+async function activeHoldReceipt(tx:Tx,actor:Actor,serviceId:string,control:Row,held:ReturnType<typeof storedHold>,current:Row|undefined){
+  const pin=id.safeParse(control.data.holdReceiptId);
+  if(control.status!=='active'||!held||!pin.success||!current||current.id!==held.cueId||current.version!==held.cueVersion)return null;
+  const [saved]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+    eq(producerField('serviceId'),serviceId),eq(items.id,pin.data),eq(items.createdByUserId,held.actorId),eq(items.status,'recorded'))).limit(1);
+  const recordedVersion=version.safeParse(saved?.data.resultVersion);
+  if(!saved||saved.data.action!=='hold'||saved.data.cueId!==held.cueId||saved.data.cueVersion!==held.cueVersion||
+    saved.data.reason!==held.reason||!recordedVersion.success||recordedVersion.data>control.version)return null;
+  return {id:saved.id,recordedAt:saved.createdAt.toISOString()};
+}
 async function exactCue(tx:Tx,actor:Actor,serviceId:string,command:{cueId:string;cueVersion:number}){
   const current=(await cuesFor(tx,actor,serviceId)).find(row=>row.status==='waiting');
   if(!current||current.id!==command.cueId||current.version!==command.cueVersion)
@@ -193,9 +203,11 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
         const control=await requireControl(tx,actor,serviceId);
         const planned=await service(tx,actor,serviceId);
         if(planned.status!=='planned')throw missing();
+        const held=storedHold(control);
         const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
         return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
-          control:{status:control.status,version:control.version,hold:holdView(storedHold(control))},complete:cues.length-waiting.length,total:cues.length,
+          control:{status:control.status,version:control.version,hold:holdView(held),
+            holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.length-waiting.length,total:cues.length,
           current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
       });
     }catch(e){return fail(reply,e);}
@@ -264,9 +276,10 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
           }
         }
         const nextVersion=control.version+1;
-        await tx.update(items).set({status:'active',data:controlData,version:nextVersion,updatedAt:new Date()}).where(eq(items.id,control.id));
         const receipt=await evidence(tx,actor,serviceId,{...input,...cueEvidence,operatorUserId:actor.userId,
           controlEra:control.data.controlEra,resultVersion:nextVersion});
+        if(input.action==='hold')controlData={...controlData,holdReceiptId:receipt.id};
+        await tx.update(items).set({status:'active',data:controlData,version:nextVersion,updatedAt:new Date()}).where(eq(items.id,control.id));
         return {receiptId:receipt.id,action:input.action};
       });
     }catch(e){return fail(reply,e);}

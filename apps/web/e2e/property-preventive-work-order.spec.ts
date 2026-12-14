@@ -14,7 +14,7 @@ const native='/api/modules/hoa-property-management/industry-operations';
 
 async function installBundle(context:BrowserContext, fixture:(request:{
   path:string;method:string;headers:Record<string,string>;body:unknown;query?:URLSearchParams;
-})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly:boolean|"batch"=false) {
+})=>{status:number;body?:unknown;abort?:boolean}, nativeOnly:boolean|"batch"|"correction"=false) {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
     contents:`import { createRoot } from 'react-dom/client';
@@ -25,7 +25,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       const tenantId=${JSON.stringify(tenantId)};
       function Fixture(){
         const [order,setOrder]=useState(null);
-        if(${JSON.stringify(nativeOnly==='batch')})return <PropertyPreventiveMaintenance tenantId={tenantId}/>;
+        if(${JSON.stringify(nativeOnly==='batch'||nativeOnly==='correction')})return <PropertyPreventiveMaintenance tenantId={tenantId}/>;
         return (${JSON.stringify(nativeOnly===true)}||order)?<PropertyOperations tenantId={tenantId} canWrite preventiveOrder={order}/>:
           <PropertyPreventiveWorkOrderDesk tenantId={tenantId} planId={${JSON.stringify(planId)}} dueOn="2026-02-10" onOpenOrder={setOrder}/>;
       }
@@ -50,6 +50,11 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       if(result.abort)return route.abort('failed');
       return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
     }
+    if(nativeOnly==='correction'&&url.pathname.startsWith('/api/modules/hoa-property-management/preventive-maintenance')){
+      const path=url.pathname.slice('/api/modules/hoa-property-management/preventive-maintenance'.length)||'/agenda';
+      const result=fixture({path,method:req.method(),headers:req.headers(),body:null});
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
     if(url.pathname===native){
       const result=fixture({path:'/native',method:req.method(),headers:req.headers(),body:null});
       return route.fulfill({status:result.status,json:result.body??{}});
@@ -60,7 +65,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
     }
     if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
-    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
     if(result.abort)return route.abort('failed');
     return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
   });
@@ -261,5 +266,48 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await expect(desk.getByRole('button',{name:'Retry the same work-order batch'})).toHaveCount(0);
  expect(reviews).toBe(2);
  expect(writes).toHaveLength(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('390px reviews a recorded inspection and retries only the exact unassigned corrective order',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const dueOn='2026-02-10',completedAt='2026-02-11T10:00:00.000Z',today='2026-02-12',sourceDigest='1'.repeat(64);
+ const record={workOrderId:randomUUID(),unitId,dueOn,sourceDigest:'2'.repeat(64)};
+ const plan={id:planId,unitId,assetLabel:'Synthetic gate',checkScope:'Check the latch',
+   intervalDays:14,firstDue:dueOn,nextDue:'2026-02-24',timing:'upcoming'};
+ let rechecks=0;
+ const writes:unknown[]=[];
+ await installBundle(context,({path,method,headers,body,query})=>{
+   expect(headers['x-tenant-id']).toBe(tenantId);
+   if(path==='/agenda')return {status:200,body:{workOrderPilotAvailable:true,plans:[plan],units:[{id:unitId,name:'Test unit'}]}};
+   if(path==='/'+planId+'/completions')return {status:200,body:{checks:[{dueOn,completedAt,observation:'Private fixture observation.'}]}};
+   if(path==='/occurrences/'+dueOn){
+     expect(query?.get('basis')).toBe('completed-correction');
+     if(method==='GET')return {status:200,body:{status:'completion-verified',unitId,dueOn,
+       completedAt,observation:++rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,receipt:null,canCreate:true}};
+     writes.push(body);
+     expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
+     if(writes.length===1)return {status:201,abort:true};
+     return {status:200,body:record};
+   }
+   return {status:404};
+ },'correction');
+ await page.goto(origin+'/portal');
+ await page.getByRole('button',{name:'View completed inspections'}).click();
+ const toggle=page.getByRole('button',{name:'Review corrective work for '+dueOn});
+ await toggle.click();
+ const desk=page.getByRole('region',{name:'Corrective work from completed inspection'});
+ await expect(desk.getByRole('alert')).toContainText('could not be verified');
+ await expect(desk.getByRole('button',{name:'Record standard internal corrective work'})).toHaveCount(0);
+ await toggle.click();await toggle.click();
+ await desk.getByLabel('Internal correction due (UTC)').fill('2026-02-16');
+ await desk.getByRole('checkbox',{name:/I reviewed the original observation/}).check();
+ expect(writes).toHaveLength(0);
+ await desk.getByRole('button',{name:'Record standard internal corrective work'}).click();
+ await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
+ await desk.getByRole('button',{name:'Retry the same corrective work order'}).click();
+ await expect(desk.getByRole('status')).toContainText(record.workOrderId);
+ expect(writes).toHaveLength(2);
+ expect(writes[0]).toEqual(writes[1]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

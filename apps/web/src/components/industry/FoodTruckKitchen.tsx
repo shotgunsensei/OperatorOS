@@ -55,6 +55,9 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const [view,setView]=useState<Awaited<ReturnType<typeof api.kitchenQueue>>|null>(null);
   const [error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
+  const [offline,setOffline]=useState(false);
+  const [viewGeneration,setViewGeneration]=useState<number|null>(null);
+  const fresh=useRef(false);
   const [pending,setPending]=useState<{ticket:FoodKitchenCursor;command:FoodKitchenCommand}|null>(null);
   const [busy,setBusy]=useState(false);
   const [actionError,setActionError]=useState('');
@@ -64,6 +67,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const focusRequest=useRef<number|null>(null);
   const firstHeading=useRef<HTMLHeadingElement|null>(null);
   const [focusTarget,setFocusTarget]=useState<string|null>(null);
+  const currentView=viewGeneration===refresh&&!offline;
   const first=view?.tickets[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
@@ -72,13 +76,26 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     setFocusTarget(null);
   },[focusTarget,firstKey,state,after]);
   useEffect(()=>{
+    const requireFresh=(disconnected:boolean)=>{
+      fresh.current=false;
+      const next=++generation.current;
+      focusRequest.current=null;setFocusTarget(null);setView(null);setViewGeneration(null);
+      setError('');setAfter(null);setOffline(disconnected);setRefresh(next);
+    };
+    const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
+    window.addEventListener('offline',lost);window.addEventListener('online',restored);
+    if(!navigator.onLine)lost();
+    return()=>{window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+  },[]);
+  useEffect(()=>{
+    if(offline)return;
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     const poll=async()=>{
       try {
         const response=await api.kitchenQueue(tenant,active.stationId,active.lane,state,after,controller.signal);
         if(!controller.signal.aborted&&generation.current===refresh){
-          setView(response);setError('');
+          fresh.current=true;setViewGeneration(refresh);setView(response);setError('');
           if(focusRequest.current===refresh){
             focusRequest.current=null;
             const next=response.tickets[0];
@@ -88,7 +105,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       }catch(e){
         if(!controller.signal.aborted&&generation.current===refresh){
           if(focusRequest.current===refresh)focusRequest.current=null;
-          setFocusTarget(null);setView(null);setError(responseText(e,'Could not refresh this prep queue.'));
+          fresh.current=false;setViewGeneration(null);setFocusTarget(null);setView(null);setError(responseText(e,'Could not refresh this prep queue.'));
         }
       }finally{
         if(!controller.signal.aborted)timer=setTimeout(()=>void poll(),5000);
@@ -96,15 +113,16 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     };
     void poll();
     return ()=>{controller.abort();clearTimeout(timer);};
-  },[tenant,active.stationId,active.lane,state,after,refresh]);
+  },[tenant,active.stationId,active.lane,state,after,refresh,offline]);
   const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false)=>{
+    fresh.current=false;
     const next=++generation.current;
     focusRequest.current=focusNext?next:null;
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
   const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
   async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action']){
-    if(writing.current)return;
+    if(writing.current||!fresh.current||!navigator.onLine)return;
     if(ticket&&pending)return;
     const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
       command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
@@ -134,13 +152,14 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
       <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
-    {state==='active'&&<button type="button" style={button} disabled={!!pending||busy}
+    {state==='active'&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
-    {pending&&<button type="button" style={button} disabled={busy} onClick={()=>void act()}>Retry ticket action</button>}
+    {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={()=>void act()}>Retry ticket action</button>}
     {error&&<p role="alert">{error}</p>}
-    {!view&&!error&&<p role="status">Loading paid tickets…</p>}
+    {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
+      !view&&!error&&<p role="status">Loading paid tickets…</p>}
     {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
     {view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
@@ -154,12 +173,12 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {canManage&&state==='active'&&<FoodTruckKitchenExpedite tenant={tenant} active={active} ticket={ticket}
+      {canManage&&state==='active'&&currentView&&<FoodTruckKitchenExpedite tenant={tenant} active={active} ticket={ticket}
         refresh={()=>go(null,false,true)}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
-        <button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
-      </div>:<button type="button" style={button} disabled={!!pending||busy} onClick={()=>void act(ticket)}>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
+        <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
+      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket)}>
         {ticket.readyAt?'Recall to prep':'Mark ready'}
       </button>}
     </article>)}

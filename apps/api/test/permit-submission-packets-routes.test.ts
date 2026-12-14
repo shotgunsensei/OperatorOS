@@ -118,6 +118,39 @@ test('signed permit submission packet freezes checklist versions and records sep
     assert.equal(index.packets[1].receipt.externalReference,receipt.externalReference);
     assert.equal((await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,owner.currentTenantId),
       eq(activityFeed.entityId,actual.id)))).length,1);
+    const deficiencies=basePath+'/'+first.id+'/deficiencies';
+    const report={action:'report',requestId:randomUUID(),digest:first.digest,receiptId:actual.id,
+      requirementIndex:0,reportedOn:receiptDate,deficiency:'missing',reference:'SYNTHETIC-DEFICIENCY-1'};
+    expectStatus(await call(staff,'POST',deficiencies,report),404);
+    expectStatus(await call(other,'POST',deficiencies,report),404);
+    expectStatus(await call(owner,'POST',deficiencies,{...report,digest:'f'.repeat(64)}),409);
+    expectStatus(await call(owner,'POST',deficiencies,{...report,reportedOn:'2000-01-01'}),409);
+    const findings=await Promise.all([call(owner,'POST',deficiencies,report),call(owner,'POST',deficiencies,report)]);
+    assert.deepEqual(findings.map(r=>r.statusCode).sort(),[200,201]);
+    const finding=findings[0].json().record;
+    const response={action:'record_response',requestId:randomUUID(),digest:first.digest,receiptId:actual.id,
+      findingId:finding.id,successorId:later.id,successorDigest:later.digest,successorReceiptId:randomUUID()};
+    expectStatus(await call(owner,'POST',deficiencies,response),409);
+    const nextReceipt=expectStatus(await call(owner,'POST',basePath+'/'+later.id+'/receipt',{...receipt,
+      requestId:randomUUID(),externalReference:'SYNTHETIC-AUTHORITY-0002'}),201).receipt;
+    const unchangedDraft=expectStatus(await update(owner,{expectedVersion:3,requirements:[{label:'Site diagram',reference:'syn-diagram-01'},
+      {label:'Inspection scope',reference:'REF-03'}]}),200).review;
+    const unchanged=expectStatus(await call(owner,'POST',basePath+'/ready',{requestId:randomUUID(),reviewToken:unchangedDraft.reviewToken}),201).packet;
+    const unchangedReceipt=expectStatus(await call(owner,'POST',basePath+'/'+unchanged.id+'/receipt',{...receipt,
+      requestId:randomUUID(),externalReference:'SYNTHETIC-AUTHORITY-0003'}),201).receipt;
+    expectStatus(await call(owner,'POST',deficiencies,{...response,successorId:unchanged.id,successorDigest:unchanged.digest,
+      successorReceiptId:unchangedReceipt.id}),409);
+    const receiptBound={...response,successorReceiptId:nextReceipt.id};
+    expectStatus(await call(owner,'POST',deficiencies,{...receiptBound,successorDigest:first.digest}),409);
+    const responded=expectStatus(await call(owner,'POST',deficiencies,receiptBound),201).record;
+    assert.equal(responded.findingId,finding.id);
+    assert.equal(responded.successorSerial,2);
+    assert.deepEqual(expectStatus(await call(owner,'POST',deficiencies,receiptBound),200).record,responded);
+    const latestIndex=expectStatus(await call(owner,'GET',basePath),200).packets;
+    assert.deepEqual(latestIndex[2].manifest,first.manifest);
+    assert.deepEqual(latestIndex[2].receipt,actual);
+    assert.deepEqual(latestIndex[2].deficiencies,[{...finding,response:responded}]);
+    assert.deepEqual(expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((row:{id:string})=>row.id===permit.id),stillPending);
   }finally{
     await app.close();
     if(membership){

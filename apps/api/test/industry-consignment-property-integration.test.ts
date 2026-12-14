@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
@@ -321,7 +321,35 @@ test('consignment and property workflows persist, reject tenant crossover and pr
       }).returning({id:moduleWorkflowItems.id});
       return row.id;
     };
-    const dueId=await seedDue(markdownFixture,'MARKDOWN-DUE',7901);
+    const clashStock=await createCycleItem('Same floor version planning race','MD-SCHEDULE-CLASH');
+    const clashData={...markdownBody.data,stockId:clashStock.id,expectedVersion:clashStock.version};
+    const clashes=await Promise.all([
+      call('POST',inventory,{...markdownBody,data:{...clashData,reference:'MD-CLASH-ONE'}}),
+      call('POST',inventory,{...markdownBody,data:{...clashData,reference:'MD-CLASH-TWO',newCents:7601}}),
+    ]);
+    assert.deepEqual(clashes.map(r=>r.statusCode).sort(),[201,409],clashes.map(r=>r.body).join(' '));
+    assert.match(clashes.find(r=>r.statusCode===409)!.body,/open markdown already covers/);
+    const stagedFirst=await createCycleItem('First line in rejected overlapping batch','MD-BATCH-PARTIAL');
+    const rejectedBatch=await call('POST',inventory,{kind:'markdown_batch_plan',title:'Overlapping markdown batch',data:{
+      effectiveOn:tomorrow,reference:'MD-BATCH-CLASH',reason:'Check exact stock revision.',reviewed:true,
+      lines:JSON.stringify([stagedFirst,clashStock].map(stock=>({stockId:stock.id,expectedVersion:stock.version,oldCents:9500,newCents:7500}))),
+    }});
+    assert.equal(rejectedBatch.statusCode,409,rejectedBatch.body);
+    assert.equal((await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,staff.currentTenantId),
+      inArray(moduleWorkflowItems.itemType,['industry_v1:markdown_plan','industry_v1:markdown_batch_plan']),
+      sql`${moduleWorkflowItems.data}->>'reference' IN ('MD-BATCH-CLASH', 'MD-BATCH-CLASH/1', 'MD-BATCH-CLASH/2')`))).length,0);
+    const historicalOverlap=await createCycleItem('Legacy competing dated prices','MD-LEGACY-CLASH');
+    const [legacyA,legacyB]=[await seedDue(historicalOverlap,'MD-LEGACY-A',7801),await seedDue(historicalOverlap,'MD-LEGACY-B',7601)];
+    for(const id of [legacyA,legacyB]){
+      const blocked=await call('POST',inventory,action(id));
+      assert.equal(blocked.statusCode,409);
+      assert.match(blocked.body,/Multiple open markdowns/);
+    }
+    const [untouchedOverlap]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,historicalOverlap.id));
+    assert.equal(untouchedOverlap.version,historicalOverlap.version);
+    assert.deepEqual(untouchedOverlap.data,historicalOverlap.data);
+    const dueStock=await createCycleItem('Previously reviewed current floor price','MARKDOWN-DUE-STOCK');
+    const dueId=await seedDue(dueStock,'MARKDOWN-DUE',7901);
     assert.equal((await call('POST',inventory,action(dueId),outsider)).statusCode,404);
     const reserved=await createCycleItem('Markdown fixture held','MARKDOWN-HELD');
     const oldId=await seedDue(reserved,'MARKDOWN-STALE',7101);
@@ -346,10 +374,10 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.deepEqual(markdownRows.find(row=>row.id===intent.id),intent);
     assert.deepEqual(markdownRows.find(row=>row.id===releasedResult.id),releasedResult);
     assert.deepEqual(markdownRows.find(row=>row.id===recordedOriginalSale.id),recordedOriginalSale);
-    const markdownAlteredStock=markdownRows.find(row=>row.id===markdownFixture.id)!;
+    const markdownAlteredStock=markdownRows.find(row=>row.id===dueStock.id)!;
     assert.equal(markdownAlteredStock.status,'on_floor');
-    assert.equal(markdownAlteredStock.version,markdownFixture.version+1);
-    assert.deepEqual(markdownAlteredStock.data,{...markdownFixture.data,askingPriceCents:7901});
+    assert.equal(markdownAlteredStock.version,dueStock.version+1);
+    assert.deepEqual(markdownAlteredStock.data,{...dueStock.data,askingPriceCents:7901});
     const markdownAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
       eq(activityFeed.entityId,auditEvent.id),eq(activityFeed.action,'consignment_markdown_applied')));
     assert.equal(markdownAudit.length,1);
@@ -384,7 +412,11 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(savedWithdrawal.data.effectiveOn,tomorrow);
     assert.equal((await call('POST',inventory,action(futurePlanForWithdrawal.id))).statusCode,409);
     assert.equal((await call('PATCH',inventory+'/'+savedWithdrawal.id,{expectedVersion:savedWithdrawal.version,title:'Rewrite audit'})).statusCode,409);
-    const alreadyApplied=await call('POST',inventory,withdrawMarkdown(dueId,markdownFixture,yesterday,7901,'MD-WITHDRAW-APPLIED'));
+    const replacement=await call('POST',inventory,{...markdownBody,data:{...markdownBody.data,
+      stockId:futureStockForWithdrawal.id,expectedVersion:futureStockForWithdrawal.version,reference:'MD-REPLACEMENT-AFTER-WITHDRAW',
+    }});
+    assert.equal(replacement.statusCode,201,replacement.body);
+    const alreadyApplied=await call('POST',inventory,withdrawMarkdown(dueId,dueStock,yesterday,7901,'MD-WITHDRAW-APPLIED'));
     assert.equal(alreadyApplied.statusCode,409,alreadyApplied.body);
     assert.match(alreadyApplied.body,/was applied/);
     const reservedWithdrawal=await call('POST',inventory,withdrawMarkdown(oldId,reserved,yesterday,7101,'MD-WITHDRAW-STOCK-CHANGED'));

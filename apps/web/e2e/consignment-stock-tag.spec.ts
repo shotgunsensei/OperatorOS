@@ -243,7 +243,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     }
     if(d.kind==='markdown_application'){
       expect(d.data).toEqual({planId:'fixture-plan-due',reviewed:true});
-      const stock=rows.find(item=>item.id==='fixture-markdown-1')!;
+      const stock=rows.find(item=>item.id==='fixture-markdown-due-stock')!;
       rows[rows.indexOf(stock)]={...stock,version:stock.version+1,data:{...stock.data,askingPriceCents:7901}};
       const saved=row('fixture-apply-1','markdown_application','Applied markdown','applied',
         {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
@@ -671,8 +671,9 @@ test('manager schedules a future markdown then independently applies a previousl
  const old=new Date(Date.now()-2*86_400_000).toISOString().slice(0,10);
  const rows=[
   row('fixture-markdown-1','stock_item','Plate','on_floor',{sku:'MD-PLATE',askingPriceCents:9500,consignorShareBps:6000}),
+  row('fixture-markdown-due-stock','stock_item','Bowl','on_floor',{sku:'MD-BOWL',askingPriceCents:9500,consignorShareBps:6000}),
   row('fixture-plan-due','markdown_plan','Previous approved markdown','scheduled',{
-    stockId:'fixture-markdown-1',sku:'MD-PLATE',stockTitle:'Plate',expectedVersion:1,oldCents:9500,newCents:7901,
+    stockId:'fixture-markdown-due-stock',sku:'MD-BOWL',stockTitle:'Bowl',expectedVersion:1,oldCents:9500,newCents:7901,
     effectiveOn:old,reference:'MD-DUE-071',reason:'Older markdown ready to apply.',
   }),
  ];
@@ -692,19 +693,46 @@ test('manager schedules a future markdown then independently applies a previousl
  await region.getByText(/MD-NEW-071 · MD-PLATE/).click();
  await expect(region.getByText('Not due yet. No price has changed.')).toBeVisible();
  expect(rows.find(item=>item.id==='fixture-markdown-1')!.data.askingPriceCents).toBe(9500);
- await region.getByText(/MD-DUE-071 · MD-PLATE/).click();
+ await region.getByText(/MD-DUE-071 · MD-BOWL/).click();
  const apply=region.getByRole('form',{name:'Apply markdown MD-DUE-071'});
  await apply.getByRole('checkbox',{name:/apply the reviewed price/i}).check();
  await apply.getByRole('button',{name:'Apply due markdown'}).click();
  await expect(region.getByText('Markdown applied to the current asking price. No payment or previous sale changed.')).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Markdowns',exact:true}).click();
- await region.getByText(/MD-DUE-071 · MD-PLATE/).click();
+ await region.getByText(/MD-DUE-071 · MD-BOWL/).click();
  await expect(region.getByText(/Applied .* UTC · Audit fixture-apply-1/)).toBeVisible();
  await region.getByText(/MD-NEW-071 · MD-PLATE/).click();
- await expect(region.getByText('Original floor price or version changed. This plan cannot be applied.')).toBeVisible();
- await form.getByLabel('On-floor item').selectOption({label:'MD-PLATE · Plate'});
+ await expect(region.getByText('Not due yet. No price has changed.')).toBeVisible();
+ await form.getByLabel('On-floor item').selectOption({label:'MD-BOWL · Bowl'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+});
+
+test('markdown authority blocks legacy same-version price overlaps but leaves withdrawal available on phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const old=new Date(Date.now()-2*86_400_000).toISOString().slice(0,10);
+ const stock=row('overlap-stock','stock_item','Overlap lamp','on_floor',{sku:'MD-OVERLAP',askingPriceCents:9500,consignorShareBps:6000});
+ const rows=[stock,...['LEGACY-PRICE-A','LEGACY-PRICE-B'].map((reference,index)=>row('overlap-'+index,'markdown_plan','Legacy markdown','scheduled',{
+    stockId:stock.id,sku:'MD-OVERLAP',stockTitle:stock.title,expectedVersion:stock.version,oldCents:9500,newCents:7901-index*100,
+    effectiveOn:old,reference,reason:'Synthetic conflicting prior plan.',
+ }))];
+ await start(page,'markdown-overlap-phone',rows);
+ const mutations:string[]=[];
+ page.on('request',request=>{if(request.url().includes('/industry-operations')&&request.method()!=='GET')mutations.push(request.method());});
+ await page.getByRole('button',{name:'Markdowns',exact:true}).click();
+ const region=page.getByRole('region',{name:'Inventory markdowns'});
+ const form=region.getByRole('form',{name:'Schedule markdown'});
+ await form.getByLabel('On-floor item').selectOption({label:'MD-OVERLAP · Overlap lamp'});
+ await expect(form.getByText(/Review LEGACY-PRICE-[AB], LEGACY-PRICE-[AB] in Markdown history/)).toBeVisible();
+ await expect(form.getByRole('button',{name:'Schedule reviewed markdown'})).toBeDisabled();
+ const exactHistory=region.locator('summary').filter({hasText:/LEGACY-PRICE-A · MD-OVERLAP/});
+ await exactHistory.click();
+ const exactPlan=exactHistory.locator('..');
+ await expect(exactPlan.getByText('Multiple open markdowns cover this floor price/version. Withdraw overlaps before applying any price.')).toBeVisible();
+ await expect(exactPlan.getByRole('button',{name:'Apply due markdown'})).toHaveCount(0);
+ await expect(exactPlan.getByText('Withdraw unapplied markdown',{exact:true})).toBeVisible();
+ expect(mutations).toEqual([]);
+ expect(rows[0]).toEqual(stock);
 });
 
 test('manager records one untaxed original receipt line and preserves its sibling on a phone',async({page})=>{

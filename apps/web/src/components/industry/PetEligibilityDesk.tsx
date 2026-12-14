@@ -102,7 +102,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
       const res=await fetch('/api/modules/pet-service-manager/industry-operations/eligibility-renewal',{
         method:'POST',headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',
         signal:controller.signal,body:JSON.stringify({visitId:row.visitId,visitVersion:row.visitVersion,proof:row.proof,
-          validThrough,source,managerVerified:true})});
+          validThrough,source,managerVerified:true,...(target?.request?{requestScope:target.request}:{})})});
       if(!res.ok)throw new Error('Could not confirm this renewal. Check the current queue and any scheduled decisions before retrying.');
       const response=await res.json() as {state?:string;effectiveFrom?:string;validThrough?:string};
       if(response.state!=='recorded'||response.effectiveFrom!==row.date||response.validThrough!==validThrough)

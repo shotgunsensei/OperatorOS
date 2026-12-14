@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError} from '../lib/industry/construction-submission-packets.js';
+import {freezeSubmissionReadiness,getSubmissionDesk,logActualSubmission,saveSubmissionDraft,SubmissionPacketError,recordSubmissionDeficiency} from '../lib/industry/construction-submission-packets.js';
 
 const base='/v1/modules/permit-warranty/projects/:projectId/permits/:permitId/submission-packets';
 const uuid=z.string().uuid().transform(value=>value.toLowerCase());
@@ -56,5 +56,21 @@ export function registerConstructionSubmissionRoutes(app:FastifyInstance,manager
     if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
     try{const {id,...parent}=p.data;const result=await logActualSubmission(scope(r,parent),id,c.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/deficiencies',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    if(!manager(r))return hidden(reply);
+    const p=receiptPath.safeParse(r.params);
+    const digest=z.string().regex(/^[a-f0-9]{64}$/),details=z.object({requestId:uuid,digest,receiptId:uuid});
+    const c=z.discriminatedUnion('action',[
+      details.extend({action:z.literal('report'),requirementIndex:z.number().int().min(0).max(13),reportedOn:date,
+        deficiency:z.enum(['missing','unusable']),reference:z.string().trim().min(2).max(120)}).strict(),
+      details.extend({action:z.literal('record_response'),findingId:uuid,successorId:uuid,successorDigest:digest,successorReceiptId:uuid}).strict(),
+    ]).safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data;
+      const result=await recordSubmissionDeficiency(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
   });
 }
