@@ -46,10 +46,10 @@ test('Signed synthetic care checks the exact original consent principals and fai
       return runtime;
     };
     await start();
-    const request=(suffix:string,user?:Account,payload?:Record<string,unknown>)=>app.inject({
+    const request=(suffix:string,user?:Account,payload?:Record<string,unknown>,conditional?:{'if-none-match'?:string;'if-modified-since'?:string})=>app.inject({
       method:payload?'POST':'GET',url:path+suffix,headers:user?{
         authorization:'Bearer '+signToken({userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform'}),
-        'x-tenant-id':user.id===foreign.id?foreign.currentTenantId:coordinator.currentTenantId,
+        'x-tenant-id':user.id===foreign.id?foreign.currentTenantId:coordinator.currentTenantId,...conditional,
       }:{},...(payload?{payload}:{}),
     });
     function check(r:{statusCode:number;body:string;json:()=>any},expected:number){assert.equal(r.statusCode,expected,r.body);return r.json();}
@@ -121,7 +121,26 @@ test('Signed synthetic care checks the exact original consent principals and fai
       eq(moduleWorkflowItems.tenantId,coordinator.currentTenantId),eq(moduleWorkflowItems.moduleSlug,'church-private-care-rehearsal'),
       inArray(moduleWorkflowItems.itemType,['industry_v1:church_care_rehearsal_invite','industry_v1:church_care_rehearsal_disposition',
         'industry_v1:church_care_rehearsal_witness','industry_v1:church_care_rehearsal_transfer']),
-    ));
+    )).orderBy(moduleWorkflowItems.id);
+    async function conditionalDenied(url:string,who:Account,before:{headers:Record<string,unknown>;body:string},envelopeId:string){
+      assert.equal(before.headers['cache-control'],'private, no-store');
+      assert.equal(before.headers.etag,undefined);
+      assert.equal(before.headers['last-modified'],undefined);
+      assert.ok(before.body.includes(envelopeId));
+      const retained=await counted();
+      const conditions=[{'if-none-match':'*'},{'if-modified-since':new Date(now+60_000).toUTCString()}];
+      for(const headers of conditions){
+        const response=await request(url,who,undefined,headers);
+        const denied=check(response,404);
+        assert.equal(response.headers['cache-control'],'private, no-store');
+        assert.equal(response.headers.etag,undefined);
+        assert.equal(response.headers['last-modified'],undefined);
+        assert.equal(Object.hasOwn(denied,'envelope'),false);
+        assert.equal(response.body.includes(envelopeId),false);
+      }
+      assert.deepEqual(await counted(),retained,'denial must not rewrite or delete retained private history');
+    }
+    await conditionalDenied(id,witness,reopening,invited.id);
     assert.equal((await counted()).length,7); // old dispositions/witnesses and versioned transition kept private
     const declined=check(await request('/invite',coordinator,input),201).envelope;
     const declinedId='/'+declined.id;
@@ -136,8 +155,11 @@ test('Signed synthetic care checks the exact original consent principals and fai
     check(await request(declinedId,witness),404);
     const expiring=check(await request('/invite',coordinator,input),201).envelope;
     check(await request('/'+expiring.id+'/consent',adult,{expectedVersion:1,decision:'grant',stewardId:steward.id,witnessId:witness.id,explicitSharing:true}),200);
+    const beforeExpiry=await request('/'+expiring.id,witness);
+    check(beforeExpiry,200);
     now=Date.parse(input.consentExpiresAt);
     check(await request('/'+expiring.id,witness),404);
+    await conditionalDenied('/'+expiring.id,witness,beforeExpiry,expiring.id);
     assert.equal(await maintenance.purgeExpired(),0);
     now=Date.parse(input.eraseAt);
     assert.equal(await maintenance.purgeExpired(),11);
