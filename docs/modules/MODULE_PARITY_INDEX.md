@@ -1,3 +1,7 @@
+## 2026-12-14 - Pet exact staff safety request handoff
+
+Pet staff safety request intake can jump to the exact existing appointment eligibility review. The navigation does not alter requests, holds, bookings or billing, and cannot imply household access or approval. PET-05 remains partial.
+
 ## 2026-12-12 - Food Truck offline drawer isolation
 
 The v81 candidate adds disposable-only internal enrollment and a durable drawer guard. This is not offline cashier acceptance, payment support, production deployment or hosted parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#offline-drawer-isolation-checkpoint).

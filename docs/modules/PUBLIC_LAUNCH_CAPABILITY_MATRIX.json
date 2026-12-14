@@ -42959,7 +42959,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 57,
+      "line": 73,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42967,7 +42967,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 59,
+      "line": 75,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42975,7 +42975,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 90,
+      "line": 106,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42983,7 +42983,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 93,
+      "line": 109,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42991,7 +42991,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 110,
+      "line": 126,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -42999,7 +42999,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 111,
+      "line": 127,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43007,7 +43007,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 114,
+      "line": 130,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43015,7 +43015,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 128,
+      "line": 144,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -43023,7 +43023,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 131,
+      "line": 147,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43031,7 +43031,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 134,
+      "line": 150,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43039,7 +43039,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 139,
+      "line": 155,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43047,7 +43047,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 140,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43055,7 +43055,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 141,
+      "line": 157,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -43063,7 +43063,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 145,
+      "line": 161,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43071,7 +43071,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetEligibilityDesk.tsx",
-      "line": 146,
+      "line": 162,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43695,7 +43695,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 94,
+      "line": 95,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -43703,7 +43703,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 99,
+      "line": 100,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -43711,7 +43711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 126,
+      "line": 127,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43719,7 +43719,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 134,
+      "line": 135,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43727,7 +43727,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 157,
+      "line": 158,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43735,7 +43735,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 174,
+      "line": 175,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43743,7 +43743,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 181,
+      "line": 182,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43751,7 +43751,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 205,
+      "line": 206,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43759,7 +43759,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 212,
+      "line": 213,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43767,7 +43767,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 218,
+      "line": 219,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43775,7 +43775,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 385,
+      "line": 396,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43783,7 +43783,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 386,
+      "line": 397,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43791,7 +43791,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 394,
+      "line": 405,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -43799,7 +43799,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 400,
+      "line": 411,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -43807,7 +43807,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 417,
+      "line": 428,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43815,7 +43815,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 456,
+      "line": 467,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43823,7 +43823,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 457,
+      "line": 468,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43831,23 +43831,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 463,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 464,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 465,
+      "line": 471,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43863,7 +43847,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 474,
+      "line": 473,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43871,7 +43855,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 487,
+      "line": 480,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43879,7 +43863,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 490,
+      "line": 482,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
+      "line": 495,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
+      "line": 498,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -43887,39 +43887,31 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 491,
+      "line": 499,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
       "rationale": "Form hint text; the control has a real handler or mutation."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 500,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 503,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 505,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
       "line": 508,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
+      "line": 511,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
+      "line": 513,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43935,7 +43927,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 525,
+      "line": 524,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43943,7 +43935,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 530,
+      "line": 533,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43951,7 +43943,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 537,
+      "line": 538,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43959,7 +43951,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 541,
+      "line": 545,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43967,7 +43959,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 543,
+      "line": 549,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43975,7 +43967,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 547,
+      "line": 551,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
+      "line": 555,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -43983,7 +43983,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 548,
+      "line": 556,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43991,7 +43991,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 601,
+      "line": 609,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43999,7 +43999,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetServiceOperations.tsx",
-      "line": 606,
+      "line": 614,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44007,7 +44007,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
-      "line": 29,
+      "line": 30,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -44015,7 +44015,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
-      "line": 35,
+      "line": 36,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44023,7 +44023,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
-      "line": 74,
+      "line": 77,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -44031,7 +44031,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
-      "line": 79,
+      "line": 82,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -44039,7 +44039,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
-      "line": 89,
+      "line": 92,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetStaffRequestIntake.tsx",
+      "line": 106,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

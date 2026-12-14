@@ -2392,3 +2392,58 @@ test('Pet assigned worker explicitly reveals one contact purpose and does not re
   expect(commands).toEqual([{action:'reveal',visitId:'visit-contacts-sample',expectedVersion:1,purpose:'pickup',neededNow:true}]);
   expect(await contacts.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
+
+test('Pet staff pre-visit request opens only its current eligibility evidence on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const date='2027-04-09';
+  const visit=row('request-visit','service_booking','Selected booking','booked',
+    {petId:'request-pet',date,startTime:'10:00',duration:45,staff:'Morgan'});
+  const normal=row('request-ready','staff_request_intake','Verified intake','pending',
+    {householdId:'request-house',petId:'request-pet',visitId:visit.id,visitVersion:1,
+      originalDate:date,originalTime:'10:00',requestType:'previsit_safety_review'});
+  const wrong=row('request-wrong','staff_request_intake','Old intake','pending',{...normal.data,householdId:'another-house'});
+  const stale=row('request-stale','staff_request_intake','Reviewed intake','follow_up_reviewed',{...normal.data,reviewReason:'staff_follow_up_needed'});
+  const rows=[row('request-house','household','Moss household','active',{}),
+    row('another-house','household','Another household','active',{}),
+    row('request-pet','pet_profile','Moss','active',{householdId:'request-house'}),visit,normal,wrong,stale];
+  const mutations:string[]=[];
+  page.on('request',req=>{if(['PUT','PATCH','POST','DELETE'].includes(req.method()))mutations.push(req.url());});
+  await openFixture(page,'pet',rows,{userId:'manager',manager:true});
+  const requests=page.getByLabel('Staff-recorded Pet requests');
+  await requests.getByText('Staff-recorded visit requests',{exact:true}).click();
+  const open=requests.getByRole('button',{name:'Open eligibility for this request',exact:true});
+  await expect(open).toHaveCount(1);
+  let reads=0;
+  await page.route('**/eligibility-desk?*',route=>{
+    expect(route.request().method()).toBe('GET');
+    const query=new URL(route.request().url()).searchParams;
+    expect(Object.fromEntries(query)).toEqual({start:date,days:'1'});
+    reads++;
+    const item={visitVersion:1,date,localTime:'10:00',code:'on_hold',reviewed:null,proof:'a'.repeat(64)};
+    return route.fulfill({json:{start:date,through:date,complete:true,items:[
+      {...item,visitId:'similar-booking',pet:'Another pet'},
+      {...item,visitId:visit.id,pet:'Moss'},
+    ]}});
+  });
+  await open.click();
+  const desk=page.getByRole('region',{name:'Private service eligibility queue'});
+  await expect(desk).toBeFocused();
+  await expect(desk.getByText('Reviewing one selected appointment on '+date+'. Other visits are not shown.')).toBeVisible();
+  await desk.getByRole('button',{name:'Check selected appointment'}).click();
+  await expect(desk.getByRole('article',{name:'Moss eligibility'})).toContainText('On hold for this visit');
+  await expect(desk.getByRole('article',{name:'Another pet eligibility'})).toHaveCount(0);
+  expect(reads).toBe(1);
+  expect(mutations).toHaveLength(0);
+  visit.version=2;
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(desk.getByRole('status')).toContainText('The selected appointment or request changed.');
+  await expect(desk.getByRole('button',{name:'Check selected appointment'})).toBeDisabled();
+  await expect(desk.getByRole('article',{name:'Moss eligibility'})).toHaveCount(0);
+  await page.reload();
+  await page.addScriptTag({content:bundle});
+  await requests.getByText('Staff-recorded visit requests',{exact:true}).click();
+  await expect(open).toHaveCount(0);
+  await expect(requests.getByText('This request no longer matches one current booked visit.')).toHaveCount(2);
+  expect(mutations).toHaveLength(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

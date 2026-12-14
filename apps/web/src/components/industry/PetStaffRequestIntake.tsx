@@ -2,6 +2,7 @@
 
 import {useState,type FormEvent,type CSSProperties} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetRequestSlotReview} from './PetRequestSlotReview';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -35,7 +36,9 @@ function Review({row,store,current}:{row:IndustryRecord;store:Store;current:bool
       disabled={store.loading||store.working||store.refreshRequired}>Record review outcome</button></div>
   </form>;
 }
-export function PetStaffRequestIntake({store,canWrite}:{store:Store;canWrite:boolean}){
+export function PetStaffRequestIntake({tenantId,store,canWrite,onCheckEligibility}:{
+  tenantId:string;store:Store;canWrite:boolean;onCheckEligibility:(target:PetEligibilityTarget)=>void;
+}){
   const [expanded,setExpanded]=useState(false);
   const [opening,setOpening]=useState(false);
   const [kind,setKind]=useState('alternate_time');
@@ -92,11 +95,17 @@ export function PetStaffRequestIntake({store,canWrite}:{store:Store;canWrite:boo
     {queue.slice(0,100).map(row=>{
       const pet=pets.find(candidate=>candidate.id===row.data.petId);
       const current=visits.some(candidate=>candidate.id===row.data.visitId&&candidate.status==='booked'&&candidate.version===row.data.visitVersion);
+      const isSafetyReview=row.status==='pending'&&row.data.requestType==='previsit_safety_review';
+      const eligibility=isSafetyReview?petRequestEligibilityTarget(store.records,tenantId,{id:row.id,version:row.version}):undefined;
       return <article key={row.id} aria-label={requestLabel(row.data.requestType)+' request'} style={css.panel}>
         <strong>{pet?.title??'Existing pet'} · {requestLabel(row.data.requestType)}</strong>
         <p>{labels[row.status]} · original visit {row.data.originalDate} at {row.data.originalTime}</p>
         {row.data.preferredDate&&<p>Requested: {row.data.preferredDate} · {row.data.preferredWindow}</p>}
         {row.data.requestType==='alternate_time'&&<PetRequestSlotReview request={row} store={store} current={current} canWrite={canWrite}/>}
+        {isSafetyReview&&canWrite&&(eligibility?
+          <div><button type="button" style={buttonStyles.secondary} disabled={store.loading||store.working||store.refreshRequired||Boolean(store.error)}
+            onClick={()=>onCheckEligibility(eligibility)}>Open eligibility for this request</button></div>:
+          <p style={css.quiet}>This request no longer matches one current booked visit.</p>)}
         {row.status==='pending'&&canWrite&&<Review row={row} store={store} current={current}/>}
         {row.status!=='pending'&&<p style={css.quiet}>No appointment or billing change was made by this review.</p>}
       </article>;

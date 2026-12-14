@@ -4,10 +4,11 @@ import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
 import {PetWorkerCoverage} from './PetWorkerCoverage';
 import {PetCareCorrection} from './PetCareCorrection';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
+import {getActiveTenantId} from '@/lib/auth';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import {PetEligibilityDesk,type PetEligibilityTarget} from './PetEligibilityDesk';
+import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
 import {PetStaffRequestIntake} from './PetStaffRequestIntake';
 import { PetVisitDispatch } from './PetVisitDispatch';
 import { PetTrainingGoals } from './PetTrainingGoals';
@@ -269,6 +270,16 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
 
+  function inspectEligibility(target:PetEligibilityTarget){
+    if(!canWrite||!store.canManage||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
+    if(target.request){
+      const current=petRequestEligibilityTarget(store.records,tenantId,target.request);
+      if(!current||current.id!==target.id||current.version!==target.version||current.date!==target.date)return;
+    }
+    setEligibilityTarget({tenantId,...target});
+    requestAnimationFrame(()=>{if(getActiveTenantId()===tenantId)document.getElementById('pet-eligibility-queue')?.focus();});
+  }
+
   function inspectRoomBooking(id:string,version:number,roomId:string,date:string){
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
@@ -362,10 +373,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     {store.canManage&&canWrite&&<PetContactManager key={tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
-    <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version:'range')}
+    <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
       store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
       target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
-    <PetStaffRequestIntake key={tenantId} store={store} canWrite={canWrite}/>
+    <PetStaffRequestIntake key={tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
     <PetWorkerCoverage key={tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
     <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
     <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
@@ -455,10 +466,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
                 {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
-                  onClick={()=>{
-                    setEligibilityTarget({tenantId,id:row.id,version:row.version,date:s(row,'date')});
-                    requestAnimationFrame(()=>document.getElementById('pet-eligibility-queue')?.focus());
-                  }}>Review this visit’s eligibility</button>}
+                  onClick={()=>inspectEligibility({id:row.id,version:row.version,date:s(row,'date')})}>Review this visit’s eligibility</button>}
                 {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>

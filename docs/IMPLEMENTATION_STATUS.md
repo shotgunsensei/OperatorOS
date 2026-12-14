@@ -1,3 +1,7 @@
+## 2026-12-14 - Pet exact staff safety request handoff
+
+A manager can open the existing private eligibility desk from one still-pending pre-visit safety request. The active tenant, request revision, booked visit revision and date/time, household and pet relation must all still match. Focus moves to the selected evidence; competing or stale results are withheld. Four 390px component workflow checks passed with synthetic fixtures. This is not household sign-in, auto-clearance, or release evidence.
+
 ## 2026-12-12 - Food Truck offline drawer isolation
 
 Additive v81 tests an internal signed grant on isolated PostgreSQL 16.16. It keeps online admissions, counts and cash movements out of a drawer while offline cash is unresolved, without affecting accepted replays. Nothing is exposed to cashiers. Signed settlement and a controlled browser restart/reconnect remain separate gates. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#offline-drawer-isolation-checkpoint).

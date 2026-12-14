@@ -16,7 +16,20 @@ const labels={
 };
 type Entry={visitId:string;visitVersion:number;pet:string;date:string;localTime:string;code:keyof typeof labels;
   validThrough:string|null;proof:string;renewalEligible?:boolean;reviewed:{disposition:string;recordedAt:string}|null};
-export type PetEligibilityTarget={id:string;version:number;date:string};
+type RequestScope={id:string;version:number};
+export type PetEligibilityTarget={id:string;version:number;date:string;request?:RequestScope};
+export function petRequestEligibilityTarget(records:Store['records'],tenantId:string,requestScope:RequestScope):PetEligibilityTarget|undefined{
+  const exact=(kind:string,id:unknown)=>records.find(row=>row.tenantId===tenantId&&row.kind===kind&&row.id===id);
+  const request=exact('staff_request_intake',requestScope.id);
+  if(!request||request.version!==requestScope.version||request.status!=='pending'||request.data.requestType!=='previsit_safety_review')return;
+  const {data}=request;
+  const visit=exact('service_booking',data.visitId),pet=exact('pet_profile',data.petId),household=exact('household',data.householdId);
+  if(!visit||visit.status!=='booked'||visit.version!==data.visitVersion||!pet||!household||pet.status!=='active'||household.status!=='active'||
+    visit.data.petId!==pet.id||pet.data.householdId!==household.id||visit.data.startTime!==data.originalTime)return;
+  const date=visit.data.date;
+  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date!==data.originalDate)return;
+  return {id:visit.id,version:visit.version,date,request:requestScope};
+}
 type Queue={start:string;through:string;complete:boolean;items:Entry[]};
 const layout={
   panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'},
@@ -38,8 +51,11 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     return ()=>pending.current?.abort();
   },[tenantId,store.canManage]);
   if(!store.canManage)return null;
-  const targetCurrent=!target||store.records.some(item=>item.tenantId===tenantId&&item.kind==='service_booking'&&
-    item.id===target.id&&item.version===target.version&&item.status==='booked'&&item.data.date===target.date);
+  const selectedRequest=target?.request?petRequestEligibilityTarget(store.records,tenantId,target.request):undefined;
+  const targetCurrent=!target||(target.request?
+    selectedRequest?.id===target.id&&selectedRequest.version===target.version&&selectedRequest.date===target.date:
+    store.records.some(item=>item.tenantId===tenantId&&item.kind==='service_booking'&&
+      item.id===target.id&&item.version===target.version&&item.status==='booked'&&item.data.date===target.date));
   const exactItems=result?.items.filter(item=>!target||
     (item.visitId===target.id&&item.visitVersion===target.version&&item.date===target.date))??[];
   const visibleItems=target&&(!targetCurrent||exactItems.length!==1)?[]:exactItems;
@@ -105,7 +121,7 @@ export function PetEligibilityDesk({store,tenantId,defaultDay,canWrite,ready,tar
     <h2 style={{margin:0}}>Service eligibility queue</h2>
     <p style={layout.quiet}>Review booked visits against recorded eligibility and intake. Recording a decision does not clear a pet, move a booking, or send a message.</p>
     {target&&<p style={layout.quiet}>Reviewing one selected appointment on {target.date}. Other visits are not shown.</p>}
-    {target&&!targetCurrent&&<p role="status">The selected appointment changed. Reopen it from the visit agenda.</p>}
+    {target&&!targetCurrent&&<p role="status">The selected appointment or request changed. Reopen it from the original list.</p>}
     <form style={layout.row} onSubmit={event=>{event.preventDefault();void load();}}>
       <label style={layout.field}>Review from<input aria-label="Review from" type="date" required value={day} disabled={busy||Boolean(target)} style={layout.input} onChange={e=>{reset();setDay(e.target.value);}}/></label>
       <label style={layout.field}>Review window<select style={layout.input} value={days} disabled={busy||Boolean(target)} onChange={e=>{reset();setDays(e.target.value);}}>

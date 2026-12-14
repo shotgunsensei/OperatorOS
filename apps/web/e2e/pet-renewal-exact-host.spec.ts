@@ -1,4 +1,5 @@
 import {expect,test,type Page} from '@playwright/test';
+import {signInToExactAppRoot} from './exact-host-sso';
 import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -70,17 +71,7 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
       [tenant,manager.id,moduleId]);
     expect(access.rowCount).toBe(1);
 
-    await page.goto(rootUrl+'/app');
-    await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-    expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
-    await page.getByTestId('input-email').fill(email);
-    await page.getByTestId('input-password').fill(password);
-    await page.getByTestId('button-login').click();
-    await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-    await expect.poll(async()=>(await context.cookies(app)).find(cookie=>cookie.name==='operatoros_session'))
-      .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
-    await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-    expect(new URL(page.url()).origin).toBe(app);
+    await signInToExactAppRoot(page,rootUrl,email,password);
 
     const h=(await json<{id:string}>(page,tenant,operations,'POST',{kind:'household',title:'Synthetic renewal household',data:{handoff:''}})).data;
     const p=(await json<{id:string}>(page,tenant,operations,'POST',{kind:'pet_profile',title:'Synthetic Moss',
@@ -129,6 +120,9 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
       duration:30,staff:'Synthetic decoy staff',location:'Synthetic decoy location',instruction:'Never reveal decoy notes in the desk',followUp:''});
     await post('eligibility_review','Exact dated Pine review',{petId:pine.id,effectiveFrom:date(6),decision:'hold',
       validThrough:null,reviewNote:'Synthetic private review'});
+    const safetyRequest=await post('staff_request_intake','Verified synthetic pre-visit request',{
+      householdId:h.id,petId:pine.id,visitId:targetVisit.id,visitVersion:targetVisit.version,requestType:'previsit_safety_review',
+      source:'in_person_verified',staffVerified:true,preferredDate:null,preferredWindow:null});
     await page.reload({waitUntil:'domcontentloaded'});
     const roster=page.getByRole('article',{name:'Synthetic exact readiness class',exact:true});
     await roster.getByRole('button',{name:'Show class roster',exact:true}).click();
@@ -168,11 +162,12 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     const currentRoster=await current();
     expect(currentRoster.find(row=>row.id===pineSeat.id)).toMatchObject({status:'cancelled',version:pineSeat.version+1});
     expect(currentRoster.find(row=>row.id===mossSeat.id)).toMatchObject({status:'reserved',version:mossSeat.version,data:mossSeat.data});
-    // Use the actual authenticated agenda, queue and persisted review, not an intercepted fixture.
-    const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
-    await agenda.getByLabel('Agenda date').fill(visitDay);
-    await agenda.getByRole('article',{name:'Selected Pet eligibility visit',exact:true})
-      .getByRole('button',{name:'Review this visit’s eligibility'}).click();
+    // Open the actual signed staff-request handoff; the navigation makes no request or booking changes.
+    const safetyIntake=page.getByLabel('Staff-recorded Pet requests',{exact:true});
+    await safetyIntake.getByText('Staff-recorded visit requests',{exact:true}).click();
+    const safetyCard=safetyIntake.getByRole('article',{name:'Pre-visit safety review request',exact:true});
+    await safetyCard.getByRole('button',{name:'Open eligibility for this request',exact:true}).click();
+    expect((await current()).find(row=>row.id===safetyRequest.id)).toMatchObject({status:'pending',version:safetyRequest.version,data:safetyRequest.data});
     const eligibility=page.getByRole('region',{name:'Private service eligibility queue',exact:true});
     await expect(eligibility).toBeFocused();
     const [eligibilityRead]=await Promise.all([
@@ -199,6 +194,7 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
       data:expect.objectContaining({visitId:targetVisit.id,visitVersion:targetVisit.version,proof:exactEvidence?.proof,disposition:'follow_up_required'}),
     })]);
     expect(reviewed.find(row=>row.id===targetVisit.id)).toMatchObject({status:targetVisit.status,version:targetVisit.version,data:targetVisit.data});
+    expect(reviewed.find(row=>row.id===safetyRequest.id)).toMatchObject({status:'pending',version:safetyRequest.version,data:safetyRequest.data});
     expect(reviewed.find(row=>row.id===decoyVisit.id)).toMatchObject({status:decoyVisit.status,version:decoyVisit.version,data:decoyVisit.data});
     const packageAudit=wallet.getByRole('region',{name:'Package credit reconciliation',exact:true});
     await packageAudit.getByRole('combobox',{name:'Package to audit',exact:true}).selectOption(original.id);
@@ -263,7 +259,7 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await intake.getByText('Staff-recorded visit requests',{exact:true}).click();
     await expect(requestCard.getByText(/No appointment or billing change was made/)).toBeVisible();
     const reviewedRows=await current();
-    expect(reviewedRows.filter(row=>row.kind==='staff_request_intake')).toEqual([expect.objectContaining({status:'follow_up_reviewed',
+    expect(reviewedRows.filter(row=>row.kind==='staff_request_intake'&&row.data.requestType==='alternate_time')).toEqual([expect.objectContaining({status:'follow_up_reviewed',
       data:expect.objectContaining({visitId:scheduled.id,visitVersion:scheduled.version})})]);
     expect(reviewedRows.find(row=>row.id===scheduled.id)).toMatchObject({status:'booked',version:scheduled.version,
       data:{date:date(4),startTime:'09:00'}});
