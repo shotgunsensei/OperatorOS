@@ -4,12 +4,16 @@ import { z } from 'zod';
 import { databasePool, db } from '../db.js';
 import { moduleWorkflowItems as items, tenantUsers, tenants, users } from '../schema.js';
 import { requireTenantAdmin, requireTenantMember } from '../lib/tenant-auth.js';
+import { registerChurchFinanceBatchPilot } from './church-finance-batch-pilot-routes.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 
 // This namespace is not a module/catalog slug and is unreachable from general Church CRUD.
 const namespace='church-finance-authority-pilot',kind='designated-reviewer',withdrawal='reviewer-revocation';
 const base='/v1/modules/church-ops/finance-authority-pilot';
 const id=z.string().uuid();
+const batchOption=z.object({syntheticOnly:z.literal(true),
+  recorders:z.array(id).min(1).max(8),knownFunds:z.array(z.string().regex(/^[A-Z][A-Z0-9_-]{1,23}$/)).min(1).max(8),
+}).strict().refine(p=>new Set(p.recorders).size===p.recorders.length&&new Set(p.knownFunds).size===p.knownFunds.length);
 const change=z.discriminatedUnion('action',[
   z.object({action:z.literal('appoint'),userId:id}).strict(),
   z.object({action:z.literal('revoke'),userId:id,designationId:id}).strict(),
@@ -66,7 +70,7 @@ function valid(row:Row,account:Awaited<ReturnType<typeof currentAccount>>) {
 /** Test/staging authority proof only. Intentionally not mounted by standard
  * runtime; the second loopback/database check cannot be bypassed by configuration. */
 export async function registerChurchFinanceAuthorityPilot(
-  app:FastifyInstance,fixtureTenantId?:string,environment:NodeJS.ProcessEnv=process.env,
+  app:FastifyInstance,fixtureTenantId?:string,environment:NodeJS.ProcessEnv=process.env,syntheticBatches?:unknown,
 ) {
   if(!id.safeParse(fixtureTenantId).success||environment.PARITY_DATABASE_IS_DISPOSABLE!=='1')return;
   try {
@@ -78,12 +82,25 @@ export async function registerChurchFinanceAuthorityPilot(
       (inet_server_addr()<<='127.0.0.0/8' or inet_server_addr()='::1') as safe`,[name]);
     if(proof.rows[0]?.safe!==true)return;
   }catch{return;}
+  const batchPolicy=batchOption.safeParse(syntheticBatches);
+  const recorders=new Set(batchPolicy.success?batchPolicy.data.recorders:[]);
   const onRequest=async(_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');};
   async function exact(request:FastifyRequest) {
     const actor=subject(request);
     if(!actor||actor.tenantId!==fixtureTenantId||!await tenantHasModuleEntitlement(actor.tenantId,'church-ops'))throw missing();
     return actor;
   }
+  if(batchPolicy.success)registerChurchFinanceBatchPilot(app,async(tx,request)=>{
+    try{
+      const actor=await exact(request);
+      await lock(tx,actor.tenantId);
+      const account=await currentAccount(tx,actor),grant=await activeDesignation(tx,actor);
+      if(account.role!=='member')return null;
+      if(recorders.has(actor.userId))return grant?null:{...actor,role:'recorder'};
+      if(grant&&valid(grant,account))return {...actor,role:'reviewer',designationId:grant.id};
+      return null;
+    }catch(error){if(error instanceof Denied)return null;throw error;}
+  },new Set(batchPolicy.data.knownFunds));
   app.get(base+'/reviewer-proof',{onRequest,preHandler:requireTenantMember},async(request,reply)=>{
     try {
       const actor=await exact(request);
@@ -130,6 +147,7 @@ export async function registerChurchFinanceAuthorityPilot(
             createdByUserId:actor.userId,status:'recorded',data:{designationId:grant.id}});
           return {designationId:grant.id,active:false};
         }
+        if(recorders.has(subject.userId))throw missing();
         const reviewer=await currentAccount(tx,subject);
         if(reviewer.role!=='member')throw missing();
         if(grant) {
