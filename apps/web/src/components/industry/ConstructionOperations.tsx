@@ -140,19 +140,19 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
     {loading && <p role="status">Loading project records…</p>}
-    {showExceptions&&<ConstructionExceptionDesk key={tenantId} tenantId={tenantId} canManage={canManage}
+    {showExceptions&&<ConstructionExceptionDesk key={'job-exceptions:'+tenantId} tenantId={tenantId} canManage={canManage}
       open={row=>{setProjectId(row.jobId);setSelectedPermit('');setPacketPermit('');setTab(row.kind==='correction'?'field':row.kind);
         setShowExceptions(false);setJump({id:row.id});}}/>}
     {showExceptions&&<ConstructionDeadlineFollowThroughInbox key={'follow:'+tenantId} tenantId={tenantId} canWrite={canWrite}/>}
     {showExceptions&&canManage&&<ConstructionDeadlineCollisions key={'mixed:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       open={d=>{setProjectId(d.projectId);setSelectedPermit('');setPacketPermit('');setTab(d.kind==='warranty'?'warranty':'field');
         setShowExceptions(false);setJump({id:d.id});}}/>}
-    {showExceptions&&canManage&&<ConstructionJurisdictionDeadlines key={tenantId} tenantId={tenantId} projectId={selected?.id} canWrite={canWrite}
+    {showExceptions&&canManage&&<ConstructionJurisdictionDeadlines key={'jurisdiction-deadlines:'+tenantId} tenantId={tenantId} projectId={selected?.id} canWrite={canWrite}
       sources={[...(history?.permits??[]).map(r=>({id:r.id,title:r.title,kind:'permit' as const,version:r.version,permitId:r.id,permitVersion:r.version})),
         ...(history?.inspections??[]).flatMap(r=>{const parent=history?.permits.find(v=>v.id===r.data.permitId);
           return parent?[{id:r.id,title:r.title,kind:'inspection' as const,version:r.version,permitId:parent.id,permitVersion:parent.version}]:[];})]}
       openJob={(jobId,sourceId,permitId)=>{setProjectId(jobId);setSelectedPermit(permitId);setTab('field');setShowExceptions(false);setJump({id:sourceId});}}/>}
-    {canManage&&showIntake&&<ConstructionJobIntake key={tenantId} tenantId={tenantId} canWrite={canWrite}
+    {canManage&&showIntake&&<ConstructionJobIntake key={'lead-intake:'+tenantId} tenantId={tenantId} canWrite={canWrite}
       openJob={id=>{setProjectId(id);setSelectedPermit('');setTab('field');setShowIntake(false);void reload();}}/>}
     {showProject && canWrite && <form style={{ ...panel, ...stack }} onSubmit={e => add(e, 'project', 'active', data => ({ site: value(data, 'site'), owner: value(data, 'owner'), targetDate: value(data, 'targetDate') }), id => { setProjectId(id); setShowProject(false); setTab('field'); })}>
       <h3>Open a project record</h3>

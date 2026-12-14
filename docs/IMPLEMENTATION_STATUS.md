@@ -1,3 +1,7 @@
+## 2026-12-14 - Permit exceptions and lead intake refresh as separate desks
+
+A 390px routed browser regression reproduced duplicate job-exception actions when manager lead intake opened. Separate tenant-scoped component keys preserve one current exceptions desk after access is reduced and leave no stale manager intake or jurisdiction controls. The worker sees only the assigned fixture correction; restoring manager access brings each manager tool back once. No write, notification, authority filing, or server permission change occurs. The regression is registered in the ordinary browser release suite.
+
 ## 2026-12-14 - Church roster clears revoked manager panels on refresh
 
 Distinct tenant-scoped keys prevent old manager controls from surviving the roster permission refresh. A synthetic 390px Chromium test verifies one recorded event-capacity receipt, all manager panels hidden while access is unavailable, and one fresh panel per action after access is restored. The test is registered in the ordinary browser release suite. There is no change to backend authorization or notifications; no production acceptance.
