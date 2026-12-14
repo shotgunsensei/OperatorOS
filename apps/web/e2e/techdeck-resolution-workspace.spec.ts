@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { Client } from 'pg';
-import { establishParitySession } from './parity-auth';
+import { establishParitySession, parityLoopbackOrigin } from './parity-auth';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
 const base = '/api/modules/techdeck/resolution-intelligence';
@@ -21,9 +21,12 @@ async function assertAccessible(page: Page) {
   expect(audit.violations.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
 }
 
-test('TechDeck Resolution Technician V1 imports, searches, reviews and downloads evidence on exact and embedded hosts', async ({ page, request }) => {
+test('TechDeck Resolution Technician V1 imports, searches, reviews and downloads evidence on exact and embedded hosts', async ({ page, request }, testInfo) => {
   test.setTimeout(180_000);
   const safety = assertLocalBrowserTestEnvironment(process.env, { requireExactHosts: true });
+  // Use the established synthetic client convention only after verifying
+  // the local exact-host runtime and disposable database.
+  await page.context().setExtraHTTPHeaders({ 'x-forwarded-for': `10.79.6.${10 + testInfo.retry}` });
   const identity = await establishParitySession(request);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://techdeck.operatoros.net' });
   const raw = readFileSync(resolve(process.cwd(), '../api/test/fixtures/techdeck-resolution-cam-wal-v1.json'), 'utf8');
@@ -37,7 +40,13 @@ test('TechDeck Resolution Technician V1 imports, searches, reviews and downloads
     await page.goto('https://techdeck.operatoros.net/resolution-intelligence/import');
     await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
     await page.getByTestId('input-email').fill(identity.email); await page.getByTestId('input-password').fill(identity.password);
-    await Promise.all([page.waitForURL('https://techdeck.operatoros.net/resolution-intelligence/import'), page.getByTestId('button-login').click()]);
+    const [login] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).origin === 'https://auth.operatoros.net'
+        && new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST'),
+      page.getByTestId('button-login').click(),
+    ]);
+    expect(login.status(), 'isolated browser login response').toBe(200);
+    await expect(page).toHaveURL('https://techdeck.operatoros.net/resolution-intelligence/import');
     const workspace = page.getByTestId('techdeck-resolution-workspace');
     await expect(workspace.getByRole('heading', { name: 'Bring a closeout pack into TechDeck' })).toBeVisible();
     await workspace.getByLabel('Machine Evidence Export JSON', { exact: true }).fill(text);
@@ -119,8 +128,8 @@ test('TechDeck Resolution Technician V1 imports, searches, reviews and downloads
     await page.goto('https://techdeck.operatoros.net/resolution-intelligence/ai-integration/ticket-completion-prompt'); await expect(workspace.getByRole('button', { name: 'Copy JSON Schema', exact: true })).toBeVisible();
     // Embedded routes use a platform session on the loopback host established by this same browser context.
     await establishParitySession(page.request);
-    await page.goto('https://127.0.0.1/modules/techdeck/resolution-intelligence'); await expect(workspace.getByRole('heading', { name: 'Find the evidence behind a resolution' })).toBeVisible();
-    await workspace.getByRole('link', { name: 'Prompt and templates' }).click(); await expect(page).toHaveURL('https://127.0.0.1/modules/techdeck/settings/ai-integration/ticket-completion-prompt'); await expect(workspace.getByRole('button', { name: 'Copy JSON template' })).toBeVisible();
+    await page.goto(`${parityLoopbackOrigin()}/modules/techdeck/resolution-intelligence`); await expect(workspace.getByRole('heading', { name: 'Find the evidence behind a resolution' })).toBeVisible();
+    await workspace.getByRole('link', { name: 'Prompt and templates' }).click(); await expect(page).toHaveURL(`${parityLoopbackOrigin()}/modules/techdeck/settings/ai-integration/ticket-completion-prompt`); await expect(workspace.getByRole('button', { name: 'Copy JSON template' })).toBeVisible();
     await page.goto(`https://techdeck.operatoros.net/resolution-intelligence/incidents/${incidentId}`); await expect(workspace.getByRole('heading', { name: 'Synthetic CAM WAL closeout' })).toBeVisible();
     await workspace.getByText('Review and correct native links', { exact: true }).click();
     await workspace.getByRole('checkbox', { name: 'Archive this incident and remove it from active retrieval.' }).check();

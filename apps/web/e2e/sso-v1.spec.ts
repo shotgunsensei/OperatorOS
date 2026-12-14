@@ -75,7 +75,7 @@ const ENABLED_MODULES: BrowserModule[] = deploymentRegistry
   });
 
 if (ENABLED_MODULES.length !== 14) {
-  throw new Error(`Expected 14 enabled entitlement-protected modules, found ${ENABLED_MODULES.length}`);
+  throw new Error(`Expected 14 enabled registry entries, found ${ENABLED_MODULES.length}`);
 }
 
 const PUBLIC_AUTH_HEADERS = {
@@ -574,7 +574,8 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
         const parsed = new URL(url);
         return parsed.hostname === module.host && parsed.pathname === '/sso';
       });
-      expect(callbacks, `${module.slug} must complete exactly one registered callback`).toHaveLength(1);
+      const checkpoint=module.slug==='fieldnode'?'explicit management click':'entitled module launch';
+      expect(callbacks.length, `${module.slug} must complete one registered callback after the ${checkpoint}`).toBe(1);
       expect([...new URL(callbacks[0]).searchParams.keys()].sort()).toEqual(['code', 'state']);
 
       for (const url of collection.urls) assertNoCredentialQuery(url);
@@ -2347,8 +2348,15 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await expect(modulePage.getByText('Carrier action required', { exact: true })).toBeVisible();
 
     await followModuleLink(modulePage, 'Call workflows');
-    await modulePage.getByRole('button', { name: /Support desk/ }).click();
-    await modulePage.getByLabel('Phone number that should use it').selectOption({ index: 1 });
+    // The outgoing setup view also renders a WorkflowEditor. Interact only
+    // after the dedicated workspace finished navigation and renders its list.
+    await expect(modulePage).toHaveURL('https://callcommand-ai.operatoros.net/workflows');
+    await expect(modulePage.getByRole('heading', { name: 'Published workflows', exact: true })).toBeVisible();
+    const supportTemplate = modulePage.getByRole('button', { name: /^Support desk/ });
+    await supportTemplate.click();
+    await expect(supportTemplate).toHaveAttribute('aria-pressed', 'true');
+    await expect(modulePage.getByLabel('Workflow name')).toHaveValue('Support desk workflow');
+    await modulePage.getByLabel('Phone number that should use it').selectOption({ label: 'Main business line' });
     await modulePage.getByTestId('button-callcommand-activate-workflow').click();
     await expect(modulePage.getByText('Support desk workflow', { exact: true })).toBeVisible();
 
@@ -2712,15 +2720,24 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
     await modulePage.getByTestId('select-ninjamation-language').selectOption('powershell');
     await modulePage.getByTestId('select-ninjamation-risk').selectOption('low');
     await modulePage.getByTestId('textarea-ninjamation-content').fill('Get-Process | Select-Object -First 5');
-    await modulePage.getByTestId('button-ninjamation-save').click();
-    await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Manual script draft created.');
-
+    const [created] = await Promise.all([
+      modulePage.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/modules/ninjamation/scripts'),
+      modulePage.getByTestId('button-ninjamation-save').click(),
+    ]);
+    expect(created.status(), 'Save must create the actual Script Ops draft').toBe(201);
+    const creation = await created.json() as { script: { id: string; status: string }; reviewRequired: boolean };
+    expect(creation).toMatchObject({ script: { id: expect.stringMatching(/^[a-f0-9-]{36}$/i), status: 'draft' }, reviewRequired: true });
+    const scriptId = creation.script.id;
+    const deepUrl = `https://scriptops.operatoros.net/scripts/${scriptId}`;
+    await expect(modulePage).toHaveURL(deepUrl);
     const script = await pg.query<{ id: string; status: string }>(
       `select id, status from ninjamation_scripts where tenant_id = $1 and name = $2 and deleted_at is null`,
       [identity.tenantId, scriptName],
     );
-    expect(script.rows).toHaveLength(1);
-    const scriptId = script.rows[0].id;
+    expect(script.rows).toEqual([{ id: scriptId, status: 'draft' }]);
+    await modulePage.reload();
+    await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });
     await modulePage.getByTestId('button-ninjamation-submit-review').click();
     await expect(modulePage.getByTestId('text-ninjamation-notice')).toContainText('Submitted for organization-admin review.');
     await modulePage.getByTestId('button-ninjamation-approve').click();
@@ -2737,7 +2754,6 @@ test.describe('OperatorOS SSO contract v1 — production hosts', () => {
       return Number(result.rows[0]?.count ?? 0);
     }).toBe(1);
 
-    const deepUrl = `https://scriptops.operatoros.net/scripts/${scriptId}`;
     await modulePage.goto(deepUrl);
     await modulePage.reload();
     await expect(modulePage.getByTestId(`button-ninjamation-script-${scriptId}`)).toContainText(scriptName, { timeout: 30_000 });

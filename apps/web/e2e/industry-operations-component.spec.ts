@@ -62,6 +62,11 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
       contentType: 'text/html',
       body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>',
     });
+    if (slug === 'hoa-property-management' && url.pathname === '/api/modules/hoa-property-management/private-cases/access'
+      && route.request().method() === 'GET') {
+      expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
+      return route.fulfill({ json: { portalOnly: false, canReview: true, canRoute: true, followups: true } });
+    }
     if (url.pathname === '/api/modules/' + slug + '/industry-operations' && route.request().method() === 'GET') {
       expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
       return route.fulfill({ json: { records: [], nextCursor: null } });

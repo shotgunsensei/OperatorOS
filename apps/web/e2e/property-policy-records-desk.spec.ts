@@ -1,0 +1,229 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47891';
+const root='/api/modules/hoa-property-management/policy-records';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyPolicyRecords from './PropertyPolicyRecords';
+      createRoot(document.getElementById('root')!).render(<PropertyPolicyRecords tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px policy index preserves old version during private request and scoped withdrawal',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Records Officer'};
+  let docs:Array<Record<string,unknown>>=[];
+  let saved:Record<string,unknown>|null=null;
+  let events:Array<Record<string,unknown>>=[];
+  let creator=true;
+  let withdrawals=0,changedOnce=true;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET')return {status:200,body:{documents:docs.slice(0,1),requests:saved?[saved]:[],officers:[officer],
+      preparationQueue:!creator&&saved&&saved.state!=='withdrawn'?[{...saved,title:docs[1].title,superseded:true}]:[]}};
+    if(method==='PUT'&&path.startsWith('/documents/')&&path.includes('/versions/')){
+      const [, ,id]=path.split('/');
+      const input=body as Record<string,unknown>;
+      expect(input.title).toBe('Synthetic common area policy');
+      expect(input.expectedRevision).toBe(docs.length||null);
+      const doc={id,title:input.title,revision:docs.length+1,sourceRef:input.sourceRef,note:input.note,digest:String(docs.length+1).repeat(64)};
+      docs=[doc,...docs];
+      return {status:201,body:doc};
+    }
+    if(method==='GET'&&path.startsWith('/documents/'))return {status:200,body:{versions:docs,canSupersede:creator}};
+    if(method==='PUT'&&/^\/requests\/[^/]+$/.test(path)){
+      expect(body).toMatchObject({documentId:docs[1].id,revision:1,digest:'1'.repeat(64),officerId:officer.id,purpose:'Verify the fictional historic reference.'});
+      saved={id:path.split('/').at(-1),documentId:docs[1].id,requestedRevision:1,requestedDigest:'1'.repeat(64),
+        purpose:'Verify the fictional historic reference.',state:'open',version:1};
+      return {status:201,body:saved};
+    }
+    if(method==='PUT'&&path.includes('/events/')&&saved){
+      const input=body as Record<string,unknown>;
+      if(input.state==='working')expect(creator).toBe(false);else{expect(creator).toBe(true);withdrawals++;}
+      expect(input.expectedVersion).toBe(saved.version);
+      saved={...saved,state:input.state,version:Number(saved.version)+1};
+      events=[...events,{id:path.split('/').at(-1),state:input.state,note:input.note,responseRef:null}];
+      return {status:201,body:{request:saved,event:events.at(-1)}};
+    }
+    if(method==='GET'&&path.startsWith('/requests/')&&saved){
+      const mismatch=!creator&&changedOnce;
+      if(mismatch)changedOnce=false;
+      return {status:200,body:{request:saved,document:mismatch?{...docs[1],digest:'0'.repeat(64)}:docs[1],events,
+        requestedVersionSuperseded:true,canStart:!creator&&saved.state==='open',
+        canClose:!creator&&saved.state==='working',canWithdraw:creator&&saved.state!=='withdrawn'}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('button',{name:'Index a new policy record',exact:true}).click();
+  await page.getByLabel('Record title',{exact:true}).fill('Synthetic common area policy');
+  await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-100');
+  await page.getByLabel('Index note',{exact:true}).fill('Initial synthetic index entry.');
+  await page.getByRole('button',{name:'Save immutable indexed version',exact:true}).click();
+  await page.getByRole('button',{name:'Index a superseding version',exact:true}).click();
+  await page.getByLabel('Internal source reference',{exact:true}).fill('PRIVATE-RECORD-200');
+  await page.getByLabel('Supersession reason',{exact:true}).fill('New physically retained version.');
+  await page.getByRole('button',{name:'Save immutable indexed version',exact:true}).click();
+  await page.getByRole('combobox',{name:'Policy version',exact:true}).selectOption('1');
+  await expect(page.getByText('Source reference: PRIVATE-RECORD-100',{exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'Internal records officer',exact:true}).selectOption(officer.id);
+  await page.getByLabel('Request purpose',{exact:true}).fill('Verify the fictional historic reference.');
+  await page.getByRole('button',{name:'Open request for this exact version',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Internal request timeline'})).toContainText('Requested version 1');
+  await expect(page.getByRole('button',{name:'Start preparation',exact:true})).toHaveCount(0);
+  creator=false;
+  await page.reload();
+  const select=page.getByRole('combobox',{name:'Open my internal request',exact:true});
+  const assigned=page.getByRole('region',{name:'My assigned preparation queue'});
+  await expect(assigned.getByRole('heading',{name:'Ready to prepare'})).toBeVisible();
+  const button=assigned.getByRole('button',{name:'Open assigned request: Synthetic common area policy'});
+  await button.click();
+  await expect(page.getByRole('alert')).toContainText('The exact request changed');
+  await expect(page.getByRole('button',{name:'Start preparation',exact:true})).toHaveCount(0);
+  await button.click();
+  const timeline=page.getByRole('region',{name:'Internal request timeline'});
+  await expect(timeline).toBeFocused();
+  await expect(timeline).toContainText('This request stays on its exact original version.');
+  await expect(timeline).toContainText('PRIVATE-RECORD-100');
+  await expect(timeline).not.toContainText('PRIVATE-RECORD-200');
+  await page.getByLabel('Start preparation reason',{exact:true}).fill('Started checking the synthetic reference.');
+  await page.getByRole('button',{name:'Start preparation',exact:true}).click();
+  await expect(page.getByText('Status: In preparation',{exact:true})).toBeVisible();
+  await expect(assigned.getByRole('heading',{name:'Continue preparation'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Withdraw my request',exact:true})).toHaveCount(0);
+  creator=true;
+  await page.reload();
+  await select.selectOption({label:'Synthetic common area policy · v1 · In preparation'});
+  await page.getByLabel('Withdraw my request reason',{exact:true}).fill('This internal request is no longer needed.');
+  await page.getByRole('button',{name:'Withdraw my request',exact:true}).click();
+  await expect(page.getByText('Status: Withdrawn',{exact:true})).toBeVisible();
+  expect(withdrawals).toBe(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px requester withdrawal stops assigned preparation even when the original source cannot open',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id=randomUUID(),documentId=randomUUID(),digest='7'.repeat(64);
+  let applicant=true,version=2,state='working',attempts=0,accepted=false;
+  let requestPath='';
+  await installBundle(context,({path,method,body})=>{
+    const item={id,documentId,requestedRevision:1,requestedDigest:digest,purpose:'Private draft purpose',state,version};
+    if(path===''&&method==='GET')return {status:200,body:{
+      documents:[{id:documentId,title:'Synthetic missing source'}],officers:[],
+      requests:applicant?[{...item,canWithdraw:state==='working'}]:state==='working'?[item]:[],
+      preparationQueue:!applicant&&state==='working'?[{...item,title:'Synthetic missing source',superseded:false}]:[],
+    }};
+    if(path==='/requests/'+id&&method==='GET')return {status:state==='withdrawn'&&!applicant?404:409};
+    if(path.startsWith('/requests/'+id+'/events/')&&method==='PUT'){
+      expect(applicant).toBe(true);
+      expect(body).toEqual({expectedVersion:2,state:'withdrawn',note:'Withdraw this unavailable original request.',responseRef:null});
+      attempts++;
+      if(!accepted){accepted=true;requestPath=path;version=3;state='withdrawn';return {status:0,abort:true};}
+      expect(path).toBe(requestPath);
+      return {status:200,body:{request:{...item,state,version},event:{state:'withdrawn'}}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const picker=page.getByRole('combobox',{name:'Open my internal request',exact:true});
+  await picker.selectOption(id);
+  await expect(page.getByRole('alert')).toContainText('This version or status changed');
+  const withdrawal=page.getByRole('region',{name:'Withdraw my pending requests'});
+  await withdrawal.getByText('Synthetic missing source · v1 · In preparation',{exact:true}).click();
+  await withdrawal.getByLabel('Withdrawal reason').fill('Withdraw this unavailable original request.');
+  await withdrawal.getByRole('button',{name:'Withdraw and end request access'}).click();
+  await expect(page.getByRole('button',{name:'Retry the same operation'})).toBeVisible();
+  await page.getByRole('button',{name:'Retry the same operation'}).click();
+  await expect(page.getByText('Request withdrawn. The assigned officer can no longer open this request.')).toBeVisible();
+  await expect(withdrawal).toHaveCount(0);
+  expect(attempts).toBe(2);
+  applicant=false;
+  await page.reload();
+  await expect(page.getByText('No currently actionable records requests are assigned to you.')).toBeVisible();
+  await expect(picker.locator('option')).toHaveCount(1);
+  await expect(page.getByText('Private draft purpose')).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px HOA close receipt is exact, redacted, and not a document release',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const requestId=randomUUID(),documentId=randomUUID(),closedEventId=randomUUID(),documentDigest='1'.repeat(64),
+    closedAt='2027-01-01T12:00:00.000Z';
+  const doc={id:documentId,title:'Synthetic private policy',revision:1,sourceRef:'INTERNAL-PRIVATE-REF',
+    note:'Private note',digest:documentDigest};
+  const selected={id:requestId,documentId,requestedRevision:1,requestedDigest:documentDigest,
+    purpose:'A private request purpose',state:'closed',version:3};
+  const receipt={schemaVersion:1,state:'internal-preparation-closed',requestId,requestVersion:3,documentId,
+    documentRevision:1,documentDigest,closedEventId,closedAt};
+  let wrongDigest=true,attempts=0,downloads=0;
+  page.on('download',()=>downloads++);
+  await installBundle(context,({path,method,headers,query})=>{
+    expect(method).toBe('GET');
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='')return {status:200,body:{documents:[{...doc,revision:2,digest:'2'.repeat(64)}],requests:[selected],officers:[]}};
+    if(path==='/requests/'+requestId)return {status:200,body:{request:selected,document:doc,
+      requestedVersionSuperseded:true,canStart:false,canClose:false,canWithdraw:false,
+      events:[{id:closedEventId,state:'closed',note:'Internal event note',responseRef:'PRIVATE-PREP',occurredAt:closedAt}]}};
+    if(path==='/requests/'+requestId+'/preparation-receipt'){
+      expect(Object.fromEntries(query)).toEqual({expectedVersion:'3'});
+      attempts++;
+      return {status:200,body:{...receipt,documentDigest:wrongDigest?'2'.repeat(64):documentDigest,hiddenNote:'Never export extra fields'}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Open my internal request').selectOption(requestId);
+  const timeline=page.getByRole('region',{name:'Internal request timeline'});
+  const download=timeline.getByRole('button',{name:'Download redacted preparation receipt',exact:true});
+  await download.click();
+  await expect(page.getByRole('alert')).toContainText('This version or status changed');
+  expect(downloads).toBe(0);
+  wrongDigest=false;
+  const [file]=await Promise.all([page.waitForEvent('download'),download.click()]);
+  expect(file.suggestedFilename()).toBe('hoa-internal-preparation-receipt.json');
+  const bytes:Buffer[]=[];
+  for await(const chunk of await file.createReadStream())bytes.push(Buffer.from(chunk));
+  expect(JSON.parse(Buffer.concat(bytes).toString('utf8'))).toEqual(receipt);
+  await expect(page.getByText('Internal receipt downloaded. No document was released or sent.')).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(await timeline.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
