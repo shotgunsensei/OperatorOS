@@ -185,6 +185,10 @@ export async function previewCrewWindow(s:Scope,c:Preflight){
   if(!allowed.hasAccess||!['user','manager'].includes(allowed.accessLevel))throw blocked('Choose an eligible Permit team member.');
   return db.transaction(async tx=>{
     await lock(tx,s);
+    return reviewCrewWindowLocked(tx,s,c);
+  });
+}
+async function reviewCrewWindowLocked(tx:Tx,s:Scope,c:Preflight){
     await checkProject(tx,s);
     const tenant=matchTenant(s);
     const [source]=await tx.select().from(items).where(and(tenant,eq(items.id,c.milestoneId),eq(items.itemType,'industry_v1:crew_milestone'),
@@ -236,7 +240,27 @@ export async function previewCrewWindow(s:Scope,c:Preflight){
       milestone:{id:source.id,title:source.title,version:source.version,planning,
         stage:!['scheduled','in_progress'].includes(source.status)?'not_dispatchable':occupied?'occupied':planning?'available_for_internal_review':'unknown_planning_dates'},
       authority:{status:'unverified',appointmentVerified:false,dependencyVerified:false}};
-  });
+}
+
+/** Private read-only simulation; caller pins the written approval under the same Permit tenant lock. */
+export async function reviewWrittenCrewShiftLocked(tx:Tx,s:Scope,appointmentId:string,expectedVersion:number,deltaDays:number){
+  if(!s.manager)throw missing();
+  const existing=await getAppointment(tx,s,appointmentId);
+  const {startsAt,endsAt,assigneeId,milestoneId}=existing.data;
+  if(existing.version!==expectedVersion||!active(existing.status)||!actualInstant(startsAt)||!actualInstant(endsAt)||
+    startsAt>=endsAt||!Number.isSafeInteger(deltaDays)||Math.abs(deltaDays)>730||
+    typeof assigneeId!=='string'||typeof milestoneId!=='string')
+    throw blocked('The exact booked appointment or written day delta changed.');
+  const access=await resolveTenantModuleAccess(assigneeId,s.tenantId,slug);
+  if(!access.hasAccess||!['user','manager'].includes(access.accessLevel))throw blocked('The assigned worker is no longer eligible.');
+  const original={startsAt,endsAt};
+  const proposed={startsAt:new Date(Date.parse(startsAt)+deltaDays*86400000).toISOString(),endsAt:new Date(Date.parse(endsAt)+deltaDays*86400000).toISOString()};
+  if(!actualInstant(proposed.startsAt)||!actualInstant(proposed.endsAt))throw blocked('The proposed UTC window is out of bounds.');
+  timeBounds(proposed.startsAt,proposed.endsAt);
+  const report=await reviewCrewWindowLocked(tx,s,{milestoneId,assigneeId,...proposed,replacing:{id:existing.id,expectedVersion}});
+  return {appointment:{id:existing.id,version:existing.version},original,proposed,windowStatus:report.windowStatus,
+    overlaps:report.overlaps,unverifiedSources:report.unverifiedSources,predecessorReady:report.predecessorReady,
+    milestone:report.milestone,authorityAppointmentVerified:false as const,dispatched:false as const};
 }
 
 const dependencyType='construction_crew_predecessor_link_v1';

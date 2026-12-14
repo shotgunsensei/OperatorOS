@@ -1,17 +1,23 @@
+import {createHash} from 'node:crypto';
 import type {Pool, PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 
 type Query=Pick<PoolClient,'query'>;
 type State='dispatched'|'proof_submitted'|'accepted';
-type Row={job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;proof:string|null;state:State;
+type Row={tenant_id:string;job_id:string;unit_id:string|null;vendor_id:string|null;instructions:string;proof:string|null;state:State;
   dispatched_at:Date;proof_at:Date|null;accepted_at:Date|null;revoked_at:Date|null};
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const managerRequired=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const vendorView=(r:Row)=>({id:r.job_id,instructions:r.instructions,state:r.state,proof:r.proof,
   dispatchedAt:r.dispatched_at,proofAt:r.proof_at,acceptedAt:r.accepted_at});
-const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at});
+const proofDigest=(r:Row)=>r.proof!==null&&r.proof_at&&r.unit_id&&r.vendor_id
+  ?createHash('sha256').update(JSON.stringify(['hoa-vendor-proof-v1',r.tenant_id,r.job_id,r.unit_id,r.vendor_id,
+    r.instructions,r.dispatched_at.toISOString(),r.proof_at.toISOString(),r.proof])).digest('hex')
+  :null;
+// Manager-only; vendorView and the assigned device never get this fingerprint.
+const routingView=(r:Row)=>({...vendorView(r),unitId:r.unit_id,vendorId:r.vendor_id,revokedAt:r.revoked_at,proofDigest:proofDigest(r)});
 
 export async function applyPropertyVendorWorkSchema(db:Query){
   await db.query(`
@@ -216,13 +222,17 @@ export function propertyVendorWorkService(pool:Pick<Pool,'connect'>){
         return routingView(updated.rows[0]);
       });
     },
-    accept(actor:PropertyActor,id:string){
+    accept(actor:PropertyActor,id:string,expectedProof?:string){
       return inTenant(actor,async db=>{
         await manager(db,actor);
         const row=await item(db,actor.tenantId,id);
-        if(row.revoked_at)throw conflict();
+        if(row.revoked_at||(row.state!=='accepted'&&row.state!=='proof_submitted'))throw conflict();
+        // The same row lock used by revocation and proof submission protects the
+        // basis. Lock the exact live unit before either closeout path proceeds.
+        await liveUnit(db,actor.tenantId,row.unit_id);
+        const reviewed=proofDigest(row);
+        if(!reviewed||(expectedProof!==undefined&&expectedProof!==reviewed))throw conflict();
         if(row.state==='accepted')return routingView(row);
-        if(row.state!=='proof_submitted')throw conflict();
         const updated=await db.query<Row>(`
           UPDATE hoa_vendor_work SET state='accepted',accepted_by=$3,accepted_at=now()
           WHERE tenant_id=$1 AND job_id=$2 RETURNING *

@@ -13,6 +13,7 @@ const empty=z.object({}).strict();
 const text=z.string().trim().min(10).max(1500);
 const dispatch=z.object({unitId:uuid,vendorId:uuid,instructions:text}).strict();
 const completion=z.object({proof:text}).strict();
+const acceptance=z.object({proofDigest:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -69,8 +70,10 @@ export function registerPropertyVendorWorkRoutes(app:FastifyInstance,service=pro
   });
   app.put(base+'/:jobId/accept',write,async(request,reply)=>{
     try{
-      empty.parse(request.query);empty.parse(request.body);
-      return await service.accept(actor(request),path.parse(request.params).jobId);
+      empty.parse(request.query);
+      const {proofDigest}=acceptance.parse(request.body);
+      // Old internal callers may still omit the digest. The desk sends it.
+      return await service.accept(actor(request),path.parse(request.params).jobId,proofDigest);
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:jobId/revoke',write,async(request,reply)=>{

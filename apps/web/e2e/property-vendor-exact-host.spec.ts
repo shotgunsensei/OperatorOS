@@ -271,9 +271,21 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
     await vendorPage.getByLabel('Completion proof',{exact:true}).fill(proof);
     await vendorPage.getByRole('button',{name:'Submit completion proof',exact:true}).click();
     await expect(vendorPage.getByText('Completion proof saved.')).toBeVisible();
-    const accepted=await requestJson(page,tenant,vendorRoute+'/'+id+'/accept','PUT',{});
-    expect(accepted).toMatchObject({status:200,body:{state:'accepted',proof}});
-    await page.getByRole('button',{name:'Reload this closeout',exact:true}).click();
+    await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
+    const workCard=page.getByRole('article',{name:'Work '+id,exact:true});
+    await expect(workCard.getByText(proof,{exact:false})).toBeVisible();
+    const accepted=page.waitForResponse(response=>new URL(response.url()).pathname===vendorRoute+'/'+id+'/accept'
+      &&response.request().method()==='PUT');
+    await workCard.getByRole('button',{name:'Accept reviewed work',exact:true}).click();
+    const acceptedResult=await accepted;
+    const acceptedInput=acceptedResult.request().postDataJSON();
+    expect(Object.keys(acceptedInput)).toEqual(['proofDigest']);
+    expect(acceptedInput.proofDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(acceptedResult.status()).toBe(200);
+    expect(await acceptedResult.json()).toMatchObject({state:'accepted',proof,proofDigest:acceptedInput.proofDigest});
+    await expect(workCard.getByText('Accepted',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Vendor closeout review',exact:true}).click();
+    await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Quote recorded'});
     await page.getByLabel('Invoice reference',{exact:true}).fill('Synthetic invoice '+id.slice(0,8));
     await page.getByLabel('Invoice amount (USD)',{exact:true}).fill('107.89');
     await page.getByLabel('Variance reason',{exact:true}).fill('Additional fasteners recorded in the synthetic scope.');

@@ -62,13 +62,23 @@ test('Church room reservation keeps manager approval and release separate from a
   expect(audit[0]).toEqual({kind:'resource_reservation',status:'requested',title:'Choir practice',
     data:{resourceId:'room',date:'2027-12-05',setupStart:'08:30',useStart:'09:00',useEnd:'09:45',resetEnd:'10:00'}});
   manager=true;
+  const hold={...base,id:'independent-hold',version:4,kind:'resource_reservation',status:'approved',title:'Earlier hold',
+    data:{resourceId:'room',date:'2027-12-05',setupStart:'08:00',useStart:'08:05',useEnd:'08:25',resetEnd:'08:45'}};
+  records.push(hold);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByText('Approval blocked by loaded approved hold independent-hold v4:',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Approve Choir practice'})).toBeDisabled();
+  expect(audit).toHaveLength(1);
+  // Another authorized operator released that hold; refresh before approving.
+  records=records.map(row=>row.id===hold.id?{...row,status:'completed',version:5}:row);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByText('Approval blocked by loaded approved hold',{exact:false})).toHaveCount(0);
   await page.getByRole('button',{name:'Approve Choir practice'}).click();
   await expect(page.getByText('Approved; held',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'Complete Choir practice',exact:true}).click();
   expect(audit).toHaveLength(2);
   await page.getByRole('button',{name:'Confirm complete choir practice'}).click();
-  await expect(page.getByText('Completed; released',{exact:false})).toBeVisible();
+  await expect(page.getByRole('listitem').filter({hasText:'Choir practice'}).getByText('Completed; released',{exact:false})).toBeVisible();
   expect(audit.slice(1)).toEqual([{status:'approved',expectedVersion:1},{status:'completed',expectedVersion:2}]);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

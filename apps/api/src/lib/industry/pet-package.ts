@@ -22,7 +22,7 @@ export async function enforcePetPackage({tx,tenantId,kind,next,current,actorId,b
     eq(rows.itemType,'industry_v1:'+type));
   const byId=async(type:string,id:unknown)=>{
     if(typeof id!=='string')throw notFound();
-    const [row]=await tx.select({id:rows.id,data:rows.data,status:rows.status}).from(rows).where(and(scope(type),eq(rows.id,id))).limit(1);
+    const [row]=await tx.select({id:rows.id,data:rows.data,status:rows.status,version:rows.version}).from(rows).where(and(scope(type),eq(rows.id,id))).limit(1);
     if(!row)throw notFound();
     return row;
   };
@@ -66,6 +66,11 @@ export async function enforcePetPackage({tx,tenantId,kind,next,current,actorId,b
     return;
   }
   const visit=await byId('service_booking',next.data.visitId);
+  if(visit.version!==next.data.visitVersion)throw badState('The reviewed visit changed. Refresh and review the exact used credit again.');
+  if(pack.data.serviceType&&(visit.data.serviceType!==pack.data.serviceType||typeof visit.data.date!=='string'||
+    !/^\d{4}-\d{2}-\d{2}$/.test(visit.data.date)||typeof pack.data.validFrom!=='string'||typeof pack.data.validThrough!=='string'||
+    visit.data.date<pack.data.validFrom||visit.data.date>pack.data.validThrough))
+    throw badState('The recorded visit does not match this package’s service and original dates. No credit was changed.');
   if(visit.data.packageId!==pack.id||visit.data.petId!==pack.data.petId||!(visit.status==='completed'||
     (visit.status==='no_show'&&pack.data.noShowPolicy==='consume')))
     throw badState('Only a visit that used a credit on this package can be adjusted.');

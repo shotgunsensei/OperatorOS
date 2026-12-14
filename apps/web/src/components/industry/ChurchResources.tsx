@@ -1,4 +1,5 @@
 'use client';
+import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
 import { ChurchReschedule, ChurchRescheduleHistory, ChurchRescheduleSummary, type RescheduleReceipt } from './ChurchResourceReschedule';
 
@@ -233,6 +234,8 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
         {reservations.map(record=>{
           const resource=resources.find(item=>item.id===record.data.resourceId);
           const affected=intersectingOutages(record,resource);
+          const heldConflict=canWrite&&canManage&&!disabled&&getActiveTenantId()===tenantId
+            ?churchLoadedApprovalConflict(tenantId,record,resource,records):null;
           const futureOutages=affected.filter(item=>item.status==='active'&&Number(item.data.endEpoch)>Date.now());
           return <li key={record.id} style={{marginBlock:space.md}}>
             <strong>{record.title}</strong> · {resource?optionName(resource):'Resource no longer listed'} · {statusLabel[record.status]??record.status}
@@ -253,7 +256,10 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
               <ReplacementHistory tenantId={tenantId} booking={record} disabled={disabled}/>}
             {canWrite&&canManage&&<div style={row}>
               {record.status==='requested'&&<>
-                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||affected.length>0}
+                {heldConflict&&<p role="status">Approval blocked by loaded approved hold {heldConflict.id} v{heldConflict.version}:
+                  {' '}{heldConflict.setupDate} {heldConflict.setupStart} through {heldConflict.resetDate} {heldConflict.resetEnd}.
+                  Refresh after reviewing or releasing that booking.</p>}
+                <button type="button" style={buttonStyles.primary} disabled={disabled||resource?.status!=='active'||affected.length>0||!!heldConflict}
                   onClick={()=>void run(()=>update(record,{status:'approved'}))}>Approve {record.title}</button>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}
                   onClick={()=>void run(()=>update(record,{status:'rejected'}))}>Reject {record.title}</button>

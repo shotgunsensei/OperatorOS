@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
+import {inspectApprovedCrewImpact,listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -57,6 +57,15 @@ export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:un
     if(!p.success||!body.success||!query.safeParse(r.query).success)return invalid(reply);
     try{const result=await recordConstructionBidReview(scope(r,p.data),body.data);return reply.code(result.replayed?200:201).send(result);}
     catch(e){return failure(r,reply,e);}
+  });
+  app.get(base+'/approvals/:approvalId/crew-impact',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const path=ids.extend({approvalId:uuid}).safeParse(r.params);
+    const wireVersion=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).pipe(version.max(2147483647));
+    const command=z.object({approvalVersion:wireVersion,appointmentId:uuid,appointmentVersion:wireVersion}).strict().safeParse(r.query);
+    if(!path.success||!command.success)return invalid(reply);
+    const {approvalId,...selected}=path.data;
+    try{return reply.send(await inspectApprovedCrewImpact(scope(r,selected),approvalId,command.data));}catch(e){return failure(r,reply,e);}
   });
   app.get(base+'/changes/:planId/comparison',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!manager(r))return hide(reply);

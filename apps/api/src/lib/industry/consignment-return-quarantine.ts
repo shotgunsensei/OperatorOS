@@ -45,12 +45,20 @@ async function load(tx:Tx,tenantId:string,returnId:string){
  const prior=await tx.select().from(items).where(and(...scope(tenantId,lane),eq(items.itemType,kind),
    sql`${items.data}->>'returnId'=${returnId}`)).limit(2);
  if(prior.length>1)return null;
+ const receipt=prior[0];
+ if(receipt&&(receipt.status!=='recorded'||receipt.createdByUserId===source.createdByUserId||
+   receipt.data.returnVersion!==source.version||receipt.data.stockVersion!==stock.version||receipt.data.stockId!==stock.id||
+   receipt.data.checkoutId!==source.data.checkoutId||receipt.data.originalConsignorId!==stock.data.consignorId||
+   receipt.data.originalReturnedOn!==source.data.returnDate||!id(receipt.data.reference)||
+   !day(receipt.data.handoffOn)||receipt.data.handoffOn<String(source.data.returnDate)||
+   receipt.data.handoffOn>new Date().toISOString().slice(0,10)))return null;
  return {source,stock,prior:prior[0]};
 }
 function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,prior:Row|undefined=s.prior){
- return {returnVersion:s.source.version,stockVersion:s.stock.version,returnedOn:s.source.data.returnDate,
+ return {returnId:s.source.id,returnVersion:s.source.version,stockVersion:s.stock.version,returnedOn:s.source.data.returnDate,
    canRecord:!prior&&s.source.createdByUserId!==actorId,
-   handoff:prior?{id:prior.id,handoffOn:prior.data.handoffOn,reference:prior.data.reference}:null};
+   handoff:prior?{id:prior.id,handoffOn:prior.data.handoffOn,reference:prior.data.reference,
+     recordedByCurrentManager:prior.createdByUserId===actorId}:null};
 }
 function actor(request:unknown){
  const r=request as {tenantContext:{tenantId:string};user:{id:string};params:{returnId:string}};

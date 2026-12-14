@@ -75,7 +75,7 @@ export default function ConsignmentCheckoutLineReturn({receipt,ops,canEdit,today
       <p>Consignor payable reversed: {usd.format(Number(item.data.consignorShareReversalCents)/100)}</p>
       <p>{String(item.data.reason)}</p>
       <ConsignmentReturnMediumReview item={item} ops={ops} canEdit={canEdit}/>
-      {item.data.disposition==='quarantine'&&<ConsignmentReturnQuarantine tenantId={item.tenantId} returnId={item.id} canEdit={canEdit}/>}
+      {item.data.disposition==='quarantine'&&<ConsignmentReturnQuarantine key={item.tenantId+':'+item.id} tenantId={item.tenantId} returnId={item.id} canEdit={canEdit}/>}
     </details>)}
   </section>;
 }

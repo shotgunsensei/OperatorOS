@@ -1,3 +1,4 @@
+import {DispatchError,reviewWrittenCrewShiftLocked} from './construction-crew-dispatch.js';
 import {createHash} from 'node:crypto';
 import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
@@ -33,7 +34,7 @@ const digest=(input:unknown)=>createHash('sha256').update(JSON.stringify(input),
 const field=(r:Row,k:string)=>String(r.data[k]??'');
 function render(r:Row){
   const {requestId:_,inputDigest:__,normalizedReference:___,...data}=r.data;
-  return {id:r.id,title:r.title,kind:r.itemType===approvalType?'change_approval':r.itemType===commitmentType?'trade_commitment':'actual_cost',
+  return {id:r.id,version:r.version,title:r.title,kind:r.itemType===approvalType?'change_approval':r.itemType===commitmentType?'trade_commitment':'actual_cost',
     data,recordedBy:r.createdByUserId,recordedAt:r.createdAt.toISOString()};
 }
 async function accepted(tx:Tx,s:Scope){
@@ -85,6 +86,34 @@ export async function listConstructionCosts(s:Scope){
     return {estimateTitle:estimate.title,estimateVersion:estimate.version,...result,
       unapprovedPlans:plans.filter(p=>!approvedIds.has(p.id)).map(p=>({id:p.id,title:p.title,version:p.version,scope:field(p,'scope'),
         costDeltaCents:Number(p.data.costDeltaCents),scheduleDeltaDays:Number(p.data.scheduleDeltaDays)}))};
+  });
+}
+export async function inspectApprovedCrewImpact(s:Scope,id:string,command:{approvalVersion:number;appointmentId:string;appointmentVersion:number}){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    const [approval]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,approvalType),eq(items.id,id))).limit(1);
+    if(!approval)throw missing();
+    const {reviewedComparison,comparisonSha256,scheduleDeltaDays,planId,planVersion}=approval.data;
+    if(approval.version!==command.approvalVersion||approval.status!=='recorded'||typeof reviewedComparison!=='string'||
+      Buffer.byteLength(reviewedComparison)>98_304||createHash('sha256').update(reviewedComparison).digest('hex')!==comparisonSha256||
+      typeof scheduleDeltaDays!=='number'||!Number.isSafeInteger(scheduleDeltaDays)||Math.abs(scheduleDeltaDays)>730||typeof planId!=='string')
+      throw blocked('The exact written approval is no longer verifiable.');
+    let facts:{projectId?:unknown;estimate?:{id?:unknown;version?:unknown};proposal?:{id?:unknown;version?:unknown;scheduleDeltaDays?:unknown}};
+    try{facts=JSON.parse(reviewedComparison);}catch{throw blocked('The exact written approval is no longer verifiable.');}
+    if(facts?.projectId!==s.projectId||facts.estimate?.id!==estimate.id||facts.estimate.version!==estimate.version||
+      facts.proposal?.id!==planId||facts.proposal.version!==planVersion||facts.proposal.scheduleDeltaDays!==scheduleDeltaDays)
+      throw blocked('The retained proposal, estimate or day delta no longer matches this approval.');
+    const plan=await findChangePlan(tx,s,planId);
+    if(plan.version!==planVersion||plan.status!=='ready_for_review'||plan.data.scheduleDeltaDays!==String(scheduleDeltaDays))
+      throw blocked('The exact approved change proposal is no longer current.');
+    try{
+      const report=await reviewWrittenCrewShiftLocked(tx,{...s,manager:true},command.appointmentId,command.appointmentVersion,scheduleDeltaDays);
+      return {approval:{id:approval.id,version:approval.version,deltaDays:scheduleDeltaDays},...report};
+    }catch(e){
+      if(e instanceof DispatchError){if(e.status===404)throw missing();throw blocked(e.message);}
+      throw e;
+    }
   });
 }
 async function findChangePlan(tx:Tx,s:Scope,planId:string){

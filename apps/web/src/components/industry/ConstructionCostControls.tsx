@@ -1,5 +1,7 @@
 'use client';
 
+import {ConstructionApprovedCrewImpact} from './ConstructionApprovedCrewImpact';
+
 import {ConstructionCostToComplete} from './ConstructionCostToComplete';
 import {ConstructionTradeBidReviews} from './ConstructionTradeBidReviews';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
@@ -8,7 +10,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {estimateDollarsToCents} from './field-service-reports';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Entry={id:string;title:string;data:Fields;actualCents?:number};
+type Entry={id:string;version?:number;title:string;data:Fields;actualCents?:number};
 type Plan={id:string;title:string;version:number;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
 type Comparison={sha256:string;estimate:{id:string;version:number;recordedAcceptanceDate:string;recordedAcceptanceReference:string};
   proposal:{id:string;version:number;title:string;scope:string;costDeltaCents:number;scheduleDeltaDays:number};
@@ -127,6 +129,8 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
         {' · '}{String(row.data.scheduleDeltaDays)} planned days · {String(row.data.approvalReference)} · {String(row.data.occurredOn)}
         {typeof row.data.beforeAuthorizedCents==='number'&&typeof row.data.afterAuthorizedCents==='number'&&
           <p>Recorded authorized total: {money(row.data.beforeAuthorizedCents)} → {money(row.data.afterAuthorizedCents)} · Reviewed fingerprint <code>{String(row.data.comparisonSha256)}</code></p>}
+        {typeof row.version==='number'&&<ConstructionApprovedCrewImpact key={JSON.stringify([tenantId,projectId,estimateId,row.id,row.version])}
+          tenantId={tenantId} projectId={projectId} estimateId={estimateId} approvalId={row.id} approvalVersion={row.version}/>}
       </li>)}</ul>
       {ledger.unapprovedPlans.length>0&&<details><summary>Compare and record written change approval</summary>
         <label>Exact change-order proposal <select value={planId} onChange={e=>{setPlanId(e.target.value);setConfirmed(false);setComparison(undefined);}} required>

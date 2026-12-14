@@ -51,8 +51,8 @@ test('signed package reconciliation uses native recorded history, not visit date
       {status:'completed',data:{followUp:'PRIVATE follow-up'}});
     const released=await patch(await visit('10:00'),{status:'no_show'});
     const reserved=await visit('11:00');
-    await post('package_adjustment','Restore one',{packageId:pack.id,visitId:used.id,action:'restore',reason:'service_recovery'});
-    await post('package_adjustment','Reverse restore',{packageId:pack.id,visitId:used.id,action:'reverse',reason:'reverse_error'});
+    await post('package_adjustment','Restore one',{packageId:pack.id,visitId:used.id,visitVersion:used.version,action:'restore',reason:'service_recovery'});
+    await post('package_adjustment','Reverse restore',{packageId:pack.id,visitId:used.id,visitVersion:used.version,action:'reverse',reason:'reverse_error'});
     const url=(from=now,through=now,version=pack.version)=>ops+'/package-reconciliation?'+
       new URLSearchParams({packageId:pack.id,expectedVersion:String(version),from,through});
     assert.equal((await app.inject(url())).statusCode,401);

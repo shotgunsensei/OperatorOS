@@ -61,6 +61,9 @@ test('signed quarantine completion records one witnessed handoff and preserves n
     assert.deepEqual(pair.map(r=>r.statusCode).sort(),[200,201],pair.map(r=>r.body).join(' '));
     const get=await call('GET',path);assert.equal(get.headers['cache-control'],'private, no-store');
     assert.equal(get.json().handoff.reference,reference);
+    assert.equal(get.json().returnId,original.id);
+    assert.equal(get.json().handoff.recordedByCurrentManager,false);
+    assert.equal((await call('GET',path,undefined,reviewer)).json().handoff.recordedByCurrentManager,true);
     assert.equal((await call('POST',path,{...command,reference:'00000000-0000-4000-8000-000000000004'},reviewer)).statusCode,409);
     assert.equal((await call('PATCH',scope+'/'+get.json().handoff.id,{expectedVersion:1,title:'Rewrite'},reviewer)).statusCode,404);
     assert.deepEqual(await originalRows(),before);

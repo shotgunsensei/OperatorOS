@@ -4,7 +4,7 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Work={id:string;unitId?:string;vendorId?:string;revokedAt?:string|null;instructions:string;proof:string|null;
-  state:'dispatched'|'proof_submitted'|'accepted'};
+  state:'dispatched'|'proof_submitted'|'accepted';proofDigest?:string|null};
 type Choice={id:string;name:string};
 type Directory={units:Choice[];vendors:Choice[]};
 type Mode='manager'|'vendor';
@@ -85,11 +85,24 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
   }
   function action(id:string,kind:'proof'|'accept'|'revoke',body:Record<string,string>={}){
     void run(async signal=>{
-      const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/'+kind,signal,body);
-      if(!signal.aborted){
-        update(next);setNotice(kind==='proof'?'Completion proof saved.':kind==='accept'?'Work accepted.':'Vendor access revoked; work history retained.');
+      try{
+        const next=await request<Work>(tenantId,'/'+encodeURIComponent(id)+'/'+kind,signal,body);
+        if(signal.aborted)return;
+        if(kind==='accept'&&(next.id!==id||next.state!=='accepted'||next.proofDigest!==body.proofDigest))
+          throw new WorkError(409,'Could not confirm this exact acceptance. Refresh work.');
+        update(next);setNotice(kind==='proof'?'Completion proof saved.':kind==='accept'?'Reviewed work accepted.':'Vendor access revoked; work history retained.');
+      }catch(error){
+        if(!signal.aborted&&kind==='accept'&&error instanceof WorkError&&error.status===409){
+          setRows(rows=>rows.filter(row=>row.id!==id));
+        }
+        throw error;
       }
     });
+  }
+  function acceptReviewed(row:Work){
+    if(mode!=='manager'||busy||row.revokedAt||row.state!=='proof_submitted'||!row.proof||
+      !row.proofDigest||!(/^[a-f0-9]{64}$/).test(row.proofDigest))return;
+    action(row.id,'accept',{proofDigest:row.proofDigest});
   }
   return <section aria-label={mode==='manager'?'Dispatch vendor work':'Your assigned vendor work'} style={card}>
     <h2>{mode==='manager'?'Private vendor dispatch':'Your assigned work'}</h2>
@@ -129,7 +142,9 @@ function Workspace({tenantId,mode,onManualRefresh}:Props){
         <button disabled={busy} style={buttonStyles.primary}>Submit completion proof</button>
       </form>}
       {mode==='manager'&&!row.revokedAt&&<>
-        {row.state==='proof_submitted'&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>action(row.id,'accept')}>Accept completed work</button>}
+        {row.state==='proof_submitted'&&(row.proof&&row.proofDigest&&/^[a-f0-9]{64}$/.test(row.proofDigest)
+          ? <button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>acceptReviewed(row)}>Accept reviewed work</button>
+          : <p>Refresh work before accepting this proof.</p>)}
         <details><summary>Revoke vendor access</summary><p>The vendor will no longer see this assignment. Work history is kept.</p>
           <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>action(row.id,'revoke')}>Confirm revocation</button>
         </details>

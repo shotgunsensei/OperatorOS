@@ -37,24 +37,30 @@ export function VisitPackagePicker({petId,packages,bookings,adjustments,freezes,
     {usable.map(p=><option key={p.id} value={p.id}>{p.title}{manager?' · '+packageBalance(p,bookings,adjustments).available+' available':''}</option>)}</select></label>;
 }
 function PackageCorrection({pack,balance,store}:{pack:Row;balance:ReturnType<typeof packageBalance>;store:Store}){
-  const [visitId,setVisitId]=useState('');
-  const usable=balance.visits.filter(visit=>creditState(pack,visit)==='used'&&!balance.entries.some(entry=>entry.data.visitId===visit.id&&entry.data.action==='reverse'));
+  const [selection,setSelection]=useState('');
+  const visitKey=(visit:Row)=>visit.id+':'+visit.version;
+  const usable=balance.visits.filter(visit=>creditState(pack,visit)==='used'&&(!pack.data.serviceType||
+    (visit.data.serviceType===pack.data.serviceType&&typeof visit.data.date==='string'&&
+      visit.data.date>=String(pack.data.validFrom)&&visit.data.date<=String(pack.data.validThrough)))&&!balance.entries.some(entry=>entry.data.visitId===visit.id&&entry.data.action==='reverse'));
   if(!usable.length)return null;
-  const restored=balance.entries.some(entry=>entry.data.visitId===visitId&&entry.data.action==='restore');
+  const selected=usable.find(visit=>visitKey(visit)===selection);
+  const restored=balance.entries.some(entry=>entry.data.visitId===selected?.id&&entry.data.action==='restore');
   async function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
+    if(!selected)return;
     const f=new FormData(event.currentTarget);
     try{
       await store.create({kind:'package_adjustment',title:restored?'Reverse a restored visit credit':'Restore a used visit credit',
-        data:{packageId:pack.id,visitId,action:restored?'reverse':'restore',reason:String(f.get('reason'))}});
-      setVisitId('');
+        data:{packageId:pack.id,visitId:selected.id,visitVersion:selected.version,action:restored?'reverse':'restore',reason:String(f.get('reason'))}});
+      setSelection('');
     }catch{}
   }
   return <details><summary>Correct a used credit</summary><form aria-label={'Correct '+pack.title} style={stack} onSubmit={event=>void save(event)}>
-    <label style={stack}>Original used visit<select value={visitId} onChange={e=>setVisitId(e.target.value)} required style={input}>
-      <option value="">Choose a used visit</option>{usable.map(visit=><option key={visit.id} value={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</option>)}
+    <label style={stack}>Original used visit<select value={selected?selection:''} onChange={e=>setSelection(e.target.value)} required style={input}>
+      <option value="">Choose a used visit</option>{usable.map(visit=><option key={visit.id} value={visitKey(visit)}>{visit.data.date} · {visit.data.startTime} · {visit.title}</option>)}
     </select></label>
-    {visitId&&<><label style={stack}>Reason<select name="reason" required style={input} key={String(restored)}>
+    {selection&&!selected&&<p role="status">The selected visit changed. Choose the exact used visit again.</p>}
+    {selected&&<><label style={stack}>Reason<select name="reason" required style={input} key={String(restored)}>
       {restored?<option value="reverse_error">Correct an erroneous restoration</option>:<>
         <option value="service_recovery">Service recovery</option><option value="recording_correction">Recording correction</option></>}
     </select></label>

@@ -806,12 +806,12 @@ test('pet dated wallet offers only a matching booking and records a separate cor
     row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
     row('package','visit_package','Winter training','issued',{petId:'pet',credits:1,noShowPolicy:'consume',
       serviceType:'training',validFrom:'2027-12-01',validThrough:'2027-12-31'}),
-    row('visit','service_booking','Original training','no_show',{petId:'pet',packageId:'package',date:'2027-12-01',startTime:'10:00',
+    row('visit','service_booking','Original training','no_show',{petId:'pet',packageId:'package',serviceType:'training',date:'2027-12-01',startTime:'10:00',
       duration:45,staff:'Morgan',location:'North studio',instruction:'',followUp:''})];
   await openFixture(page,'pet',records);
   const wallet=page.getByRole('region',{name:'Pet visit packages'});
   await wallet.getByText('Correct a used credit',{exact:true}).click();
-  await wallet.getByLabel('Original used visit').selectOption('visit');
+  await wallet.getByLabel('Original used visit').selectOption('visit:1');
   await wallet.getByRole('button',{name:'Restore one credit'}).click();
   await wallet.getByText('Credit corrections (1)',{exact:true}).click();
   await expect(wallet.getByText(/\+1 restored · service recovery/)).toBeVisible();
@@ -827,11 +827,11 @@ test('pet dated wallet offers only a matching booking and records a separate cor
   await form.getByLabel('Visit service category').selectOption('training');
   await expect(choices.getByRole('option',{name:'Winter training · 1 available'})).toHaveCount(1);
   await page.getByRole('button',{name:'Book service',exact:true}).click();
-  await wallet.getByLabel('Original used visit').selectOption('visit');
+  await wallet.getByLabel('Original used visit').selectOption('visit:1');
   await wallet.getByRole('button',{name:'Reverse restored credit'}).click();
   await expect(wallet.getByText('Credit corrections (2)',{exact:true})).toBeVisible();
   expect(records.find(item=>item.id==='visit')?.status).toBe('no_show');
-  expect(records.filter(item=>item.kind==='package_adjustment').map(item=>item.data.action)).toEqual(['restore','reverse']);
+  expect(records.filter(item=>item.kind==='package_adjustment').map(item=>[item.data.action,item.data.visitVersion])).toEqual([['restore',1],['reverse',1]]);
 });
 
 test('pet manager reviews an assigned appointment before blocking worker time off',async({page})=>{

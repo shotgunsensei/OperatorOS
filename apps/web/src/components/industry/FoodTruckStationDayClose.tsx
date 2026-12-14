@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {foodRegisterApi as api} from '@/lib/auth';
-import {stationMoney,type StationCloseDay} from '@/lib/food-station-close-day';
+import {foodRegisterApi as api,getActiveTenantId} from '@/lib/auth';
+import {stationMoney,stationCloseDayCsv,type StationCloseDay} from '@/lib/food-station-close-day';
 import {buttonStyles} from '@/lib/design-tokens';
 const button={...buttonStyles.secondary,minHeight:44} as const;
 const labels={opening:'Opening cash',cash:'Cash applied',movements:'Net cash movements',refunds:'Cash refunds',expected:'Expected cash',
@@ -24,6 +24,14 @@ export default function FoodTruckStationDayClose({tenant,station}:{tenant:string
     }catch(e){if(!ac.signal.aborted)setError(e instanceof Error?e.message:'Could not verify station cash counts.');}
     finally{if(!ac.signal.aborted)setBusy(false);}
   }
+  const csv=report?stationCloseDayCsv(report,station,day):null;
+  function download(){
+    if(!csv)return;
+    if(getActiveTenantId()!==tenant){setReport(null);setError('The workspace changed. Reload the station close comparison.');return;}
+    const href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');link.href=href;link.download='station-cash-close-'+day+'.csv';document.body.append(link);
+    try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(href),60_000);}
+  }
   return <details><summary>Station daily cash close</summary>
     <section aria-label="Station daily cash close" style={{display:'grid',gap:8,overflowWrap:'anywhere'}}>
       <p>Compares drawers by recorded close date in UTC. Not proof of a bank deposit or settlement.</p>
@@ -40,6 +48,10 @@ export default function FoodTruckStationDayClose({tenant,station}:{tenant:string
           {fields.map(key=><div key={key}><dt>{labels[key]}</dt><dd>{stationMoney(report.totals![key])}</dd></div>)}
         </dl>:<p>{report.status==='too_many_drawers'?'Comparison withheld: more than 200 drawers match.':
           report.status==='unverified_drawers'?'Comparison withheld: one or more drawer seals did not reconcile.':'No verified sealed drawers in this UTC window.'}</p>}
+        {csv?<div>
+          <button type="button" style={button} onClick={download}>Download verified station cash CSV</button>
+          <p>Snapshot at the check time. Only verified sealed cash drawers are exported; open drawers are counted separately, not included in amounts.</p>
+        </div>:report.totals?<p>CSV unavailable: the selected station, window, and drawer amounts could not all be verified.</p>:null}
         <h4>Verified sealed drawers ({report.sealed.length})</h4>
         {report.sealed.map(row=><article key={row.drawerId}>
           <p>Drawer {row.drawerId} · closed {show(row.closedAt)}</p>

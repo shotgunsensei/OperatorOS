@@ -146,6 +146,42 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     assert.equal(approved.data.afterAuthorizedCents,112550);
     assert.equal(approved.data.comparisonSha256,reviewed.sha256);
     assert.equal(JSON.parse(approved.data.reviewedComparison).estimate.id,estimate.id);
+    const begin=new Date(Date.now()+48*3600000);
+    begin.setUTCHours(10,0,0,0);
+    const finish=new Date(+begin+3600000).toISOString(),starts=begin.toISOString();
+    const day=starts.slice(0,10);
+    const crew=await add('crew_milestone','Exact schedule target',{projectId:project.id,crew:'Electrical',workArea:'Synthetic zone',
+      start:day,due:day,completed:'',blocker:'',completionNote:'',proofRef:''});
+    const planned=expectStatus(crew,201);
+    const crewPath='/projects/'+project.id+'/crew-dispatch';
+    const visit=expectStatus(await call(owner,'POST',crewPath,{requestId:randomUUID(),milestoneId:planned.id,assigneeId:staff.id,
+      startsAt:starts,endsAt:finish,assignmentNote:'Synthetic schedule only.'}),201).appointment;
+    const qs=(version:number)=>'?approvalVersion='+approved.version+'&appointmentId='+visit.id+'&appointmentVersion='+version;
+    const impactPath=cost+'/approvals/'+approved.id+'/crew-impact';
+    expectStatus(await call(staff,'GET',impactPath+qs(visit.version)),404);
+    expectStatus(await call(other,'GET',impactPath+qs(visit.version)),404);
+    expectStatus(await call(owner,'GET',foreign+'/approvals/'+approved.id+'/crew-impact'+qs(visit.version)),404);
+    expectStatus(await call(owner,'GET',impactPath+qs(visit.version+1)),409);
+    const impact=expectStatus(await call(owner,'GET',impactPath+qs(visit.version)),200);
+    assert.equal(impact.original.startsAt,starts);
+    assert.equal(impact.proposed.startsAt,new Date(+begin+2*86400000).toISOString());
+    assert.equal(impact.windowStatus,'no_recorded_overlap');
+    assert.equal(impact.authorityAppointmentVerified,false);
+    assert.equal(impact.dispatched,false);
+    const otherDay=impact.proposed.startsAt.slice(0,10);
+    const pm=expectStatus(await add('crew_milestone','Other job milestone',{projectId:sibling.id,crew:'Electrical',workArea:'Synthetic zone',
+      start:otherDay,due:otherDay,completed:'',blocker:'',completionNote:'',proofRef:''}),201);
+    const adjacent=expectStatus(await call(owner,'POST','/projects/'+sibling.id+'/crew-dispatch',{requestId:randomUUID(),milestoneId:pm.id,
+      assigneeId:staff.id,startsAt:impact.proposed.endsAt,endsAt:new Date(Date.parse(impact.proposed.endsAt)+3600000).toISOString(),assignmentNote:''}),201).appointment;
+    assert.equal(expectStatus(await call(owner,'GET',impactPath+qs(visit.version)),200).windowStatus,'no_recorded_overlap');
+    const pm2=expectStatus(await add('crew_milestone','Conflict milestone',{projectId:sibling.id,crew:'Electrical',workArea:'Synthetic zone',
+      start:otherDay,due:otherDay,completed:'',blocker:'',completionNote:'',proofRef:''}),201);
+    const overlap=expectStatus(await call(owner,'POST','/projects/'+sibling.id+'/crew-dispatch',{requestId:randomUUID(),milestoneId:pm2.id,
+      assigneeId:staff.id,startsAt:impact.proposed.startsAt,endsAt:impact.proposed.endsAt,assignmentNote:''}),201).appointment;
+    const blocked=expectStatus(await call(owner,'GET',impactPath+qs(visit.version)),200);
+    assert.equal(blocked.windowStatus,'recorded_overlap');assert.deepEqual(blocked.overlaps.map((row:{id:string})=>row.id),[overlap.id]);
+    assert.ok(!blocked.overlaps.some((row:{id:string})=>row.id===adjacent.id||row.id===visit.id));
+    assert.deepEqual(expectStatus(await call(owner,'GET',crewPath),200).appointments[0],visit);
     const credit={...approval,requestId:randomUUID(),planId:discount.id,expectedPlanVersion:discount.version,approvalReference:'WRITTEN-CREDIT-2'};
     expectStatus(await call(owner,'POST',cost,{...credit,expectedComparisonSha256:stale.sha256}),409);
     const nextComparison=expectStatus(await call(owner,'GET',comparison(discount.id)),200).comparison;

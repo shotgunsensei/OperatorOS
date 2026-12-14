@@ -341,11 +341,14 @@ export const petContract = {
     managerOnly:true,initial:'recorded',transitions:{recorded:[]},
     parent:{kind:'visit_package',field:'packageId'},
     parse(raw:unknown):Data{
-      const r=exact(raw,['packageId','visitId','action','reason']);
+      const hasVersion=raw!==null&&typeof raw==='object'&&Object.hasOwn(raw,'visitVersion');
+      const r=exact(raw,['packageId','visitId','action','reason',...(hasVersion?['visitVersion']:[])]);
+      const visitVersion=r.visitVersion;
+      if(hasVersion&&(typeof visitVersion!=='number'||!Number.isSafeInteger(visitVersion)||visitVersion<1))throw new Error('PET_PACKAGE_ADJUSTMENT_VERSION_INVALID');
       if(r.action!=='restore'&&r.action!=='reverse')throw new Error('PET_PACKAGE_ADJUSTMENT_INVALID');
       if(r.action==='restore'&&r.reason!=='service_recovery'&&r.reason!=='recording_correction'||
         r.action==='reverse'&&r.reason!=='reverse_error')throw new Error('PET_PACKAGE_ADJUSTMENT_REASON_INVALID');
-      return {packageId:id(r.packageId),visitId:id(r.visitId),action:r.action,reason:r.reason as string};
+      return {packageId:id(r.packageId),visitId:id(r.visitId),...(typeof visitVersion==='number'?{visitVersion}:{}),action:r.action,reason:r.reason as string};
     },
     validateState(_next:unknown,current?:unknown){
       if(current)throw new Error('Recorded adjustments cannot be changed.');

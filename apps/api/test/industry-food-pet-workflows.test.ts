@@ -568,19 +568,25 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const datedUse=check(await post(pet,requestDated,staff),201);
     check(await patch(pet,datedUse,{data:{date:'2028-01-01'}},staff),409);
     check(await patch(pet,datedUse,{data:{serviceType:'walking'}},staff),409);
+    let reviewedVersion=datedUse.version;
     const correction=(action:'restore'|'reverse',visitId=datedUse.id,packageId=datedPack.id)=>({
-      kind:'package_adjustment',title:'Synthetic package correction',data:{packageId,visitId,action,reason:action==='restore'?'service_recovery':'reverse_error'},
+      kind:'package_adjustment',title:'Synthetic package correction',data:{packageId,visitId,visitVersion:reviewedVersion,action,reason:action==='restore'?'service_recovery':'reverse_error'},
     });
     check(await post(pet,correction('restore'),staff),403);
     check(await post(pet,correction('restore'),other),404);
     check(await post(pet,correction('restore'),owner),409);
     const chargedNoShow=check(await patch(pet,datedUse,{status:'no_show'},staff),200);
+    check(await post(pet,correction('restore'),owner),409);
+    reviewedVersion=chargedNoShow.version;
+    const {visitVersion:_pin,...unpinned}=correction('restore').data;
+    check(await post(pet,{...correction('restore'),data:unpinned},owner),409);
     check(await post(pet,correction('reverse'),owner),409);
     check(await post(pet,correction('restore',datedUse.id,pack.id),owner),409);
     check(await post(pet,useDated('2027-12-31','16:05'),staff),409);
     const compensationRace=await Promise.all([post(pet,correction('restore')),post(pet,correction('restore'))]);
     assert.deepEqual(compensationRace.map(r=>r.statusCode).sort(),[201,409]);
     const compensation=compensationRace.find(r=>r.statusCode===201)!.json();
+    assert.equal(compensation.data.visitVersion,chargedNoShow.version);
     check(await patch(pet,compensation,{data:{reason:'recording_correction'}},owner),409);
     const finalDay=check(await post(pet,useDated('2027-12-31','16:05'),staff),201);
     check(await post(pet,correction('reverse'),owner),409);
