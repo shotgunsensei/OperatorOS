@@ -1,0 +1,7 @@
+# HOA-19 controlled double-entry rehearsal
+
+This fixture runs offline: `node --test apps/api/test/hoa-journal-review-fixture.test.mjs`. It is intentionally under `test/`, with no import by the application, route, migration, setting, deployment or integration. There is no way to enable it in production. Use fake fixture identifiers only.
+
+In synthetic evidence review, staff member A supplies an exact local source reference and balanced debit/credit lines in one fund. Staff member B approves the exact pending snapshot; drafts do not contribute. Each fund has a separate sample chart and net trial view. A distinct reviewer can approve a full reversing entry exactly once. The original and reversal receipts remain in the ordered evidence chain. Replay means repeating the same exact approval and does not count twice. The chain is reproducible validation, not an externally notarized ledger, durable store, or authenticated business approval.
+
+This is not an opening balance, balance sheet, income statement, production accounting ledger, cross-fund transfer, or period close. Source legitimacy, bookkeeper role and approval, reconciliation and period-close policy are unverified. An independent accounting policy owner must confirm the chart, normal balances, opening balances, recognition and close policy, evidence custody, authorization and access before proposing a production store or extracting real figures. No external provider, report, or transaction posting is included.
