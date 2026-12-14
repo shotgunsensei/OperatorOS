@@ -358,7 +358,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
-    <PetHomeworkHandoff store={store} ready={ready} canWrite={canWrite}/>
+    <PetHomeworkHandoff key={tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
     <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
     {store.canManage&&canWrite&&<PetContactManager key={tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
     <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>

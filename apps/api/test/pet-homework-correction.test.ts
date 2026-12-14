@@ -52,6 +52,14 @@ test('signed manager records one separate exact practice addendum while preservi
       observedSuccesses:3,shareProgress:true}),200);
     const first=check(await post('homework_handoff',{visitId:completed.id}),201);
     const acknowledged=check(await patch(first,'acknowledged'),200);
+    const exportScope=(record:any,kind:string,actor=manager,workspace=tenantId,version=record.version)=>
+      req('GET',path+'/practice-export-scope?'+new URLSearchParams({id:record.id,kind,expectedVersion:String(version)}),actor,undefined,workspace);
+    const signature=await exportScope(acknowledged,'homework_handoff');
+    assert.equal(signature.headers['cache-control'],'private, no-store');
+    assert.deepEqual(check(signature,200),{id:acknowledged.id,version:acknowledged.version,kind:'homework_handoff'});
+    check(await exportScope(acknowledged,'homework_handoff',member),404);
+    check(await exportScope(acknowledged,'homework_handoff',outsider,outsider.currentTenantId),404);
+    check(await exportScope(acknowledged,'homework_handoff',manager,tenantId,acknowledged.version-1),404);
     const freshV2=await publish('quiet-practice',2,'Early correction draft.'),foreignTopic=await publish('different-topic',1,'Wrong practice topic.');
     const correction=(handoff=acknowledged,edition=freshV2)=>({visitId:completed.id,visitVersion:completed.version,handoffId:handoff.id,
       handoffVersion:handoff.version,editionId:edition.id,editionVersion:edition.version,reason:'incorrect_practice',managerVerified:true});
@@ -59,6 +67,8 @@ test('signed manager records one separate exact practice addendum while preservi
       {kind:'homework_correction',title:'Practice correction addendum',data},workspace);
     check(await correct(),409);
     const withdrawn=check(await patch(acknowledged,'withdrawn',{withdrawalReason:'record_error'}),200);
+    check(await exportScope(acknowledged,'homework_handoff'),404);
+    check(await exportScope(withdrawn,'homework_handoff'),404);
     const v3=await publish('quiet-practice',3,'Corrected owner-safe instruction.', 'https://vimeo.com/123456');
     check(await correct(correction(withdrawn),member),403);
     check(await correct(correction(withdrawn),outsider,outsider.currentTenantId),404);
@@ -72,6 +82,10 @@ test('signed manager records one separate exact practice addendum while preservi
     const receipt=run.find(x=>x.statusCode===201)!.json();
     assert.equal(receipt.data.originalEdition,1);
     assert.equal(receipt.data.correctedEdition,3);
+    assert.deepEqual(check(await exportScope(receipt,'homework_correction'),200),{
+      id:receipt.id,version:receipt.version,kind:'homework_correction'});
+    check(await exportScope(receipt,'homework_handoff'),404);
+    check(await exportScope(receipt,'homework_correction',member),404);
     assert.equal(receipt.data.practiceInstructions,'Corrected owner-safe instruction.');
     assert.equal(receipt.data.publicVideo,'https://vimeo.com/123456');
     assert.doesNotMatch(JSON.stringify(receipt),/Private handoff|Private location|Private trainer|Historical owner report summary|observedAttempts/);

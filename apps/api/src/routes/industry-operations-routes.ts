@@ -339,6 +339,43 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
           return reply.code(503).send(errors);
         }
       });
+      app.get(path + '/practice-export-scope', {preHandler:readGuards}, async (request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        const errors={error:'This exact practice export could not be verified.'};
+        const {tenantContext}=request as unknown as {tenantContext:{tenantId:string;membershipRole:string|null;viaPlatformRole:boolean}};
+        if(!hasManagerAccess(request)||tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))
+          return reply.code(404).send(errors);
+        const input=z.object({id:idSchema,kind:z.enum(['homework_handoff','homework_correction']),
+          expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(n=>n<=2147483646)}).strict().safeParse(request.query);
+        if(!input.success)return reply.code(400).send(errors);
+        const target=input.data,tenantId=tenantContext.tenantId;
+        try{
+          const verified=await db.transaction(async tx=>{
+            const [record]=await tx.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(
+              ...scope(tenantId,slug),eq(items.id,target.id),eq(items.version,target.expectedVersion),
+              eq(items.itemType,typeName(target.kind)),eq(items.status,target.kind==='homework_handoff'?'acknowledged':'recorded'),
+            )).limit(1);
+            if(!record||typeof record.data.visitId!=='string'||typeof record.data.visitVersion!=='number')return null;
+            const [visit]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+              eq(items.id,record.data.visitId),eq(items.version,record.data.visitVersion),
+              eq(items.itemType,typeName('service_booking')),eq(items.status,'completed'))).limit(1);
+            if(!visit)return null;
+            if(target.kind==='homework_correction'){
+              if(typeof record.data.handoffId!=='string'||typeof record.data.handoffVersion!=='number')return null;
+              const [original]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,slug),
+                eq(items.id,record.data.handoffId),eq(items.version,record.data.handoffVersion),
+                eq(items.itemType,typeName('homework_handoff')),eq(items.status,'withdrawn'),
+                sql`${items.data}->>'visitId'=${record.data.visitId}`,sql`${items.data}->>'withdrawalReason'='record_error'`)).limit(1);
+              if(!original)return null;
+            }
+            return {id:record.id,version:record.version,kind:target.kind};
+          },{isolationLevel:'repeatable read',accessMode:'read only'});
+          return verified??reply.code(404).send(errors);
+        }catch{
+          request.log.error('Pet practice export scope unavailable');
+          return reply.code(503).send(errors);
+        }
+      });
       app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {
         reply.header('Cache-Control','private, no-store');
         if(!hasManagerAccess(request))return reply.code(404).send({error:'Package reconciliation not found.'});

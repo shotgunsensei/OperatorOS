@@ -59,6 +59,14 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        excludes:{issue:0,visit:complete?0:1,adjustment:0},invalidTotals:false,issuedCredits:5,
        openingCredits:complete?5:null,closingCredits:complete?3:null,currentUnallocated:complete?3:null}});
    }
+   if(u.pathname.endsWith('/practice-export-scope')){
+     expect(r.request().method()).toBe('GET');
+     const kind=u.searchParams.get('kind'),record=rows.find(row=>row.id===u.searchParams.get('id')&&row.kind===kind);
+     if(!session?.manager||!record||String(record.version)!==u.searchParams.get('expectedVersion')||
+       record.status!==(kind==='homework_handoff'?'acknowledged':'recorded'))
+       return r.fulfill({status:404,json:{error:'Scope not verified'}});
+     return r.fulfill({json:{id:record.id,kind:record.kind,version:record.version}});
+   }
    if(u.pathname.endsWith('/care-recovery-scope')){
      const visit=rows.find(row=>row.kind==='service_booking'&&row.id===u.searchParams.get('visitId'));
      if(!session?.restartSeal||visit?.data.actualArrivalWorkerId!==session.userId||visit.version!==Number(u.searchParams.get('expectedVersion')))
@@ -1489,6 +1497,18 @@ test('pet manager retains an exact practice acknowledgement without claiming own
   page.once('dialog',dialog=>void dialog.accept());
   await review.getByRole('button',{name:'Acknowledge exact practice internally'}).click();
   await expect(review.getByText('Internally acknowledged · not sent')).toBeVisible();
+  let unexpectedDownloads=0;
+  const countDownload=()=>{unexpectedDownloads++;};
+  page.on('download',countDownload);
+  await page.route('**/practice-export-scope?*',async route=>{
+    const query=new URL(route.request().url()).searchParams;
+    expect(query.get('expectedVersion')).toBe('2');
+    await route.fulfill({status:404,json:{error:'Superseded fixture'}});
+  },{times:1});
+  await review.getByRole('button',{name:'Download internal acknowledgement'}).click();
+  await expect(desk.getByRole('alert')).toContainText('could not be reverified');
+  expect(unexpectedDownloads).toBe(0);
+  page.off('download',countDownload);
   const [file]=await Promise.all([page.waitForEvent('download'),review.getByRole('button',{name:'Download internal acknowledgement'}).click()]);
   const chunks:Buffer[]=[];
   for await(const chunk of await file.createReadStream())chunks.push(Buffer.from(chunk));

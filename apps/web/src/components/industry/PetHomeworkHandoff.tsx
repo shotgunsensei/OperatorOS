@@ -1,6 +1,8 @@
 'use client';
 
-import {useState,type CSSProperties,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {useAuth} from '@/components/AuthProvider';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -46,9 +48,37 @@ function downloadAddendum(row:Row){
   window.setTimeout(()=>URL.revokeObjectURL(href),1000);
 }
 
-export function PetHomeworkHandoff({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
+export function PetHomeworkHandoff({tenantId,store,ready,canWrite}:{tenantId:string;store:Store;ready:boolean;canWrite:boolean}){
+  const {user,captureIdentity}=useAuth();
   const [correcting,setCorrecting]=useState<string|null>(null);
+  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+  const exportRequest=useRef<AbortController|null>(null);
+  useEffect(()=>{
+    setExporting(false);setExportError('');
+    return ()=>{exportRequest.current?.abort();exportRequest.current=null;};
+  },[tenantId,user,store.canManage]);
   if(!store.canManage)return null;
+  async function exportPractice(row:Row){
+    if(!user||!ready||store.refreshRequired||row.tenantId!==tenantId||getActiveTenantId()!==tenantId||exportRequest.current)return;
+    if(row.kind!=='homework_handoff'&&row.kind!=='homework_correction')return;
+    const controller=new AbortController();
+    exportRequest.current=controller;setExporting(true);setExportError('');
+    const identity=captureIdentity(user);
+    const valid=()=>!controller.signal.aborted&&identity()&&getActiveTenantId()===tenantId;
+    try{
+      const query=new URLSearchParams({id:row.id,kind:row.kind,expectedVersion:String(row.version)});
+      const response=await fetch('/api/modules/pet-service-manager/industry-operations/practice-export-scope?'+query,
+        {credentials:'same-origin',redirect:'error',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:controller.signal});
+      if(!valid())return;
+      if(!response.ok)throw new Error('The exact practice record could not be reverified. Refresh before exporting.');
+      const current=await response.json() as {id:string;kind:string;version:number};
+      if(!valid())return;
+      if(current.id!==row.id||current.kind!==row.kind||current.version!==row.version)
+        throw new Error('The exact practice record changed. Refresh before exporting.');
+      if(row.kind==='homework_correction')downloadAddendum(row);else download(row);
+    }catch(error){if(valid())setExportError(error instanceof Error?error.message:'Could not verify the practice export.');}
+    finally{if(exportRequest.current===controller){exportRequest.current=null;setExporting(false);}}
+  }
   const reviews=store.records.filter(row=>row.kind==='homework_handoff');
   const corrections=store.records.filter(row=>row.kind==='homework_correction'&&row.status==='recorded');
   const editions=store.records.filter(row=>row.kind==='homework_edition');
@@ -83,6 +113,7 @@ export function PetHomeworkHandoff({store,ready,canWrite}:{store:Store;ready:boo
   return <details aria-label="Internal practice handoff desk" style={css.panel}>
     <summary>Practice handoff acknowledgement</summary>
     <p>Verify the approved practice edition saved with a completed owner report. Acknowledging it is an internal review only. It does not change the report, send anything, or establish that the owner saw or completed it.</p>
+    {exportError&&<p role="alert">{exportError}</p>}
     {canWrite&&eligible.length>0&&<form aria-label="Review a practice handoff" onSubmit={event=>void create(event)} style={css.fields}>
       <label style={css.field}>Review completed practice visit<select name="visit" style={css.input} required defaultValue="">
         <option value="">Choose a visit with approved practice</option>
@@ -115,7 +146,7 @@ export function PetHomeworkHandoff({store,ready,canWrite}:{store:Store;ready:boo
         <p role="status">Corrected practice addendum recorded. The original remains historical and nothing was sent.</p>
         <p>{correction.data.homeworkLabel} · corrected edition {correction.data.correctedEdition}</p>
         <p style={css.wrap}>{correction.data.practiceInstructions}</p>
-        <button type="button" style={buttonStyles.secondary} onClick={()=>downloadAddendum(correction)}>Download practice correction addendum</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired||exporting||!user} onClick={()=>void exportPractice(correction)}>Download practice correction addendum</button>
       </div>}
       {canCorrect&&<>
         <button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired} aria-expanded={correcting===review.id}
@@ -137,7 +168,7 @@ export function PetHomeworkHandoff({store,ready,canWrite}:{store:Store;ready:boo
         <button type="button" style={buttonStyles.secondary} disabled={!ready}
           onClick={()=>void store.update(review,{status:'voided'}).catch(()=>{})}>Void practice review</button>
       </div>}
-      {review.status==='acknowledged'&&<button type="button" style={buttonStyles.secondary} onClick={()=>download(review)}>Download internal acknowledgement</button>}
+      {review.status==='acknowledged'&&<button type="button" style={buttonStyles.secondary} disabled={!ready||store.refreshRequired||exporting||!user} onClick={()=>void exportPractice(review)}>Download internal acknowledgement</button>}
       {review.status==='acknowledged'&&canWrite&&<form aria-label="Withdraw practice acknowledgement" style={css.fields}
         onSubmit={event=>withdraw(event,review)}>
         <label style={css.field}>Withdrawal reason<select name="reason" style={css.input} required defaultValue="">

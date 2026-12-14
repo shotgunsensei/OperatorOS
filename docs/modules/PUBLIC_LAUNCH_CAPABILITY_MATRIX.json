@@ -981,6 +981,7 @@
         "GET path + '/class-readiness'",
         "GET path + '/eligibility-desk'",
         "GET path + '/package-reconciliation'",
+        "GET path + '/practice-export-scope'",
         "GET path + '/worker-coverage'",
         "GET prepPath",
         "GET proof.pair",
@@ -8581,7 +8582,7 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 399,
+      "line": 436,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8623,19 +8624,26 @@
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 362,
+      "line": 399,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 380,
+      "line": 417,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
+      "source": "apps/api/src/routes/industry-operations-routes.ts",
+      "line": 379,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET path + '/practice-export-scope'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
       "line": 342,
       "ownerCapabilityId": "platform-workspace-runtime"
@@ -10065,7 +10073,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 602,
+      "line": 639,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14174,7 +14182,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 424,
+      "line": 461,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14223,7 +14231,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 389,
+      "line": 426,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -27479,7 +27487,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 576,
+      "line": 613,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43119,7 +43127,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 92,
+      "line": 73,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
+      "line": 77,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
+      "line": 123,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43127,7 +43151,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 121,
+      "line": 149,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43135,7 +43159,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 129,
+      "line": 152,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43143,7 +43167,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 133,
+      "line": 160,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43151,7 +43175,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 137,
+      "line": 164,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -43159,7 +43183,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
-      "line": 146,
+      "line": 168,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
+      "line": 171,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetHomeworkHandoff.tsx",
+      "line": 177,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
