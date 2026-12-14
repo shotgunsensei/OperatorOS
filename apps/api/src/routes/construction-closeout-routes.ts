@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff} from '../lib/industry/construction-closeout-store.js';
+import {assessConstructionCloseout,closeoutReadinessChecklist,attestConstructionCloseout,ConstructionCloseoutError,listConstructionCloseout,readConstructionCloseout,reviewConstructionCloseout,reviewSelectedCloseoutHandoff,recordCloseoutHandoffReview} from '../lib/industry/construction-closeout-store.js';
 
 import {registerConstructionInspectionScheduleMoves} from './construction-inspection-schedule-routes.js';
 import {registerConstructionWarrantyDuplicateRoutes} from './construction-warranty-duplicate-routes.js';
@@ -33,7 +33,7 @@ const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'CLOSEOUT_REQUEST
 const noStore=async (_request:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 function failure(reply:FastifyReply,error:unknown) {
   if(!(error instanceof ConstructionCloseoutError))throw error;
-  const status=error.code==='PROJECT_NOT_FOUND'?404:409;
+  const status=error.code==='PROJECT_NOT_FOUND'?404:error.code==='INDEPENDENT_MANAGER_REQUIRED'?403:409;
   return reply.code(status).send({code:error.code,error:error.message});
 }
 function scope(request:FastifyRequest,projectId:string) {
@@ -116,6 +116,16 @@ export function registerConstructionCloseoutRoutes(app:FastifyInstance,hasManage
       if(error instanceof ConstructionCloseoutError)return failure(reply,error);
       return reply.code(500).send({code:'CLOSEOUT_HANDOFF_UNAVAILABLE',error:'The selected handoff could not be verified.'});
     }
+  });
+  app.post(base+'/:packetId/handoff',{onRequest:noStore,preHandler:[...read,requireTenantModuleWriteAccess],bodyLimit:1024},async(request,reply)=>{
+    if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});
+    const path=packetPath.safeParse(request.params);
+    const command=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),requestId:z.string().uuid(),confirmedInternalReview:z.literal(true)}).strict().safeParse(request.body);
+    if(!path.success||!command.success||!noQuery.safeParse(request.query).success)return invalid(reply);
+    try{
+      const saved=await recordCloseoutHandoffReview(scope(request,path.data.projectId),path.data.packetId,command.data);
+      return reply.code(saved.replayed?200:201).send(saved);
+    }catch(error){return failure(reply,error);}
   });
   app.get(base+'/:packetId',{onRequest:noStore,preHandler:read},async(request,reply)=>{
     if(!hasManagerAccess(request))return reply.code(404).send({code:'PROJECT_NOT_FOUND',error:'Project or packet not found.'});

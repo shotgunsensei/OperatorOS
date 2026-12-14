@@ -3347,7 +3347,7 @@ export interface FoodRegisterCashResult { receiptId: string | null; version: num
 export interface FoodRegisterReceiptSummary { id: string; orderId: string; totalCents: number }
 export type FoodRegisterDrawerReceiptSummary=FoodRegisterReceiptSummary&{drawerId:string;stationId:string;issuedAt:string};
 export interface FoodRegisterReceipt extends FoodRegisterReceiptSummary {
-  drawerId:string; issuedAt:string;
+  drawerId:string; stationId:string; issuedAt:string; channel:'walk-up'|'pickup';
   quote: FoodRegisterQuote; tenders: { receivedCents: number; appliedCents: number; changeCents: number }[];
 }
 export type FoodStationReceiptLookup={receipt:FoodRegisterReceipt;cashRefund:{status:'none'|'partial'|'full';refundedCents:number;recordedCashAfterRefundsCents:number}|null};
@@ -3640,6 +3640,8 @@ export const foodRegisterApi = {
     foodRegisterFetch<{ready:string[]}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/board','GET',undefined,signal),
   admitPickup:(tenant:string,station:string,receipt:string)=>
     foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt),'PUT',{}),
+  admitCurrentPickup:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt)+'?current=1','PUT',{},signal),
   endPickup:(tenant:string,station:string,code:string,command:{action:'collected'|'dismissed';commandId:string})=>
     foodRegisterFetch<{code:string;action:'collected'|'dismissed'}>(tenant,
       '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'PUT',command),

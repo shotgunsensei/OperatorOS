@@ -9,6 +9,7 @@ const root='/v1/modules/'+slug+'/register/stations/:stationId/pickup-display';
 const id=z.string().uuid().transform(text=>text.toLowerCase());
 const station=z.object({stationId:id}).strict();
 const receipt=station.extend({receiptId:id});
+const admission=z.object({current:z.literal('1').optional()}).strict();
 const entry=station.extend({code:z.string().regex(/^[2-9A-HJKMNP-Z]{6}$/)});
 const terminal=z.object({commandId:id,action:z.enum(['collected','dismissed'])}).strict();
 const empty=z.object({}).strict();
@@ -61,10 +62,10 @@ export async function registerFoodRegisterPickupRoutes(app:FastifyInstance,optio
     catch(error){return fail(request,reply,error);}
   });
   app.put(root+'/receipts/:receiptId',guard,async(request,reply)=>{
-    const path=receipt.safeParse(request.params);
-    if(!path.success||!empty.safeParse(request.query).success||!empty.safeParse(request.body).success)return invalid(reply);
+    const path=receipt.safeParse(request.params),query=admission.safeParse(request.query);
+    if(!path.success||!query.success||!empty.safeParse(request.body).success)return invalid(reply);
     try{
-      const result=await admitRegisterPickup(scope(request,path.data.stationId),path.data.receiptId);
+      const result=await admitRegisterPickup(scope(request,path.data.stationId),path.data.receiptId,query.data.current==='1');
       return reply.code(result.created?201:200).send(result.value);
     }catch(error){return fail(request,reply,error);}
   });

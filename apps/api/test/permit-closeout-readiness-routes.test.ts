@@ -16,7 +16,7 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
   const app=fastify();
   type Actor=Awaited<ReturnType<typeof createTestUser>>;
   const actors:Actor[]=[];
-  let membership:{tenantId:string;userId:string}|undefined;
+  const memberships:{tenantId:string;userId:string}[]=[];
   let fixtureModule:Awaited<ReturnType<typeof createTestModule>>|undefined;
   const base='/v1/modules/permit-warranty';
   const auth=(u:Actor)=>({
@@ -31,15 +31,17 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
   try{
     const owner=await createTestUser();actors.push(owner);
     const other=await createTestUser();actors.push(other);
+    const reviewerAccount=await createTestUser();actors.push(reviewerAccount);
+    const reviewer={...reviewerAccount,currentTenantId:owner.currentTenantId};
     const staffAccount=await createTestUser();actors.push(staffAccount);
     const staff={...staffAccount,currentTenantId:owner.currentTenantId};
-    membership={tenantId:owner.currentTenantId,userId:staff.id};
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:reviewer.id});
     fixtureModule=await createTestModule('permit-warranty');
     await db.insert(tenantModules).values([owner,other].map(u=>({
       tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUsers).values({...membership,role:'member'});
-    await db.insert(tenantUserModuleAccess).values({...membership,moduleId:fixtureModule.id,accessLevel:'user'});
+    await db.insert(tenantUsers).values(memberships.map(m=>({...m,role:'member' as const})));
+    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:m.userId===reviewer.id?'manager' as const:'user' as const})));
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     // The root registration passes its existing effective manager resolver.
@@ -106,9 +108,27 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     expectStatus(await call(other,'GET',packets+suffix),404);
     expectStatus(await call(owner,'GET','/projects/'+neighborJob.id+'/closeout-packets'+suffix),404);
     expectStatus(await call(owner,'GET',packets+'/'+final.id+'/handoff?digest='+'f'.repeat(64)),409);
+    const handoffPath=packets+'/'+final.id+'/handoff';
+    const command={digest:final.digest,requestId:randomUUID(),confirmedInternalReview:true};
+    expectStatus(await call(owner,'POST',handoffPath,command),403);
+    expectStatus(await call(staff,'POST',handoffPath,command),404);
+    expectStatus(await call(other,'POST',handoffPath,command),404);
+    expectStatus(await call(reviewer,'POST',handoffPath,{...command,digest:'f'.repeat(64)}),409);
+    const opened=expectStatus(await call(reviewer,'GET',packets+suffix),200);
+    assert.equal(opened.canRecordInternalReview,true);
+    const completed=await Promise.all([call(reviewer,'POST',handoffPath,command),call(reviewer,'POST',handoffPath,command)]);
+    assert.deepEqual(completed.map(r=>r.statusCode).sort(),[200,201]);
+    const receipt=completed[0].json().receipt;
+    assert.equal(receipt.id,completed[1].json().receipt.id);
+    assert.deepEqual(expectStatus(await call(owner,'GET',packets+suffix),200).reviewReceipt,receipt);
+    assert.equal(receipt.digest,final.digest);assert.equal(receipt.version,final.serial);
+    assert.deepEqual(Object.keys(receipt).sort(),['digest','id','reviewedAt','version']);
+    assert.deepEqual(expectStatus(await call(owner,'GET',packets+'/'+final.id),200).packet,final);
     expectStatus(await call(owner,'PATCH','/industry-operations/'+project.id,{expectedVersion:project.version,title:'Updated synthetic project'}),200);
     const changed=expectStatus(await call(owner,'GET',packets+suffix),200);
     assert.equal(changed.state,'changed');assert.equal(changed.summary,null);
+    assert.equal(changed.reviewReceipt,null);
+    expectStatus(await call(reviewer,'POST',handoffPath,command),409);
     const newer=expectStatus(await call(owner,'GET',packets+'/review'),200);
     expectStatus(await call(owner,'POST',packets,{expectedVersion:newer.expectedVersion,expectedSourceSha256:newer.sourceSha256,
       expectedPreviousSha256:newer.expectedPreviousSha256,requestId:randomUUID()}),201);
@@ -116,7 +136,7 @@ test('signed closeout readiness shows all exact same-job blockers and matches th
     assert.equal(superseded.state,'superseded');assert.equal(superseded.summary,null);
   }finally{
     await app.close();
-    if(membership){
+    for(const membership of memberships){
       await db.delete(tenantUserModuleAccess).where(and(eq(tenantUserModuleAccess.tenantId,membership.tenantId),eq(tenantUserModuleAccess.userId,membership.userId)));
       await db.delete(tenantUsers).where(and(eq(tenantUsers.tenantId,membership.tenantId),eq(tenantUsers.userId,membership.userId)));
     }

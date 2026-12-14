@@ -21,7 +21,7 @@ import FoodTruckMenuEditor from './FoodTruckMenuEditor';
 import FoodTruckQuickPick,{quickPickName} from './FoodTruckQuickPick';
 import FoodTruckRegisterSetup from './FoodTruckRegisterSetup';
 import FoodTruckStock from './FoodTruckStock';
-import FoodTruckPickupDisplayPilot from './FoodTruckPickupDisplayPilot';
+import FoodTruckPickupDisplayPilot,{FoodTruckPaidPickupHandoff} from './FoodTruckPickupDisplayPilot';
 import { readWorkspaceOfflineSetup, stageWorkspaceOfflineSetup } from './food-offline-workspace';
 
 const button = { ...buttonStyles.secondary, minHeight: 46, whiteSpace:'normal' } satisfies CSSProperties;
@@ -108,16 +108,16 @@ export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantI
       <label>Register station<select style={input} value={station.id} onChange={e=>setStationId(e.target.value)}>
         {stations.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}
       </select></label>
-      {canWrite&&canManage&&<FoodTruckMenuEditor key={station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&<FoodTruckMenuEditor key={'menu:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         quickPickWrites={station.quickPickWritesAvailable===true} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&<FoodTruckAvailability key={tenantId+station.id} tenant={tenantId} station={station.id}
+      {canWrite&&canManage&&<FoodTruckAvailability key={'availability:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}
         epoch={menuEpoch} updated={()=>setMenuEpoch(n=>n+1)}/>}
-      {canWrite&&canManage&&<FoodTruckStock key={tenantId+station.id} tenant={tenantId} station={station.id}/>}
+      {canWrite&&canManage&&<FoodTruckStock key={'stock:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
       {station.pickupDisplayAvailable===true&&canWrite&&(canManage||station.assignedToYou)&&
-        <FoodTruckPickupDisplayPilot key={tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
-      <RegisterHistory key={tenantId+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
+        <FoodTruckPickupDisplayPilot key={'pickup:'+tenantId+':'+station.id} tenant={tenantId} station={station.id}/>}
+      <RegisterHistory key={'history:'+tenantId+':'+station.id} tenant={tenantId} station={station.id} canManage={canManage&&canWrite}/>
       {station.assignedToYou&&canWrite
-        ?<Station key={station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage}/>
+        ?<Station key={'station:'+tenantId+':'+station.id} tenant={tenantId} station={station} menuEpoch={menuEpoch} canManage={canManage}/>
         :<>
           {canManage&&canWrite&&station.activeDrawer&&<FoodTruckDiscountDesk key={station.activeDrawer.id}
             tenant={tenantId} drawer={station.activeDrawer.id}/>}
@@ -377,7 +377,8 @@ function Station({tenant,station,menuEpoch,canManage}:{tenant:string;station:Foo
     </form>}
     {drawer&&<>
       <OfflinePilotLink key={drawer.id} tenant={tenant} drawer={drawer.id} />
-      <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
+      <Shift key={drawer.id} tenant={tenant} stationId={station.id} drawer={drawer} menu={menu} canManage={canManage}
+        pickupDisplayAvailable={station.pickupDisplayAvailable===true} refreshMenu={()=>setMenuRevision(value=>value+1)}/>
     </>}
   </>;
 }
@@ -419,7 +420,7 @@ function loadCash(tenant:string,drawer:string):Recovery {
   } catch {return {command:null,unreadable:true};}
 }
 
-function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean}) {
+function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [pendingLoaded,setPendingLoaded]=useState(false);
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
@@ -704,6 +705,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     {receipt&&<article aria-label="Receipt" style={section}>
       <h3 style={{margin:0}}>Original receipt</h3>
       <p style={{overflowWrap:'anywhere'}}>Receipt {receipt.id}</p>
+      {pickupDisplayAvailable&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&
+        receipt.channel==='pickup'&&receipt.stationId===stationId&&receipt.drawerId===drawer.id&&
+        <FoodTruckPaidPickupHandoff key={'paid-pickup:'+receipt.id} tenant={tenant} station={stationId} receiptId={receipt.id}/>}
       {receipt.quote.lines.map((line,i)=><div key={i}>
         {line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}
         {!!line.modifiers?.length&&<div>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</div>}

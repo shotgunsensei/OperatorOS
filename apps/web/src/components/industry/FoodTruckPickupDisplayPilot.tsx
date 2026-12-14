@@ -56,6 +56,53 @@ function setupScreen(screen:Window) {
   };
 }
 
+/** Same server-gated pickup station as the manual desk; never admits until staff asks. */
+export function FoodTruckPaidPickupHandoff({tenant,station,receiptId}:{tenant:string;station:string;receiptId:string}) {
+  const [pickupCode,setPickupCode]=useState('');
+  const [problem,setProblem]=useState('');
+  const [retry,setRetry]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const active=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{active.current?.abort();},[tenant,station,receiptId]);
+  useEffect(()=>{
+    if(!pickupCode)return;
+    const timer=setTimeout(()=>setPickupCode(''),20000);
+    return ()=>clearTimeout(timer);
+  },[pickupCode]);
+  async function add(){
+    if(active.current)return;
+    const controller=new AbortController();
+    active.current=controller;setBusy(true);setPickupCode('');setProblem('');setRetry(false);
+    try{
+      const result=await api.admitCurrentPickup(tenant,station,receiptId,controller.signal);
+      if(controller.signal.aborted)return;
+      if(!codePattern.test(result.code))throw new Error('Unexpected pickup code');
+      setPickupCode(result.code);
+    }catch(error){
+      if(controller.signal.aborted)return;
+      if(statusCode(error)==='REGISTER_PICKUP_NOT_FOUND'){
+        setProblem('This paid pickup is no longer available at this station.');
+      }else if(refused.has(statusCode(error))){
+        setProblem(message(error));
+      }else{
+        setRetry(true);setProblem('Could not confirm this pickup. Retry the same receipt. Do not take cash again.');
+      }
+    }finally{
+      if(active.current===controller){
+        active.current=null;
+        if(!controller.signal.aborted)setBusy(false);
+      }
+    }
+  }
+  return <section aria-label="Paid pickup handoff" style={{display:'grid',gap:6,minWidth:0}}>
+    <button type="button" style={button} disabled={busy} onClick={()=>void add()}>
+      {busy?'Checking paid pickup…':retry?'Retry this paid pickup':pickupCode?'Check pickup code again':'Add this paid pickup'}
+    </button>
+    {pickupCode&&<p role="status">Give the customer pickup code <strong>{pickupCode}</strong>. It appears on the display only when all prep lanes are ready.</p>}
+    {problem&&<p role="alert">{problem}</p>}
+  </section>;
+}
+
 /** Register renders these controls only for a server-enabled pickup pilot station. */
 export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:string;station:string}) {
   const [busy,setBusy]=useState(false);

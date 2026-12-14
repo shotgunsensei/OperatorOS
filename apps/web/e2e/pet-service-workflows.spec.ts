@@ -1995,6 +1995,8 @@ test('Pet manager saves and downloads minimal verified-time evidence on a phone'
   await saved.getByRole('button',{name:'Download verified-time CSV'}).click();
   const download=await downloadPromise;
   expect(download.suggestedFilename()).toBe('pet-visit-time-2027-06-10-to-2027-06-10.csv');
+  await expect(saved.getByRole('button',{name:'Download clean duration handoff CSV'})).toHaveCount(0);
+  await expect(saved.getByText(/clean duration handoff needs/)).toBeVisible();
   const filename=await download.path();
   expect(await readFile(filename!, 'utf8')).toBe('service_date,verified_visits,whole_observed_minutes,remaining_observed_milliseconds,excluded_visits\r\n2027-06-10,1,30,1250,1\r\n');
   expect(await exportDesk.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
@@ -2560,4 +2562,34 @@ test('Pet sealed checklist remains recoverable after the worker checks a differe
   await expect(form.getByLabel('End-of-visit observation')).toHaveValue('needs_followup');
   expect(checked).toEqual(['target','other','denied','target']);
   expect(writes).toBe(0);
+});
+
+test('Pet manager downloads clean exact duration handoff without names or writes',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('qual','worker_qualification','Private worker name','qualified',{workerId:'worker-a',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'}),
+    row('snapshot','visit_time_export_review','Private review name','recorded',{workerId:'worker-a',from:'2027-06-10',through:'2027-06-11',
+      state:'recorded',unplaced:0,reviewedAt:'2027-06-11T12:00:00.000Z',snapshotJson:'[["2027-06-10",1,1801250,0],["2027-06-11",2,2450001,0]]'}),
+    row('unplaced','visit_time_export_review','Unplaced review','recorded',{workerId:'worker-a',from:'2027-06-10',through:'2027-06-11',
+      state:'recorded',unplaced:1,reviewedAt:'2027-06-11T12:00:00.000Z',snapshotJson:'[["2027-06-10",1,1801250,0]]'}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const report=page.getByLabel('Private assigned visit time');
+  await report.getByText('Assigned visit time review',{exact:true}).click();
+  await report.getByLabel('Review from').fill('2027-06-10');
+  await report.getByLabel('Review through').fill('2027-06-11');
+  await report.getByLabel('Review worker').selectOption('worker-a');
+  const handoff=report.getByRole('button',{name:'Download clean duration handoff CSV'});
+  await expect(handoff).toHaveCount(1);
+  await expect(report.getByText(/Cannot group 1 record/)).toBeVisible();
+  const downloaded=page.waitForEvent('download');
+  await handoff.click();
+  const result=await downloaded;
+  expect(result.suggestedFilename()).toBe('pet-verified-visit-duration-2027-06-10-to-2027-06-11.csv');
+  expect(await readFile((await result.path())!, 'utf8')).toBe('service_date,verified_visit_count,observed_duration_ms\r\n2027-06-10,1,1801250\r\n2027-06-11,2,2450001\r\n');
+  expect(writes).toEqual([]);
+  await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
+  await expect(handoff).toHaveCount(0);
 });

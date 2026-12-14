@@ -58,19 +58,39 @@ const entryJoin=sql`FROM food_register_pickup_display e
   JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=e.station_id`;
 const live=sql`e.terminal_action IS NULL AND e.admitted_at>statement_timestamp()-${openWindow}`;
 
-export async function admitRegisterPickup(s:Scope,receiptId:string) {
+export async function admitRegisterPickup(s:Scope,receiptId:string,currentOnly=false) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
-    const known=(await tx.execute<{code:string}>(sql`SELECT e.code FROM food_register_pickup_display e
+    const findPrior=async()=>(await tx.execute<{code:string;active:boolean}>(sql`
+      SELECT e.code,(${live}) AS active FROM food_register_pickup_display e
       WHERE ${entriesScope(s)} AND e.receipt_id=${receiptId}`)).rows[0];
-    if(known)return {created:false,value:{code:known.code}};
+    if(!currentOnly){
+      const prior=await findPrior();
+      if(prior)return {created:false,value:{code:prior.code}};
+    }else{
+      // Do not carry the pre-lock statement snapshot into a current code
+      // decision. Close/refund take the drawer lock, then commit their evidence.
+      const drawer=await tx.execute(sql`SELECT d.id /* pickup_admission_drawer_fence */
+        FROM food_register_drawers d JOIN food_register_cash_postings p
+          ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
+        WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND p.receipt_id=${receiptId}
+        FOR SHARE OF d`);
+      if(!drawer.rows.length)throw notFound();
+    }
     const order=(await tx.execute<{drawerId:string}>(sql`SELECT d.id AS "drawerId"
       FROM food_register_drawers d
       JOIN food_register_cash_postings p ON p.tenant_id=d.tenant_id AND p.drawer_id=d.id
       JOIN food_register_orders o ON o.tenant_id=p.tenant_id AND o.drawer_id=p.drawer_id AND o.id=p.order_id AND o.station_id=d.station_id
       WHERE d.tenant_id=${s.tenant} AND d.station_id=${s.station} AND p.receipt_id=${receiptId} AND ${eligible}
-      FOR SHARE OF d`)).rows[0];
+      ${currentOnly?sql``:sql`FOR SHARE OF d`}`)).rows[0];
     if(!order)throw notFound();
+    if(currentOnly){
+      const prior=await findPrior();
+      if(prior){
+        if(!prior.active)throw notFound();
+        return {created:false,value:{code:prior.code}};
+      }
+    }
     const active=(await tx.execute<{count:number}>(sql`SELECT count(*)::int AS count ${entryJoin}
       WHERE ${entriesScope(s)} AND ${live} AND ${eligible}`)).rows[0];
     if((active?.count??0)>=capacity)throw new RegisterPickupError('REGISTER_PICKUP_BOARD_FULL');

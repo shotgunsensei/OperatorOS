@@ -22,3 +22,14 @@ export function timeSnapshotCsv(encoded:unknown){
   return ['service_date,verified_visits,whole_observed_minutes,remaining_observed_milliseconds,excluded_visits',
     ...days.map(([date,visits,ms,excluded])=>[date,visits,Math.floor(ms/60000),ms%60000,excluded].join(','))].join('\r\n')+'\r\n';
 }
+
+export function cleanVisitDurationHandoffCsv(snapshot:{state?:unknown;unplaced?:unknown;from?:unknown;through?:unknown;snapshotJson?:unknown}){
+  const {state,unplaced,from,through,snapshotJson}=snapshot;
+  if(state!=='recorded'||unplaced!==0||!validDate(from)||!validDate(through)||typeof from!=='string'||typeof through!=='string')return null;
+  const range=(Date.parse(through+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000+1;
+  if(!Number.isInteger(range)||range<1||range>14)return null;
+  const days=timeSnapshotDays(snapshotJson);
+  if(!days?.length||days.some(([date,count,ms,excluded])=>date<from||date>through||!count||!ms||excluded!==0))return null;
+  return ['service_date,verified_visit_count,observed_duration_ms',
+    ...days.map(([date,count,ms])=>[date,count,ms].join(','))].join('\r\n')+'\r\n';
+}

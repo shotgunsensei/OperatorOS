@@ -1009,6 +1009,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const assigned=admissions[0].json();
     assert.deepEqual(admissions[1].json(),assigned);
     assert.deepEqual(Object.keys(assigned),['code']);
+    assert.deepEqual(check(await call('PUT',admit+'?current=1',cashier,{}),200),assigned);
+    check(await call('PUT',admit+'?current=0',cashier,{}),400);
+    check(await call('PUT',admit+'?current=1',coworker,{}),404);
     assert.match(assigned.code,/^[2-9A-HJKMNP-Z]{6}$/);
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     const remove=pickup+'/entries/'+assigned.code, done={action:'collected',commandId:randomUUID()};
@@ -1033,6 +1036,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     check(await call('PUT',remove,cashier,{...done,action:'dismissed'}),409);
     assert.deepEqual(check(await call('PUT',admit,manager,{}),200),assigned);
+    assert.equal(check(await call('PUT',admit+'?current=1',cashier,{}),404).code,'REGISTER_PICKUP_NOT_FOUND');
     const collectedRecall=await call('PUT',coldAction,manager,{action:'recall',revision:3,commandId:randomUUID()});
     assert.equal(check(collectedRecall,409).code,'KITCHEN_TICKET_CHANGED');
     assert.deepEqual(check(await call('PUT',remove,cashier,done),200),{code:assigned.code,action:'collected'});
@@ -1051,6 +1055,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()-interval '5 hours'
       WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
+    check(await call('PUT',neighborPickup+'/receipts/'+neighborReceipt+'?current=1',cashier,{}),404);
     await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()
       WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[neighborCode]});
@@ -1075,6 +1080,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     });
     assert.ok(contestedPickup);
     assert.equal(check(await contestedPickup,409).code,'REGISTER_PICKUP_NOT_READY');
+    check(await call('PUT',neighborPickup+'/receipts/'+neighborReceipt+'?current=1',cashier,{}),404);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
     assert.equal(check(await call('PUT',neighborPickup+'/entries/'+neighborCode,cashier,
       {action:'collected',commandId:randomUUID()}),409).code,'REGISTER_PICKUP_NOT_READY');

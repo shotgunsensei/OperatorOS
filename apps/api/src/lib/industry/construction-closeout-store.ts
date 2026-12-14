@@ -12,7 +12,7 @@ type Snapshot=typeof items.$inferSelect;
 const scope=(tenantId:string,projectId:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,slug),
   eq(items.itemType,type),eq(items.status,'attested'),isNull(items.deletedAt),sql`${items.data}->>'projectId'=${projectId}`);
 export class ConstructionCloseoutError extends Error {
-  constructor(readonly code:'PROJECT_NOT_FOUND'|'VERSION_CONFLICT'|'BAD_PACKET'|'NOT_READY',message:string){super(message);}
+  constructor(readonly code:'PROJECT_NOT_FOUND'|'VERSION_CONFLICT'|'BAD_PACKET'|'NOT_READY'|'INDEPENDENT_MANAGER_REQUIRED',message:string){super(message);}
 }
 const missing=()=>new ConstructionCloseoutError('PROJECT_NOT_FOUND','Project or packet not found.');
 async function lock(tx:Tx,s:Scope) {
@@ -217,14 +217,24 @@ export async function readConstructionCloseout(s:Scope,packetId:string,reader:Pi
 }
 
 /** Private manager selection gate. No stored text, original files, contacts or delivery action leave this view. */
-export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expectedDigest:string){
-  return db.transaction(async tx=>{
-    await lock(tx,s);
+const handoffReviewType='construction_closeout_internal_handoff_review_v1';
+const handoffReviewScope=(s:Scope,packetId:string)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),
+  eq(items.itemType,handoffReviewType),eq(items.status,'recorded'),isNull(items.deletedAt),
+  sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'packetId'=${packetId}`);
+type StoredPacket=ReturnType<typeof fields>;
+function handoffReceipt(row:Snapshot,selected:StoredPacket){
+  const payload=JSON.stringify({projectId:row.data.projectId,packetId:selected.id,digest:selected.digest,version:selected.serial,
+    reviewer:row.createdByUserId,requestId:row.data.requestId});
+  if(row.createdByUserId===selected.attestedBy||row.data.binding!==createHash('sha256').update(payload).digest('hex'))
+    throw new ConstructionCloseoutError('BAD_PACKET','The internal review could not be verified.');
+  return {id:row.id,digest:selected.digest,version:selected.serial,reviewedAt:row.createdAt.toISOString()};
+}
+async function currentHandoff(tx:Tx,s:Scope,packetId:string,expectedDigest:string){
     const selected=await readConstructionCloseout(s,packetId,tx);
     if(selected.digest!==expectedDigest)throw new ConstructionCloseoutError('VERSION_CONFLICT','The selected fingerprint changed. Refresh saved versions.');
     const latest=await verifiedLatest(tx,s);
     const meta={version:selected.serial,attestedAt:selected.attestedAt,digest:selected.digest};
-    const withheld=(state:'legacy'|'superseded'|'blocked'|'changed')=>({state,...meta,summary:null});
+    const withheld=(state:'legacy'|'superseded'|'blocked'|'changed')=>({state,...meta,summary:null,reviewReceipt:null,canRecordInternalReview:false});
     if(selected.format!=='operatoros-permit-closeout-v2')return withheld('legacy');
     if(latest?.id!==selected.id)return withheld('superseded');
     let proposed:Proposal;
@@ -234,8 +244,39 @@ export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expe
     const kinds=['permit','inspection','assigned_correction','field_punch','crew_milestone','closeout'] as const;
     const saved=JSON.parse(selected.manifest) as Proposal['packet'];
     const requirements=kinds.map(kind=>({kind,count:new Set(saved.entries.filter(entry=>entry.source.kind===kind).map(entry=>entry.source.id)).size}));
+    const reviews=await tx.select().from(items).where(handoffReviewScope(s,selected.id)).limit(2);
+    if(reviews.length>1)throw new ConstructionCloseoutError('BAD_PACKET','The internal review could not be verified.');
+    const prior=reviews[0];
+    const reviewReceipt=prior?handoffReceipt(prior,selected):null;
     return {state:'current' as const,...meta,summary:{requirements,internalRecordCount:new Set(saved.entries.map(entry=>entry.source.id)).size,
-      originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false}};
+      originalFilesIncluded:0,externalSignaturesVerified:false,deliveryRecorded:false},reviewReceipt,canRecordInternalReview:!prior&&s.actorId!==selected.attestedBy};
+}
+export async function reviewSelectedCloseoutHandoff(s:Scope,packetId:string,expectedDigest:string){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    return currentHandoff(tx,s,packetId,expectedDigest);
+  });
+}
+export async function recordCloseoutHandoffReview(s:Scope,packetId:string,command:{digest:string;requestId:string}){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const selected=await readConstructionCloseout(s,packetId,tx);
+    if(selected.attestedBy===s.actorId)throw new ConstructionCloseoutError('INDEPENDENT_MANAGER_REQUIRED','A different manager must review this packet.');
+    const verified=await currentHandoff(tx,s,packetId,command.digest);
+    if(verified.state!=='current')throw new ConstructionCloseoutError('VERSION_CONFLICT','Review the current exact handoff before recording a receipt.');
+    if(verified.reviewReceipt){
+      const [original]=await tx.select().from(items).where(and(handoffReviewScope(s,packetId),eq(items.id,verified.reviewReceipt.id))).limit(1);
+      if(!original||original.createdByUserId!==s.actorId||original.data.requestId!==command.requestId)
+        throw new ConstructionCloseoutError('VERSION_CONFLICT','This exact handoff already has an independent review.');
+      return {receipt:verified.reviewReceipt,replayed:true};
+    }
+    const payload={projectId:s.projectId,packetId,digest:selected.digest,version:selected.serial,reviewer:s.actorId,requestId:command.requestId};
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:handoffReviewType,status:'recorded',
+      title:'Internal closeout handoff review',createdByUserId:s.actorId,
+      data:{projectId:s.projectId,packetId,requestId:command.requestId,binding:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}}).returning();
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:handoffReviewType,entityId:saved.id,
+      action:'permit_closeout_handoff_reviewed',metadata:{projectId:s.projectId,packetId,version:selected.serial}});
+    return {receipt:handoffReceipt(saved,selected),replayed:false};
   });
 }
 

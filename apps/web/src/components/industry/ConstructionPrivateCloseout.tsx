@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import {type FormEvent,useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
@@ -11,7 +11,8 @@ type Assessment=Comparison&{latest:Packet|null;reason?:string};
 type Review={expectedVersion:number;expectedPreviousSha256:string|null;reconciliation:Comparison;sourceSha256:string;projectTitle:string;
   entries:Array<{id:string;kind:string;title:string;rowVersion:number;reference?:string;outcome?:string;recordedSigner?:string;fileContent?:'no_original_file'|'not_applicable'}>;
   coverage?:{verifiedInternalEntries:number;referenceOnlyEntries:number;originalFilesIncluded:number;externalSignaturesVerified:boolean};};
-type Handoff={state:'current'|'legacy'|'superseded'|'blocked'|'changed';version:number;attestedAt:string;digest:string;
+type InternalReceipt={id:string;digest:string;version:number;reviewedAt:string};
+type Handoff={state:'current'|'legacy'|'superseded'|'blocked'|'changed';version:number;attestedAt:string;digest:string;reviewReceipt?:InternalReceipt|null;canRecordInternalReview?:boolean;
   summary:{requirements:{kind:string;count:number}[];internalRecordCount:number;originalFilesIncluded:0;externalSignaturesVerified:false;deliveryRecorded:false}|null};
 const holdReason={legacy:'This packet uses a legacy format.',superseded:'A newer packet superseded this version.',
   blocked:'Current requirements are not ready.',changed:'The job evidence changed after attestation.'};
@@ -60,6 +61,7 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
   const [confirmed,setConfirmed]=useState(false);
   const [working,setWorking]=useState(false);
   const request=useRef<AttestRequest>();
+  const reviewAttempt=useRef<{digest:string;requestId:string}>();
   const inFlight=useRef(false);
   const scopeKey=tenantId+':'+projectId;
   const visible=useRef(scopeKey);
@@ -68,7 +70,7 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
   useEffect(()=>{
     visible.current=scopeKey;
     const abort=new AbortController();
-    setHandoff(undefined);setIndex(undefined);setAssessment(undefined);setReview(undefined);setConfirmed(false);setError('');setStatus('');setWorking(false);request.current=undefined;inFlight.current=false;
+    setHandoff(undefined);setIndex(undefined);setAssessment(undefined);setReview(undefined);setConfirmed(false);setError('');setStatus('');setWorking(false);request.current=undefined;reviewAttempt.current=undefined;inFlight.current=false;
     const api=getApi(tenantId,projectId);
     void api<Index>('',{signal:abort.signal}).then(value=>{if(!abort.signal.aborted)setIndex(value);},
       failure=>{if(!abort.signal.aborted)setError(errorText(failure));});
@@ -116,6 +118,31 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
     }
   }
 
+  function confirmHandoff(event:FormEvent<HTMLFormElement>,packet:Packet){
+    event.preventDefault();
+    if(!canAttest||working||!handoff||handoff.state!=='current'||handoff.digest!==packet.digest||
+      !handoff.canRecordInternalReview||handoff.reviewReceipt||new FormData(event.currentTarget).get('internalReview')!=='yes')return;
+    const candidate=handoff;
+    void run(async()=>{
+      if(reviewAttempt.current?.digest!==packet.digest)reviewAttempt.current={digest:packet.digest,requestId:crypto.randomUUID()};
+      try{
+        const {receipt}=await baseRequest<{receipt:InternalReceipt}>('/'+encodeURIComponent(packet.id)+'/handoff',
+          {method:'POST',body:JSON.stringify({...reviewAttempt.current,confirmedInternalReview:true})});
+        if(visible.current!==scopeKey)return;
+        if(!receipt?.id||receipt.digest!==packet.digest||receipt.version!==packet.serial||!Number.isFinite(Date.parse(receipt.reviewedAt)))
+          throw new Error('The exact internal review receipt could not be verified.');
+        reviewAttempt.current=undefined;
+        setHandoff({...candidate,reviewReceipt:receipt,canRecordInternalReview:false});
+        setStatus('Independent internal review recorded. Nothing was delivered.');
+      }catch(e){
+        if(visible.current===scopeKey&&e instanceof RequestFailure&&[400,403,404,409].includes(e.status)){
+          reviewAttempt.current=undefined;setHandoff(undefined);
+        }
+        throw e;
+      }
+    });
+  }
+
   return <section style={{...cardStyle,padding:space.lg,overflowWrap:'anywhere'}} aria-label="Private closeout packets">
     <h3>Private closeout packets</h3>
     <p>Attest verified internal records and their references. Original files are not included or authenticated. This is not an external signature or authority approval.</p>
@@ -138,7 +165,14 @@ export function ConstructionPrivateCloseout({tenantId,projectId,canAttest}:{
       {handoff?.digest===packet.digest&&handoff.version===packet.serial&&<section aria-label={'Handoff check v'+packet.serial}>
         {handoff.state==='current'&&handoff.summary?<><p>Version {handoff.version} matched current internal evidence when checked.</p>
           <ul>{handoff.summary.requirements.map(r=><li key={r.kind}>{handoffLabels[r.kind]}: {r.count}</li>)}</ul>
-          <p>No original files, external signatures or delivery confirmation. Internal review only.</p></>:
+          <p>No original files, external signatures or delivery confirmation. Internal review only.</p>
+          {handoff.reviewReceipt&&<p>Independent internal review · {stamp(handoff.reviewReceipt.reviewedAt)} · Receipt {handoff.reviewReceipt.id}</p>}
+          {!handoff.reviewReceipt&&handoff.canRecordInternalReview&&canAttest&&<form onSubmit={e=>confirmHandoff(e,packet)}>
+            <label><input name="internalReview" value="yes" type="checkbox" required/> I checked this exact current packet for internal handoff. This does not record delivery or approval.</label>
+            <button type="submit" disabled={working} style={buttonStyles.secondary}>Record independent internal review</button>
+          </form>}
+          {!handoff.reviewReceipt&&!handoff.canRecordInternalReview&&<p>A different manager must record the independent review for this packet.</p>}
+          </>:
           <p>Do not use this packet as the current handoff. {handoff.state!=='current'&&holdReason[handoff.state]}</p>}
       </section>}
       <button type="button" disabled={working} style={buttonStyles.secondary} onClick={()=>void run(async()=>{
