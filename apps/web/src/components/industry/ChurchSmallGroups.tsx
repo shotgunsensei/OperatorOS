@@ -29,6 +29,21 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T> {
 export function ChurchSmallGroupCoordinator({records,disabled,create,update,run}:{
   records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 }) {
+  const [scheduled,setScheduled]=useState<{groupId:string;title:string}|null>(null);
+  function schedule(event:FormEvent<HTMLFormElement>,group:IndustryRecord){
+    event.preventDefault();
+    const form=event.currentTarget,fields=new FormData(form);
+    const title=String(fields.get('title')).trim(),date=String(fields.get('date')),time=String(fields.get('time'));
+    if(disabled||!title)return;
+    setScheduled(null);
+    void run(async()=>{
+      const saved=await create({kind:'church_group_meeting',status:'planned',title,data:{groupId:group.id,date,time}});
+      if(!saved.id||saved.tenantId!==group.tenantId||saved.kind!=='church_group_meeting'||saved.data.groupId!==group.id||
+        saved.data.date!==date||saved.data.time!==time||saved.status!=='planned'||saved.title!==title)
+        throw new Error('Could not verify the saved meeting. Review the group schedule before trying again.');
+      setScheduled({groupId:group.id,title:saved.title});
+    },()=>form.reset());
+  }
   const groups=records.filter(row=>row.kind==='church_small_group');
   const people=records.filter(row=>row.kind==='volunteer');
   const submit=(event:FormEvent<HTMLFormElement>,kind:string,status:string,title:(f:FormData)=>string,data:(f:FormData)=>Record<string,string>)=>{
@@ -64,8 +79,13 @@ export function ChurchSmallGroupCoordinator({records,disabled,create,update,run}
         {records.filter(row=>row.kind==='church_small_group_member'&&row.data.groupId===group.id&&row.status==='assigned').map(row=>
           <p key={row.id}>{people.find(person=>person.id===row.data.volunteerId)?.title??'Adult roster entry'}{' '}
             <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'removed'}))}>Remove from group</button></p>)}
-        <form aria-label="Schedule group meeting" onSubmit={e=>submit(e,'church_group_meeting','planned',f=>String(f.get('title')),
-          f=>({groupId:group.id,date:String(f.get('date')),time:String(f.get('time'))}))}>
+        <h5>Saved group meetings</h5>
+        <ul aria-label="Saved group meetings">{records.filter(row=>row.kind==='church_group_meeting'&&row.tenantId===group.tenantId&&
+          row.data.groupId===group.id&&(row.status==='planned'||row.status==='closed')).sort((a,b)=>
+            (String(a.data.date)+'T'+String(a.data.time)).localeCompare(String(b.data.date)+'T'+String(b.data.time))||a.id.localeCompare(b.id)).map(row=>
+          <li key={row.id}>{row.title} · {String(row.data.date)} at {String(row.data.time)} · {row.status==='closed'?'Closed':'Planned'}</li>)}</ul>
+        {scheduled?.groupId===group.id&&<p role="status">Meeting scheduled: {scheduled.title}</p>}
+        <form aria-label="Schedule group meeting" onSubmit={e=>schedule(e,group)}>
           <label>Meeting title <input name="title" required maxLength={160}/></label>
           <label>Date <input name="date" type="date" required/></label><label>Local time <input name="time" type="time" required/></label>
           <button type="submit" disabled={disabled}>Schedule meeting</button>

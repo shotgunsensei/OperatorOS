@@ -193,6 +193,61 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
     await expect(paidPickup.getByRole('alert')).toContainText('no longer available');
     await expect(paidPickup.getByRole('status')).toHaveCount(0);
     await desk.getByRole('button',{name:'Close staff-operated display'}).click();
+    if(process.env.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF==='1')await test.step(
+      'Assigned cashier uses the real published quick picks without any register write',async()=>{
+        expect(process.env.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID).toBe(tenant);
+        const selectedStation=randomUUID(),selectedPath=root+'/stations/'+selectedStation;
+        const selectedMenu=randomUUID();
+        await send(expoPage,selectedPath,'PUT',201,{label:'Synthetic rush window',cashierId});
+        const item=(id:string,name:string)=>({id,name,allergyNotes:'',
+          variants:[{id:'regular',name:'Regular',priceCents:500}],modifierGroups:[]});
+        await send(expoPage,selectedPath+'/menus/'+selectedMenu,'PUT',201,{
+          label:'Synthetic rush menu',effectiveAt:null,taxBasisPoints:0,favoriteItemIds:['wrap'],
+          items:[
+            {...item('tea','Synthetic iced tea'),quickPickBadge:{kind:'number',value:7}},
+            {...item('wrap','Synthetic wheat wrap'),quickPickBadge:{kind:'letter',value:'W'},allergyNotes:'Contains wheat',
+              modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,
+                options:[{id:'beans',name:'Synthetic beans',cents:25}]}]},
+            {...item('soup','Synthetic soup'),quickPickBadge:{kind:'icon',value:'meal'}},
+            item('cookie','Synthetic cookie'),
+          ],
+        });
+        await send(expoPage,selectedPath+'/availability/soup','PUT',200,
+          {expectedMenuId:selectedMenu,soldOut:true,revision:0,commandId:randomUUID()});
+        await send(counterPage,selectedPath+'/drawers/'+randomUUID(),'PUT',201,{floatCents:1000});
+
+        const writes:string[]=[];
+        counterPage.on('request',req=>{
+          const pathname=new URL(req.url()).pathname;
+          if(pathname.startsWith(root)&&req.method()!=='GET'&&req.method()!=='HEAD')writes.push(req.method()+' '+pathname);
+        });
+        await counterPage.reload();
+        await counterPage.getByRole('button',{name:'Open register',exact:true}).click();
+        await counterPage.getByLabel('Register station').selectOption(selectedStation);
+        await expect(counterPage.getByRole('button',{name:'Edit station menu'})).toHaveCount(0);
+        const tiles=counterPage.getByRole('group',{name:'Menu tiles'});
+        const view=counterPage.getByRole('group',{name:'Register menu view'});
+        const all=view.getByRole('button',{name:'All menu items',exact:true});
+        const marked=view.getByRole('button',{name:'Quick picks only',exact:true});
+        await expect(all).toHaveAttribute('aria-pressed','true');
+        await expect(tiles.getByRole('button',{name:/Synthetic cookie/})).toBeVisible();
+        await marked.click();
+        await expect(marked).toHaveAttribute('aria-pressed','true');
+        await expect(tiles.getByRole('button')).toHaveCount(3);
+        await expect(tiles.getByRole('button',{name:/Quick pick 7.*Synthetic iced tea.*5[.]00/})).toBeVisible();
+        await expect(tiles.getByRole('button',{name:/Quick pick Meal.*Synthetic soup.*Sold out/})).toBeDisabled();
+        await tiles.getByRole('button',{name:/Quick pick W.*Synthetic wheat wrap.*5[.]00/}).click();
+        await expect(counterPage.getByText('Allergy note: Contains wheat',{exact:true})).toBeVisible();
+        const add=counterPage.getByRole('button',{name:'Add to ticket',exact:true});
+        await expect(add).toBeDisabled();
+        await counterPage.getByRole('checkbox',{name:/Synthetic beans/}).check();
+        await expect(add).toBeEnabled();
+        await counterPage.getByRole('button',{name:'Cancel',exact:true}).click();
+        await all.click();
+        await expect(tiles.getByRole('button',{name:/Synthetic cookie/})).toBeVisible();
+        await expect(counterPage.getByRole('region',{name:'Ticket draft'})).toHaveCount(0);
+        expect(writes).toEqual([]);
+      });
   }finally{await Promise.all([expo.close(),counter.close()]);}
 });
 

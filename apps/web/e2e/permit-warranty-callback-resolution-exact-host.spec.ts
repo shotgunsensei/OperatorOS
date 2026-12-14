@@ -79,7 +79,7 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
   await expect(page).toHaveTitle('Signed Permit fixture');
 }
 
-test('signed Permit manager closes the exact accepted repair at phone width with stale/replay and worker denial',async({page,context,browser,request},testInfo)=>{
+test('signed Permit staff dispatch, arrive, submit repair proof, independently accept, and close the callback on a phone',async({page,context,browser,request},testInfo)=>{
   test.setTimeout(120_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const suffix=randomUUID().slice(0,12);
@@ -119,15 +119,49 @@ test('signed Permit manager closes the exact accepted repair at phone width with
     const callback=await send<Native>(page,tenant,operations,'POST',201,{kind:'warranty',title,
       data:{projectId:job.id,reported:day(0),due:day(3),contact:'Unshared synthetic callback contact',note:'Synthetic note',resolution:''}});
     const route='/api/modules/'+slug+'/projects/'+job.id+'/warranty/'+callback.id+'/service-dispatch';
-    const start=new Date(Date.now()-3600_000).toISOString(),end=new Date(Date.now()+3600_000).toISOString();
-    const assigned=(await send<{visit:Native}>(page,tenant,route,'POST',201,{requestId:randomUUID(),assigneeId:technician.id,
-      startsAt:start,endsAt:end,workNote:'Synthetic assigned work only'})).visit;
+    async function callbackPanel(target:Page){
+      await target.goto(app+workspace);
+      await expect(target.getByRole('heading',{name:'Project Control Desk'})).toBeVisible();
+      await target.getByRole('combobox',{name:/^Current project/}).selectOption(job.id);
+      await target.getByRole('button',{name:'Warranty callbacks',exact:true}).click();
+      const card=target.locator('article').filter({has:target.getByRole('heading',{name:title,exact:true})});
+      await card.getByRole('button',{name:'Assigned service visit',exact:true}).click();
+      const service=card.getByRole('region',{name:'Assigned warranty service'});
+      return {card,service};
+    }
+    async function savedVisit(target:Page,path:string,method:'POST'|'PATCH',status:number,submit:()=>Promise<void>){
+      const [response]=await Promise.all([target.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method),submit()]);
+      expect(response.status(),await response.text()).toBe(status);
+      return (await response.json() as {visit:Native}).visit;
+    }
+    const localTime=(offset:number)=>page.evaluate(offset=>{
+      const d=new Date(Date.now()+offset*3600_000),pad=(part:number)=>String(part).padStart(2,'0');
+      return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+    },offset);
+    const {service}=await callbackPanel(page);
+    await service.getByText('Dispatch a service visit',{exact:true}).click();
+    await service.getByLabel('Assigned service technician').selectOption(technician.id);
+    await service.getByLabel('Service local start').fill(await localTime(-1));
+    await service.getByLabel('Service local end').fill(await localTime(1));
+    await service.getByLabel('Service work note').fill('Synthetic assigned work only');
+    const assigned=await savedVisit(page,route,'POST',201,()=>service.getByRole('button',{name:'Assign service visit',exact:true}).click());
+    expect(assigned.data.assigneeId).toBe(technician.id);
     const path=route+'/'+assigned.id;
-    const arrived=(await send<{visit:Native}>(technicianPage,tenant,path,'PATCH',200,{action:'arrive',expectedVersion:assigned.version})).visit;
-    const proof=(await send<{visit:Native}>(technicianPage,tenant,path,'PATCH',200,{action:'submit_proof',expectedVersion:arrived.version,
-      repairSummary:'Synthetic repaired bracket',proofReference:'SYN-WARRANTY-PROOF'})).visit;
-    const accepted=(await send<{visit:Native}>(page,tenant,path,'PATCH',200,{action:'accept',expectedVersion:proof.version,
-      ackReference:'SYN-ACKNOWLEDGMENT',ackDate:String(proof.data.proofSubmittedAt).slice(0,10)})).visit;
+    const {service:workerService}=await callbackPanel(technicianPage);
+    await expect(workerService).toContainText('Synthetic assigned work only');
+    await expect(workerService.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
+    const arrived=await savedVisit(technicianPage,path,'PATCH',200,()=>workerService.getByRole('button',{name:'Record my arrival now'}).click());
+    expect(arrived).toMatchObject({id:assigned.id,version:assigned.version+1,status:'arrived'});
+    await workerService.getByLabel('Repair work completed').fill('Synthetic repaired bracket');
+    await workerService.getByLabel('Repair proof reference').fill('SYN-WARRANTY-PROOF');
+    const proof=await savedVisit(technicianPage,path,'PATCH',200,()=>workerService.getByRole('button',{name:'Submit repair proof',exact:true}).click());
+    expect(proof).toMatchObject({id:assigned.id,version:arrived.version+1,status:'proof_submitted'});
+    await expect(workerService.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
+    const {card:managerCard,service:managerService}=await callbackPanel(page);
+    await managerService.getByText('Record service acceptance',{exact:true}).click();
+    await managerService.getByLabel('External acknowledgment reference').fill('SYN-ACKNOWLEDGMENT');
+    await managerService.getByLabel('Acknowledgment date').fill(String(proof.data.proofSubmittedAt).slice(0,10));
+    const accepted=await savedVisit(page,path,'PATCH',200,()=>managerService.getByRole('button',{name:'Save independent service acceptance'}).click());
     expect(accepted.status).toBe('accepted');
     const resolvePath=path+'/resolve-callback';
     const command={requestId:randomUUID(),expectedClaimVersion:callback.version,expectedVisitVersion:accepted.version};
@@ -136,17 +170,10 @@ test('signed Permit manager closes the exact accepted repair at phone width with
     await send(page,tenant,resolvePath,'POST',409,{...command,expectedClaimVersion:callback.version+1});
     expect((await send<{records:Native[]}>(page,tenant,operations,'GET',200)).records.find(x=>x.id===callback.id)).toEqual(callback);
 
-    await page.goto(app+workspace);
-    await expect(page.getByRole('heading',{name:'Project Control Desk'})).toBeVisible();
-    await page.getByRole('combobox',{name:/^Current project/}).selectOption(job.id);
-    await page.getByRole('button',{name:'Warranty callbacks',exact:true}).click();
-    const card=page.locator('article').filter({has:page.getByRole('heading',{name:title,exact:true})});
-    await card.getByRole('button',{name:'Assigned service visit',exact:true}).click();
-    const service=card.getByRole('region',{name:'Assigned warranty service'});
-    await service.getByText('Resolve callback from accepted repair',{exact:true}).click();
-    await service.getByRole('checkbox',{name:/I reviewed this repair/}).check();
+    await managerService.getByText('Resolve callback from accepted repair',{exact:true}).click();
+    await managerService.getByRole('checkbox',{name:/I reviewed this repair/}).check();
     const [finished]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===resolvePath&&r.request().method()==='POST'),
-      service.getByRole('button',{name:'Resolve from accepted repair',exact:true}).click()]);
+      managerService.getByRole('button',{name:'Resolve from accepted repair',exact:true}).click()]);
     expect(finished.status(),await finished.text()).toBe(201);
     expect(finished.headers()['cache-control']).toContain('no-store');
     const submitted=finished.request().postDataJSON();
@@ -157,9 +184,9 @@ test('signed Permit manager closes the exact accepted repair at phone width with
     expect(JSON.stringify(saved)).not.toMatch(/SYN-WARRANTY-PROOF|SYN-ACKNOWLEDGMENT|Unshared synthetic/);
     // Reloading the native callback may replace transient notices; require
     // the exact durable, receipt-bearing outcome the manager can reopen.
-    await expect(card.getByText('Resolved',{exact:true})).toBeVisible();
-    await expect(card.getByText('Resolved from independently accepted service. Receipt '+saved.receipt.id+'.',{exact:false})).toBeVisible();
-    await expect(service.getByText(/No messages, uploads, or coverage decisions/)).toBeVisible();
+    await expect(managerCard.getByText('Resolved',{exact:true})).toBeVisible();
+    await expect(managerCard.getByText('Resolved from independently accepted service. Receipt '+saved.receipt.id+'.',{exact:false})).toBeVisible();
+    await expect(managerService.getByText(/No messages, uploads, or coverage decisions/)).toBeVisible();
     expect(await send(page,tenant,resolvePath,'POST',200,submitted)).toEqual({receipt:saved.receipt,replayed:true});
     const rows=await send<{records:Native[]}>(page,tenant,operations,'GET',200);
     expect(rows.records.find(x=>x.id===callback.id)).toMatchObject({status:'resolved',version:callback.version+1,

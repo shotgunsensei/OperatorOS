@@ -62,3 +62,62 @@ test('Adult group phone leader marks, closes and corrects attendance with retain
   expect(actions.map(action=>action.action)).toEqual(['mark','close','correct']);
   expect(actions[2]).toMatchObject({previousId:'evidence-1',memberId:'member-a',meetingVersion:2});
 });
+
+test('Phone coordinator schedules an exact adult group meeting and sees its saved calendar entry',async({page})=>{
+  const origin='http://127.0.0.1:41895',tenant='church-group-schedule-fixture';
+  const commands:unknown[]=[];
+  const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React,{useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ChurchSmallGroupCoordinator as Coordinator} from './src/components/industry/ChurchSmallGroups';
+    function Fixture(){
+      const [records,setRecords]=useState([
+        {id:'one',tenantId:'${tenant}',kind:'church_small_group',title:'Synthetic group one',status:'active',data:{leaderUserId:'leader-a'}},
+        {id:'two',tenantId:'${tenant}',kind:'church_small_group',title:'Synthetic group two',status:'active',data:{leaderUserId:'leader-b'}},
+        {id:'earlier',tenantId:'${tenant}',kind:'church_group_meeting',title:'Previous gathering',status:'closed',
+          version:2,data:{groupId:'one',date:'2027-12-05',time:'08:30'}},
+        {id:'foreign',tenantId:'other',kind:'church_group_meeting',title:'Foreign meeting',status:'planned',
+          version:1,data:{groupId:'one',date:'2027-12-10',time:'08:30'}},
+      ]);
+      const create=async input=>{
+        const r=await fetch('/schedule',{method:'POST',body:JSON.stringify(input)});
+        const saved=await r.json();
+        if(!r.ok)throw Error(saved.error);
+        setRecords(old=>[saved,...old]);return saved;
+      };
+      return <Coordinator records={records} disabled={false} create={create} update={async()=>{throw Error('Unexpected update')}}
+        run={async(action,success)=>{await action();success?.();}}/>;
+    }
+    createRoot(document.getElementById('root')!).render(<Fixture/>);
+  `},bundle:true,write:false,outfile:'church-group-schedule.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(url.pathname==='/schedule'&&route.request().method()==='POST'){
+      const command=route.request().postDataJSON();commands.push(command);
+      return route.fulfill({status:201,json:{...command,tenantId:tenant,id:'saved-meeting',version:1}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.getByText('Adult small group coordination',{exact:true}).click();
+  const group=page.getByRole('article',{name:'Synthetic group one',exact:true});
+  const schedule=group.getByRole('list',{name:'Saved group meetings'});
+  await expect(schedule).toContainText('Previous gathering · 2027-12-05 at 08:30 · Closed');
+  await expect(group).not.toContainText('Foreign meeting');
+  const form=group.getByRole('form',{name:'Schedule group meeting'});
+  await form.getByLabel('Meeting title').fill('Next gathering');
+  await form.getByLabel('Date',{exact:true}).fill('2027-12-12');
+  await form.getByLabel('Local time').fill('09:30');
+  await form.getByRole('button',{name:'Schedule meeting'}).click();
+  await expect(group.getByRole('status')).toContainText('Meeting scheduled: Next gathering');
+  await expect(schedule).toContainText('Next gathering · 2027-12-12 at 09:30 · Planned');
+  await expect(form.getByLabel('Meeting title')).toHaveValue('');
+  await expect(page.getByRole('article',{name:'Synthetic group two'})).not.toContainText('Next gathering');
+  expect(commands).toEqual([{kind:'church_group_meeting',status:'planned',title:'Next gathering',
+    data:{groupId:'one',date:'2027-12-12',time:'09:30'}}]);
+});

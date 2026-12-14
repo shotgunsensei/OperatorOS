@@ -7,7 +7,7 @@ import {getActiveTenantId} from '@/lib/auth';
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
 const path='/api/modules/consignment/industry-operations/cash-shift';
 type Open={id:string;shiftOn:string;openingCents:number};
-type Close={id:string;shiftId:string;shiftOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string;receiptDigest:string};
+type Close={id:string;shiftId:string;shiftOn:string;closedOn:string;openingCents:number;receiptCount:number;recordedCashCents:number;expectedCents:number;countedCents:number;varianceCents:number;note:string;receiptDigest:string};
 type CloseAttempt={tenantId:string;shift:Open;countedCents:number;note:string};
 type Ledger={active:Open|null;lastClose:Close|null};
 class CloseRejected extends Error {
@@ -25,6 +25,22 @@ function matchesClose(row:Close|null,attempt:CloseAttempt){
     typeof row.receiptDigest==='string'&&/^[a-f0-9]{64}$/.test(row.receiptDigest)&&
     [row.receiptCount,row.recordedCashCents,row.expectedCents].every(safe)&&
     row.expectedCents===row.openingCents+row.recordedCashCents&&row.varianceCents===row.countedCents-row.expectedCents;
+}
+function handoffFacts(row:Close){
+  const utcDate=(value:string)=>{
+    if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return false;
+    const ms=Date.parse(value+'T00:00:00Z');
+    return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value;
+  };
+  if(typeof row.shiftId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.shiftId)||
+    !utcDate(row.shiftOn)||!utcDate(row.closedOn)||row.shiftOn>row.closedOn||!Number.isSafeInteger(row.openingCents)||
+    row.openingCents<0||!Number.isSafeInteger(row.countedCents)||row.countedCents<0||
+    !matchesClose(row,{shift:{id:row.shiftId,shiftOn:row.shiftOn,openingCents:row.openingCents},
+      countedCents:row.countedCents,note:row.note}))return null;
+  return {closeId:row.id,shiftId:row.shiftId,shiftDateUtc:row.shiftOn,closeDateUtc:row.closedOn,
+    openingFloatCents:row.openingCents,linkedCashCents:row.recordedCashCents,linkedCashReceiptCount:row.receiptCount,
+    expectedCents:row.expectedCents,countedCents:row.countedCents,varianceCents:row.varianceCents,
+    exactCashReceiptDigest:row.receiptDigest};
 }
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),money=(n:number)=>usd.format(n/100);
 const utcDay=()=>new Date().toISOString().slice(0,10);
@@ -76,6 +92,31 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       setCheckStatus('Verified the original sealed cash count. No new count was submitted.');
     }catch{
       if(!ctl.signal.aborted)setError('Could not confirm this exact blind count. Do not repeat the count submission based on this check.');
+    }finally{
+      if(check.current===ctl)check.current=null;
+      if(!ctl.signal.aborted)setPending(false);
+    }
+  }
+  async function downloadHandoff(){
+    if(!loaded||!recent||pending||uncertain||check.current||getActiveTenantId()!==tenantId)return;
+    const shown=handoffFacts(recent);
+    const ctl=new AbortController();check.current=ctl;setPending(true);setError('');setCheckStatus('');
+    try {
+      const {active,lastClose}=await api<Ledger>(tenantId,'',undefined,ctl.signal);
+      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
+      const current=lastClose?handoffFacts(lastClose):null;
+      if(!shown||!current||active?.id===shown.shiftId||JSON.stringify(current)!==JSON.stringify(shown))
+        throw new Error('This exact sealed close no longer matches. Reload your shift before exporting.');
+      const url=URL.createObjectURL(new Blob([JSON.stringify({
+        document:'OperatorOS Consignment internal cash drawer handoff',scope:'Recorded internal cash count only. Not proof of a deposit, adjustment, payout or manager review.',
+        ...current,
+      },null,2)+'\n'],{type:'application/json'}));
+      const link=document.createElement('a');link.href=url;link.download='consignment-drawer-'+current.closeId+'.json';
+      document.body.append(link);
+      try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      setCheckStatus('Prepared the sealed close handoff file. Nothing was sent or changed.');
+    }catch(err){
+      if(!ctl.signal.aborted)setError(err instanceof Error?err.message:'Could not verify this exact sealed close.');
     }finally{
       if(check.current===ctl)check.current=null;
       if(!ctl.signal.aborted)setPending(false);
@@ -166,6 +207,8 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
       <span>Linked cash: {money(recent.recordedCashCents)} · {recent.receiptCount} receipt(s)</span>
       <span>Expected: {money(recent.expectedCents)}</span><span>Counted: {money(recent.countedCents)}</span>
       <span>Variance: {money(recent.varianceCents)}</span><span>{recent.note}</span><small>Close {recent.id}</small>
+      <button type="button" style={buttonStyles.secondary} disabled={pending||!handoffFacts(recent)}
+        onClick={downloadHandoff}>Download sealed close for internal handoff</button>
     </section>}
   </details>;
 }

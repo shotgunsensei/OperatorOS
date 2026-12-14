@@ -179,7 +179,8 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       expect(u.pathname).toContain(drawerFixture!.id);
       const linked=rows.filter(record=>record.kind==='recorded_cart'&&record.data.drawerShiftId===drawerFixture!.id);
       expect(linked).toHaveLength(1);
-      drawerCloseFixture={id:'drawer-closed-fixture',shiftId:drawerFixture!.id,shiftOn:drawerFixture!.shiftOn,
+      drawerCloseFixture={id:'4f13f048-a76c-4673-9865-596c5db33ad9',shiftId:drawerFixture!.id,shiftOn:drawerFixture!.shiftOn,
+        closedOn:drawerFixture!.shiftOn,receiptDigest:'c'.repeat(64),
         openingCents:1000,receiptCount:1,recordedCashCents:3226,expectedCents:4226,countedCents:4220,varianceCents:-6,note:data.note};
       drawerFixture=null;return r.fulfill({status:201,json:drawerCloseFixture});
     }
@@ -1484,8 +1485,31 @@ test('cashier opens counted float, explicitly links cash, then blind seals and r
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Checkout',exact:true}).click();
  await checkout.getByText('My cash drawer shift',{exact:true}).click();
- await expect(closed.getByText('Close drawer-closed-fixture',{exact:true})).toBeVisible();
+ await expect(closed.getByText('Close 4f13f048-a76c-4673-9865-596c5db33ad9',{exact:true})).toBeVisible();
  await expect(checkout.getByRole('form',{name:'Open cash shift'})).toBeVisible();
+ const exportClose=closed.getByRole('button',{name:'Download sealed close for internal handoff'});
+ let reads=0,writes=0;
+ const mutation=(request:import('@playwright/test').Request)=>{
+   if(request.url().includes('/cash-shift')){
+     if(request.method()==='GET')reads++;else writes++;
+   }
+ };
+ page.on('request',mutation);
+ const [download]=await Promise.all([page.waitForEvent('download'),exportClose.click()]);
+ expect(download.suggestedFilename()).toBe('consignment-drawer-4f13f048-a76c-4673-9865-596c5db33ad9.json');
+ const stream=await download.createReadStream();const chunks=[];
+ for await(const chunk of stream)chunks.push(chunk);
+ const bytes=Buffer.concat(chunks).toString('utf8');
+ expect(JSON.parse(bytes)).toMatchObject({closeId:'4f13f048-a76c-4673-9865-596c5db33ad9',openingFloatCents:1000,
+   linkedCashCents:3226,linkedCashReceiptCount:1,expectedCents:4226,countedCents:4220,varianceCents:-6,exactCashReceiptDigest:'c'.repeat(64)});
+ expect(bytes).not.toContain('Direct blind count after close.');
+ expect(bytes).not.toContain('OUTSIDE-DRAWER-071');
+ expect(reads).toBe(1);expect(writes).toBe(0);
+ await page.route('**/industry-operations/cash-shift',route=>route.fulfill({json:{active:null,lastClose:null}}),{times:1});
+ let withheldDownloads=0;page.on('download',()=>{withheldDownloads++;});
+ await exportClose.click();
+ await expect(checkout.getByRole('alert').filter({hasText:'This exact sealed close no longer matches.'})).toBeVisible();
+ expect(reads).toBe(2);expect(writes).toBe(0);expect(withheldDownloads).toBe(0);
 });
 
 for(const lost of [false,true])test(lost?'cashier confirms the original checkout after a saved response is lost without recording twice':'scan and hold two items, record outside tender once, and reopen exact receipt',async({page})=>{
