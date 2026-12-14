@@ -110,6 +110,7 @@ export function ChurchServiceFollowupCoordinator({tenantId,service,records,disab
 type QueueTask={
   id:string;version:number;title:string;team:string;task:string;status:'assigned'|'acknowledged';
   ownerUserId:string;ownerCurrentMember:boolean;assignedAt:string;acknowledgedAt:string|null;
+  reassignment?:{archiveId:string;closeoutId:string}|null;lastReassignmentReceiptId?:string|null;
   due:{state:'overdue'|'due-today'|'upcoming'|'clock-unverified'|'date-unverified';dueDate:string|null;localToday:string|null;timeZone:string|null};
   source:{serviceId:string;archiveId:string;title:string;serviceVersion:number;date:string;time:string;closedAt:string}|null;
 };
@@ -128,14 +129,31 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
     catch(e){setError(e instanceof Error?e.message:'Could not verify the manager handoff queue.');}
     finally{busy.current=false;setWorking(false);}
   }
+  const [ownerReview,setOwnerReview]=useState<{taskId:string;version:number;requestId:string}|null>(null);
+  const [ownerReceipt,setOwnerReceipt]=useState('');
+  function reassign(event:FormEvent<HTMLFormElement>,row:QueueTask){
+    event.preventDefault();const values=new FormData(event.currentTarget);
+    if(!ownerReview||ownerReview.taskId!==row.id||ownerReview.version!==row.version||!row.reassignment||values.get('verifiedAdult')!=='on')return;
+    void load(async()=>{
+      const result=await api<{reassignmentReceiptId:string}>(tenantId,'/manager/task/'+row.id+'/reassign',{
+        expectedVersion:row.version,expectedOwnerId:row.ownerUserId,newOwnerId:String(values.get('newOwnerId')).trim(),
+        ...row.reassignment,requestId:ownerReview.requestId,verifiedAdult:true,confirmed:true,reason:String(values.get('reason')),
+      });
+      setOwnerReceipt(result.reassignmentReceiptId);setOwnerReview(null);
+      // A persisted reassignment makes the preceding owner and archive view stale.
+      setQueue(null);setArchive(null);
+      setQueue(await api(tenantId,'/manager/queue'));
+    });
+  }
   const next=queue?.tasks.find(row=>row.id===queue.nextDueId);
   return <details>
     <summary>Manager after-service handoff queue</summary>
     <p>Only recorded due dates are used. A task is overdue after its due date ends in the verified campus clock. No due time is assumed. Legacy services without a verified clock are listed separately.</p>
     <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
-      setQueue(null);setArchive(null);setQueue(await api(tenantId,'/manager/queue'));
+      setQueue(null);setArchive(null);setOwnerReview(null);setQueue(await api(tenantId,'/manager/queue'));
     })}>Load manager handoff queue</button>
     {error&&<p role="alert">{error}</p>}
+    {ownerReceipt&&<p role="status">Owner changed. Original archive and due date retained. Receipt {ownerReceipt}.</p>}
     {queue&&<section aria-label="Open after-service handoffs">
       <h3>Open after-service handoffs</h3>
       {queue.tasks.length===0?<p>No pending or acknowledged handoffs.</p>:<>
@@ -149,6 +167,23 @@ export function ChurchServiceFollowupQueue({tenantId,disabled}:{tenantId:string;
           <p>Exact owner account: {row.ownerUserId}{row.ownerCurrentMember?'':' · No current organization membership verified'}</p>
           <p>Assigned UTC: <time dateTime={row.assignedAt}>{row.assignedAt}</time>{row.acknowledgedAt&&<> · Acknowledged UTC: <time dateTime={row.acknowledgedAt}>{row.acknowledgedAt}</time></>}</p>
           <p>{row.task}</p>
+          {row.lastReassignmentReceiptId&&<p>Previous owner and acknowledgment retained in receipt {row.lastReassignmentReceiptId}.</p>}
+          {row.reassignment&&row.source&&!(ownerReview?.taskId===row.id&&ownerReview.version===row.version)&&
+            <button type="button" disabled={disabled||working} onClick={()=>setOwnerReview({taskId:row.id,version:row.version,requestId:crypto.randomUUID()})}>
+              Review staffing follow-up owner change</button>}
+          {row.reassignment&&row.source&&ownerReview?.taskId===row.id&&ownerReview.version===row.version&&
+            <form aria-label="Review exact follow-up reassignment" onSubmit={event=>reassign(event,row)}>
+              <p>Replace the current owner of task v{row.version}. The original workspace archive, prior acknowledgment and due date are kept.
+                The new owner must acknowledge. No notice is sent.</p>
+              <label>New verified owner account ID <input name="newOwnerId" required maxLength={36} autoComplete="off"/></label>
+              <label>Reason for reassigning <select name="reason" required defaultValue="">
+                <option value="">Choose a reason</option><option value="owner-unavailable">Owner unavailable</option>
+                <option value="owner-left-organization">Owner left the organization</option><option value="coverage-handoff">Staff coverage handoff</option>
+              </select></label>
+              <label><input name="verifiedAdult" type="checkbox" required/> I verified the intended adult owner and exact account.</label>
+              <button type="submit" disabled={disabled||working}>Confirm follow-up reassignment</button>
+              <button type="button" disabled={working} onClick={()=>setOwnerReview(null)}>Keep current owner</button>
+            </form>}
           {row.source?<><p>Archived source: {row.source.title} · {row.source.date} at {row.source.time} · source v{row.source.serviceVersion}</p>
             <button type="button" disabled={disabled||working} onClick={()=>void load(async()=>{
               setArchive(null);

@@ -80,3 +80,77 @@ test('Phone manager turns one sealed staffing exception into a private tracked f
   await expect(desk.getByRole('button',{name:'Review follow-up for Stage manager',exact:true})).toHaveCount(0);
   expect(commits).toBe(1);
 });
+
+
+test('390px manager retries an exact staffing reassignment without displaying the previous owner after confirmation',async({page})=>{
+  const origin='http://127.0.0.1:41968',tenant='church-followup-reassign-synthetic';
+  const path='/api/modules/church-ops/industry-operations/service-followups';
+  const oldOwner='00000000-0000-4000-a000-000000000001',newOwner='00000000-0000-4000-a000-000000000002';
+  const row={id:'task-one',version:7,title:'Review door safety',team:'Facilities',task:'Check side door closure',
+    status:'acknowledged',ownerUserId:oldOwner,ownerCurrentMember:false,assignedAt:'2027-12-05T15:00:00Z',
+    acknowledgedAt:'2027-12-05T15:30:00Z',reassignment:{archiveId:'original-archive',closeoutId:'sealed-closeout'},
+    due:{state:'overdue',dueDate:'2027-12-06',localToday:'2027-12-07',timeZone:'America/New_York'},
+    source:{serviceId:'archived-service',archiveId:'original-archive',title:'Original archived service',
+      serviceVersion:4,date:'2027-12-05',time:'10:00',closedAt:'2027-12-05T15:00:00Z'}};
+  const bundled=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {ChurchServiceFollowupQueue as Queue} from './src/components/industry/ChurchServiceFollowup';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Queue tenantId={${JSON.stringify(tenant)}} disabled={false}/>);
+  `},bundle:true,write:false,outfile:'church-exact-reassignment.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  let refreshes=0;
+  const writes:Record<string,unknown>[]=[];
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname===path+'/manager/queue'){
+      expect(req.method()).toBe('GET');refreshes++;
+      if(refreshes===2)return route.fulfill({status:503,json:{error:'Queue refresh unavailable.'}});
+      const current=refreshes===1?row:{...row,version:8,ownerUserId:newOwner,ownerCurrentMember:true,status:'assigned',
+        acknowledgedAt:null,lastReassignmentReceiptId:'verified-reassignment'};
+      return route.fulfill({json:{tasks:[current],nextDueId:row.id}});
+    }
+    if(url.pathname===path+'/manager/task/'+row.id+'/reassign'){
+      expect(req.method()).toBe('POST');writes.push(req.postDataJSON());
+      if(writes.length===1)return route.abort('failed');
+      expect(writes).toHaveLength(2);
+      return route.fulfill({json:{reassignmentReceiptId:'verified-reassignment'}});
+    }
+    throw Error('Unexpected follow-up request: '+url.pathname);
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  await page.addScriptTag({content:bundled.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+  await page.getByText('Manager after-service handoff queue',{exact:true}).click();
+  const load=page.getByRole('button',{name:'Load manager handoff queue',exact:true});
+  await load.click();
+  const queue=page.getByRole('region',{name:'Open after-service handoffs'});
+  await expect(queue).toContainText(oldOwner);
+  await queue.getByRole('button',{name:'Review staffing follow-up owner change'}).click();
+  const form=queue.getByRole('form',{name:'Review exact follow-up reassignment'});
+  await form.getByLabel('New verified owner account ID').fill(newOwner);
+  await form.getByLabel('Reason for reassigning').selectOption('owner-left-organization');
+  await form.getByRole('checkbox').check();
+  const submit=form.getByRole('button',{name:'Confirm follow-up reassignment'});
+  await submit.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(queue).toContainText(oldOwner);
+  await expect(form.getByLabel('New verified owner account ID')).toHaveValue(newOwner);
+  await submit.click();
+  await expect(page.getByRole('status').filter({hasText:'Owner changed. Original archive and due date retained.'})).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Queue refresh unavailable.');
+  await expect(queue).toHaveCount(0);
+  expect(writes[0]).toEqual(writes[1]);
+  expect(writes[0]).toEqual({expectedVersion:7,expectedOwnerId:oldOwner,newOwnerId:newOwner,
+    archiveId:'original-archive',closeoutId:'sealed-closeout',requestId:expect.stringMatching(/^[0-9a-f-]{36}$/),
+    verifiedAdult:true,confirmed:true,reason:'owner-left-organization'});
+  await load.click();
+  await expect(queue).toContainText(newOwner);
+  await expect(queue).toContainText('2027-12-06');
+  await expect(queue).not.toContainText(oldOwner);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
