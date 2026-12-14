@@ -127,6 +127,31 @@ test('HOA private policy index supersedes versions and distinct people control r
     assert.equal(closed.request.state,'closed');
     assert.equal(closed.document.revision,2);
     assert.equal(closed.events[1].responseRef,'PREPARED-RECORD-2');
+    const receiptPath=(id:string,version=3)=>req(id)+'/preparation-receipt?expectedVersion='+version;
+    const receipt=await call('GET',receiptPath(secondRequest),manager);
+    assert.equal(receipt.statusCode,200,receipt.body);
+    assert.equal(receipt.headers['cache-control'],'no-store');
+    assert.deepEqual(receipt.json(),{
+      schemaVersion:1,state:'internal-preparation-closed',requestId:secondRequest,requestVersion:3,
+      documentId,documentRevision:2,documentDigest:v2.json().digest,
+      closedEventId:closed.events[1].id,closedAt:closed.events[1].occurredAt,
+    });
+    assert.equal((await call('GET',receiptPath(secondRequest),reviewer)).body,receipt.body);
+    assert.equal((await call('GET',receiptPath(firstRequest),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath(secondRequest,2),manager)).statusCode,409);
+    assert.equal((await call('GET',receiptPath(secondRequest)+'&other=1',manager)).statusCode,400);
+    assert.equal((await call('GET',receiptPath(secondRequest),resident)).statusCode,404);
+    assert.equal((await call('GET',receiptPath(secondRequest),vendor)).statusCode,403);
+    assert.equal((await call('GET',receiptPath(secondRequest),outsider,undefined,outsider.currentTenantId)).statusCode,404);
+    const v3=await call('PUT',docPath+'/versions/'+randomUUID(),manager,{...body,expectedRevision:2,sourceRef:'PRIVATE-RECORD-300'});
+    assert.equal(v3.statusCode,201,v3.body);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).body,receipt.body);
+    const originals=await databasePool.query<{count:number}>('SELECT count(*)::int FROM hoa_internal_record_events WHERE tenant_id=$1 AND request_id=$2',[tenant,secondRequest]);
+    assert.equal(originals.rows[0].count,2);
+    await databasePool.query('UPDATE hoa_internal_record_events SET actor_id=$3 WHERE tenant_id=$1 AND request_id=$2 AND to_state=$4',
+      [tenant,secondRequest,manager.id,'closed']);
+    assert.equal((await call('GET',receiptPath(secondRequest),manager)).statusCode,409);
+
     assert.deepEqual((await call('GET','',reviewer)).json().preparationQueue,[]);
     const corrupt=randomUUID();
     assert.equal((await call('PUT',req(corrupt),manager,open)).statusCode,201);

@@ -1,3 +1,7 @@
+## 2026-12-14 - HOA redacted internal preparation receipt
+
+The assigned officer or requester can download a redacted JSON receipt only for the exact version of a closed internal preparation request. The API rechecks current role, exact source digest and original closure actor. The signed disposable HTTP regression and both 390px component cases passed. No document bytes, actual reference, delivery, legal record or new permission.
+
 ## 2026-12-14 - Pet exact staff safety request handoff
 
 A manager can open the existing private eligibility desk from one still-pending pre-visit safety request. The active tenant, request revision, booked visit revision and date/time, household and pet relation must all still match. Focus moves to the selected evidence; competing or stale results are withheld. Four 390px component workflow checks passed with synthetic fixtures. This is not household sign-in, auto-clearance, or release evidence.

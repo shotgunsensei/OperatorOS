@@ -15,6 +15,7 @@ const requestPath=z.object({requestId:uuid}).strict();
 const eventPath=z.object({requestId:uuid,eventId:uuid}).strict();
 const revision=z.number().int().min(1).max(9999);
 const reference=z.string().trim().min(4).max(100).regex(/^[A-Za-z0-9_. -]+$/);
+const receiptQuery=z.object({expectedVersion:z.string().regex(/^[1-9]\d{0,3}$/).transform(Number)}).strict();
 const record=z.object({title:z.string().trim().min(4).max(120),expectedRevision:revision.nullable(),sourceRef:reference,
   note:z.string().trim().min(8).max(300)}).strict();
 const open=z.object({documentId:uuid,revision,digest:z.string().regex(/^[a-f0-9]{64}$/),officerId:uuid,purpose:z.string().trim().min(10).max(600)}).strict();
@@ -62,6 +63,12 @@ export function registerPropertyPolicyRecordsRoutes(app:FastifyInstance,service=
   app.get(base+'/requests/:requestId',read,async(request,reply)=>{
     try{empty.parse(request.query);return await service.readRequest(actor(request),requestPath.parse(request.params).requestId);}
     catch(error){return sendError(reply,request,error);}
+  });
+  app.get(base+'/requests/:requestId/preparation-receipt',read,async(request,reply)=>{
+    try{
+      const {expectedVersion}=receiptQuery.parse(request.query);
+      return await service.preparationReceipt(actor(request),requestPath.parse(request.params).requestId,expectedVersion);
+    }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/requests/:requestId',write,async(request,reply)=>{
     try{

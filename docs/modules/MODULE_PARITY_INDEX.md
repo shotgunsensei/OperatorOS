@@ -1,3 +1,7 @@
+## 2026-12-14 - HOA redacted internal preparation receipt
+
+HOA internal records can produce a redacted closure receipt from the already authorized workflow. This is not a signed document, document upload, or release to a resident or outside party. HOA-16 remains partial.
+
 ## 2026-12-14 - Pet exact staff safety request handoff
 
 Pet staff safety request intake can jump to the exact existing appointment eligibility review. The navigation does not alter requests, holds, bookings or billing, and cannot imply household access or approval. PET-05 remains partial.

@@ -270,6 +270,25 @@ export function propertyPolicyRecordsService(pool:Pick<Pool,'connect'>){
           canWithdraw:r.requester_id===actor.userId&&(r.state==='open'||r.state==='working')};
       });
     },
+    preparationReceipt(actor:PropertyActor,id:string,expectedVersion:number){
+      return managed(actor,async db=>{
+        const r=await getReq(db,actor.tenantId,id);
+        const isOfficer=Boolean(r?.officer_id===actor.userId&&await officer(db,actor.tenantId,actor.userId));
+        if(!r||!allowed(r,actor,isOfficer))throw missing();
+        if(r.state!=='closed'||r.version!==expectedVersion||!r.officer_id||r.requester_id===r.officer_id)throw conflict();
+        const {original}=await verifiedRequestSource(db,actor.tenantId,r);
+        const {rows}=await db.query<Pick<Event,'event_id'|'actor_id'|'occurred_at'>>( `
+          SELECT event_id,actor_id,occurred_at FROM hoa_internal_record_events
+          WHERE tenant_id=$1 AND request_id=$2 AND expected_version=$3 AND to_state='closed' AND response_ref IS NOT NULL
+        `,[actor.tenantId,id,expectedVersion-1]);
+        const closed=rows[0];
+        if(rows.length!==1||closed.actor_id!==r.officer_id)throw conflict();
+        // Identifiers and dates only: this is not a copy of the record or proof of delivery.
+        return {schemaVersion:1,state:'internal-preparation-closed' as const,requestId:r.request_id,requestVersion:r.version,
+          documentId:r.document_id,documentRevision:original.revision,documentDigest:r.requested_digest,
+          closedEventId:closed.event_id,closedAt:closed.occurred_at};
+      });
+    },
     move(actor:PropertyActor,id:string,key:string,input:{expectedVersion:number;state:Move;note:string;responseRef:string|null}){
       return managed(actor,async db=>{
         const r=await getReq(db,actor.tenantId,id,'write');

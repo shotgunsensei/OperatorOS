@@ -15,6 +15,8 @@ type Detail={request:Entry;document:Doc;requestedVersionSuperseded?:boolean;canS
   events:Array<{id:string;state:State;note:string;responseRef:string|null;occurredAt:string}>};
 type Overview={documents:Doc[];requests:Entry[];officers:Array<{id:string;name:string}>;
  preparationQueue?:QueueRow[];queueWithheld?:boolean;moreAssigned?:boolean};
+type PreparationReceipt={schemaVersion:1;state:'internal-preparation-closed';requestId:string;requestVersion:number;
+  documentId:string;documentRevision:number;documentDigest:string;closedEventId:string;closedAt:string};
 type Draft={path:string;body:unknown;type:'save'|'request'|'status';id:string;target:'document'|'request'};
 const statuses={open:'Open',working:'In preparation',closed:'Closed internally',withdrawn:'Withdrawn'};
 const errors:Record<number,string>={400:'Check the internal record fields. References are plain IDs, not links.',
@@ -108,6 +110,27 @@ function Desk({tenantId}:{tenantId:string}){
         return;
       }
       focusPrepared.current=true;setDetail(exact);
+    });
+  }
+  function downloadPreparationReceipt(){
+    if(active.current||pending.current||detail?.request.state!=='closed')return;
+    const selected=detail.request,chosen=detail.document;
+    const closure=detail.events.filter(event=>event.state==='closed');
+    if(closure.length!==1)return;
+    void run(async signal=>{
+      const {schemaVersion,state,requestId,requestVersion,documentId,documentRevision,documentDigest,closedEventId,closedAt}=
+        await request<PreparationReceipt>(tenantId,'/requests'+ref(selected.id)+'/preparation-receipt?expectedVersion='+selected.version,signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      if(schemaVersion!==1||state!=='internal-preparation-closed'||requestId!==selected.id||requestVersion!==selected.version||
+        documentId!==selected.documentId||documentId!==chosen.id||documentRevision!==selected.requestedRevision||
+        documentRevision!==chosen.revision||documentDigest!==selected.requestedDigest||documentDigest!==chosen.digest||
+        closedEventId!==closure[0].id||closedAt!==closure[0].occurredAt)throw new RecordError(409);
+      const blob=new Blob([JSON.stringify({schemaVersion,state,requestId,requestVersion,documentId,documentRevision,documentDigest,closedEventId,closedAt},null,2)+'\n'],
+        {type:'application/json'});
+      const url=URL.createObjectURL(blob);
+      const anchor=document.createElement('a');anchor.href=url;anchor.download='hoa-internal-preparation-receipt.json';anchor.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setNote('Internal receipt downloaded. No document was released or sent.');
     });
   }
   function save(draft:Draft){
@@ -224,6 +247,9 @@ function Desk({tenantId}:{tenantId:string}){
       {detail.canStart&&stateForm('working','Start preparation')}
       {detail.canClose&&stateForm('closed','Record internal closure')}
       {detail.canWithdraw&&stateForm('withdrawn','Withdraw my request')}
+      {detail.request.state==='closed'&&detail.events.filter(event=>event.state==='closed').length===1&&
+        <div><button type="button" style={buttonStyles.secondary} disabled={locked}
+          onClick={downloadPreparationReceipt}>Download redacted preparation receipt</button></div>}
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>chooseRequest(detail.request.id)}>Reload request status</button>
     </section>}
   </section>;

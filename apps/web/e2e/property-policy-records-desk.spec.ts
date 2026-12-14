@@ -9,7 +9,7 @@ const tenantId=randomUUID();
 
 
 async function installBundle(context:BrowserContext, fixture:(request:{
-  path:string;method:string;headers:Record<string,string>;body:unknown;
+  path:string;method:string;headers:Record<string,string>;body:unknown;query:URLSearchParams;
 })=>{status:number;body?:unknown;abort?:boolean}) {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
@@ -32,7 +32,7 @@ async function installBundle(context:BrowserContext, fixture:(request:{
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
     if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
-    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body,query:url.searchParams});
     if(result.abort)return route.abort('failed');
     return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
   });
@@ -138,4 +138,48 @@ test('390px policy index preserves old version during private request and scoped
   await expect(page.getByText('Status: Withdrawn',{exact:true})).toBeVisible();
   expect(withdrawals).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px HOA close receipt is exact, redacted, and not a document release',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const requestId=randomUUID(),documentId=randomUUID(),closedEventId=randomUUID(),documentDigest='1'.repeat(64),
+    closedAt='2027-01-01T12:00:00.000Z';
+  const doc={id:documentId,title:'Synthetic private policy',revision:1,sourceRef:'INTERNAL-PRIVATE-REF',
+    note:'Private note',digest:documentDigest};
+  const selected={id:requestId,documentId,requestedRevision:1,requestedDigest:documentDigest,
+    purpose:'A private request purpose',state:'closed',version:3};
+  const receipt={schemaVersion:1,state:'internal-preparation-closed',requestId,requestVersion:3,documentId,
+    documentRevision:1,documentDigest,closedEventId,closedAt};
+  let wrongDigest=true,attempts=0,downloads=0;
+  page.on('download',()=>downloads++);
+  await installBundle(context,({path,method,headers,query})=>{
+    expect(method).toBe('GET');
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='')return {status:200,body:{documents:[{...doc,revision:2,digest:'2'.repeat(64)}],requests:[selected],officers:[]}};
+    if(path==='/requests/'+requestId)return {status:200,body:{request:selected,document:doc,
+      requestedVersionSuperseded:true,canStart:false,canClose:false,canWithdraw:false,
+      events:[{id:closedEventId,state:'closed',note:'Internal event note',responseRef:'PRIVATE-PREP',occurredAt:closedAt}]}};
+    if(path==='/requests/'+requestId+'/preparation-receipt'){
+      expect(Object.fromEntries(query)).toEqual({expectedVersion:'3'});
+      attempts++;
+      return {status:200,body:{...receipt,documentDigest:wrongDigest?'2'.repeat(64):documentDigest,hiddenNote:'Never export extra fields'}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByLabel('Open my internal request').selectOption(requestId);
+  const timeline=page.getByRole('region',{name:'Internal request timeline'});
+  const download=timeline.getByRole('button',{name:'Download redacted preparation receipt',exact:true});
+  await download.click();
+  await expect(page.getByRole('alert')).toContainText('This version or status changed');
+  expect(downloads).toBe(0);
+  wrongDigest=false;
+  const [file]=await Promise.all([page.waitForEvent('download'),download.click()]);
+  expect(file.suggestedFilename()).toBe('hoa-internal-preparation-receipt.json');
+  const bytes:Buffer[]=[];
+  for await(const chunk of await file.createReadStream())bytes.push(Buffer.from(chunk));
+  expect(JSON.parse(Buffer.concat(bytes).toString('utf8'))).toEqual(receipt);
+  await expect(page.getByText('Internal receipt downloaded. No document was released or sent.')).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(await timeline.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
