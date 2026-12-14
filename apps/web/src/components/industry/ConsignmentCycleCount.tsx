@@ -3,6 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentDiscrepancyReview from './ConsignmentDiscrepancyReview';
+import {findHandoffTag} from './consignment-handoff-tag';
 import {matchConsignmentTag} from './consignment-label';
 import {type IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
@@ -14,6 +15,29 @@ const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 function savedLines(value:unknown):Array<{id:string;sku:string;title:string;version:number;observation:Observation}> {
   if(typeof value!=='string')return [];
   try{return JSON.parse(value);}catch{return [];}
+}
+function SealedCountItems({record,ops,canEdit}:{record:IndustryRecord;ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}){
+ const [input,setInput]=useState(''),[query,setQuery]=useState('');
+ const lines=savedLines(record.data.lines);
+ const tag=query&&query===input.trim()?findHandoffTag(lines,query):null;
+ const line=tag?.status==='unique'?lines.find(x=>x.id===tag.id&&x.observation==='missing'):undefined;
+ const exact=line?ops.records.filter(x=>x.tenantId===record.tenantId&&x.kind==='stock_item'&&
+   String(x.data.sku).trim().toUpperCase()===line.sku.toUpperCase()):[];
+ const eligible=!!line&&exact.length===1&&exact[0].id===line.id&&exact[0].version===line.version&&exact[0].status==='on_floor';
+ return <>
+  {lines.some(x=>x.observation==='missing')&&<form aria-label="Find missing item in this sealed count" onSubmit={event=>{event.preventDefault();setQuery(input.trim());}}>
+   <label>Scan a missing-item tag <input value={input} onChange={e=>{setInput(e.target.value);setQuery('');}} required maxLength={48}
+    autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search"/></label>{' '}
+   <button type="submit" disabled={!input.trim()}>Find exact missing item</button>{' '}
+   {input&&<button type="button" onClick={()=>{setInput('');setQuery('');}}>Clear missing-item lookup</button>}
+  </form>}
+  {input&&<p role="status">{!tag?'Submit the tag to check this sealed count.':!line?'No single missing item matches in this sealed count.':
+   eligible?'Exact missing item found. Verify the physical finding before recording it.':'This stock tag is stale or ambiguous. No review was opened.'}</p>}
+  <ul>{(input?(eligible&&line?[line]:[]):lines).map(line=><li key={line.id}>
+   {line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}
+   {line.observation==='missing'&&<ConsignmentDiscrepancyReview count={record} line={line} ops={ops} canEdit={canEdit} initiallyOpen={!!input}/>}
+  </li>)}</ul>
+ </>;
 }
 export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean}) {
   const stock=ops.records.filter(item=>item.kind==='stock_item');
@@ -122,10 +146,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <summary>{String(record.data.reference)} · Expected {String(record.data.expectedCount)} · Present {String(record.data.seenCount)} · Missing {String(record.data.missingCount)}</summary>
         <p>Count {record.id}</p>
         {Boolean(record.data.discrepancy)&&<p>{String(record.data.discrepancy)}</p>}
-        <ul>{savedLines(record.data.lines).map(line=><li key={line.id}>
-          {line.sku} · {line.title} · {line.observation==='seen'?'Present':'Missing'}
-          {line.observation==='missing'&&<ConsignmentDiscrepancyReview count={record} line={line} ops={ops} canEdit={canEdit}/>}
-        </li>)}</ul>
+        <SealedCountItems key={record.version} record={record} ops={ops} canEdit={canEdit}/>
       </details>)}
     </section>
   </section>;

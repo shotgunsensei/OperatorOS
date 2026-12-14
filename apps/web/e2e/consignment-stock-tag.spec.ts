@@ -1023,8 +1023,15 @@ test('independent manager records a missing-item recount without stock changes a
  await counts.getByText('COUNT-SELF · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
  await expect(counts.getByText('A different manager must independently review this missing item.')).toBeVisible();
  await counts.getByText('COUNT-OTHER · Expected 1 · Present 0 · Missing 1',{exact:true}).click();
- await counts.getByText('Record independent recount',{exact:true}).click();
+ const lookup=counts.getByRole('form',{name:'Find missing item in this sealed count'}).last();
+ const tag=lookup.getByLabel('Scan a missing-item tag');
+ await tag.fill('RECOUNT');await tag.press('Enter');
+ await expect(counts.getByText('No single missing item matches in this sealed count.')).toBeVisible();
+ expect(rows.filter(r=>r.kind==='cycle_discrepancy_review')).toHaveLength(0);
+ await tag.fill('recount-dish');await tag.press('Enter');
  const review=counts.getByRole('form',{name:'Review missing item RECOUNT-DISH'});
+ await expect(review).toBeVisible();
+ expect(rows.filter(r=>r.kind==='cycle_discrepancy_review')).toHaveLength(0);
  await review.getByLabel('Recount result').selectOption('still_missing');
  await review.getByLabel('Recount evidence reference').fill('RECOUNT-PHONE-001');
  await review.getByLabel('What did you verify?').fill('Checked both floor bins and the fitting-room shelf.');
