@@ -93,7 +93,9 @@ export function registerConsignmentDrawerSourceReview(app:FastifyInstance,hasMan
       const receipts=shape?await tx.select().from(items).where(and(...scope,eq(items.itemType,receiptType),
         sql`${items.data}->>'drawerShiftId' = ${shape.shiftId}`)).limit(max+1):[];
       const proof=verifyConsignmentDrawerSources(close,shift,receipts);
-      return {ok:true as const,archive:projection(close),proof:{...proof,lines:proof.lines.slice(offset,offset+pageSize),
+      const selected=projection(close);
+      const exactArchive={...selected,archive:selected.archive&&shape?{...selected.archive,receiptDigest:shape.receiptDigest}:null};
+      return {ok:true as const,archive:exactArchive,proof:{...proof,lines:proof.lines.slice(offset,offset+pageSize),
         nextOffset:proof.lines.length>offset+pageSize?offset+pageSize:null}};
     },{isolationLevel:'repeatable read',accessMode:'read only'});
     if(!result.ok)return reply.code(result.status).send({error:result.error});

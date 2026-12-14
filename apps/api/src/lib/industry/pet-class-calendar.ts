@@ -34,6 +34,18 @@ export function petClassAttendanceWindow(data:Record<string,unknown>){
   }catch{return null;}
 }
 
+// A standalone legacy row has no authoritative time zone: require at least
+// two UTC dates of headroom, rather than guessing a same-day start instant.
+export function isDefinitelyUpcomingPetClass(data:Record<string,unknown>,now:number){
+  if(!Number.isFinite(now))return false;
+  const occurrence=petClassAttendanceWindow(data);
+  if(occurrence!=='legacy')return occurrence!==null&&occurrence.start>now;
+  const date=data.date;
+  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return false;
+  const civil=Date.parse(date+'T00:00:00Z');
+  return Number.isFinite(civil)&&new Date(civil).toISOString().slice(0,10)===date&&civil>=Math.floor(now/day)*day+2*day;
+}
+
 export function planPetClassSeries(startsOn:string,startTime:string,timeZone:string,sessions:number,durationMinutes=0) {
   const startDay=Date.parse(startsOn+'T00:00:00Z');
   if(!Number.isFinite(startDay)||new Date(startDay).toISOString().slice(0,10)!==startsOn||

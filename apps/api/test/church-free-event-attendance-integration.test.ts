@@ -136,7 +136,10 @@ test('Manager observes an exact confirmed linked adult seat without affecting ca
     assert.equal(check(await api(b,self),200).events[0].registrationStatus,'waitlisted');
     const retained=check(await list(),200).records as Array<{kind:string}>;
     assert.equal(retained.some(row=>row.kind==='church_free_event_attendance'),false);
-    check(await api(owner,self+'/'+draft.id+'/coordinator/remove',{registrationId:key.registrationId}),200);
+    const removalQueue=check(await api(owner,self+'/'+draft.id+'/coordinator'),200);
+    const removable=removalQueue.registrations.find((r:{id:string})=>r.id===key.registrationId);
+    check(await api(owner,self+'/'+draft.id+'/coordinator/remove',{registrationId:removable.id,eventVersion:removalQueue.eventVersion,
+      registrationVersion:removable.version,expectedStatus:removable.status,confirmed:true}),200);
     assert.deepEqual(check(await api(owner,attend),200).receipts,[saved]);
     assert.equal(check(await api(owner,attend),200).confirmedCount,0);
     assert.equal(check(await api(b,self),200).events[0].registrationStatus,'waitlisted');

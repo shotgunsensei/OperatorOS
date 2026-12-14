@@ -55,7 +55,7 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
   }
   return <details aria-label="Private class makeup review" style={styles.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Group class makeups</summary>
-    <p>Review one replacement for a missed, completed class session. A review does not hold a seat. Normal clearance, capacity and standby order still apply. No charge, package use or message is recorded.</p>
+    <p>Review one replacement for a missed, completed class session. A review does not hold a seat. Approval requires a verified upcoming start; for a standalone class without a time zone, choose a date at least two calendar days ahead (UTC). Normal clearance, capacity and standby order still apply. No charge, package use or message is recorded.</p>
     {missed.length===0&&<p>No unreviewed no-shows from completed classes.</p>}
     {canWrite&&missed.length>0&&<form aria-label="Review a makeup seat" style={styles.fields} onSubmit={event=>void plan(event)}>
       <label style={styles.label}>Original missed seat<select value={selected} onChange={event=>setSelected(event.target.value)} required style={styles.input}>

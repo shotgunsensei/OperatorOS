@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
+import {sameSealedDrawer,type SealedDrawerPin} from './consignment-drawer-proof-pin';
 const pane={...cardStyle,padding:space.sm,minWidth:0,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const path='/api/modules/consignment/industry-operations/drawer-source-review';
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -26,12 +27,14 @@ async function local<T>(tenantId:string,tail:string,signal:AbortSignal){
   if(!res.ok)throw new Error(typeof data.error==='string'?data.error:'Could not verify retained receipts.');
   return data as T;
 }
-export default function ConsignmentDrawerSourceReview({tenantId}:{tenantId:string}){
+export default function ConsignmentDrawerSourceReview({tenantId,exact}:{tenantId:string;exact?:SealedDrawerPin}){
   const [page,setPage]=useState<List|null>(null),[result,setResult]=useState<Proof|null>(null),[selected,setSelected]=useState('');
   const [archiveOffset,setArchiveOffset]=useState(0),[lineOffset,setLineOffset]=useState(0);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   const current=useRef<AbortController|null>(null);
+  const proofTitle=useRef<HTMLHeadingElement>(null);
   useEffect(()=>()=>current.current?.abort(),[]);
+  useEffect(()=>{if(exact&&result)proofTitle.current?.focus();},[exact,result]);
   async function request<T>(tail:string,received:(value:T)=>void){
     current.current?.abort();
     const ctl=new AbortController();current.current=ctl;setBusy(true);setError('');
@@ -45,18 +48,23 @@ export default function ConsignmentDrawerSourceReview({tenantId}:{tenantId:strin
   }
   const close=page?.records.find(record=>record.id===selected);
   function detail(offset:number){
-    if(!close)return;
+    const target=exact??close;
+    if(!target)return;
     setResult(null);
-    void request<Proof>('/'+encodeURIComponent(close.id)+'?version='+close.version+'&offset='+offset,value=>{
-      if(value.archive.id!==close.id||value.archive.version!==close.version)throw new Error('The response did not match this exact close.');
+    void request<Proof>('/'+encodeURIComponent(target.id)+'?version='+target.version+'&offset='+offset,value=>{
+      if(exact?!sameSealedDrawer(exact,value?.archive):value?.archive?.id!==target.id||value?.archive?.version!==target.version)
+        throw new Error('The response did not match this exact close. Receipt evidence was withheld.');
       setLineOffset(offset);setResult(value);
     });
   }
   const archive=result?.archive.archive;
-  return <details style={pane}>
-    <summary>Review original receipts for a closed drawer</summary>
-    <p>Compare one rotated close with the exact cash receipts it sealed. This review does not change the count, contact a provider or certify a bank deposit.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>load(0)}>Load recent closed drawers</button>
+  const Panel=exact?'section':'details';
+  return <Panel style={pane} aria-label={exact?'Exact drawer source evidence':undefined}>
+    {exact?<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>detail(0)}>Verify receipts for this sealed variance</button>:<>
+      <summary>Review original receipts for a closed drawer</summary>
+      <p>Compare one rotated close with the exact cash receipts it sealed. This review does not change the count, contact a provider or certify a bank deposit.</p>
+      <button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>load(0)}>Load recent closed drawers</button>
+    </>}
     {busy&&<p role="status">Checking original drawer evidence.</p>}{error&&<p role="alert">{error}</p>}
     {page&&<>
       {!page.records.length&&<p>No closed drawers found.</p>}
@@ -75,7 +83,7 @@ export default function ConsignmentDrawerSourceReview({tenantId}:{tenantId:strin
       {page.nextOffset!==null&&<button style={buttonStyles.secondary} disabled={busy} onClick={()=>load(page.nextOffset!)}>Older closed drawers</button>}
     </>}
     {result&&<section aria-label="Sealed drawer receipt proof" style={pane}>
-      <h3>Sealed drawer receipt proof</h3>
+      <h3 ref={proofTitle} tabIndex={exact?-1:undefined}>Sealed drawer receipt proof</h3>
       {archive&&<ul>
         <li>Opening float: {money(archive.openingCents)}</li><li>Recorded cash: {money(archive.recordedCashCents)}</li>
         <li>Expected at close: {money(archive.expectedCents)}</li><li>Actually counted: {money(archive.countedCents)}</li>
@@ -91,5 +99,5 @@ export default function ConsignmentDrawerSourceReview({tenantId}:{tenantId:strin
       {lineOffset>0&&<button disabled={busy} style={buttonStyles.secondary} onClick={()=>detail(Math.max(0,lineOffset-20))}>Previous receipts</button>}
       {result.proof.nextOffset!==null&&<button disabled={busy} style={buttonStyles.secondary} onClick={()=>detail(result.proof.nextOffset!)}>Next receipts</button>}
     </section>}
-  </details>;
+  </Panel>;
 }

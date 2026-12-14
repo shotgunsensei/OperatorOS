@@ -1375,6 +1375,36 @@ test('pet manager reviews a missed group class then issues exactly one uncharged
   expect(records.find(item=>item.id==='missed')?.status).toBe('no_show');
 });
 
+test('Pet manager sees an elapsed makeup was not issued on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('pet','pet_profile','Moss','active',{}),
+    row('source','group_class','Leash foundations','completed',{classLabel:'Leash foundations',date:'2027-11-21',startTime:'14:00'}),
+    row('target','group_class','Leash foundations','open',{classLabel:'Leash foundations',date:'2027-11-22',startTime:'14:00'}),
+    row('missed','class_enrollment','Class reservation','no_show',{classId:'source',petId:'pet'}),
+    row('makeup-elapsed','class_makeup','Class makeup review','draft',{classLabel:'Leash foundations',
+      petId:'pet',targetClassId:'target',sourceEnrollmentId:'missed',sourceDate:'2027-11-21',targetDate:'2027-11-22'}),
+  ];
+  await openFixture(page,'pet',records);
+  const attempts:unknown[]=[];
+  await page.route('**/industry-operations/makeup-elapsed',async r=>{
+    expect(r.request().method()).toBe('PATCH');
+    attempts.push(r.request().postDataJSON());
+    return r.fulfill({status:409,json:{error:'Issue a makeup only for a verified upcoming class. No seat was reserved.'}});
+  });
+  const desk=page.getByLabel('Private class makeup review');
+  await desk.getByText('Group class makeups',{exact:true}).click();
+  await expect(desk.getByText(/Approval requires a verified upcoming start/)).toBeVisible();
+  const proof=desk.getByRole('article',{name:'Leash foundations makeup'});
+  page.once('dialog',dialog=>void dialog.accept());
+  await proof.getByRole('button',{name:'Approve makeup seat'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'No seat was reserved.'})).toBeVisible();
+  await expect(proof.getByText(/no seat held/)).toBeVisible();
+  await expect(proof.getByText(/Makeup was issued/)).toHaveCount(0);
+  expect(attempts).toEqual([{status:'approved',expectedVersion:1}]);
+  expect(records.filter(item=>item.kind==='class_enrollment'&&item.data.classId==='target')).toHaveLength(0);
+});
+
 test('Pet manager cancels an exact unused makeup seat on a phone without reissue',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const date='2027-10-12';

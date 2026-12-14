@@ -20,7 +20,8 @@ const increase=z.object({eventVersion:z.number().int().positive().max(2_147_483_
   expectedCapacity:z.number().int().min(1).max(200),capacity:z.number().int().min(2).max(200),
   requestId:uuid,seatLimitVerified:z.literal(true),confirmed:z.literal(true),
   reason:z.enum(['more-staffed-seats','seating-plan-reviewed','operational-limit-raised'])}).strict();
-const remove=z.object({registrationId:uuid}).strict();
+const remove=z.object({registrationId:uuid,eventVersion:z.number().int().positive().max(2_147_483_647),
+  registrationVersion:z.number().int().positive().max(2_147_483_646),expectedStatus:z.enum(['waitlisted','confirmed']),confirmed:z.literal(true)}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
   return {tenantId:tenantContext.tenantId,userId:user.id};
@@ -170,11 +171,11 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
       managerOnly(request);
       const actor=auth(request),{eventId}=params.parse(request.params);
       return await db.transaction(async tx=>{
-        await lock(tx,actor.tenantId);await event(tx,actor,eventId);
-        const rows=await tx.select({id:items.id,status:items.status,userId:items.createdByUserId}).from(items)
+        await lock(tx,actor.tenantId);const selected=await event(tx,actor,eventId);
+        const rows=await tx.select({id:items.id,version:items.version,status:items.status,userId:items.createdByUserId}).from(items)
           .where(and(...registration(actor,eventId),inArray(items.status,['confirmed','waitlisted']))).orderBy(asc(items.createdAt),asc(items.id)).limit(401);
         if(rows.length>400)throw new Refusal(409,'This queue exceeds the coordinator view limit.');
-        return {registrations:rows};
+        return {eventId,eventVersion:selected.version,registrations:rows};
       });
     } catch(e) {return fail(reply,e);}
   });
@@ -218,12 +219,17 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
   app.post(base+'/:eventId/coordinator/remove',managers,async(request,reply)=>{
     try {
       managerOnly(request);
-      const actor=auth(request),{eventId}=params.parse(request.params),{registrationId}=remove.parse(request.body);
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();
+      const actor=auth(request),{eventId}=params.parse(request.params),input=remove.parse(request.body);
       return await db.transaction(async tx=>{
-        await lock(tx,actor.tenantId);const selected=await event(tx,actor,eventId);
-        const [row]=await tx.select().from(items).where(and(...registration(actor,eventId),eq(items.id,registrationId),
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const selected=await event(tx,actor,eventId);
+        const [row]=await tx.select().from(items).where(and(...registration(actor,eventId),eq(items.id,input.registrationId),
           inArray(items.status,['confirmed','waitlisted']))).limit(1);
         if(!row)throw missing();
+        if(selected.version!==input.eventVersion||row.version!==input.registrationVersion||row.status!==input.expectedStatus)
+          throw new Refusal(409,'This registration or event changed. Reload the queue and review its current seat status.');
         const closed=await cancelRegistration(tx,actor,selected,row);
         return {registrationId:closed.id,status:closed.status};
       });

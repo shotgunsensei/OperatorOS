@@ -10,7 +10,7 @@ import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 const base='/api/modules/church-ops/industry-operations/free-events';
 type Event={id:string;title:string;date:string;time:string;location:string;version:number;status:'open'|'closed';
   registrationStatus:'confirmed'|'waitlisted'|null;registrationId:string|null};
-type Registration={id:string;status:'confirmed'|'waitlisted';userId:string};
+type Registration={id:string;version:number;status:'confirmed'|'waitlisted';userId:string};
 type Command={eventId:string;eventVersion:number;action:'register'|'cancel';requestId:string};
 class Failure extends Error {constructor(readonly status:number,message:string){super(message);}}
 async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
@@ -29,15 +29,16 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
   reload:()=>void;onCapacityReceipt:(receipt:ChurchCapacityReceipt)=>void;
 }) {
-  const [queue,setQueue]=useState<{eventId:string;rows:Registration[]}|null>(null);
+  const [queue,setQueue]=useState<{eventId:string;eventVersion:number;rows:Registration[]}|null>(null);
   const [confirm,setConfirm]=useState('');
   const [capacityReview,setCapacityReview]=useState<{id:string;version:number;requestId:string}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
   const busy=useRef(false);
   const events=records.filter(row=>row.kind==='church_free_event');
   const refresh=async(eventId:string)=>{
-    const result=await request<{registrations:Registration[]}>(tenantId,'/'+eventId+'/coordinator');
-    setQueue({eventId,rows:result.registrations});setConfirm('');
+    const result=await request<{eventId:string;eventVersion:number;registrations:Registration[]}>(tenantId,'/'+eventId+'/coordinator');
+    if(result.eventId!==eventId||!Number.isSafeInteger(result.eventVersion)||result.eventVersion<1||!Array.isArray(result.registrations))throw new Error('Reload the exact event queue before reviewing a removal.');
+    setQueue({eventId,eventVersion:result.eventVersion,rows:result.registrations});setConfirm('');
   };
   async function transact(action:()=>Promise<void>) {
     if(busy.current||disabled)return;
@@ -104,10 +105,22 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
       {queue?.eventId===row.id&&<section aria-label="Coordinator queue">
         <p>{queue.rows.filter(r=>r.status==='confirmed').length} confirmed · {queue.rows.filter(r=>r.status==='waitlisted').length} waitlisted</p>
         <ul>{queue.rows.map(r=><li key={r.id}>Account {r.userId} · {r.status}
-          <button type="button" disabled={disabled||queueWorking} onClick={()=>setConfirm(r.id)}>Review removal</button>
-          {confirm===r.id&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(async()=>{
-            await request(tenantId,'/'+row.id+'/coordinator/remove',{registrationId:r.id});await refresh(row.id);
-          })}>Remove this registration</button>}
+          <button type="button" disabled={disabled||queueWorking||queue.eventVersion!==row.version||!Number.isSafeInteger(r.version)||r.version<1} onClick={()=>setConfirm(r.id)}>Review removal</button>
+          {confirm===r.id&&<section aria-label="Confirm exact registration removal">
+            <p>{r.status==='confirmed'?'Remove this confirmed seat? If registration is still open, the next eligible waiting account can be promoted.':
+              'Remove only this waitlist entry? This does not give up a confirmed seat.'}</p>
+            <button type="button" disabled={disabled||queueWorking||queue.eventVersion!==row.version} onClick={()=>void transact(async()=>{
+              try{
+                await request(tenantId,'/'+row.id+'/coordinator/remove',{registrationId:r.id,eventVersion:queue.eventVersion,
+                  registrationVersion:r.version,expectedStatus:r.status,confirmed:true});
+              }catch(e){
+                if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setQueue(null);setConfirm('');}
+                throw e;
+              }
+              await refresh(row.id);
+            })}>Remove this registration</button>
+            <button type="button" disabled={queueWorking} onClick={()=>setConfirm('')}>Keep registration</button>
+          </section>}
         </li>)}</ul>
       </section>}
     </article>)}

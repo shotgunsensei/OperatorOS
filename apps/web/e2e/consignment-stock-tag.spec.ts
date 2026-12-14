@@ -1295,6 +1295,38 @@ test('manager opens balanced closed drawer exact source and incomplete close on 
  await expect(proof.getByText(/SYNTH-DRAWER-CASH/)).toHaveCount(0);
  await expect(proof.getByText('Over or short: -$0.06',{exact:true})).toBeVisible();
 });
+test('manager checks retained receipts directly against the currently selected sealed variance on a phone',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await start(page,'drawer-direct-proof-phone',[]);
+ let bad=false;
+ const paths:string[]=[];
+ await page.route('**/industry-operations/drawer-source-review**',async route=>{
+   const url=new URL(route.request().url());
+   paths.push(route.request().method()+' '+url.pathname.split('/').at(-1)+url.search);
+   expect(route.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+   await route.fulfill({json:{
+     archive:{id:'blind-fixture',version:1,archive:{shiftOn:'2026-12-12',closedOn:'2026-12-12',
+       openingCents:1000,recordedCashCents:3226,expectedCents:4226,countedCents:4220,varianceCents:-6,receiptCount:1,
+       receiptDigest:(bad?'b':'a').repeat(64)}},
+     proof:{status:'verified',receiptCount:1,foundCount:1,missingCount:0,nextOffset:null,
+       lines:[{id:'proof-receipt',recordedOn:'2026-12-12',tenderReference:bad?'WRONG-EVIDENCE':'SYNTH-EXACT-SOURCE',cents:3226}]},
+   }});
+ });
+ await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
+ const desk=page.getByRole('region',{name:'Drawer discrepancy reviews'});
+ await desk.getByText('Needs first manager review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ const exact=desk.getByRole('region',{name:'Exact drawer source evidence'}).filter({visible:true});
+ const action=exact.getByRole('button',{name:'Verify receipts for this sealed variance'});
+ await action.click();
+ await expect(exact.getByText('SYNTH-EXACT-SOURCE',{exact:false})).toBeVisible();
+ await expect(exact.getByRole('heading',{name:'Sealed drawer receipt proof'})).toBeFocused();
+ bad=true;
+ await action.click();
+ await expect(exact.getByRole('alert')).toContainText('Receipt evidence was withheld.');
+ await expect(exact.getByRole('region',{name:'Sealed drawer receipt proof'})).toHaveCount(0);
+ await expect(exact.getByText('WRONG-EVIDENCE',{exact:false})).toHaveCount(0);
+ expect(paths).toEqual(['GET blind-fixture?version=1&offset=0','GET blind-fixture?version=1&offset=0']);
+});
 test('independent manager reviews exact sealed drawer discrepancy on a phone and does not edit the count',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows:Row[]=[];

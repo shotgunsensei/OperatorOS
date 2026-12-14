@@ -56,7 +56,20 @@ test('signed manager releases one verified unused makeup while retaining origina
     };
     const first=await issue(pet,'Synthetic course',next,'10:00');
     const used=await issue(usedPet,'Used course',next,'11:00');
-    const uncertain=await issue(usedPet,'Near-term legacy course',tomorrow,'12:00');
+    const nearSource=await cls('Near-term legacy course',start,'12:00');
+    const nearTarget=await cls('Near-term legacy course',tomorrow,'12:00');
+    const nearSeat=check(await post('class_enrollment',{classId:nearSource.id,petId:usedPet}),201);
+    const nearMissed=check(await patch(nearSeat,'no_show'),200);
+    check(await patch(nearSource,'completed'),200);
+    const nearDraft=check(await post('class_makeup',{sourceEnrollmentId:nearMissed.id,targetClassId:nearTarget.id,reason:'service_recovery'}),201);
+    assert.match(check(await patch(nearDraft,'approved'),409).error,/verified upcoming class/);
+    assert.equal((await all()).some((row:any)=>row.kind==='class_enrollment'&&row.data.classId===nearTarget.id),false);
+    assert.equal((await all()).find((row:any)=>row.id===nearDraft.id).version,nearDraft.version);
+    await patch(nearDraft,'voided');
+    // Fixture simulates a separately issued legacy makeup as the service date approaches.
+    const uncertain=await issue(usedPet,'Previously issued legacy course',next,'12:30');
+    await db.update(moduleWorkflowItems).set({data:{...uncertain.target.data,date:tomorrow}}).where(eq(moduleWorkflowItems.id,uncertain.target.id));
+    await db.update(moduleWorkflowItems).set({data:{...uncertain.approved.data,targetDate:tomorrow}}).where(eq(moduleWorkflowItems.id,uncertain.approved.id));
     const joined=check(await post('class_waitlist',{classId:first.target.id,petId:waitingPet}),201);
     const data=(record=first)=>({makeupId:record.approved.id,makeupVersion:record.approved.version,enrollmentId:record.seat.id,
       enrollmentVersion:record.seat.version,classVersion:record.target.version,reason:'internal_scheduling_change',managerVerified:true});
@@ -69,7 +82,7 @@ test('signed manager releases one verified unused makeup while retaining origina
     check(await cancel({...data(),managerVerified:false}),400);
     check(await cancel({...data(),enrollmentVersion:first.seat.version+1}),409);
     check(await cancel({...data(),enrollmentId:used.seat.id}),409);
-    check(await cancel(data(uncertain)),409);
+    assert.match(check(await cancel(data(uncertain)),409).error,/verified upcoming class/);
     const attended=check(await patch(used.seat,'attended'),200);
     check(await cancel({...data(used),enrollmentVersion:attended.version}),409);
     const concurrent=await Promise.all([cancel(),cancel()]);

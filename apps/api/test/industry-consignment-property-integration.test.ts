@@ -1413,6 +1413,8 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(verifiedSource.json().proof.status,'verified');
     assert.deepEqual(verifiedSource.json().proof.lines,[{id:savedLinked.id,recordedOn:today,tenderReference:'DRAWER-CASH-001',cents:9625}]);
     assert.equal(verifiedSource.json().archive.archive.countedCents,10619);
+    assert.equal(verifiedSource.json().archive.archive.receiptDigest,blindClose.receiptDigest);
+    assert.equal(archiveList.json().records.find((entry:{id:string})=>entry.id===blindClose.id).archive.receiptDigest,undefined);
     assert.equal(verifiedSource.json().archive.archive.note,undefined);
     assert.equal(verifiedSource.json().archive.archive.cashierId,undefined);
     const balancedSource=await call('GET',sourceReview+'/'+balancedClose.id+'?version=1');

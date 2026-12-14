@@ -1,6 +1,7 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
+import {isDefinitelyUpcomingPetClass} from './pet-class-calendar.js';
 
 type Data=Record<string,string|number|boolean|null>;
 type Item=typeof items.$inferSelect;
@@ -46,6 +47,10 @@ export async function enforcePetClassMakeup({tx,tenantId,next,current,actorId,ba
   if(next.status!=='approved'||current.status!=='draft')return;
   if(Object.entries(evidence).some(([field,value])=>data[field]!==value))
     throw badState('The current class evidence no longer matches the reviewed makeup.');
+  const clock=await tx.execute<{now:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as now`);
+  const now=clock.rows[0]?.now;
+  if(typeof now!=='number'||!isDefinitelyUpcomingPetClass(target.data,now))
+    throw badState('Issue a makeup only for a verified upcoming class. No seat was reserved.');
   const seat={status:'reserved',data:{classId:target.id,petId}};
   // Use normal admission with current clearance, prerequisites, class and
   // private-visit conflicts, FIFO standby priority, and full capacity checks.

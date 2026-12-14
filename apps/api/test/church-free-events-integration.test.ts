@@ -25,7 +25,8 @@ test('Free Church event caps seats, protects other members and promotes oldest e
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
     })));
-    await db.insert(tenantUserModuleAccess).values({tenantId:tenant,userId:owner.id,moduleId:module.id,accessLevel:'manager'});
+    await db.insert(tenantUserModuleAccess).values([{tenantId:tenant,userId:owner.id,moduleId:module.id,accessLevel:'manager'},
+      {tenantId:outsider.currentTenantId,userId:outsider.id,moduleId:module.id,accessLevel:'manager'}]);
     const headers=(user:Actor)=>({authorization:'Bearer '+signToken({
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
@@ -73,8 +74,23 @@ test('Free Church event caps seats, protects other members and promotes oldest e
     assert.equal(check(await api(own[waitingIndex]),200).events[0].registrationStatus,'confirmed');
     assert.equal(check(await api(c),200).events[0].registrationStatus,'waitlisted');
     const promoted=check(await api(own[waitingIndex]),200).events[0].registrationId;
-    check(await api(a,'/'+published.id+'/coordinator/remove',{registrationId:promoted}),403);
-    check(await api(owner,'/'+published.id+'/coordinator/remove',{registrationId:promoted}),200);
+    const queuePath='/'+published.id+'/coordinator';
+    const old=before.find((r:{id:string})=>r.id===promoted);
+    const promotedState=check(await api(owner,queuePath),200);
+    const current=promotedState.registrations.find((r:{id:string})=>r.id===promoted);
+    const oldCommand={registrationId:promoted,eventVersion:promotedState.eventVersion,registrationVersion:old.version,
+      expectedStatus:'waitlisted',confirmed:true};
+    const freshCommand={...oldCommand,registrationVersion:current.version,expectedStatus:'confirmed'};
+    check(await api(owner,queuePath+'/remove',{registrationId:promoted}),400);
+    check(await api(a,queuePath+'/remove',freshCommand),403);
+    check(await api(outsider,queuePath+'/remove',freshCommand),404);
+    check(await api(owner,queuePath+'/remove',oldCommand),409);
+    check(await api(owner,queuePath+'/remove',{...freshCommand,eventVersion:freshCommand.eventVersion-1}),409);
+    assert.deepEqual(check(await api(owner,queuePath),200),promotedState);
+    assert.equal(check(await api(own[waitingIndex]),200).events[0].registrationStatus,'confirmed');
+    assert.equal(check(await api(c),200).events[0].registrationStatus,'waitlisted');
+    check(await api(owner,queuePath+'/remove',freshCommand),200);
+    check(await api(owner,queuePath+'/remove',freshCommand),404);
     assert.equal(check(await api(c),200).events[0].registrationStatus,'confirmed');
     const closed=check(await patch(published,'closed'),200);
     assert.equal(check(await api(c),200).events[0].status,'closed');

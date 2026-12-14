@@ -49,6 +49,7 @@ function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boo
     <p>Cashier account {closed.cashierId} · Archived close {closed.id} · Version {closed.version}</p>
     {closed.note&&<p>Cashier note: {closed.note}</p>}
     <details><summary>Sheet evidence digest</summary><p>{closed.receiptDigest}</p></details>
+    <ConsignmentDrawerSourceReview key={tenantId+':'+closed.id+':'+closed.version+':'+closed.receiptDigest} tenantId={tenantId} exact={closed}/>
     {review?<section aria-label="Manager drawer evidence">
       <p>The original variance remains on the sealed close. This review records evidence, not a correction or payment.</p>
       <p>{reasons[review.outcome]} · {review.reference} · {review.reviewedOn} UTC</p>

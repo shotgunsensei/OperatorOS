@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {petClassAttendanceWindow,planPetClassSeries} from '../src/lib/industry/pet-class-calendar.js';
+import {isDefinitelyUpcomingPetClass,petClassAttendanceWindow,planPetClassSeries} from '../src/lib/industry/pet-class-calendar.js';
 import {petContract} from '../src/lib/industry/pet.js';
 
 test('weekly civil times keep the same local start across daylight saving changes',()=>{
@@ -30,6 +30,19 @@ test('attendance window uses the issued UTC occurrence across DST and rejects un
   assert.equal(petClassAttendanceWindow({...terms,...after,seriesId:undefined}),null);
   assert.equal(petClassAttendanceWindow({...terms,...after,duration:0}),null);
   assert.equal(petClassAttendanceWindow({date:'2027-03-14',startTime:'10:00',duration:45}),'legacy');
+});
+
+test('a makeup only issues before the exact zoned start or with conservative legacy headroom',()=>{
+  const slot={seriesId:'00000000-0000-0000-0000-000000000001',date:'2027-03-14',timeZone:'America/New_York',
+    startTime:'10:00',duration:45,startsAtUtc:'2027-03-14T14:00:00.000Z'};
+  const start=Date.parse(slot.startsAtUtc);
+  assert.equal(isDefinitelyUpcomingPetClass(slot,start-1),true);
+  for(const now of [start,start+1,NaN])assert.equal(isDefinitelyUpcomingPetClass(slot,now),false);
+  assert.equal(isDefinitelyUpcomingPetClass({...slot,startsAtUtc:'2027-03-14T15:00:00.000Z'},start-1),false);
+  assert.equal(isDefinitelyUpcomingPetClass({...slot,startsAtUtc:null},start-1),false);
+  assert.equal(isDefinitelyUpcomingPetClass({date:'2027-03-15'},start),false);
+  assert.equal(isDefinitelyUpcomingPetClass({date:'2027-03-16'},start),true);
+  assert.equal(isDefinitelyUpcomingPetClass({date:'2027-02-30'},Date.parse('2027-02-01T00:00:00Z')),false);
 });
 
 test('a draft is explicit and series settings freeze after preview',()=>{
