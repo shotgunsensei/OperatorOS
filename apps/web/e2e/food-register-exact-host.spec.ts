@@ -983,6 +983,37 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
         expect(value).toContain('Total $2.00');
         expect(value).not.toContain('Synthetic customer accommodation');
         expect(value).not.toMatch(/cash refund|purchase evidence/i);
+        await page.evaluate(()=>{
+          type Result={name:string;contents:string;calls:number};
+          const fixture=window as Window&{receiptShareResult?:Result;receiptShareMode?:'cancel'|'fail'|'open'};
+          fixture.receiptShareMode='cancel';
+          Object.defineProperty(navigator,'canShare',{configurable:true,value:({files}:ShareData)=>files?.length===1&&files[0]?.type==='text/plain'});
+          Object.defineProperty(navigator,'share',{configurable:true,value:async({files}:ShareData)=>{
+            const file=files?.[0];
+            if(!file)throw new Error('Exact original file is required');
+            const calls=(fixture.receiptShareResult?.calls??0)+1;
+            fixture.receiptShareResult={name:file.name,contents:await file.text(),calls};
+            if(fixture.receiptShareMode==='cancel')throw new DOMException('Fixture cancelled share','AbortError');
+            if(fixture.receiptShareMode==='fail')throw new DOMException('Fixture refuses share','NotAllowedError');
+          }});
+        });
+        const share=controls.getByRole('button',{name:'Share original receipt',exact:true});
+        await share.click({timeout:4000});
+        await expect(controls.getByRole('status')).toContainText('Share canceled or unavailable. No delivery was confirmed.');
+        const shared=()=>page.evaluate(()=>(window as Window&{receiptShareResult?:unknown}).receiptShareResult);
+        expect(await shared()).toEqual({name:download.suggestedFilename(),contents:value,calls:1});
+        await page.evaluate(()=>{(window as Window&{receiptShareMode:string}).receiptShareMode='fail';});
+        await share.click();
+        await expect(controls.getByRole('alert')).toContainText('Use Download original receipt');
+        await page.evaluate(()=>{(window as Window&{receiptShareMode:string}).receiptShareMode='open';});
+        await share.click();
+        await expect(controls.getByRole('status')).toContainText('The register cannot confirm delivery.');
+        expect(await shared()).toEqual({name:download.suggestedFilename(),contents:value,calls:3});
+        await page.evaluate(()=>Object.defineProperty(navigator,'canShare',{configurable:true,value:()=>false}));
+        await share.click();
+        await expect(controls.getByRole('alert')).toContainText('This browser cannot share the receipt file directly.');
+        await expect(controls.getByRole('button',{name:'Download original receipt'})).toBeEnabled();
+        expect(await shared()).toEqual({name:download.suggestedFilename(),contents:value,calls:3});
       });
       expect(writes).toEqual([]);
     }finally{page.off('request',watch);}

@@ -48,23 +48,6 @@ function code(error:unknown) {
 const text = (form:FormData,name:string) => String(form.get(name)??'');
 const dollar = (form:FormData,name:string) => cents(text(form,name));
 const key = () => globalThis.crypto.randomUUID();
-function downloadReceipt(receipt:FoodRegisterReceipt) {
-  const lines=['Original receipt '+receipt.id,'Order '+receipt.orderId,'',
-    ...receipt.quote.lines.flatMap(line=>[
-      line.quantity+' × '+line.name+(line.variantName?' · '+line.variantName:'')+'  '+usd(line.lineCents),
-      ...(line.modifiers??[]).map(m=>'  '+m.name+' '+usd(m.cents)),
-    ]),
-    ...((receipt.quote.discountCents??0)>0?[(receipt.quote.compLineIndex===undefined?'Discount':'Item comp: '+(receipt.quote.lines[receipt.quote.compLineIndex]?.name??'one item'))+' −'+usd(receipt.quote.discountCents??0)]:[]),
-    'Tax '+usd(receipt.quote.taxCents),'Tip '+usd(receipt.quote.tipCents),'Total '+usd(receipt.totalCents),
-    ...receipt.tenders.map(t=>'Cash '+usd(t.receivedCents)+' | Applied '+usd(t.appliedCents)+' | Change '+usd(t.changeCents)),
-  ];
-  const url=URL.createObjectURL(new Blob([lines.join('\n')+'\n'],{type:'text/plain;charset=utf-8'}));
-  const link=document.createElement('a');
-  link.href=url;link.download='receipt-'+receipt.id+'.txt';
-  document.body.append(link);link.click();link.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),1500);
-}
-
 export default function FoodTruckRegister({tenantId,canWrite,canManage}:{tenantId:string;canWrite:boolean;canManage:boolean}) {
   const [stations,setStations]=useState<FoodRegisterStation[]>([]);
   const [stationId,setStationId]=useState('');
@@ -257,7 +240,7 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
             {refund&&refund.status!=='none'&&<p>Recorded cash after refunds: {usd(refund.recordedCashAfterRefundsCents)}</p>}
           </>}
         </div>
-        <FoodTruckReceiptPrint key={original.id} receipt={original} onDownload={()=>downloadReceipt(original)}/>
+        <FoodTruckReceiptPrint key={original.id} receipt={original}/>
         {canManage&&!closedReceipt&&(original.quote.discountCents??0)>0&&<FoodTruckDiscountAudit key={original.id+'-discount'}
           tenant={tenant} drawer={original.drawerId} order={original.orderId}/>}
         {canManage&&!closedReceipt&&<FoodTruckReceiptCost key={'cost-'+original.id} tenant={tenant} station={station} drawer={original.drawerId} receipt={original.id}/>}
@@ -716,7 +699,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <p>Tax {usd(receipt.quote.taxCents)} · Total {usd(receipt.totalCents)}</p>
       {receipt.tenders.map((tender,i)=><p key={i}>Cash {usd(tender.receivedCents)} · Applied {usd(tender.appliedCents)} · Change {usd(tender.changeCents)}</p>)}
       <button style={button} onClick={()=>setReceipt(null)}>Hide receipt</button>
-      <FoodTruckReceiptPrint key={receipt.id} receipt={receipt} onDownload={()=>downloadReceipt(receipt)}/>
+      <FoodTruckReceiptPrint key={receipt.id} receipt={receipt}/>
       <FoodTruckCashRefunds key={stationId+':'+receipt.id} tenant={tenant} station={stationId} drawer={drawer.id} receipt={receipt.id} manager={false}/>
     </article>}
     {change!==null&&change>0&&<p role="status">Change due {usd(change)}</p>}
