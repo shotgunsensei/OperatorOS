@@ -48,6 +48,13 @@ export async function mountPropertyPreventiveWorkOrderIfEnabled(app:FastifyInsta
 
 
 
+ app.get(base+'/origins/:workOrderId',read,async(request,reply)=>{
+  try{
+   const {workOrderId}=z.object({workOrderId:uuid}).strict().parse(request.params);
+   const {expectedVersion}=z.object({expectedVersion:z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(n=>n<=2_147_483_647)}).strict().parse(request.query);
+   return await service.origin(actor(request),workOrderId,expectedVersion);
+  }catch(error){return sendError(reply,request,error);}
+ });
  app.get(base+'/:planId/history',read,async(request,reply)=>{
   try{empty.parse(request.query);return await service.history(actor(request),z.object({planId:uuid}).strict().parse(request.params).planId);}
   catch(error){return sendError(reply,request,error);}

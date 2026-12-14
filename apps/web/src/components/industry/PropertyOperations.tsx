@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
+import PropertyPreventiveWorkOrigin from './PropertyPreventiveWorkOrigin';
 import PropertyOperationsBlockerDesk from './PropertyOperationsBlockerDesk';
 import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 import PropertyHandoff from './PropertyHandoff';
@@ -78,6 +79,10 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     try{await action(new FormData(form));if(reset)form.reset()}
     catch(e){setFormError(e instanceof Error?e.message:'The work order change could not be saved.')}
   }
+  const preventiveOrigin=(r:typeof requests[number])=>ops.canManage&&canWrite&&typeof r.data.unitId==='string'&&
+    (r.title==='Preventive inspection work order'||preventiveOrder?.workOrderId===r.id)&&
+    <PropertyPreventiveWorkOrigin key={tenantId+':'+r.id+':'+r.version} tenantId={tenantId} workOrderId={r.id}
+      unitId={r.data.unitId} version={r.version} state={r.status}/>;
   const patch=(item:typeof requests[number], status:string, data:typeof item.data)=>
     ops.update(item,{status,data});
   return <section aria-labelledby="property-operations" style={{display:'grid',gap:space.md}}>
@@ -118,6 +123,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
           {record.data.scheduledDate&&<span>Scheduled: {String(record.data.scheduledDate)}</span>}
           {record.data.resolution&&<span>Resolution: {String(record.data.resolution)}</span>}
           {record.data.reviewNote&&<span>Last review note: {String(record.data.reviewNote)}</span>}
+          {preventiveOrigin(record)}
           {canWrite&&record.status==='reported'&&<form style={field} key={record.id+'-assignment'} onSubmit={e=>void submit(e,form=>patch(record,'assigned',{assignee:value(form,'assignee')}))}>
             <label style={field}>Responsible staff member or vendor<input required name="assignee" maxLength={120}/></label>
             <button disabled={!canEdit} style={buttonStyles.primary}>Assign work order</button>
@@ -211,7 +217,7 @@ export default function PropertyOperations({tenantId,canWrite,preventiveOrder}:{
     </div>}
     {!ops.loading&&!ops.error&&mode==='Accepted history'&&<section style={panel} aria-label="Accepted maintenance history"><h2 style={{margin:0}}>Accepted work</h2>
       {!history.length&&<p>No work orders have been accepted.</p>}
-      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span></article>)}
+      {history.map(r=><article key={r.id} id={'property-accepted-work-'+r.id} tabIndex={-1} style={panel}><strong>{r.title}</strong><span>{unitLabel(r.data.unitId)} · {String(r.data.assignee)} · scheduled {String(r.data.scheduledDate)}</span><span>Resolution: {String(r.data.resolution)}</span><span>Acceptance note: {String(r.data.reviewNote)}</span>{preventiveOrigin(r)}</article>)}
     </section>}
   </section>;
 }

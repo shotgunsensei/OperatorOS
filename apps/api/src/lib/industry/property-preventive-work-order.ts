@@ -83,6 +83,23 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
   return {plan,prior,digest,status,work};
  }
  return {
+  origin(actor:PropertyActor,workOrderId:string,expectedVersion:number){
+   return managed(actor,async db=>{
+    const found=await db.query<{workOrderId:string;workVersion:number;unitId:string;planId:string;dueOn:string;sourceDigest:string;workState:string}>(`
+      SELECT w.id AS "workOrderId",w.version AS "workVersion",u.id AS "unitId",p.plan_id AS "planId",
+       r.due_on::text AS "dueOn",r.source_digest AS "sourceDigest",w.status AS "workState"
+      FROM hoa_preventive_work_order_receipts r
+      JOIN hoa_preventive_plans p ON p.tenant_id=r.tenant_id AND p.plan_id=r.plan_id AND p.unit_id=r.unit_key
+      JOIN module_workflow_items w ON w.tenant_id=r.tenant_id AND w.id=r.work_id AND w.id=r.work_key AND w.module_slug=$4
+       AND w.item_type='industry_v1:maintenance' AND w.data->>'unitId'=r.unit_key AND w.deleted_at IS NULL
+      JOIN module_workflow_items u ON u.tenant_id=r.tenant_id AND u.id=r.unit_key AND u.module_slug=$4
+       AND u.item_type='industry_v1:unit' AND u.deleted_at IS NULL AND u.status='active'
+      WHERE r.tenant_id=$1 AND r.work_key=$2 AND w.version=$3 FOR SHARE OF r,p,w,u
+    `,[actor.tenantId,workOrderId,expectedVersion,propertyModuleSlug]);
+    if(found.rows.length!==1)throw missing();
+    return found.rows[0];
+   });
+  },
   history(actor:PropertyActor,planId:string){
    return managed(actor,async db=>{
     const samePlan=await db.query('SELECT 1 FROM hoa_preventive_plans WHERE tenant_id=$1 AND plan_id=$2 FOR SHARE',[actor.tenantId,planId]);

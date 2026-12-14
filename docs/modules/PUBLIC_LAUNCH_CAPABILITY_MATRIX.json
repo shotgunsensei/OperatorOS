@@ -923,6 +923,7 @@
         "GET base+'/mine/:serviceId'",
         "GET base+'/mine/:serviceId/monitor'",
         "GET base+'/missed-exceptions/access'",
+        "GET base+'/origins/:workOrderId'",
         "GET base+'/readiness'",
         "GET base+'/receipt/:id'",
         "GET base+'/receipt/:id'",
@@ -7793,7 +7794,7 @@
       "type": "apiRoute",
       "key": "GET base+'/:planId/history'",
       "source": "apps/api/src/routes/property-preventive-work-order-routes.ts",
-      "line": 51,
+      "line": 58,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8099,6 +8100,13 @@
     },
     {
       "type": "apiRoute",
+      "key": "GET base+'/origins/:workOrderId'",
+      "source": "apps/api/src/routes/property-preventive-work-order-routes.ts",
+      "line": 51,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
       "key": "GET base+'/readiness'",
       "source": "apps/api/src/routes/construction-closeout-routes.ts",
       "line": 84,
@@ -8297,7 +8305,7 @@
       "type": "apiRoute",
       "key": "GET exact",
       "source": "apps/api/src/routes/property-preventive-work-order-routes.ts",
-      "line": 56,
+      "line": 63,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -15031,7 +15039,7 @@
       "type": "apiRoute",
       "key": "PUT exact",
       "source": "apps/api/src/routes/property-preventive-work-order-routes.ts",
-      "line": 60,
+      "line": 67,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -46231,7 +46239,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 89,
+      "line": 94,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46239,7 +46247,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 123,
+      "line": 129,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46247,7 +46255,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 127,
+      "line": 133,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46255,15 +46263,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 138,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 143,
+      "line": 144,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46272,6 +46272,14 @@
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
       "line": 149,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyOperations.tsx",
+      "line": 155,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46279,7 +46287,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 156,
+      "line": 162,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46287,7 +46295,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 156,
+      "line": 162,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46295,7 +46303,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 174,
+      "line": 180,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46303,7 +46311,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyOperations.tsx",
-      "line": 209,
+      "line": 215,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46768,6 +46776,38 @@
     {
       "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrderDesk.tsx",
       "line": 75,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrigin.tsx",
+      "line": 22,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrigin.tsx",
+      "line": 26,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrigin.tsx",
+      "line": 31,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyPreventiveWorkOrigin.tsx",
+      "line": 40,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

@@ -1,3 +1,7 @@
+## 2026-12-14 - HOA checks native work-order preventive origin
+
+HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. HOA-05 remains partial.
+
 ## 2026-12-14 - Permit scoped deadline windows
 
 Permit exception triage supports the three deadline windows with scoped stable paging. Signed workers still see only assigned corrections and can open the original job. PW-18 remains partial; this is internal triage, not an authority deadline or reminder.

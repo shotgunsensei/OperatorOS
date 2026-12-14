@@ -1,3 +1,7 @@
+## 2026-12-14 - HOA checks native work-order preventive origin
+
+A manager can verify which original due occurrence created a current native property work order. The opted-in signed read binds the exact work order version, plan, receipt and active unit. It withholds unavailable or stale sources and returns no private asset notes. Signed disposable API and 390px component cases passed; no scheduling, dispatch, notice or inspection completion.
+
 ## 2026-12-14 - Permit scoped deadline windows
 
 Permit staff can focus overdue, due-today, or upcoming job exceptions in the signed cross-job queue. The server filters before stable paging; the UI clears earlier rows if access changes or a read cannot be confirmed. Signed disposable API and 390px component cases passed. No deadlines changed, notices sent or authority decisions inferred.

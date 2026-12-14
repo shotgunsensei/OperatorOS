@@ -127,6 +127,20 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.equal(records[0].data.unitId,unit.id);
     assert.equal(records[0].data.assignee,null);
     assert.equal(records[0].data.scheduledDate,null);
+    const originPath='/v1/modules/'+slug+'/preventive-work-orders/origins/';
+    const origin=(actor:FixtureUser,work=receipt.workOrderId,version=records[0].version,target=tenant)=>
+      api.inject({method:'GET',url:originPath+work+'?expectedVersion='+version,headers:signed(actor,target)});
+    const verifiedOrigin=await origin(manager);
+    assert.equal(verifiedOrigin.statusCode,200,verifiedOrigin.body);
+    assert.equal(verifiedOrigin.headers['cache-control'],'no-store');
+    assert.deepEqual(verifiedOrigin.json(),{workOrderId:receipt.workOrderId,workVersion:records[0].version,
+      unitId:unit.id,planId:id,dueOn:due,sourceDigest:receipt.sourceDigest,workState:'reported'});
+    assert.equal((await origin(reviewer)).body,verifiedOrigin.body);
+    assert.equal((await origin(manager,receipt.workOrderId,records[0].version+1)).statusCode,404);
+    assert.equal((await origin(manager,randomUUID())).statusCode,404);
+    assert.equal((await origin(vendor)).statusCode,403);
+    assert.equal((await origin(outsider,receipt.workOrderId,records[0].version,outsider.currentTenantId)).statusCode,404);
+
     assert.doesNotMatch(JSON.stringify(records[0]),/Courtyard gate|Inspect the latch/);
     const invalidAssignment=await api.inject({method:'PATCH',url:nativePath+'/'+receipt.workOrderId,
       headers:signed(manager),payload:{expectedVersion:records[0].version,status:'assigned'}});
@@ -134,6 +148,7 @@ test('signed preventive action creates one ordinary internal work order with exa
     const completed=await call('PUT','/'+id+'/completions/'+due,manager,{observation:'Observed normal fixture gate operation.'});
     assert.equal(completed.statusCode,201,completed.body);
     assert.equal((await compare('GET',manager)).json().status,'occurrence-changed');
+    assert.equal((await origin(manager)).body,verifiedOrigin.body);
     assert.deepEqual((await compare('PUT',manager,args)).json(),receipt);
     const history=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});
     assert.deepEqual(history.json().receipts,[{...receipt,workState:'reported'}]);
@@ -152,6 +167,7 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.deepEqual(unlinked.json().receipt,receipt);
     const retiredHistory=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+id+'/history',headers:signed(manager)});
     assert.deepEqual(retiredHistory.json().receipts,[{...receipt,workState:'work-order-unavailable'}]);
+    assert.equal((await origin(manager)).statusCode,404);
   } finally {
     await app?.close();
     if(tenants.length){

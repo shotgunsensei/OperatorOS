@@ -5,14 +5,15 @@ import { randomUUID } from 'node:crypto';
 
 const origin='http://127.0.0.1:48023';
 const planId=randomUUID();
-const root='/api/modules/hoa-property-management/preventive-work-orders/'+planId;
+const base='/api/modules/hoa-property-management/preventive-work-orders';
+const root=base+'/'+planId;
 const tenantId=randomUUID();
 const unitId=randomUUID();
 const native='/api/modules/hoa-property-management/industry-operations';
 
 
 async function installBundle(context:BrowserContext, fixture:(request:{
-  path:string;method:string;headers:Record<string,string>;body:unknown;
+  path:string;method:string;headers:Record<string,string>;body:unknown;query?:URLSearchParams;
 })=>{status:number;body?:unknown;abort?:boolean}) {
   const app=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
@@ -45,6 +46,10 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       const result=fixture({path:'/native',method:req.method(),headers:req.headers(),body:null});
       return route.fulfill({status:result.status,json:result.body??{}});
     }
+    if(url.pathname.startsWith(base+'/origins/')){
+      const result=fixture({path:url.pathname.slice(base.length),method:req.method(),headers:req.headers(),body:null,query:url.searchParams});
+      return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+    }
     if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
     const body=req.postData()?req.postDataJSON():null;
     const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
@@ -57,14 +62,21 @@ async function installBundle(context:BrowserContext, fixture:(request:{
 test('390px verifies due source and records one unassigned work order',async({page,context})=>{
  await page.setViewportSize({width:390,height:844});
  const digest='a'.repeat(64),receipt={workOrderId:randomUUID(),dueOn:'2026-02-10',unitId,sourceDigest:digest};
- let created=false,withhold=false;
- await installBundle(context,({path,method,body})=>{
+ let created=false,withhold=false,wrongOrigin=false,originReads=0;
+ await installBundle(context,({path,method,body,query})=>{
   if(path==='/native'){
    const updatedAt='2026-02-10T00:00:00.000Z';
    return {status:200,body:{capabilities:{manager:true},records:[
     {id:receipt.workOrderId,tenantId,kind:'maintenance',status:'reported',version:1,title:'Exact preventive order',data:{unitId,category:'other',dueDate:receipt.dueOn},updatedAt},
     {id:randomUUID(),tenantId,kind:'maintenance',status:'reported',version:1,title:'Other maintenance',data:{unitId,category:'other',dueDate:receipt.dueOn},updatedAt},
    ]}};
+  }
+  if(path==='/origins/'+receipt.workOrderId){
+   expect(method).toBe('GET');
+   expect(Object.fromEntries(query!)).toEqual({expectedVersion:'1'});
+   originReads++;
+   return {status:200,body:{...receipt,planId,unitId:wrongOrigin?randomUUID():unitId,workVersion:1,workState:'reported',
+     privateInspectionNote:'Fixture: do not display arbitrary fields'}};
   }
   if(path==='/history')return {status:200,body:{receipts:created?[{...receipt,workState:'reported'}]:[],more:false}};
   if(path==='/occurrences/2026-02-10'&&method==='GET')return {status:200,body:{status:'eligible',sourceDigest:digest,
@@ -96,4 +108,14 @@ test('390px verifies due source and records one unassigned work order',async({pa
  await expect(nativeDetails).toBeFocused();
  await expect(nativeDetails.getByRole('heading',{name:'Other maintenance'})).toHaveCount(0);
  await expect(nativeDetails.getByRole('button',{name:'Assign work order'})).toBeEnabled();
+ const provenance=nativeDetails.getByRole('region',{name:'Preventive work order origin'});
+ await provenance.getByRole('button',{name:'Verify preventive origin',exact:true}).click();
+ await expect(provenance.getByRole('status')).toContainText('Verified preventive occurrence · originally due 2026-02-10');
+ await expect(provenance.getByText(/arbitrary fields/)).toHaveCount(0);
+ wrongOrigin=true;
+ await provenance.getByRole('button',{name:'Verify preventive origin',exact:true}).click();
+ await expect(provenance.getByRole('alert')).toContainText('The preventive origin could not be verified for this exact work order.');
+ await expect(provenance.getByText(/Verified preventive occurrence/)).toHaveCount(0);
+ expect(originReads).toBe(2);
+
 });
