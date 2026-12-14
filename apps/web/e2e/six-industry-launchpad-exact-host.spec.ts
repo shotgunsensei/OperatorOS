@@ -46,8 +46,13 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
     expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
     await page.getByTestId('input-email').fill(email);
     await page.getByTestId('input-password').fill(password);
+    // The callback page already uses the app origin, before it has a workspace session.
+    // Do not leave it until the real PKCE exchange and its exact Launchpad redirect finish.
+    const workspaceExchange=page.waitForResponse(response=>response.request().method()==='POST'
+      && response.url()===app+'/api/sso/browser-exchange');
     await page.getByTestId('button-login').click();
-    await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
+    expect((await workspaceExchange).ok(),'Workspace browser exchange did not establish a session').toBe(true);
+    await expect(page).toHaveURL(app+'/app');
     for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
       await page.setViewportSize(viewport);
       for(const [slug,label,heading] of cases){
