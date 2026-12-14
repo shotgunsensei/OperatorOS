@@ -17,7 +17,7 @@ const closeAccessCodes=new Set([
   'SESSION_TENANT_MISMATCH','SESSION_MODULE_MISMATCH','TENANT_SUSPENDED','TENANT_WRITE_ACCESS_REQUIRED',
   'TENANT_ROLE_INSUFFICIENT','TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_DENIED',
 ]);
-function matchesClose(row:Close|null,attempt:CloseAttempt){
+function matchesClose(row:Close|null,attempt:Pick<CloseAttempt,'shift'|'countedCents'|'note'>){
   const safe=(n:number)=>Number.isSafeInteger(n)&&n>=0;
   return !!row&&row.shiftId===attempt.shift.id&&row.shiftOn===attempt.shift.shiftOn&&
     row.openingCents===attempt.shift.openingCents&&row.countedCents===attempt.countedCents&&row.note===attempt.note&&
