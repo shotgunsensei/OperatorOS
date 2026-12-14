@@ -69,8 +69,8 @@ async function exercise(browser:Browser) {
       }
       if(method==='GET'&&url.pathname===routeBase){
         seen.push(actor);
-        const permitted=record&&(isManager||actor==='worker');
-        return route.fulfill({json:{records:permitted?[{...record,canSubmit:actor==='worker'&&record.status==='assigned'}]:[]}});
+        if(!record||(!isManager&&actor!=='worker'))return route.fulfill({json:{records:[]}});
+        return route.fulfill({json:{records:[{...record,canSubmit:actor==='worker'&&record.status==='assigned'}]}});
       }
       const body=request.postDataJSON();
       writes.push({actor,body});
@@ -117,6 +117,7 @@ async function exercise(browser:Browser) {
     for(const actor of ['unassigned','viewer'] as const){
       const page=await open(actor);
       await expect(page.getByRole('region',{name:'Assigned inspection corrections'})).toHaveCount(0);
+      await expect(page.getByText('Check a repair file on this device')).toHaveCount(0);
       await expect(page.getByText('Secure the bracket and record the repair.')).toHaveCount(0);
       await expect(page.getByRole('button',{name:/assign correction|submit repair proof|verify repair/i})).toHaveCount(0);
     }
@@ -126,6 +127,17 @@ async function exercise(browser:Browser) {
     await expect(work.getByText('Secure the bracket and record the repair.')).toBeVisible();
     await expect(work.getByRole('button',{name:'Assign correction'})).toHaveCount(0);
     await expect(work.getByRole('option',{name:/unrelated repair|private field note/i})).toHaveCount(0);
+    await work.getByText('Check a repair file on this device',{exact:true}).click();
+    const local=work.getByLabel(/^Local repair file/);
+    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
+    await local.setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:png});
+    await expect(work.getByRole('status')).toHaveText('Local format check passed. Nothing was uploaded or saved.');
+    await expect(work.getByText(/SHA-256:/)).toBeVisible();
+    expect(writes.map(value=>value.actor)).toEqual(['assigner']);
+    await local.setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:png});
+    await expect(work.getByRole('status')).toContainText('does not match a supported type');
+    await expect(work.getByText(/SHA-256:/)).toHaveCount(0);
+    await work.getByText('Check a repair file on this device',{exact:true}).click();
     await work.getByLabel('Your recorded repair reference').selectOption('proof');
     await work.getByRole('button',{name:'Submit repair proof'}).click();
     await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
