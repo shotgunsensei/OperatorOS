@@ -45,6 +45,8 @@ test.beforeAll(async()=>{
         }
         export const foodRegisterApi={
           stations:(tenant)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stations'),
+          compareFoodStationPair:(tenant,filter,stops)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/station-pair-comparison?'+new URLSearchParams({
+            ...filter,...(stops?{leftStops:stops.left.join(','),rightStops:stops.right.join(',')}:{})})),
           compareFoodStops:(tenant,filter,stops)=>fetchFixture(tenant,'/api/modules/food-truck-ops/register/stop-comparison?'+new URLSearchParams({...filter,...(stops?{stops:stops.join(',')}:{})})),
           stopLedger:(tenant,stop)=>fetchFixture(tenant,root(stop)),
           stopItemTrace:(tenant,stop)=>fetchFixture(tenant,root(stop)+'/item-trace'),
@@ -212,6 +214,50 @@ test('390px closed drawer allocation withholds contribution until manager review
   }});
   expect(boundary.blocked).toEqual([]);
   expect(boundary.reads).toEqual(['report','candidates','report','item-trace','item-evidence','report','item-trace','item-evidence']);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px two stations show both reviewed columns or withhold both',async({page})=>{
+  const left={id:drawer,label:'First truck'},right={id:'2cd59c1b-a314-414b-a373-bdc1425f5802',label:'Second truck'};
+  const leftStop={id:stop,title:'First truck Friday',localDate:'2026-12-12'};
+  const rightStop={id:'4de71660-d5ab-4c02-b40e-829baa01b5f8',title:'Second truck Saturday',localDate:'2026-12-13'};
+  let withheld=true;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="fixture"></div>'});
+    expect(request.method()).toBe('GET');expect(request.headers()['x-tenant-id']).toBe(tenant);
+    if(url.pathname.endsWith('/stations'))return route.fulfill({json:{stations:[left,right],nextCursor:null}});
+    if(!url.pathname.endsWith('/station-pair-comparison'))return route.abort();
+    expect(url.searchParams.get('left')).toBe(left.id);expect(url.searchParams.get('right')).toBe(right.id);
+    const window={from:'2026-12-12',through:'2026-12-13'};
+    expect(url.searchParams.get('from')).toBe(window.from);expect(url.searchParams.get('through')).toBe(window.through);
+    const selected=url.searchParams.has('leftStops');
+    if(selected){expect(url.searchParams.get('leftStops')).toBe(leftStop.id);expect(url.searchParams.get('rightStops')).toBe(rightStop.id);}
+    const column=(station:typeof left,row:typeof leftStop,bad:boolean)=>({station,truncated:false,candidates:selected?[]:[row],
+      rows:selected?[{...row,status:bad?'refunds_unallocated':'reviewed',drawerCount:1}]:[],
+      totals:selected&&!withheld?{grossCents:'2260',beforeTaxAndTipsCents:'2000',taxCents:'160',tipCents:'100',
+        reviewedContributionCents:station.id===left.id?'1650':'1500'}:null});
+    return route.fulfill({json:{window,state:!selected?'choose_stops':withheld?'withheld':'reviewed',identityFailure:null,
+      left:column(left,leftStop,false),right:column(right,rightStop,withheld)}});
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);await page.addScriptTag({content:bundle});
+  await page.locator('summary').filter({hasText:'Compare two stations'}).click();
+  const desk=page.getByRole('region',{name:'Compare two stations'});
+  await desk.getByRole('button',{name:'Load truck stations'}).click();
+  await desk.getByLabel('Station 1',{exact:true}).selectOption(left.id);
+  await desk.getByLabel('Station 2',{exact:true}).selectOption(right.id);
+  await desk.getByLabel('From local date').fill('2026-12-12');await desk.getByLabel('Through local date').fill('2026-12-13');
+  await desk.getByRole('button',{name:'Find closed stops for both stations'}).click();
+  await desk.getByLabel(/First truck Friday/).check();
+  const compare=desk.getByRole('button',{name:'Compare selected stations'});
+  await expect(compare).toBeDisabled();
+  await desk.getByLabel(/Second truck Saturday/).check();await compare.click();
+  await expect(desk.getByRole('status')).toContainText('Both totals withheld');
+  await expect(desk.getByText('$16.50')).toHaveCount(0);
+  withheld=false;await compare.click();
+  await expect(desk.getByRole('article',{name:'First truck comparison'}).getByText('$16.50')).toBeVisible();
+  await expect(desk.getByRole('article',{name:'Second truck comparison'}).getByText('$15.00')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
