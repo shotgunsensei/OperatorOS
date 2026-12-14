@@ -8,7 +8,7 @@ type Case={case_id:string;unit_id:string|null;title:string;author_id:string|null
 type Packet={revision:number;draft_id:string;summary:string;amendment_reason:string|null;reviewer_id:string|null;assigned_by:string|null;
   recusal_reason:string|null;recused_at:Date|null;outcome:'recommended'|'not_recommended'|'more_information'|null;
   decision_reason:string|null;decided_at:Date|null;decision_hash:string|null};
-type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null};
+type Draft={unitId:string;title:string;expectedRevision:number|null;summary:string;amendmentReason:string|null;previousDecisionHash?:string};
 const fields='revision,draft_id,summary,amendment_reason,reviewer_id,assigned_by,recusal_reason,recused_at,outcome,decision_reason,decided_at,decision_hash';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -16,6 +16,14 @@ const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
 const hash=(items:unknown[])=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
 const digest=(c:Case,p:Packet)=>hash([c.case_id,c.unit_id,c.title,p.revision,p.draft_id,p.summary,p.amendment_reason,p.reviewer_id]);
 const status=(p:Packet)=>p.decided_at?'decided':p.recused_at?'recused':p.reviewer_id?'assigned':'unassigned';
+const declinedBasis=(c:Case,p:Packet)=>p.decided_at&&p.outcome==='not_recommended'&&p.decision_reason&&p.decision_hash&&
+  hash([digest(c,p),p.outcome,p.decision_reason])===p.decision_hash?p.decision_hash:null;
+function checkDraftBasis(c:Case,before:Packet|null,input:Draft){
+  if(before?.decided_at&&before.outcome==='not_recommended'){
+    const basis=declinedBasis(c,before);
+    if(!basis||input.previousDecisionHash!==basis||input.summary===before.summary)throw conflict();
+  }else if(input.previousDecisionHash!==undefined||(before?.decided_at&&before.outcome!=='more_information'))throw conflict();
+}
 const view=(c:Case,p:Packet,maySee:boolean)=>({id:c.case_id,unitId:c.unit_id,title:c.title,revision:p.revision,draftId:p.draft_id,
   status:status(p),reviewerId:p.reviewer_id,...(maySee?{summary:p.summary,amendmentReason:p.amendment_reason,digest:digest(c,p),
     recusalReason:p.recusal_reason,outcome:p.outcome,decisionReason:p.decision_reason,decidedAt:p.decided_at,decisionHash:p.decision_hash}:{})});
@@ -183,6 +191,7 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
           ORDER BY revision DESC LIMIT 100
         `,[actor.tenantId,id]):null;
         return {current:view(c,packet,author||reviewer),canEdit:author&&(!packet.decided_at||packet.outcome==='more_information'),
+          canResubmit:author&&Boolean(declinedBasis(c,packet)),
           canAssign:!packet.reviewer_id&&!packet.decided_at&&!packet.recused_at,canDecide:reviewer&&!packet.decided_at,
           canRecuse:packet.reviewer_id===actor.userId&&!packet.recused_at&&!packet.decided_at,
           history:history?history.rows.map(row=>({revision:row.revision,outcome:row.outcome,decidedAt:row.decided_at,
@@ -207,11 +216,18 @@ export function propertyArcService(pool:Pick<Pool,'connect'>){
         if(replay.rows[0]){
           const p=replay.rows[0];
           if(p.summary!==input.summary||p.amendment_reason!==input.amendmentReason||(p.revision===1?null:p.revision-1)!==input.expectedRevision)throw conflict();
+          // Native revisions stay contiguous and immutable. The previous row is
+          // the durable predecessor; recheck its original decision even on retry.
+          const predecessor=p.revision>1?(await db.query<Packet>(`
+            SELECT ${fields} FROM hoa_arc_packets WHERE tenant_id=$1 AND case_id=$2 AND revision=$3
+          `,[actor.tenantId,id,p.revision-1])).rows[0]:null;
+          if(p.revision>1&&!predecessor)throw conflict();
+          checkDraftBasis(c,predecessor??null,input);
           return {created:false,packet:view(c,p,true)};
         }
         const before=await latest(db,actor.tenantId,id);
-        if((before?.revision??null)!==input.expectedRevision||(before?.decided_at&&before.outcome!=='more_information')||
-          ((before===null)!==(input.amendmentReason===null)))throw conflict();
+        if((before?.revision??null)!==input.expectedRevision||((before===null)!==(input.amendmentReason===null)))throw conflict();
+        checkDraftBasis(c,before,input);
         const saved=await db.query<Packet>(`
           INSERT INTO hoa_arc_packets(tenant_id,case_id,revision,draft_id,summary,amendment_reason) VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields}
         `,[actor.tenantId,id,(before?.revision??0)+1,draftId,input.summary,input.amendmentReason]);

@@ -2,7 +2,7 @@ import type { FastifyInstance,FastifyReply } from 'fastify';
 import { and,asc,desc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { churchCivilClock } from '@operatoros/sdk/church-campus-civil';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
@@ -60,8 +60,10 @@ async function linkedAdults(tx:Tx,actor:Actor,accountId?:string) {
   )).limit(1001);
   if(links.length>1000)throw conflict('The linked roster is too large for this desk. Review the organization roster first.');
   if(!links.length)return [];
-  const valid=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
-    inArray(tenantUsers.userId,links.map(row=>row.accountId)),inArray(tenantUsers.role,['owner','admin','member'])));
+  const valid=await tx.select({id:tenantUsers.userId}).from(tenantUsers)
+    .innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+      inArray(tenantUsers.userId,links.map(row=>row.accountId)),inArray(tenantUsers.role,['owner','admin','member']),
+      eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt))).for('share');
   if(!valid.length)return [];
   const roster=await tx.select({id:items.id,name:items.title}).from(items).where(and(...scope(actor,'volunteer'),
     eq(items.status,'active'),inArray(items.id,links.map(row=>row.rosterId))));

@@ -118,6 +118,39 @@ test('HOA ARC requires a conflict-free assigned reviewer and an exact versioned 
     assert.equal((await draft(randomUUID(),manager,{...body,expectedRevision:2,amendmentReason:'Cannot overwrite a final recommendation.'})).statusCode,409);
     assert.equal((await call('GET',path,manager)).json().history[0].decisionHash,decisions[0].json().decisionHash);
     assert.equal((await call('GET',path,reviewer)).json().current.decisionReason,undefined);
+    assert.equal((await draft(randomUUID(),manager,{...body,expectedRevision:2,summary:'Different fictional scope cannot reopen a recommendation.',
+      amendmentReason:'Try to change approved internal recommendations.',previousDecisionHash:decisions[0].json().decisionHash})).statusCode,409);
+
+    const declinedPath='/'+randomUUID();
+    const draftDeclined=(key:string,user:FixtureUser,data:Record<string,unknown>,tenantId=tenant)=>
+      call('PUT',declinedPath+'/drafts/'+key,user,data,tenantId);
+    const prior=await draftDeclined(randomUUID(),manager,body);
+    assert.equal(prior.statusCode,201,prior.body);
+    assert.equal((await call('PUT',declinedPath+'/revisions/1/assign',manager,{reviewerId:alternate.id})).statusCode,200);
+    const assignedDecline=await call('GET',declinedPath,alternate);
+    const declined=await call('PUT',declinedPath+'/revisions/1/decide',alternate,{digest:assignedDecline.json().current.digest,
+      internalOnlyConfirmed:true,outcome:'not_recommended',reason:'The fictional drawing leaves out required dimensions.'});
+    assert.equal(declined.statusCode,200,declined.body);
+    const decisionHash=declined.json().decisionHash;
+    assert.equal((await call('GET',declinedPath,manager)).json().canResubmit,true);
+    assert.equal((await call('GET',declinedPath,alternate)).json().canResubmit,false);
+    const changed={...body,expectedRevision:1,summary:'Updated fictional scope now includes the required dimensions.',
+      amendmentReason:'Added previously missing dimensions before independent review.'};
+    assert.equal((await draftDeclined(randomUUID(),manager,changed)).statusCode,409);
+    assert.equal((await draftDeclined(randomUUID(),manager,{...changed,previousDecisionHash:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await draftDeclined(randomUUID(),manager,{...changed,summary:body.summary,previousDecisionHash:decisionHash})).statusCode,409);
+    assert.equal((await draftDeclined(randomUUID(),alternate,{...changed,previousDecisionHash:decisionHash})).statusCode,404);
+    assert.equal((await draftDeclined(randomUUID(),outsider,{...changed,previousDecisionHash:decisionHash},outsider.currentTenantId)).statusCode,404);
+    const command=randomUUID();
+    const amendments=await Promise.all([1,2].map(()=>draftDeclined(command,manager,{...changed,previousDecisionHash:decisionHash})));
+    assert.deepEqual(amendments.map(reply=>reply.statusCode).sort(),[200,201],amendments.map(reply=>reply.body).join('\n'));
+    assert.deepEqual(amendments[0].json(),amendments[1].json());
+    assert.equal((await draftDeclined(command,manager,changed)).statusCode,409);
+    assert.equal((await draftDeclined(randomUUID(),manager,{...changed,previousDecisionHash:decisionHash})).statusCode,409);
+    const current=(await call('GET',declinedPath,manager)).json();
+    assert.deepEqual([current.current.revision,current.current.status,current.current.reviewerId,current.current.decisionHash],[2,'unassigned',null,null]);
+    assert.equal(current.history.find((row:{revision:number})=>row.revision===1).decisionHash,decisionHash);
+    assert.equal((await call('GET',declinedPath,alternate)).json().current.summary,undefined);
   } finally {
     await app?.close();
     if(tenants.length){

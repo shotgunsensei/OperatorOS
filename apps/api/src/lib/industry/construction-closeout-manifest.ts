@@ -81,13 +81,23 @@ function projectEvidence(tenantId:string,projectId:string,records:readonly Const
       get(before,'reference')!==get(row,'beforeReference')||get(after,'reference')!==get(row,'afterReference')||get(before,'observed')>get(after,'observed')){
       pProof.set(row.id,{code:'punch_lineage'});continue;
     }
-    const reviews=punchReviews.filter(r=>r.status==='accepted'&&get(r,'punchId')===row.id),decision=reviews[0];
-    if(reviews.length>1||(decision&&(get(decision,'beforeEvidenceId')!==before.id||get(decision,'afterEvidenceId')!==after.id||
+    const history=punchReviews.filter(r=>r.status==='accepted'&&get(r,'punchId')===row.id);
+    const reviews=history.filter(r=>get(r,'reviewedVersion')===String(row.version-1)),decision=reviews[0];
+    if(reviews.length>1||(history.length>0&&!decision)||(decision&&(get(decision,'beforeEvidenceId')!==before.id||get(decision,'afterEvidenceId')!==after.id||
       get(decision,'afterReference')!==get(after,'reference')||get(decision,'beforeReference')!==get(before,'reference')||
       get(decision,'submittedBy')!==worker||get(decision,'reviewedBy')!==manager||decision.createdBy!==manager))){
       pProof.set(row.id,{code:'punch_receipt'});continue;
     }
-    pProof.set(row.id,{links:decision?[before,after,decision]:[before,after]});
+    const reopenId=get(row,'lastReopenId');
+    const reopen=reopenId?punchReviews.find(r=>r.id===reopenId&&r.status==='reopened'&&get(r,'punchId')===row.id):undefined;
+    const earlier=reopen?history.find(r=>r.id===get(reopen,'acceptanceId')):undefined;
+    if((history.length>1||reopenId)&&(!reopen||!earlier||earlier.id===decision?.id||
+      get(reopen,'reviewedVersion')!==String(Number(get(earlier,'reviewedVersion'))+1)||
+      get(reopen,'afterEvidenceId')!==get(earlier,'afterEvidenceId')||get(reopen,'afterEvidenceId')===after.id||
+      get(reopen,'reviewedBy')!==reopen.createdBy||Number(get(reopen,'reviewedVersion'))>=row.version-1)){
+      pProof.set(row.id,{code:'punch_receipt'});continue;
+    }
+    pProof.set(row.id,{links:decision?[before,after,decision,...(reopen&&earlier?[reopen,earlier]:[])]:[before,after]});
   }
   for(const row of corrections){
     const failed=attemptRows.get(get(row,'failureId')),passed=attemptRows.get(get(row,'reinspectionId')),proof=evidenceRows.get(get(row,'evidenceId'));

@@ -6,9 +6,9 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Evidence={id:string;title:string;data:Fields};
-type Review={id:string;status:'returned'|'accepted';attempt:number;reviewNote:string;afterReference:string;reviewedAt:string};
+type Review={id:string;status:'returned'|'accepted'|'reopened';attempt:number;reviewNote:string;afterReference:string;reviewedAt:string};
 type Handoff={id:string;recordedAt:string;oldAssigneeId:string;newAssigneeId:string;reason:string};
-type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReassign?:boolean;needsFreshProof?:boolean;reviewHistory?:Review[];handoffs?:Handoff[]};
+type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReassign?:boolean;needsFreshProof?:boolean;reopenAcceptanceId?:string|null;reviewHistory?:Review[];handoffs?:Handoff[]};
 type Team={id:string;name:string};
 const stages={open:'Assigned',ready:'Ready for acceptance',rework:'Returned for rework',accepted:'Accepted'};
 const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
@@ -128,7 +128,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
         {row.status==='rework'&&<p>Rework requested: {String(row.data.reviewNote)}</p>}
         {row.reviewHistory?.length?<details><summary>Independent review history ({row.reviewHistory.length})</summary>
           <ol>{row.reviewHistory.map(decision=><li key={decision.id}>
-            <strong>Attempt {decision.attempt} · {decision.status==='returned'?'Returned for rework':'Accepted'}</strong>
+            <strong>Attempt {decision.attempt} · {decision.status==='returned'?'Returned for rework':decision.status==='reopened'?'Recurring defect reopened':'Accepted'}</strong>
             <p>{decision.reviewNote}</p><small>Reviewed after-work reference: {decision.afterReference}</small>
           </li>)}</ol>
         </details>:null}
@@ -149,6 +149,16 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
           </form>
         </details>}
         {row.status==='accepted'&&<p>Accepted notes: {String(row.data.acceptance)}</p>}
+        {canManage&&canWrite&&row.status==='accepted'&&row.reopenAcceptanceId&&<details><summary>Reopen recurring defect</summary>
+          <form key={row.version} style={form} onSubmit={e=>void save(e,'/'+row.id,f=>({action:'reopen',expectedVersion:row.version,
+            expectedAcceptanceId:String(row.reopenAcceptanceId),reason:val(f,'recurrence')}),
+            'Recurring defect reopened. Prior acceptance remains in history. Fresh after-work proof is required.')}>
+            <p>Keep the original location, trade and owner. This returns the work to rework and blocks a new closeout until independently accepted again.</p>
+            <label>What recurred <textarea name="recurrence" minLength={4} maxLength={750} required/></label>
+            <button type="submit" style={buttonStyles.secondary} disabled={working}>Reopen exact accepted punch item</button>
+          </form>
+        </details>}
+        {canWrite&&row.canSubmit&&row.data.lastReopenId&&<p>Record new after-work evidence after this defect was reopened.</p>}
         {row.canSubmit&&row.needsFreshProof&&<small>For this handoff, record your own new after-work reference before submitting.</small>}
         {canWrite&&row.canSubmit&&(after.length?<form style={form}
           onSubmit={e=>void save(e,'/'+row.id,f=>({action:'submit',expectedVersion:row.version,afterEvidenceId:val(f,'after')}),'After-work proof recorded.')}>

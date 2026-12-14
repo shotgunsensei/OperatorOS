@@ -325,7 +325,7 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     const closedQueue=check(await list(pet,staff),200).records.find((r:{id:string})=>r.id===pending.id);
     assert.equal(closedQueue.status,'withdrawn');
 
-    const seriesTerms={classLabel:'Spring skills',startsOn:'2027-03-07',startTime:'10:00',duration:45,
+    const seriesTerms={classLabel:'Spring skills',startsOn:'2026-03-01',startTime:'10:00',duration:45,
       capacity:2,sessions:2,timeZone:'America/New_York'};
     const seriesInput={kind:'class_series',title:'Spring skills series',data:seriesTerms};
     check(await post(pet,seriesInput,staff),403);
@@ -333,16 +333,16 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,{...seriesInput,data:{...seriesTerms,preview:'[]'}}),409);
     const series=check(await post(pet,seriesInput),201);
     const parsed=JSON.parse(series.data.preview);
-    assert.deepEqual(parsed.map((n:{startsAtUtc:string})=>n.startsAtUtc),['2027-03-07T15:00:00.000Z','2027-03-14T14:00:00.000Z']);
+    assert.deepEqual(parsed.map((n:{startsAtUtc:string})=>n.startsAtUtc),['2026-03-01T15:00:00.000Z','2026-03-08T14:00:00.000Z']);
     const copies=async()=>check(await list(pet,staff),200).records.filter((r:{kind:string;data:{seriesId?:string}})=>
       r.kind==='group_class'&&r.data.seriesId===series.id);
     assert.equal((await copies()).length,0);
     check(await patch(pet,series,{status:'published'},staff),404);
     check(await patch(pet,series,{status:'published',data:{capacity:3}}),409);
     check(await post(pet,{...seriesInput,data:{...seriesTerms,timeZone:'America/Chicago'}}),409);
-    const conflicting={kind:'group_class',title:'Existing class',data:{classLabel:seriesTerms.classLabel,date:'2027-03-14',
+    const conflicting={kind:'group_class',title:'Existing class',data:{classLabel:seriesTerms.classLabel,date:'2026-03-08',
       startTime:'10:00',duration:45,capacity:2}};
-    check(await post(pet,{...conflicting,data:{...conflicting.data,seriesId:series.id,timeZone:seriesTerms.timeZone,startsAtUtc:'2027-03-14T14:00:00.000Z'}}),409);
+    check(await post(pet,{...conflicting,data:{...conflicting.data,seriesId:series.id,timeZone:seriesTerms.timeZone,startsAtUtc:'2026-03-08T14:00:00.000Z'}}),409);
     const existingClass=check(await post(pet,conflicting),201);
     check(await patch(pet,series,{status:'published'}),409);
     assert.equal((await copies()).length,0);
@@ -351,7 +351,7 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual(seriesRace.map(r=>r.statusCode).sort(),[200,409]);
     const generated=await copies();
     assert.equal(generated.length,2);
-    assert.deepEqual(generated.map((row:{data:{date:string}})=>row.data.date).sort(),['2027-03-07','2027-03-14']);
+    assert.deepEqual(generated.map((row:{data:{date:string}})=>row.data.date).sort(),['2026-03-01','2026-03-08']);
     assert.equal(check(await list(pet,staff),200).records.some((r:{id:string})=>r.id===series.id),false);
     assert.equal(check(await list(pet,other),200).records.some((r:{data:{seriesId?:string}})=>r.data.seriesId===series.id),false);
     check(await post(pet,conflicting),409);
@@ -1122,8 +1122,21 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.equal(timedVsVisit.filter(r=>[200,201].includes(r.statusCode)).length,1);
     const [gradPet,missedGradPet]=await Promise.all([extra('Synthetic graduate'),extra('Incomplete graduation')]);
     const courseDraft=check(await post(pet,{...seriesInput,data:{...seriesInput.data,classLabel:'Graduation course',
-      startsOn:'2027-11-14',startTime:'17:15',sessions:2}}),201);
+      startsOn:'2026-01-04',startTime:'17:15',sessions:2}}),201);
     const courseReady=check(await patch(pet,courseDraft,{status:'published'}),200);
+    const futureCourse=check(await post(pet,{...seriesInput,data:{...seriesInput.data,classLabel:'Future attendance guard',
+      startsOn:'2099-04-05',startTime:'17:15',sessions:2}}),201);
+    check(await patch(pet,futureCourse,{status:'published'}),200);
+    const futureSessions=await db.select().from(moduleWorkflowItems).where(and(
+      eq(moduleWorkflowItems.tenantId,owner.currentTenantId),eq(moduleWorkflowItems.itemType,'industry_v1:group_class'),
+      sql`${moduleWorkflowItems.data}->>'seriesId'=${futureCourse.id}`));
+    assert.equal(futureSessions.length,2);
+    const futureSeat=check(await post(pet,candidateSeat(gradPet.id,futureSessions[0].id),staff),201);
+    assert.match(check(await patch(pet,futureSeat,{status:'attended'},staff),409).error,/published class start/);
+    assert.match(check(await patch(pet,futureSeat,{status:'no_show'},staff),409).error,/published class end/);
+    assert.match(check(await patch(pet,futureSessions[1],{status:'completed'},owner),409).error,/published class end/);
+    check(await patch(pet,futureSeat,{status:'cancelled'},staff),200);
+    check(await patch(pet,futureSessions[1],{status:'cancelled'},owner),200);
     const gradeGoal=(petId:string)=>({kind:'training_goal',title:'Synthetic graduation measurement',
       data:{petId,goalLabel:'Steady lead work',targetPercent:80,minimumTrials:5}});
     const grade=check(await post(pet,gradeGoal(gradPet.id)),201);

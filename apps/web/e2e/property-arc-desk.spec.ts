@@ -134,3 +134,51 @@ test('390px ARC desk hides recused evidence and records the exact independent re
   expect(final).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px author resubmits an exact declined ARC version and retains its decision history',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const unit={id:randomUUID(),name:'Synthetic Pines · B-17'},id=randomUUID(),decisionHash='a'.repeat(64);
+  const original={id,unitId:unit.id,title:'Synthetic fence proposal',revision:1,status:'decided',
+    summary:'Fictional fence with no documented dimensions.',outcome:'not_recommended',decisionReason:'Dimensions are missing.',decisionHash};
+  const changed='Fictional fence with a revised drawing and full documented dimensions.';
+  const reason='Added dimensions to address the prior internal decision.';
+  let current:Record<string,unknown>=original,initialPath='',attempts=0;
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path==='/routing-options')return {status:200,body:{units:[unit],reviewers:[]}};
+    if(path==='')return {status:200,body:{requests:[current]}};
+    if(path==='/'+id&&method==='GET')return {status:200,body:{current,canEdit:current.revision===2,canResubmit:current.revision===1,
+      canAssign:false,canDecide:false,canRecuse:false,history:[original]}};
+    if(path.startsWith('/'+id+'/drafts/')&&method==='PUT'){
+      expect(body).toEqual({unitId:unit.id,title:original.title,expectedRevision:1,summary:changed,
+        amendmentReason:reason,previousDecisionHash:decisionHash});
+      attempts++;
+      if(attempts===1){
+        initialPath=path;
+        current={id,unitId:unit.id,title:original.title,revision:2,status:'unassigned',summary:changed};
+        return {status:0,abort:true};
+      }
+      expect(path).toBe(initialPath);
+      return {status:200,body:current};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open request',exact:true}).selectOption(id);
+  await page.getByRole('button',{name:'Revise and resubmit for another review',exact:true}).click();
+  await page.getByLabel('Why this version changes',{exact:true}).fill(reason);
+  await page.getByRole('checkbox',{name:'I changed the proposal and understand that it needs a new independent review.'}).check();
+  await page.getByRole('button',{name:'Save revised proposal',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Change the proposal summary');
+  expect(attempts).toBe(0);
+  await page.getByRole('textbox',{name:'Packet summary',exact:true}).fill(changed);
+  await page.getByRole('button',{name:'Save revised proposal',exact:true}).click();
+  await page.getByRole('button',{name:'Retry the same resubmit',exact:true}).click();
+  await expect(page.getByText('Revised proposal saved for a new review. The previous decision is unchanged.')).toBeVisible();
+  await expect(page.getByText('Version 2 · Awaiting reviewer')).toBeVisible();
+  await page.getByText('Earlier internal decisions',{exact:true}).click();
+  await expect(page.getByText(decisionHash,{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Record internal decision',exact:true})).toHaveCount(0);
+  expect(attempts).toBe(2);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

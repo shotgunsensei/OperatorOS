@@ -14,7 +14,7 @@ type Row=typeof items.$inferSelect;
 type Proof={id:string;reference:string;observed:string;creator:string;recordedAt:number};
 type Create={requestId:string;title:string;location:string;trade:string;assigneeId:string;beforeEvidenceId:string;instructions:string};
 type Action={action:'submit';expectedVersion:number;afterEvidenceId:string}|{action:'accept';expectedVersion:number;acceptance:string}|{action:'return';expectedVersion:number;reason:string}|
-  {action:'reassign';expectedVersion:number;expectedAssigneeId:string;assigneeId:string;reason:string};
+  {action:'reopen';expectedVersion:number;expectedAcceptanceId:string;reason:string}|{action:'reassign';expectedVersion:number;expectedAssigneeId:string;assigneeId:string;reason:string};
 export class PunchError extends Error{
   constructor(readonly status:404|403|409,message:string){super(message);}
 }
@@ -67,6 +67,8 @@ export async function listPunch(s:Scope){
       sql`${items.data}->>'projectId'=${s.projectId}`,inArray(sql`${items.data}->>'punchId'`,ids))).orderBy(items.createdAt,items.id).limit(1001):[];
     if(handoffs.length>1000)throw blocked('This job exceeds the punch handoff history limit.');
     return rows.map(p=>({...display(p,s),
+      ...(s.manager&&p.status==='accepted'&&p.data.assigneeId!==s.actorId?{reopenAcceptanceId:reviews.find(r=>
+        r.status==='accepted'&&r.data.punchId===p.id&&r.data.reviewedVersion===p.version-1&&r.data.afterEvidenceId===p.data.afterEvidenceId)?.id??null}:{}),
       ...(s.manager?{handoffs:handoffs.filter(h=>h.data.punchId===p.id).map(h=>({id:h.id,recordedAt:h.createdAt.toISOString(),
         oldAssigneeId:h.data.oldAssigneeId,newAssigneeId:h.data.newAssigneeId,reason:h.data.reason}))}:{}),
       reviewHistory:reviews.filter(review=>review.data.punchId===p.id&&(s.manager||review.data.assigneeId===s.actorId)).map(review=>({
@@ -139,6 +141,26 @@ export async function changePunch(s:Scope,id:string,c:Action){
           beforeEvidenceId:data.beforeEvidenceId,lastReturnedEvidenceId:data.lastReturnedEvidenceId??null,
           previousHandoffId:data.lastHandoffId??null}}).returning();
       Object.assign(data,{assigneeId:c.assigneeId,assignedBy:s.actorId,lastHandoffId:handoff.id});
+    }else if(c.action==='reopen'){
+      if(row.status!=='accepted'||data.assigneeId===s.actorId||typeof data.afterEvidenceId!=='string')
+        throw blocked('A manager other than the worker must review the exact accepted punch item.');
+      const [acceptance]=await tx.select().from(items).where(and(privateRows(s),eq(items.itemType,decisionType),
+        eq(items.status,'accepted'),eq(items.id,c.expectedAcceptanceId),sql`${items.data}->>'projectId'=${s.projectId}`,
+        sql`${items.data}->>'punchId'=${id}`)).limit(1);
+      if(!acceptance||acceptance.data.reviewedVersion!==row.version-1||acceptance.data.afterEvidenceId!==data.afterEvidenceId||
+        acceptance.data.beforeEvidenceId!==data.beforeEvidenceId||acceptance.data.afterReference!==data.afterReference||
+        acceptance.data.assigneeId!==data.assigneeId||acceptance.data.submittedBy!==data.submittedBy||
+        acceptance.data.reviewedBy!==data.acceptedBy||acceptance.createdByUserId!==data.acceptedBy)
+        throw blocked('The exact independent acceptance evidence changed. Reload before reopening.');
+      const previous=await resolveProof(tx,s,data.afterEvidenceId);
+      if(previous.reference!==data.afterReference||previous.creator!==data.assigneeId)throw blocked('The accepted proof is unavailable.');
+      const [reopened]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:decisionType,createdByUserId:s.actorId,
+        title:'Reopened recurring punch defect',status:'reopened',data:{projectId:s.projectId,punchId:id,reviewedVersion:row.version,
+          afterEvidenceId:previous.id,afterReference:previous.reference,acceptanceId:acceptance.id,assigneeId:data.assigneeId,
+          attempt:Number(data.attempt)||1,reviewedBy:s.actorId,reviewNote:c.reason}}).returning();
+      delete data.afterEvidenceId;delete data.afterReference;delete data.afterObserved;delete data.submittedBy;delete data.submittedAt;
+      delete data.acceptance;delete data.acceptedBy;delete data.acceptedAt;
+      Object.assign(data,{lastReopenId:reopened.id,lastReturnedEvidenceId:previous.id,reviewNote:c.reason});
     }else if(c.action==='submit'){
       if(row.data.assigneeId!==s.actorId)throw new PunchError(403,'Only the assigned worker can submit after-work proof.');
       if(!['open','rework'].includes(row.status))throw blocked('This punch item already has after-work proof.');
@@ -149,6 +171,14 @@ export async function changePunch(s:Scope,id:string,c:Action){
         const previous=await resolveProof(tx,s,String(data.lastReturnedEvidenceId));
         if(after.id===previous.id||after.recordedAt<=previous.recordedAt)
           throw blocked('Rework needs a new evidence reference recorded after the returned proof.');
+      }
+      if(data.lastReopenId){
+        const result=await tx.execute<{recordedAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "recordedAt"
+          FROM ${items} WHERE ${privateRows(s)} AND ${items.itemType}=${decisionType} AND ${items.status}='reopened'
+          AND ${items.id}=${String(data.lastReopenId)} AND ${items.data}->>'projectId'=${s.projectId} AND ${items.data}->>'punchId'=${id}`);
+        const reopenAt=result.rows[0]?.recordedAt;
+        if(typeof reopenAt!=='number'||!Number.isFinite(reopenAt)||after.recordedAt<=reopenAt)
+          throw blocked('Record a fresh after-work reference after the recurring defect was reopened.');
       }
       if(data.lastHandoffId){
         const result=await tx.execute<{recordedAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "recordedAt"
@@ -183,11 +213,11 @@ export async function changePunch(s:Scope,id:string,c:Action){
         Object.assign(data,{acceptance:reviewNote,acceptedBy:s.actorId,acceptedAt:reviewedAt});
       }
     }
-    const status=c.action==='reassign'?row.status:c.action==='submit'?'ready':c.action==='return'?'rework':'accepted';
+    const status=c.action==='reassign'?row.status:c.action==='submit'?'ready':c.action==='return'||c.action==='reopen'?'rework':'accepted';
     const [updated]=await tx.update(items).set({status,data,version:row.version+1,updatedAt:new Date()}).where(and(privatePunch(s),
       eq(items.id,row.id),eq(items.version,row.version))).returning();
     if(!updated)throw blocked('The punch item changed. Reload before retrying.');
-    await audit(tx,s,updated,c.action==='reassign'?'reassigned':status);
+    await audit(tx,s,updated,c.action==='reassign'?'reassigned':c.action==='reopen'?'reopened':status);
     return display(updated,s);
   });
 }

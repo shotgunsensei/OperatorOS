@@ -37,6 +37,17 @@ test('signed intake condition needs exact manager approval even after present ha
     const batch=await create('batch_intake',{consignorId:seller.id,reference:'SYNTH-COND-BATCH',consignorShareBps:6050,verified:true,rowsB:'[]',
       rowsA:JSON.stringify([{title:'Synthetic pending condition',sku:'SYNTH-COND-A',askingCents:2001,condition:'needs_review',category:'Home'},
         {title:'Synthetic ordinary condition',sku:'SYNTH-COND-B',askingCents:3001,condition:'good',category:'Home'}])});
+    const receiptPath=scope+'/intake-receipt/'+batch.id;
+    const firstDownload=await call('GET',receiptPath+'?version='+batch.version);
+    assert.equal(firstDownload.statusCode,200,firstDownload.body);
+    assert.equal(firstDownload.headers['cache-control'],'private, no-store');
+    assert.deepEqual(firstDownload.json(),{format:'consignment-intake-receipt-v1',receiptId:batch.id,receiptVersion:batch.version,
+      receivedOn:batch.data.receivedOn,itemCount:2,items:[
+        {sku:'SYNTH-COND-A',askingCents:2001,condition:'needs_review'},{sku:'SYNTH-COND-B',askingCents:3001,condition:'good'},
+      ]});
+    assert.equal((await call('GET',receiptPath+'?version='+batch.version,undefined,staff)).statusCode,403);
+    assert.equal((await call('GET',receiptPath+'?version='+batch.version,undefined,outsider,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('GET',receiptPath+'?version='+(batch.version+1))).statusCode,409);
     const original=JSON.parse(batch.data.receiptRows) as Array<{id:string}>,lineId=original[0].id,normalId=original[1].id;
     const promote=(stockId:string)=>call('PATCH',scope+'/'+stockId,{status:'on_floor',expectedVersion:1});
     assert.equal((await promote(lineId)).statusCode,409,'unresolved condition without handoff cannot be placed');
@@ -57,6 +68,9 @@ test('signed intake condition needs exact manager approval even after present ha
     assert.equal(results[0].json().data.conditionReview,true);
     const [after]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,lineId));
     assert.equal(after.status,'on_floor');assert.equal(after.version,before.version+1);assert.deepEqual(after.data,before.data);
+    const afterDownload=await call('GET',receiptPath+'?version='+batch.version);
+    assert.equal(afterDownload.statusCode,200);
+    assert.equal(afterDownload.body,firstDownload.body);
     assert.equal(after.data.askingPriceCents,2001);assert.equal(after.data.consignorShareBps,6050);
     assert.equal((await call('PATCH',scope+'/'+results[0].json().id,{expectedVersion:1,title:'Rewritten'})).statusCode,409);
   }finally{

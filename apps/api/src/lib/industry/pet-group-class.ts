@@ -10,6 +10,7 @@ import {enforcePetClassMakeup} from './pet-class-makeup.js';
 import {enforcePetClassSeries} from './pet-class-series.js';
 import {guardVisitAgainstPetDropIn,recordPetDropIn} from './pet-class-drop-in.js';
 import {petRoomInterval} from './pet-room-capacity.js';
+import {petClassAttendanceWindow} from './pet-class-calendar.js';
 
 type Data=Record<string,string|number|boolean|null>;
 type Item=typeof items.$inferSelect;
@@ -51,9 +52,20 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
       sql`${items.data}->>'date'=${next.data.date} and ${items.data}->>'startTime'=${next.data.startTime}`)).limit(1);
     if(seriesCollision)throw badState('This class slot is already scheduled by a series.');
   }
+  const checkAttendanceClock=async(data:Data,outcome:string)=>{
+    const window=petClassAttendanceWindow(data);
+    if(window==='legacy')return;
+    if(!window)throw badState('Class time cannot be verified. No attendance or completion was recorded.');
+    const clock=await tx.execute<{now:number}>(sql`select (extract(epoch from clock_timestamp())*1000)::float8 as now`);
+    const now=clock.rows[0]?.now;
+    if(typeof now!=='number'||!Number.isFinite(now)||now<(outcome==='attended'?window.start:window.end))
+      throw badState(outcome==='attended'?'Record attendance at or after the published class start.':
+        'Record absences or complete this class only at or after the published class end.');
+  };
   const seats=async(classId:string)=>await tx.select({data:items.data,status:items.status}).from(items)
     .where(and(scope('class_enrollment'),sql`${items.data}->>'classId'=${classId}`));
   if(kind==='group_class'&&current&&current.status==='open'&&next.status!==current.status){
+    if(next.status==='completed')await checkAttendanceClock(current.data,next.status);
     const roster=await seats(current.id);
     if(roster.some(row=>row.status==='reserved'))throw badState('Resolve all reservations before closing this class.');
     if(next.status==='cancelled'&&roster.some(row=>row.status!=='cancelled'))throw badState('Classes with recorded attendance must be completed, not cancelled.');
@@ -122,6 +134,7 @@ export async function enforcePetGroupClass({tx,tenantId,kind,next,current,actorI
     return;
   }
   if(current&&current.data.petId!==petId)throw badState('A reservation cannot be transferred to another pet.');
+  if(current&&['attended','no_show'].includes(next.status))await checkAttendanceClock(session.data,next.status);
   if(current&&next.status!=='attended'){
     if(kind==='class_enrollment'&&next.status==='cancelled')await forbidOrdinaryMakeupCancellation(tx,tenantId,current,badState);
     return;

@@ -825,6 +825,25 @@ test('manager receives a distinct batch, rejects duplicate input, and opens one 
  await receipts.getByText('BATCH-PHONE-007 · 2 received · '+today+' UTC',{exact:true}).click();
  await expect(receipts.getByText('BATCH-PHONE-A · Intake lamp · $20.01 · Excellent · Home',{exact:true})).toBeVisible();
  await expect(receipts.getByText('BATCH-PHONE-B · Intake table · $45.00 · Excellent · Home',{exact:true})).toBeVisible();
+ let wrongVersion=false;
+ const downloadedDoc={format:'consignment-intake-receipt-v1',receiptId:'fixture-batch-receipt',receiptVersion:1,receivedOn:today,itemCount:2,
+  items:[{sku:'BATCH-PHONE-A',askingCents:2001,condition:'excellent'},{sku:'BATCH-PHONE-B',askingCents:4500,condition:'excellent'}]};
+ await page.route('**/industry-operations/intake-receipt/fixture-batch-receipt?version=1',async route=>{
+  expect(route.request().method()).toBe('GET');
+  return route.fulfill({json:{...downloadedDoc,receiptVersion:wrongVersion?2:1,privateFixture:'must not download'}});
+ });
+ const download=receipts.getByRole('button',{name:'Download original intake receipt (JSON)'});
+ const pending=page.waitForEvent('download');
+ await download.click();
+ const file=await pending;
+ expect(file.suggestedFilename()).toBe('consignment-intake-receipt-fixture-batch-receipt.json');
+ const stream=await file.createReadStream(),chunks:Buffer[]=[];
+ for await(const chunk of stream)chunks.push(Buffer.from(chunk));
+ expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual(downloadedDoc);
+ wrongVersion=true;
+ await download.click();
+ await expect(receipts.getByRole('alert')).toContainText('The response did not match this original intake receipt.');
+ await expect(receipts.getByText('Original intake receipt sent to browser downloads.')).toHaveCount(0);
  await page.getByRole('button',{name:'Inventory',exact:true}).click();
  const scan=page.getByRole('textbox',{name:'Scan or enter a tag'});
  await scan.fill('BATCH-PHONE-A');await scan.press('Enter');

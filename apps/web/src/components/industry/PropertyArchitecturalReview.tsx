@@ -11,9 +11,9 @@ type Choice={id:string;name:string};
 type Outcome='recommended'|'not_recommended'|'more_information';
 type Row={id:string;unitId:string|null;title:string;revision:number;status:'unassigned'|'assigned'|'recused'|'decided';
   summary?:string;digest?:string;outcome?:Outcome;decisionReason?:string;decisionHash?:string;decidedAt?:string};
-type Details={current:Row;canEdit:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
+type Details={current:Row;canEdit:boolean;canResubmit?:boolean;canAssign:boolean;canDecide:boolean;canRecuse:boolean;
   history:Array<{revision:number;outcome:Outcome|null;decisionHash:string|null;decisionReason:string|null}>};
-type Pending={caseId:string;path:string;body:unknown;action:'draft'|'assign'|'recuse'|'decide'};
+type Pending={caseId:string;path:string;body:unknown;action:'draft'|'resubmit'|'assign'|'recuse'|'decide'};
 const outcomes={recommended:'Recommended internally',not_recommended:'Not recommended internally',more_information:'More information requested'};
 const statuses={unassigned:'Awaiting reviewer',assigned:'Assigned',recused:'Reviewer recused',decided:'Internal decision recorded'};
 const errors:Record<number,string>={400:'Check the required request fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -88,18 +88,26 @@ function Desk({tenantId}:{tenantId:string}){
       const safe={id:receipt.id,unitId:receipt.unitId,title:receipt.title,revision:receipt.revision,status:receipt.status};
       setQueue(rows=>rows.some(row=>row.id===receipt.id)?rows.map(row=>row.id===receipt.id?safe:row):[safe,...rows].slice(0,100));
       setNotice(({draft:'Frozen request version saved.',assign:'Reviewer assigned privately.',recuse:'Recusal recorded. Packet review access removed.',
-        decide:'Exact internal decision recorded.'})[draft.action]);
+        decide:'Exact internal decision recorded.',resubmit:'Revised proposal saved for a new review. The previous decision is unchanged.'})[draft.action]);
       await read(draft.caseId,signal);
     });
   }
   const current=details?.current;
+  const resubmit=Boolean(current?.decisionHash&&details?.canResubmit);
+  const earlier=(details?.history??[]).filter(row=>row.revision<(current?.revision??0)&&row.outcome&&row.decisionHash);
   const locked=busy||Boolean(retry);
   function draft(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current)return;
     const data=new FormData(event.currentTarget),caseId=current?.id??crypto.randomUUID();
-    save({caseId,path:ref(caseId)+'/drafts'+ref(crypto.randomUUID()),action:'draft',body:{
+    const summary=String(data.get('summary')??'').trim();
+    if(resubmit&&(!current?.decisionHash||data.get('fresh-review')!=='on'))return;
+    if(resubmit&&summary===current?.summary){
+      setError('Change the proposal summary before asking for another review.');return;
+    }
+    save({caseId,path:ref(caseId)+'/drafts'+ref(crypto.randomUUID()),action:resubmit?'resubmit':'draft',body:{
       unitId:current?.unitId??String(data.get('unit')??''),title:current?.title??String(data.get('title')??'').trim(),expectedRevision:current?.revision??null,
-      summary:String(data.get('summary')??'').trim(),amendmentReason:String(data.get('amendment')??'').trim()||null,
+      summary,amendmentReason:String(data.get('amendment')??'').trim()||null,
+      ...(resubmit?{previousDecisionHash:current?.decisionHash}:{}),
     }});
   }
   function command(event:FormEvent<HTMLFormElement>,action:'assign'|'decide'|'recuse'){
@@ -133,7 +141,8 @@ function Desk({tenantId}:{tenantId:string}){
       <label style={field}>Packet summary<textarea name="summary" rows={5} required minLength={10} maxLength={1500}
         defaultValue={current?.summary??''} disabled={locked}/></label>
       {current&&<label style={field}>Why this version changes<textarea name="amendment" rows={3} required minLength={8} maxLength={300} disabled={locked}/></label>}
-      <button style={buttonStyles.primary} disabled={locked}>Save frozen request version</button>
+      {resubmit&&<label><input type="checkbox" name="fresh-review" required disabled={locked}/> I changed the proposal and understand that it needs a new independent review.</label>}
+      <button style={buttonStyles.primary} disabled={locked}>{resubmit?'Save revised proposal':'Save frozen request version'}</button>
     </form>}
     {current&&!editing&&<section style={card} aria-label="Selected architectural request">
       <h3 style={wrap}>{current.title}</h3>
@@ -143,7 +152,14 @@ function Desk({tenantId}:{tenantId:string}){
       {current.digest&&<p style={wrap}>Packet digest: {current.digest}</p>}
       {current.decisionHash&&<p style={wrap}>Decision receipt: {current.decisionHash}</p>}
       {current.outcome&&<p style={wrap}>{outcomes[current.outcome]} · {current.decisionReason}</p>}
+      {resubmit&&<button type="button" style={buttonStyles.secondary} disabled={locked}
+        onClick={()=>setEditing(true)}>Revise and resubmit for another review</button>}
       {details?.canEdit&&<button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>setEditing(true)}>Prepare next version</button>}
+      {!!earlier.length&&<details><summary>Earlier internal decisions</summary>
+        <ol style={{paddingInlineStart:20}}>{earlier.map(row=><li key={row.revision} style={wrap}>
+          Version {row.revision} · {row.outcome?outcomes[row.outcome]:''} · {row.decisionReason}<br/>Decision receipt: {row.decisionHash}
+        </li>)}</ol>
+      </details>}
       {details?.canAssign&&<form style={field} onSubmit={event=>command(event,'assign')}>
         <label style={field}>Designated reviewer<select name="reviewer" defaultValue="" required disabled={locked}>
           <option value="">Select an independent manager</option>{options?.reviewers.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}

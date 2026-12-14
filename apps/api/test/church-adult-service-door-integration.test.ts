@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers, users } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
@@ -67,6 +67,17 @@ test('Staffed adult service door prevents concurrent overfill and retains exact 
     });
     check(await api(owner,route,{...admit(a,personA.id),adultPresentVerified:false}),400);
     check(await api(owner,route,admit(c,unverified.id)),404);
+    // Membership alone does not make a stale linked account eligible to enter.
+    await db.update(users).set({status:'suspended'}).where(eq(users.id,b.id));
+    const suspended=check(await api(owner,route),200);
+    assert.deepEqual(suspended.linked.map((row:{accountId:string})=>row.accountId),[a.id]);
+    check(await api(owner,route,admit(b,personB.id)),404);
+    const deniedSnapshot=check(await api(owner,route),200);
+    assert.deepEqual(deniedSnapshot.desk,first.desk);
+    assert.deepEqual(deniedSnapshot.inside,first.inside);
+    assert.deepEqual(deniedSnapshot.receipts,first.receipts);
+    await db.update(users).set({status:'active'}).where(eq(users.id,b.id));
+    assert.equal(check(await api(owner,route),200).linked.length,2);
     const commands=[admit(a,personA.id),admit(b,personB.id)];
     const race=await Promise.all(commands.map(action=>api(owner,route,action)));
     assert.deepEqual(race.map(row=>row.statusCode).sort(),[201,409]);
@@ -81,6 +92,13 @@ test('Staffed adult service door prevents concurrent overfill and retains exact 
     check(await api(owner,route,{action:'close',deskId:full.desk.id,deskVersion:full.desk.version,requestId:randomUUID()}),409);
     const changed=check(await patch(service,'planned',owner,{time:'09:15'}),200);
     check(await api(owner,route,newRequest),409);
+    // An account change cannot erase or trap an existing occupant in the headcount.
+    const winningAccount=winner===0?a:b;
+    await db.update(users).set({status:'suspended'}).where(eq(users.id,winningAccount.id));
+    const suspendedInside=check(await api(owner,route),200);
+    assert.equal(suspendedInside.linked.some((row:{accountId:string})=>row.accountId===winningAccount.id),false);
+    assert.equal(suspendedInside.inside[0].id,full.inside[0].id);
+    assert.equal(suspendedInside.inside[0].title,'Previously verified adult entry');
     const presence=full.inside[0];
     const departure={action:'depart',deskId:full.desk.id,deskVersion:full.desk.version,presenceId:presence.id,presenceVersion:presence.version,
       requestId:randomUUID()};

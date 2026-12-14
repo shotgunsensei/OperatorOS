@@ -13,7 +13,8 @@ const draftPath=z.object({caseId:uuid,draftId:uuid}).strict();
 const versionPath=z.object({caseId:uuid,revision:z.coerce.number().int().min(1).max(10000)}).strict();
 const empty=z.object({}).strict();
 const draft=z.object({unitId:uuid,title:z.string().trim().min(4).max(120),expectedRevision:z.number().int().min(1).max(9999).nullable(),
-  summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable()}).strict();
+  summary:z.string().trim().min(10).max(1500),amendmentReason:z.string().trim().min(8).max(300).nullable(),
+  previousDecisionHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 const assignment=z.object({reviewerId:uuid}).strict();
 const recusal=z.object({reason:z.string().trim().min(5).max(300)}).strict();
 const decision=z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),internalOnlyConfirmed:z.literal(true),

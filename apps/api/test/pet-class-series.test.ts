@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {planPetClassSeries} from '../src/lib/industry/pet-class-calendar.js';
+import {petClassAttendanceWindow,planPetClassSeries} from '../src/lib/industry/pet-class-calendar.js';
 import {petContract} from '../src/lib/industry/pet.js';
 
 test('weekly civil times keep the same local start across daylight saving changes',()=>{
@@ -16,6 +16,20 @@ test('a series rejects missing and ambiguous wall times rather than shifting any
   assert.throws(()=>planPetClassSeries('2027-03-07','02:30','America/New_York',2),/2027-03-14.*does not exist/);
   assert.throws(()=>planPetClassSeries('2027-10-31','01:30','America/New_York',2),/2027-11-07.*occurs twice/);
   assert.throws(()=>planPetClassSeries('2027-01-03','10:00','Not/AZone',2),/time zone/i);
+});
+
+test('attendance window uses the issued UTC occurrence across DST and rejects unverified timing',()=>{
+  const seriesId='00000000-0000-0000-0000-000000000001';
+  const terms={seriesId,timeZone:'America/New_York',startTime:'10:00',duration:45};
+  const [before,after]=planPetClassSeries('2027-03-07','10:00',terms.timeZone,2,terms.duration);
+  assert.deepEqual(petClassAttendanceWindow({...terms,...before}),{
+    start:Date.parse('2027-03-07T15:00:00Z'),end:Date.parse('2027-03-07T15:45:00Z')});
+  assert.deepEqual(petClassAttendanceWindow({...terms,...after}),{
+    start:Date.parse('2027-03-14T14:00:00Z'),end:Date.parse('2027-03-14T14:45:00Z')});
+  assert.equal(petClassAttendanceWindow({...terms,...after,startsAtUtc:'2027-03-14T15:00:00.000Z'}),null);
+  assert.equal(petClassAttendanceWindow({...terms,...after,seriesId:undefined}),null);
+  assert.equal(petClassAttendanceWindow({...terms,...after,duration:0}),null);
+  assert.equal(petClassAttendanceWindow({date:'2027-03-14',startTime:'10:00',duration:45}),'legacy');
 });
 
 test('a draft is explicit and series settings freeze after preview',()=>{

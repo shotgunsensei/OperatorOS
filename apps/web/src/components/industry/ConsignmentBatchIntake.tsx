@@ -1,6 +1,7 @@
 'use client';
 import {useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+import ConsignmentIntakeReceiptDownload from './ConsignmentIntakeReceiptDownload';
 import ConsignmentIntakeReview from './ConsignmentIntakeReview';
 import type {useIndustryRecords} from './useIndustryRecords';
 
@@ -86,6 +87,7 @@ export default function ConsignmentBatchIntake({ops,canEdit,notice,onNotice}:{
         <ul>{proof(receipt.data.receiptRows).map(row=><li key={row.id}>
           {row.sku} · {row.title} · {usd.format(row.askingCents/100)} · {conditions[row.condition]} · {row.category}
         </li>)}</ul>
+        <ConsignmentIntakeReceiptDownload key={receipt.tenantId+':'+receipt.id+':'+receipt.version} receipt={receipt}/>
         {canEdit&&<ConsignmentIntakeReview ops={ops} batch={receipt} canEdit={canEdit}/>}
       </details>)}
     </section>
