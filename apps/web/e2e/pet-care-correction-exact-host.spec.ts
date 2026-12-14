@@ -139,6 +139,10 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     const booked=await create('service_booking',visitTitle,{petId:pet.id,date:serviceDate,startTime:'09:00',duration:45,
       staff:workerName,location:privateLocation,instruction:'Private synthetic appointment instructions',followUp:'',workerQualificationId:qualification.id});
 
+    const privateEligibilityNote='Synthetic eligibility review never shared '+randomUUID();
+    await create('eligibility_review','Synthetic post-booking hold',{petId:pet.id,effectiveFrom:date(6),
+      decision:'hold',validThrough:null,reviewNote:privateEligibilityNote});
+
     const managerState=await actorState();
     await closeActor();
     let writer=await openActor();
@@ -152,7 +156,7 @@ test('Pet exact-host assigned worker completes care and independent manager corr
       if(recorded)await agenda.getByRole('button',{name:'Include completed and cancelled',exact:true}).click();
       return agenda.getByRole('article',{name:visitTitle,exact:true});
     }
-    const workerVisit=await openVisit(writer);
+    let workerVisit=await openVisit(writer);
     const writes:{method:string;path:string}[]=[];
     function watchWrites(p:Page){
       p.on('request',req=>{
@@ -165,6 +169,28 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     watchWrites(writer);
     const visitPath=operations+'/'+booked.id;
     const nextVisitWrite=()=>writer.waitForResponse(res=>new URL(res.url()).pathname===visitPath&&res.request().method()==='PATCH');
+    const [blocked]=await Promise.all([nextVisitWrite(),workerVisit.getByRole('button',{name:'Check in',exact:true}).click()]);
+    expect(blocked.status()).toBe(409);
+    expect(JSON.stringify(await blocked.json())).toContain('not cleared for the selected visit date');
+    const [untouched]= (await pg.query<Row>(`SELECT id,status,version,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND id=$3`,[tenant,slug,booked.id])).rows;
+    expect(untouched).toMatchObject({status:'booked',version:booked.version});
+    expect(untouched.data.actualArrivalWorkerId).toBeFalsy();
+    await expect(writer.getByRole('button',{name:'Download owner report',exact:true})).toHaveCount(0);
+
+    const beforeClearWorkerState=await actorState();
+    await closeActor();
+    const clearingManager=await openActor(managerState);
+    await clearingManager.goto(app+workspace);
+    const clearance=await sameOrigin(clearingManager,tenant,operations,'POST',{kind:'eligibility_review',
+      title:'Synthetic current dated clearance',data:{petId:pet.id,effectiveFrom:serviceDate,decision:'cleared',
+        validThrough:serviceDate,reviewNote:privateEligibilityNote}});
+    expect(clearance.status,JSON.stringify(clearance.body)).toBe(201);
+    await closeActor();
+    writer=await openActor(beforeClearWorkerState);
+    await writer.goto(app+workspace);
+    workerVisit=await openVisit(writer);
+    watchWrites(writer);
     const [checkedIn]=await Promise.all([nextVisitWrite(),workerVisit.getByRole('button',{name:'Check in',exact:true}).click()]);
     expect(checkedIn.status()).toBe(200);
     const arrived=await checkedIn.json() as Row;
@@ -224,6 +250,8 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     expect(originalReport.toString()).toContain('Planned activity: Completed');
     expect(originalReport.toString()).not.toContain(privateFollowUp);
     expect(originalReport.toString()).not.toContain(privateLocation);
+    expect(originalReport.toString()).not.toContain(privateEligibilityNote);
+    expect(originalReport.toString()).not.toContain(worker.id);
 
     writer=await openActor(workerState);
     await writer.goto(app+workspace);
@@ -297,7 +325,7 @@ test('Pet exact-host assigned worker completes care and independent manager corr
     expect(JSON.stringify(verified.rows)).not.toContain(privateFollowUp);
     expect(await snapshot()).toEqual(original);
     expect((await report(page)).equals(originalReport)).toBe(true);
-    expect(writes.filter(item=>item.path===visitPath)).toEqual([{method:'PATCH',path:visitPath},{method:'PATCH',path:visitPath}]);
+    expect(writes.filter(item=>item.path===visitPath)).toEqual(Array.from({length:3},()=>({method:'PATCH',path:visitPath})));
     expect(writes.every(item=>item.path===visitPath||item.path===correctionPath)).toBe(true);
     expect(pageErrors).toEqual([]);
     await checkPhoneWidth(page);
