@@ -201,6 +201,28 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
     }catch(e){return fail(reply,e);}
   });
 
+  app.get(base+'/mine/:serviceId/monitor',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        if(control.status!=='active')throw missing();
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const [current,next]= (await cuesFor(tx,actor,serviceId)).filter(row=>row.status==='waiting');
+        if(!current)throw missing();
+        const held=storedHold(control);
+        if(held&&(held.cueId!==current.id||held.cueVersion!==current.version))
+          throw conflict('The exact current cue or hold could not be verified.');
+        const minimal=(row:Row)=>({id:row.id,revision:row.version,title:row.title});
+        // No planned firing time, notes, owner, instructions, or public token.
+        return {serviceId,serviceRevision:planned.version,controlRevision:control.version,verifiedAt:new Date().toISOString(),
+          current:minimal(current),next:next?minimal(next):null,held:!!held};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
   app.post(base+'/mine/:serviceId',opts,async(request,reply)=>{
     try {
       const actor=auth(request),{serviceId}=key.parse(request.params),input=step.parse(request.body);
