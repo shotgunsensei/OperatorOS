@@ -154,8 +154,27 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     assert.notEqual(successor.data.editionSha256,replacement.data.editionSha256);
     expectStatus(await call(unassigned,'POST',path+'/'+asked.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:asked.version}),409);
     expectStatus(await call(staff,'POST',path+'/'+successor.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:successor.version}),404);
-    const seen=expectStatus(await call(unassigned,'POST',path+'/'+successor.id+'/respond',{...ack,requestId:randomUUID(),expectedVersion:successor.version}),200).workOrder;
+    const seenAck={...ack,requestId:randomUUID(),expectedVersion:successor.version};
+    const seen=expectStatus(await call(unassigned,'POST',path+'/'+successor.id+'/respond',seenAck),200).workOrder;
     assert.equal(seen.data.response,'acknowledged');
+    const withdraw=path+'/'+seen.id+'/withdraw';
+    const requestedWithdrawal={requestId:randomUUID(),expectedVersion:seen.version,expectedEditionSha256:seen.data.editionSha256,
+      expectedReceiptId:seen.data.receiptId,reasonCode:'scope_incorrect'};
+    expectStatus(await call(unassigned,'POST',withdraw,requestedWithdrawal),403);
+    expectStatus(await call(other,'POST',withdraw,requestedWithdrawal),404);
+    expectStatus(await call(owner,'POST',withdraw,{...requestedWithdrawal,expectedVersion:seen.version-1}),409);
+    expectStatus(await call(owner,'POST',withdraw,{...requestedWithdrawal,expectedReceiptId:null}),409);
+    const withdrawal=await Promise.all([call(owner,'POST',withdraw,requestedWithdrawal),call(owner,'POST',withdraw,requestedWithdrawal)]);
+    assert.deepEqual(withdrawal.map(r=>r.statusCode).sort(),[200,201]);
+    assert.equal(withdrawal[0].json().receipt.id,withdrawal[1].json().receipt.id);
+    const withdrawnView=expectStatus(await call(owner,'GET',path),200);
+    const withdrawn=withdrawnView.orders.find((r:{id:string})=>r.id===seen.id);
+    assert.equal(withdrawn.status,'withdrawn');assert.equal(withdrawn.data.editionSha256,seen.data.editionSha256);
+    assert.equal(withdrawn.data.receiptId,seen.data.receiptId);assert.equal(withdrawn.data.dispatchId,second.visit.id);
+    assert.equal(withdrawn.data.scope,seen.data.scope);
+    assert.ok(!expectStatus(await call(unassigned,'GET',path),200).orders.some((r:{id:string})=>r.id===seen.id));
+    assert.ok(withdrawnView.eligible.some((r:{id:string})=>r.id===second.visit.id));
+    expectStatus(await call(unassigned,'POST',path+'/'+seen.id+'/respond',seenAck),404);
     const preserved=expectStatus(await call(owner,'GET',path),200).orders.find((r:{id:string})=>r.id===asked.id);
     assert.equal(preserved.data.receiptId,asked.data.receiptId);
     assert.equal(preserved.data.responseNote,clarification.note);
@@ -170,6 +189,17 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     const [receipt]=await db.select().from(moduleWorkflowItems).where(and(eq(moduleWorkflowItems.tenantId,owner.currentTenantId),
       eq(moduleWorkflowItems.id,acknowledged.data.receiptId))).limit(1);
     assert.equal(receipt?.data.editionSha256,issued.data.editionSha256);
+    const racing=expectStatus(await call(owner,'POST',path,{...initial,requestId:randomUUID(),dispatchId:second.visit.id,
+      title:'Independent synthetic direction for withdrawal race'}),201).workOrder;
+    const racingPath=path+'/'+racing.id;
+    const racingCommand={...requestedWithdrawal,requestId:randomUUID(),expectedVersion:racing.version,
+      expectedEditionSha256:racing.data.editionSha256,expectedReceiptId:null};
+    const [raceWithdrawal,raceResponse]=await Promise.all([
+      call(owner,'POST',racingPath+'/withdraw',racingCommand),
+      call(unassigned,'POST',racingPath+'/respond',{...ack,requestId:randomUUID(),expectedVersion:racing.version})
+    ]);
+    if(raceWithdrawal.statusCode===201)expectStatus(raceResponse,404);
+    else{expectStatus(raceWithdrawal,409);expectStatus(raceResponse,200);}
     const unresponded=expectStatus(await call(owner,'POST',path,{...initial,requestId:randomUUID(),dispatchId:second.visit.id,
       title:'Separate native work order awaiting clarification'}),201).workOrder;
     const openQuestion=expectStatus(await call(unassigned,'POST',path+'/'+unresponded.id+'/respond',{...clarification,

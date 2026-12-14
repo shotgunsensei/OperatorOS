@@ -3743,5 +3743,5 @@ export const foodRegisterApi = {
   close: (tenant: string, drawer: string, countedCents:number) =>
     foodRegisterFetch<FoodRegisterClose>(tenant,registerDrawer(drawer)+'/close','PUT',{countedCents}),
   move: (tenant: string, drawer: string, id: string, command:FoodRegisterMovementInput) =>
-    foodRegisterFetch<unknown>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
+    foodRegisterFetch<FoodRegisterMovementInput&{id:string;movedAt:string}>(tenant,registerDrawer(drawer)+'/movements/'+encodeURIComponent(id),'PUT',command),
 };

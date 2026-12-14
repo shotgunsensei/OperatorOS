@@ -12,9 +12,11 @@ type Status='routed'|'evidence_recorded'|'accepted'|'superseded';
 type Row={id:string;caseId:string;unitId:string|null;sourceVersion:number;replacesId:string|null;title:string;dueOn:string;
   state:Status;timing?:'overdue'|'due'|'scheduled'|'accepted'|'superseded';scope?:string;snapshotDigest?:string;sourceDigest?:string;
   evidenceRef?:string|null;evidenceNote?:string|null;outcomeHash?:string|null;outcomeNote?:string|null};
-type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean};
+type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boolean;canSupersede:boolean;canReplace:boolean;
+  canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
+  returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'evidence'|'finish'};
+type Pending={id:string;path:string;body:unknown;kind:'open'|'evidence'|'finish'|'correction';expectedUnitId?:string;expectedCaseId?:string};
 const labels={routed:'Assigned internally',evidence_recorded:'Evidence ready for review',accepted:'Accepted evidence',superseded:'Superseded'};
 const timings={overdue:'Overdue',due:'Due today',scheduled:'Scheduled',accepted:'Accepted',superseded:'Superseded'};
 const errors:Record<number,string>={400:'Check the required handoff and evidence fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -73,8 +75,16 @@ function Desk({tenantId}:{tenantId:string}){
   function save(draft:Pending){
     pending.current=draft;
     void run(async signal=>{
-      try{await request(tenantId,draft.path,signal,draft.body);}
-      catch(cause){
+      let nextId=draft.id;
+      try{
+        const saved=await request<{handoff?:Row}>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='correction'){
+          const next=saved.handoff;
+          if(!next||next.id===draft.id||next.replacesId!==draft.id||!(/^[a-f0-9-]{36}$/i.test(next.id))||
+            next.unitId!==draft.expectedUnitId||next.caseId!==draft.expectedCaseId)throw Error('The corrected handoff receipt could not be verified');
+          nextId=next.id;
+        }
+      }catch(cause){
         if(!signal.aborted){
           if(cause instanceof HandoffError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
           else setRetry(draft);
@@ -85,11 +95,12 @@ function Desk({tenantId}:{tenantId:string}){
       pending.current=null;setRetry(null);setDetail(null);
       if(draft.kind==='open'){setReplacing(null);setSourceId('');}
       setNote(({open:'Manager-confirmed internal handoff recorded.',evidence:'Officer evidence recorded for manager review.',
-        finish:'Exact handoff outcome recorded.'})[draft.kind]);
-      await read(draft.id,signal);await load(signal);
+        finish:'Exact handoff outcome recorded.',correction:'Corrected work assigned internally. The original evidence was not changed.'})[draft.kind]);
+      await read(nextId,signal);await load(signal);
     });
   }
   const locked=busy||Boolean(retry),source=overview?.sources.find(item=>item.id===sourceId),current=detail?.handoff;
+  const returnedFrom=detail?.returnedFrom,correctedSuccessor=detail?.correctedSuccessor;
   function open(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending.current||!source)return;
     const form=new FormData(event.currentTarget),text=(k:string)=>String(form.get(k)??'').trim();
@@ -151,6 +162,11 @@ function Desk({tenantId}:{tenantId:string}){
       <p style={wrap}>Reviewed receipt {current.caseId} · Version {current.sourceVersion}</p><p style={wrap}>{current.scope}</p>
       {!detail.sourceCurrent&&<p>The source changed. No further evidence or acceptance can be recorded under this source version.</p>}
       {current.replacesId&&<p style={wrap}>Replaces prior handoff: {current.replacesId}</p>}
+      {returnedFrom&&<div>
+        <p style={wrap}>Reason for fresh internal work: {returnedFrom.reason}</p>
+        <p>A fresh internal evidence reference is required. Earlier references stay in history.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(returnedFrom.id)}>Open returned evidence history</button>
+      </div>}
       {detail.canRecord&&<form style={field} onSubmit={evidence}>
         <label style={field}>Internal work evidence reference<input name="reference" minLength={4} maxLength={100} required disabled={locked}/></label>
         <label style={field}>Work evidence notes<textarea name="note" rows={3} minLength={8} maxLength={600} required disabled={locked}/></label>
@@ -158,6 +174,16 @@ function Desk({tenantId}:{tenantId:string}){
       </form>}
       {current.evidenceRef&&<p style={wrap}>Retained evidence {current.evidenceRef}: {current.evidenceNote}</p>}
       {detail.canAccept&&outcomeForm('accepted','Accept exact evidence')}
+      {detail.canReturnForCorrection&&detail.correctionEarliestDue&&current.snapshotDigest&&
+        <ReturnForm key={current.id+':'+current.snapshotDigest} earliestDue={detail.correctionEarliestDue} disabled={locked}
+          onSave={values=>{
+            if(!pending.current&&current.unitId&&current.snapshotDigest)save({id:current.id,path:ref(current.id)+'/return-for-correction',
+              kind:'correction',expectedUnitId:current.unitId,expectedCaseId:current.caseId,body:{snapshotDigest:current.snapshotDigest,...values,returnConfirmed:true}});
+          }}/>}
+      {correctedSuccessor&&<div>
+        <p>Evidence returned for correction. Corrected internal work due {correctedSuccessor.dueOn} UTC.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(correctedSuccessor.id)}>Open corrected internal handoff</button>
+      </div>}
       {detail.canSupersede&&outcomeForm('superseded','Supersede handoff')}
       {current.outcomeHash&&<p style={wrap}>Outcome receipt: {current.outcomeHash} · {current.outcomeNote}</p>}
       {detail.canReplace&&<button type="button" style={buttonStyles.secondary} disabled={locked||
@@ -165,4 +191,25 @@ function Desk({tenantId}:{tenantId:string}){
       <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(current.id)}>Reload exact handoff</button>
     </section>}
   </section>;
+}
+
+function ReturnForm({earliestDue,disabled,onSave}:{earliestDue:string;disabled:boolean;
+  onSave:(values:{reason:string;scope:string;dueOn:string})=>void}){
+  const [confirmed,setConfirmed]=useState(false);
+  return <form aria-label="Return exact work evidence for correction" style={field} onSubmit={event=>{
+    event.preventDefault();if(disabled||!confirmed)return;
+    const data=new FormData(event.currentTarget),text=(key:string)=>String(data.get(key)??'').trim();
+    const reason=text('returnReason'),scope=text('correctedScope'),dueOn=text('correctedDue');
+    if(reason.length<8||scope.length<8||!dueOn)return;
+    onSave({reason,scope,dueOn});
+  }}>
+    <h4 style={{margin:0}}>Return evidence for correction</h4>
+    <p style={{margin:0}}>The same internal officer gets the corrected scope. The original proof stays in history. Do not copy the resident complaint, identity or board notes.</p>
+    <label style={field}>Why the evidence needs correction<textarea name="returnReason" rows={3} required minLength={8} maxLength={600} disabled={disabled}/></label>
+    <label style={field}>Corrected sanitized scope<textarea name="correctedScope" rows={3} required minLength={8} maxLength={600} disabled={disabled}/></label>
+    <label style={field}>Corrected work due date<input name="correctedDue" type="date" min={earliestDue} max="2099-12-31" required disabled={disabled}/></label>
+    <label><input type="checkbox" required checked={confirmed} disabled={disabled} onChange={event=>setConfirmed(event.target.checked)}/>
+      {' '}I am returning the exact evidence for a fresh internal check.</label>
+    <button type="submit" style={buttonStyles.secondary} disabled={disabled||!confirmed}>Return proof and assign the corrected work</button>
+  </form>;
 }

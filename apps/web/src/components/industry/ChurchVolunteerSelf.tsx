@@ -61,8 +61,9 @@ const stepLabels={
   'reset-station':'Reset your station before you leave',
 } as const;
 type Step=keyof typeof stepLabels;
-type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{steps:Step[]};
-type Brief={briefId:string|null;basis:string|null;steps:Step[]};
+type BriefAcknowledgment={id:string;recordedAt:string};
+type ExactBrief=Pick<Assignment,'coverageId'|'coverageVersion'|'serviceVersion'>&{briefId:string;steps:Step[];acknowledgment:BriefAcknowledgment|null};
+type Brief={briefId:string|null;basis:string|null;steps:Step[];acknowledgment?:BriefAcknowledgment|null};
 export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:string;service:IndustryRecord;slot:IndustryRecord;disabled:boolean}) {
   const [review,setReview]=useState<Brief|null>(null),[steps,setSteps]=useState<Step[]>([]),[adult,setAdult]=useState(false);
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
@@ -98,6 +99,7 @@ export function ChurchRoleBrief({tenantId,service,slot,disabled}:{tenantId:strin
       {!review.briefId&&<label style={{display:'block'}}><input type="checkbox" checked={adult}
         onChange={e=>setAdult(e.target.checked)}/>I verified this is an adult volunteer assignment</label>}
     </fieldset>}
+    {review?.briefId&&<p>{review.acknowledgment?'Reviewed by assigned adult · Receipt '+review.acknowledgment.id:'No current volunteer acknowledgment.'}</p>}
     {review&&(review.briefId?
       <button type="button" disabled={working||disabled} onClick={()=>void run(()=>change('withdraw'))}>Withdraw published role brief</button>:
       <button type="button" disabled={working||disabled||!steps.length||!adult} onClick={()=>void run(()=>change('publish'))}>Publish checked steps</button>)}
@@ -111,6 +113,7 @@ export default function ChurchVolunteerSelf() {
   const [pending,setPending]=useState<Pending|null>(null);
   const [working,setWorking]=useState(false),[result,setResult]=useState(''),[error,setError]=useState('');
   const [brief,setBrief]=useState<ExactBrief|null>(null);
+  const [briefChecked,setBriefChecked]=useState(false);
   const busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
@@ -156,12 +159,12 @@ export default function ChurchVolunteerSelf() {
     setResult('Calendar file downloaded. It is a local copy and will not update automatically.');
   }
   async function openBrief(row:Assignment) {
-    setBrief(null);
+    setBriefChecked(false);setBrief(null);
     try {
       const query=new URLSearchParams({coverageVersion:String(row.coverageVersion),serviceVersion:String(row.serviceVersion)});
       const data=await request<ExactBrief>(scope,'/brief/'+encodeURIComponent(row.coverageId)+'?'+query);
       if(getActiveTenantId()!==scope||data?.coverageId!==row.coverageId||data.coverageVersion!==row.coverageVersion||
-        data.serviceVersion!==row.serviceVersion||!Array.isArray(data.steps)||!data.steps.length||data.steps.length>4||
+        data.serviceVersion!==row.serviceVersion||typeof data.briefId!=='string'||!data.briefId||!Array.isArray(data.steps)||!data.steps.length||data.steps.length>4||
         new Set(data.steps).size!==data.steps.length||!data.steps.every(step=>Object.hasOwn(stepLabels,step))) {
         setAssignments(null);
         throw new Error('Could not verify the exact assignment. Load your assignments again.');
@@ -173,6 +176,21 @@ export default function ChurchVolunteerSelf() {
         throw new Error('The assignment changed. Load your assignments again.');
       }
       if(e instanceof Failure&&e.status===404)throw new Error('No current role brief is available for this assignment.');
+      throw e;
+    }
+  }
+  async function acknowledgeBrief(current:ExactBrief){
+    if(!briefChecked||getActiveTenantId()!==scope)return;
+    try{
+      const data=await request<{briefId:string;acknowledgment:BriefAcknowledgment}>(scope,
+        '/brief/'+encodeURIComponent(current.coverageId)+'/acknowledge',{
+          briefId:current.briefId,coverageVersion:current.coverageVersion,serviceVersion:current.serviceVersion,acknowledged:true,
+        });
+      if(data.briefId!==current.briefId||!data.acknowledgment?.id)throw new Error('The brief acknowledgment receipt could not be verified.');
+      setBrief(previous=>previous?.briefId===current.briefId?{...previous,acknowledgment:data.acknowledgment}:previous);
+      setBriefChecked(false);
+    }catch(e){
+      if(e instanceof Failure&&[400,403,404,409].includes(e.status)){setBrief(null);setBriefChecked(false);}
       throw e;
     }
   }
@@ -211,7 +229,11 @@ export default function ChurchVolunteerSelf() {
       {brief?.coverageId===row.coverageId&&brief.coverageVersion===row.coverageVersion&&brief.serviceVersion===row.serviceVersion&&
         row.status==='confirmed'&&<section aria-label="Current role brief">
         <ul>{brief.steps.map(step=><li key={step}>{stepLabels[step]}</li>)}</ul>
-        <button type="button" onClick={()=>setBrief(null)}>Close role brief</button>
+        {brief.acknowledgment?<p role="status">Role brief acknowledged. Receipt {brief.acknowledgment.id} · {brief.acknowledgment.recordedAt}</p>:<>
+          <label><input type="checkbox" checked={briefChecked} disabled={working} onChange={e=>setBriefChecked(e.target.checked)}/> I reviewed these exact operational steps.</label>
+          <button type="button" disabled={working||!briefChecked||!!pending} onClick={()=>void run(()=>acknowledgeBrief(brief))}>Acknowledge current role brief</button>
+        </>}
+        <button type="button" disabled={working} onClick={()=>{setBrief(null);setBriefChecked(false);}}>Close role brief</button>
       </section>}
       <button type="button" disabled={working||!!pending} onClick={()=>setPending({
         coverageId:row.coverageId,coverageVersion:row.coverageVersion,serviceVersion:row.serviceVersion,response:'decline',requestId:crypto.randomUUID(),

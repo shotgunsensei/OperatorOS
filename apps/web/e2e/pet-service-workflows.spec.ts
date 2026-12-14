@@ -856,6 +856,22 @@ test('pet dated wallet offers only a matching booking and records a separate cor
   expect(records.filter(item=>item.kind==='package_adjustment').map(item=>[item.data.action,item.data.visitVersion])).toEqual([['restore',1],['reverse',1]]);
 });
 
+test('pet time-off review states the confirmed class to resolve on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('pass','worker_qualification','Synthetic trainer','qualified',{workerId:'worker-a'}),
+    row('absence','worker_time_off','Synthetic time off','draft',{qualificationId:'pass',workerId:'worker-a',
+      workerLabel:'Synthetic trainer',from:'2027-06-10',through:'2027-06-10',privateReason:'Synthetic note',reviewCount:1,
+      reviewVisits:JSON.stringify([{date:'2027-06-10',time:'09:00',title:'Synthetic class',kind:'class'}])})];
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const desk=page.getByLabel('Worker time off',{exact:true});
+  await desk.locator('summary').first().click();
+  const review=desk.getByRole('article',{name:'Synthetic trainer time off'});
+  await review.getByText('Private note and original review (1)',{exact:true}).click();
+  await expect(review.getByText('2027-06-10 · 09:00 · Confirmed class: Synthetic class',{exact:true})).toBeVisible();
+  await expect(desk).toContainText('replace or release overlapping class assignments before activating');
+  expect(await review.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+});
+
 test('pet manager reviews an assigned appointment before blocking worker time off',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{}),

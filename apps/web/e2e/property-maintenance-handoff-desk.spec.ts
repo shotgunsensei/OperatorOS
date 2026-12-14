@@ -113,3 +113,68 @@ test('390px maintenance handoff separates confirmed source, officer evidence and
   expect(accepts).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager returns exact private evidence, then only the same internal officer records fresh proof',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const id=randomUUID(),next=randomUUID(),caseId=randomUUID(),unitId=randomUUID(),expected='a'.repeat(64),dueOn='2026-12-25';
+ const old={id,caseId,unitId,title:'Synthetic latch handoff',sourceVersion:3,replacesId:null,state:'evidence_recorded',dueOn:'2026-12-01',
+   scope:'Check the shared latch.',snapshotDigest:expected,evidenceRef:'PRIVATE-ORIGINAL-001',evidenceNote:'The old incomplete evidence remains.'};
+ const scope='Measure whether the serviced latch engages from both sides.',reason='The original log did not record both latch directions.';
+ const fresh={id:next,caseId,unitId,title:old.title,sourceVersion:3,replacesId:id,state:'routed',dueOn,scope,snapshotDigest:'c'.repeat(64)};
+ let saved=false,officer=false,posted=false,attempts=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='')return {status:200,body:{sources:[],officers:[],queue:saved?[fresh,{...old,state:'superseded'}]:[old]}};
+  if(path==='/'+id&&method==='GET')return {status:200,body:{
+   handoff:saved?{...old,state:'superseded',outcomeNote:reason,outcomeHash:'b'.repeat(64)}:old,sourceCurrent:true,
+   canRecord:false,canAccept:!officer&&!saved,canSupersede:!officer&&!saved,canReplace:false,canReturnForCorrection:!officer&&!saved,
+   correctionEarliestDue:'2026-12-14',...(saved?{correctedSuccessor:{id:next,dueOn}}:{}),
+  }};
+  if(path==='/'+id+'/return-for-correction'&&method==='PUT'){
+   attempts++;
+   expect(officer).toBe(false);
+   expect(body).toEqual({snapshotDigest:expected,scope,dueOn,reason,returnConfirmed:true});
+   saved=true;
+   return attempts===1?{status:201,abort:true}:{status:200,body:{handoff:fresh}};
+  }
+  if(path==='/'+next&&method==='GET')return {status:200,body:{
+   handoff:posted?{...fresh,state:'evidence_recorded',evidenceRef:'PRIVATE-NEW-002',evidenceNote:'Both directions measured in a fresh check.'}:fresh,
+   sourceCurrent:true,canRecord:officer&&!posted,canAccept:!officer&&posted,canSupersede:!officer,canReplace:false,
+   canReturnForCorrection:!officer&&posted,returnedFrom:{id,reason},
+  }};
+  if(path==='/'+next+'/evidence'&&method==='PUT'){
+   expect(officer).toBe(true);
+   expect(body).toEqual({reference:'PRIVATE-NEW-002',note:'Both directions measured in a fresh check.'});
+   posted=true;return {status:200,body:{...fresh,state:'evidence_recorded'}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const selection=page.getByRole('combobox',{name:'Open my handoff'}),detail=page.getByRole('region',{name:'Handoff evidence timeline'});
+ await selection.selectOption(id);
+ const send=detail.getByRole('button',{name:'Return proof and assign the corrected work'});
+ await expect(send).toBeDisabled();
+ await detail.getByLabel('Why the evidence needs correction').fill(reason);
+ await detail.getByLabel('Corrected sanitized scope').fill(scope);
+ await detail.getByLabel('Corrected work due date').fill(dueOn);
+ await detail.getByRole('checkbox',{name:'I am returning the exact evidence for a fresh internal check.'}).check();
+ await send.click();
+ await expect(page.getByRole('alert')).toContainText('Could not confirm');
+ await expect(selection).toBeDisabled();
+ await page.getByRole('button',{name:'Retry the same handoff operation'}).click();
+ await expect(detail.getByText(scope,{exact:true})).toBeVisible();
+ await expect(detail.getByRole('button',{name:'Accept exact evidence'})).toHaveCount(0);
+ await expect(detail.getByRole('button',{name:'Record immutable work evidence'})).toHaveCount(0);
+ await detail.getByRole('button',{name:'Open returned evidence history'}).click();
+ await expect(detail.getByText(/Retained evidence PRIVATE-ORIGINAL-001/)).toBeVisible();
+ await expect(detail.getByRole('button',{name:'Accept exact evidence'})).toHaveCount(0);
+ officer=true;
+ await page.reload();
+ await selection.selectOption(next);
+ await detail.getByLabel('Internal work evidence reference').fill('PRIVATE-NEW-002');
+ await detail.getByLabel('Work evidence notes').fill('Both directions measured in a fresh check.');
+ await detail.getByRole('button',{name:'Record immutable work evidence'}).click();
+ await expect(detail.getByText(/Retained evidence PRIVATE-NEW-002/)).toBeVisible();
+ expect(attempts).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

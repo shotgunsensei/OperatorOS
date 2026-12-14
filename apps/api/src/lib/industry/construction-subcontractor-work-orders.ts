@@ -62,6 +62,7 @@ function view(r:Row,s:Scope,eligibleIds:Set<string>){
   return {id:r.id,title:r.title,status:r.status,version:r.version,data,
     canRespond:r.status==='issued'&&r.data.assigneeId===s.actorId&&eligibleIds.has(String(r.data.dispatchId)),
     canReplace:s.manager&&active(r.status),
+    canWithdraw:s.manager&&r.data.assigneeId!==s.actorId&&active(r.status)&&!r.data.successorId,
     canResolveClarification:s.manager&&r.status==='clarification_requested'&&r.data.assigneeId!==s.actorId&&eligibleIds.has(String(r.data.dispatchId))};
 }
 async function rowFor(tx:Tx,s:Scope,id:string){
@@ -79,7 +80,7 @@ export async function listSubcontractorOrders(s:Scope){
     if(s.manager)await job(tx,s);
     const bindings=await eligible(tx,s,undefined,s.manager?undefined:s.actorId);
     const ids=new Set(bindings.map(row=>row.id));
-    const records=await tx.select().from(items).where(and(orders(s),s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`))
+    const records=await tx.select().from(items).where(and(orders(s),s.manager?undefined:and(sql`${items.data}->>'assigneeId'=${s.actorId}`,sql`${items.status}<>'withdrawn'`)))
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(101);
     if(records.length>100)throw blocked('This job exceeds the work-order review limit.');
     return {orders:records.filter(r=>s.manager||ids.has(String(r.data.dispatchId))).map(r=>view(r,s,ids)),
@@ -160,6 +161,7 @@ export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision
   return db.transaction(async tx=>{
     await lock(tx,s);
     const row=await rowFor(tx,s,id);
+    if(row.status==='withdrawn')throw missing();
     const [assignment]=await eligible(tx,s,String(row.data.dispatchId),s.actorId);
     if(!assignment||row.data.assigneeId!==s.actorId)throw missing();
     if(row.data.editionSha256!==editionBinding(row.title,row.data))throw blocked('The exact work-order edition could not be verified.');
@@ -182,5 +184,71 @@ export async function acknowledgeSubcontractorOrder(s:Scope,id:string,c:Decision
     if(!saved)throw blocked('This edition changed. Reload before responding.');
     await audit(tx,s,saved,c.decision);
     return {workOrder:view(saved,s,new Set([assignment.id])),replayed:false};
+  });
+}
+
+const withdrawalType='construction_work_order_withdrawal_v1';
+export const workOrderWithdrawalReasons=['scope_incorrect','superseded_direction','work_not_required','unsafe_instruction'] as const;
+type Withdrawal={requestId:string;expectedVersion:number;expectedEditionSha256:string;expectedReceiptId:string|null;
+  reasonCode:typeof workOrderWithdrawalReasons[number]};
+const withdrawals=(s:Scope)=>and(scoped(s),eq(items.itemType,withdrawalType),sql`${items.data}->>'projectId'=${s.projectId}`);
+function withdrawalView(s:Scope,saved:Row,order:Row){
+  const {payload,sha256}=saved.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||createHash('sha256').update(payload,'utf8').digest('hex')!==sha256)
+    throw blocked('The recorded withdrawal could not be verified.');
+  let fact;
+  try{fact=JSON.parse(payload);}catch{throw blocked('The recorded withdrawal could not be verified.');}
+  if(!fact||saved.status!=='recorded'||fact.projectId!==s.projectId||fact.orderId!==order.id||fact.actorId!==saved.createdByUserId||
+    fact.actorId===order.data.assigneeId||fact.dispatchId!==order.data.dispatchId||fact.editionSha256!==order.data.editionSha256||
+    fact.priorReceiptId!==(order.data.receiptId??null)||!active(String(fact.priorStatus))||order.status!=='withdrawn'||
+    order.data.withdrawalReceiptId!==saved.id||order.version!==fact.expectedVersion+1||
+    !workOrderWithdrawalReasons.includes(fact.reasonCode))throw blocked('The recorded withdrawal could not be verified.');
+  return {id:saved.id,orderId:order.id,fromVersion:fact.expectedVersion,reasonCode:fact.reasonCode,recordedAt:saved.createdAt.toISOString()};
+}
+export async function withdrawSubcontractorOrder(s:Scope,id:string,c:Withdrawal){
+  if(!s.manager)throw new WorkOrderError(403,'A manager withdraws internal work directions.');
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const [parent]=await tx.select({status:items.status}).from(items)
+      .where(and(scoped(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+    const now=await rowFor(tx,s,id);
+    if(!parent)throw missing();
+    if(now.data.assigneeId===s.actorId)throw new WorkOrderError(403,'A different manager must withdraw this direction.');
+    if(now.data.editionSha256!==editionBinding(now.title,now.data))throw blocked('The current work-order edition could not be verified.');
+    const inputSha256=digest(c);
+    const [retry]=await tx.select().from(items).where(and(withdrawals(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+    if(retry){
+      if(retry.createdByUserId!==s.actorId||retry.data.inputSha256!==inputSha256||retry.data.orderId!==id)
+        throw blocked('This withdrawal request was already recorded with different details.');
+      return {receipt:withdrawalView(s,retry,now),replayed:true};
+    }
+    if(parent.status!=='active'||!active(now.status)||now.data.successorId||now.data.withdrawalReceiptId||
+      now.version!==c.expectedVersion||now.data.editionSha256!==c.expectedEditionSha256||
+      (now.data.receiptId??null)!==c.expectedReceiptId)
+      throw blocked('The exact current work direction or response changed. Review it again before withdrawing.');
+    if(c.expectedReceiptId){
+      const [responded]=await tx.select().from(items).where(and(receipts(s),eq(items.id,c.expectedReceiptId),eq(items.status,'recorded'),
+        sql`${items.data}->>'workOrderId'=${id}`)).limit(1);
+      if(!responded||responded.createdByUserId!==now.data.assigneeId||responded.data.respondedBy!==now.data.assigneeId||
+        responded.data.orderVersion!==now.version-1||responded.data.edition!==now.data.edition||
+        responded.data.editionSha256!==now.data.editionSha256||responded.data.dispatchId!==now.data.dispatchId||
+        responded.data.decision!==now.status||responded.data.decision!==now.data.response||
+        responded.data.note!==now.data.responseNote||responded.data.receivedAt!==now.data.respondedAt)
+        throw blocked('The exact worker response could not be verified.');
+    }else if(now.status!=='issued'||now.data.response!=null)throw blocked('The current response could not be verified.');
+    const count=await tx.execute<{n:number}>(sql`SELECT COUNT(*)::integer AS n FROM module_workflow_items WHERE ${withdrawals(s)}`);
+    if((count.rows[0]?.n??0)>=100)throw blocked('This job reached its withdrawal history limit.');
+    const fact={projectId:s.projectId,orderId:id,dispatchId:now.data.dispatchId,expectedVersion:now.version,
+      editionSha256:now.data.editionSha256,priorReceiptId:c.expectedReceiptId,priorStatus:now.status,actorId:s.actorId,reasonCode:c.reasonCode};
+    const payload=JSON.stringify(fact);
+    const [receipt]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:withdrawalType,title:'Private internal work-order withdrawal',
+      status:'recorded',createdByUserId:s.actorId,data:{projectId:s.projectId,orderId:id,requestId:c.requestId,inputSha256,payload,sha256:digest(fact)}}).returning();
+    if(!receipt)throw blocked('The withdrawal receipt could not be verified.');
+    const [next]=await tx.update(items).set({status:'withdrawn',version:now.version+1,updatedAt:new Date(),
+      data:{...now.data,withdrawalReceiptId:receipt.id,withdrawnBy:s.actorId,withdrawnAt:receipt.createdAt.toISOString(),withdrawalReason:c.reasonCode}})
+      .where(and(orders(s),eq(items.id,id),eq(items.version,now.version),eq(items.status,now.status))).returning();
+    if(!next)throw blocked('The direction changed while withdrawing it.');
+    await audit(tx,s,next,'withdrawn');
+    return {receipt:withdrawalView(s,receipt,next),replayed:false};
   });
 }

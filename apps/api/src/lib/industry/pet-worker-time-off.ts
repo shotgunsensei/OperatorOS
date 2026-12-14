@@ -1,6 +1,8 @@
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {moduleWorkflowItems as items} from '../../schema.js';
+import {petClassStaffingKind,petClassStaffingReleaseKind} from './pet-class-staffing.js';
+import {boundedPetTimeOffPreview,type PetTimeOffConflict} from './pet-time-off-preview.js';
 
 type Data=Record<string,string|number|boolean|null>;
 type Item=typeof items.$inferSelect;
@@ -60,18 +62,29 @@ export async function enforcePetWorkerTimeOff({tx,tenantId,next,current,badState
       and booking.deleted_at is null and pass.deleted_at is null and pass.data->>'workerId'=${workerId}
       and booking.status in ('booked','arrived') and booking.data->>'date' between ${from} and ${through} ${window}
     order by date, time, booking.id limit 26`);
+  const classes=await tx.execute<PetTimeOffConflict>(sql`
+    select booking.data->>'date' as date, booking.data->>'startTime' as time, booking.title
+    from module_workflow_items booking
+    where booking.tenant_id=${tenantId} and booking.module_slug=${slug} and booking.item_type='industry_v1:group_class'
+      and booking.deleted_at is null and booking.status='open' and booking.data->>'date' between ${from} and ${through} ${window}
+      and exists(select 1 from module_workflow_items claim
+        where claim.tenant_id=booking.tenant_id and claim.module_slug=booking.module_slug and claim.item_type=${petClassStaffingKind}
+          and claim.deleted_at is null and claim.status='confirmed' and claim.data->>'classId'=booking.id::text
+          and claim.data->>'workerId'=${workerId}
+          and not exists(select 1 from module_workflow_items rel
+            where rel.tenant_id=claim.tenant_id and rel.module_slug=claim.module_slug
+              and rel.item_type=${petClassStaffingReleaseKind} and rel.status='released' and rel.deleted_at is null
+              and rel.data->>'staffingId'=claim.id::text and rel.data->>'classId'=booking.id::text
+              and rel.data->>'classVersion'=claim.data->>'classVersion'))
+    order by date, time, booking.id limit 26`);
   if(!current){
-    const notes:typeof matches.rows=[];
-    for(const {date,time,title} of matches.rows.slice(0,25)){
-      const note={date,time,title};
-      if(JSON.stringify([...notes,note]).length>1900)break;
-      notes.push(note);
-    }
-    Object.assign(next.data,{workerId,workerLabel:qualified.title,reviewCount:matches.rows.length,reviewVisits:JSON.stringify(notes)});
+    const review=boundedPetTimeOffPreview(matches.rows,classes.rows);
+    Object.assign(next.data,{workerId,workerLabel:qualified.title,reviewCount:review.count,reviewVisits:review.json});
     return;
   }
   // Recheck under the same module lock as assignment/check-in. A report that
   // was empty at preview is insufficient proof the worker can be blocked now.
+  if(classes.rows.length)throw badState('Replace or release all overlapping confirmed class staffing before activating time off. No assignments were changed.');
   if(matches.rows.length)throw badState('Resolve all assigned booked or checked-in visits in this period before activating time off.');
   const [overlap]=await tx.select({id:items.id}).from(items).where(and(scope(tenantId,'worker_time_off'),eq(items.status,'active'),
     sql`${items.data}->>'workerId'=${workerId} and ${items.data}->>'from'<=${through} and ${items.data}->>'through'>=${from}`,

@@ -1,3 +1,27 @@
+## 2026-12-14 - Food Truck recovers an unconfirmed cash movement in the same tab
+
+A cashier can reopen the register and retry the exact original pay-in, payout or safe drop. The amount and operation identity are retained for the same tab only; the cashier re-enters the reason, which is not stored as plaintext. The count stays blocked until there is exact confirmation or an authoritative refusal. Routed 390px checks passed; the signed exact-host fixture checks one persisted movement and unchanged close authority. No automatic posting or live cash.
+
+## 2026-12-14 - Consignment documents why a damaged or mismatched intake stays in receiving
+
+A manager records an immutable retained inspection result against the exact sealed intake and still-current stock line. It preserves original evidence and changes no stock, location, price or balance; a later witnessed floor release remains separate. Signed and routed phone cases passed.
+
+## 2026-12-14 - Church records acknowledgment of the exact private adult role brief
+
+The named accepted adult can explicitly acknowledge the current checklist. The coordinator sees an immutable minimal receipt only while the assignment, linked account, service and brief remain current. Publishing is not acknowledgment and replacing or revoking a brief does not transfer it. Signed and phone tests passed. No contact, certification or public release.
+
+## 2026-12-14 - Permit withdraws exact internal directions while keeping the crew appointment
+
+An independent manager can withdraw one still-current order and its exact recorded response without issuing replacement instructions. The original edition and response stay in history; subsequent worker reads and replay cannot use the withdrawn direction. Signed lock/race and two 390px cases passed. No change to crew scheduling, legal status or communications.
+
+## 2026-12-14 - HOA returns inadequate private maintenance proof with one corrected assignment
+
+The original author can preserve old evidence while atomically routing one corrected handoff to the same current internal officer. The returned reference cannot be reused, and acceptance requires fresh evidence. Signed and routed phone checks passed. No notice, role change or vendor action.
+
+## 2026-12-14 - Pet time-off approval protects confirmed staffed classes
+
+The preview now includes overlapping confirmed class staffing as well as private visits. Activation rechecks the existing staffing under the same lock and refuses conflicting time off until the existing assignment is replaced or released intentionally. Signed and phone workflows passed. No automatic reassignment, cancellation or message.
+
 ## 2026-12-14 - Food Truck uses measured portions to record prep readiness
 
 A manager enters the portions physically ready for one exact approved line. The system shows the derived shortage before saving, treats zero as a real count, and requires a fresh count after conflicting revisions. The routed phone workflow passed; direct signed end-to-end coverage accompanies it. No true dispatch, payment, or handoff.

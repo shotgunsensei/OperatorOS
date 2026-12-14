@@ -41,7 +41,7 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
   }
   return <details aria-label="Worker time off" style={css.panel}>
     <summary>Worker time off</summary>
-    <p>Record all-day dates or a one-day time window against the worker’s account. Times follow the local appointment calendar. Preview includes assigned bookings; move, reassign, or cancel them before activating. This does not apply to visits booked only with a typed staff name.</p>
+    <p>Record all-day dates or a one-day time window against the worker’s account. Times follow the local appointment calendar. Preview includes assigned bookings and confirmed classes. Resolve booked visits or use class staffing to replace or release overlapping class assignments before activating. This does not apply to visits booked only with a typed staff name.</p>
     {canWrite&&qualifying.length>0&&<form aria-label="Review worker time off" style={css.fields} onSubmit={event=>void preview(event)}>
       <label style={css.label}>Qualified worker<select name="qualification" style={css.input} required defaultValue="">
         <option value="">Choose a worker</option>{qualifying.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
@@ -66,7 +66,7 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
         return !Number.isFinite(start)||!Number.isFinite(end)||
           start<minutes(period.data.throughTime)&&end>minutes(period.data.fromTime);
       });
-      const previewList=JSON.parse(String(period.data.reviewVisits)) as {date:string;time:string;title:string}[];
+      const previewList=JSON.parse(String(period.data.reviewVisits)) as {date:string;time:string;title:string;kind?:'class'}[];
       return <article key={period.id} aria-label={String(period.data.workerLabel)+' time off'} style={css.panel}>
         <strong>{period.data.workerLabel} · {period.data.from}
           {period.data.fromTime?' · '+period.data.fromTime+'–'+period.data.throughTime+' local':' to '+period.data.through}
@@ -74,11 +74,11 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
         <details><summary>Private note and original review ({Number(period.data.reviewCount)>25?'25+':period.data.reviewCount})</summary>
           <p>{period.data.privateReason}</p>
           {previewList.length<Number(period.data.reviewCount)&&<p>Showing the first {previewList.length} conflicts from the original review.</p>}
-          {previewList.length>0&&<ul>{previewList.map((entry,index)=><li key={index}>{entry.date} · {entry.time} · {entry.title}</li>)}</ul>}
+          {previewList.length>0&&<ul>{previewList.map((entry,index)=><li key={index}>{entry.date} · {entry.time} · {entry.kind==='class'?'Confirmed class: ':''}{entry.title}</li>)}</ul>}
         </details>
         {period.status==='draft'&&<div aria-label="Current assigned visit conflicts">
           {activeAssignment.length?<ul>{activeAssignment.map(visit=><li key={visit.id}>{visit.data.date} · {visit.data.startTime} · {visit.title}</li>)}</ul>
-            :<p>No open conflicts in the currently loaded agenda. The server checks again before activation.</p>}
+            :<p>No open conflicts in the currently loaded agenda. The server rechecks visits and confirmed class staffing before activation.</p>}
         </div>}
         {canWrite&&<div style={css.buttons}>
           {period.status==='draft'&&<button type="button" style={buttonStyles.primary} disabled={!ready||activeAssignment.length>0}

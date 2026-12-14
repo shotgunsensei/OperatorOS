@@ -59,12 +59,26 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const legacy=await post('group_class','Synthetic legacy occurrence',{classLabel:'Synthetic legacy occurrence',date,startTime:'15:00',duration:30,capacity:1});
     assert.equal(check(await req('GET',url(legacy)),200).state,'unverified_time');
     check(await confirm(legacy),409);
+    const absenceDraft=(fromTime:string,throughTime:string)=>post('worker_time_off','Synthetic trainer absence',{
+      qualificationId:worker.id,from:date,through:date,fromTime,throughTime,privateReason:'Synthetic absence'});
+    const beforeStaffing=await absenceDraft('09:05','09:30');
+    assert.equal(beforeStaffing.data.reviewCount,0);
     const race=await Promise.all([confirm(first),confirm(first)]);
     assert.deepEqual(race.map(x=>x.statusCode).sort(),[200,201]);
     const receipt=race[0].json();
     assert.equal(receipt.staffingId,race[1].json().staffingId);
     assert.equal(receipt.qualificationId,worker.id);
     assert.doesNotMatch(race[0].body,/workerId|email|household|trainerAccount/);
+    const activation=(row:any)=>req('PATCH',ops+'/'+row.id,manager,{expectedVersion:row.version,status:'active'});
+    assert.match(check(await activation(beforeStaffing),409).error,/overlapping confirmed class staffing/);
+    const blockedAbsence=await absenceDraft('09:05','09:30');
+    assert.equal(blockedAbsence.data.reviewCount,1);
+    assert.deepEqual(JSON.parse(blockedAbsence.data.reviewVisits),[{date,time:'09:00',title:'Synthetic first session',kind:'class'}]);
+    assert.match(check(await activation(blockedAbsence),409).error,/overlapping confirmed class staffing/);
+    assert.equal(check(await req('GET',url(first)),200).staffingId,receipt.staffingId);
+    const boundary=await absenceDraft('09:45','10:00');
+    assert.equal(boundary.data.reviewCount,0);
+    await patch(check(await activation(boundary),200),{status:'withdrawn'});
     check(await confirm(second),409);
     const home=await post('household','Synthetic household',{handoff:'PRIVATE handoff'});
     const pet=await post('pet_profile','Synthetic pet',{householdId:home.id,species:'Dog',handling:'PRIVATE handling'});
@@ -76,6 +90,8 @@ test('signed Pet confirms and atomically replaces class staffing without reservi
     const releases=await Promise.all([req('POST',endpoint,manager,release),req('POST',endpoint,manager,release)]);
     assert.deepEqual(releases.map(x=>x.statusCode).sort(),[200,201]);
     assert.equal(check(await req('GET',url(first)),200).state,'unconfirmed');
+    const clearedAbsence=check(await activation(blockedAbsence),200);
+    await patch(clearedAbsence,{status:'withdrawn'});
     check(await book('09:00'),201);
     check(await confirm(first),409);
     check(await confirm(second),409); // Overlaps the legitimate 09:45 visit, not the released claim.

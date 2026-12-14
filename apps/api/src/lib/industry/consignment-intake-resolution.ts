@@ -2,7 +2,7 @@ import {and,eq,isNull,sql} from 'drizzle-orm';
 import type {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
 import {consignmentContract} from './consignment.js';
-import {matchesIntakeConditionSnapshot} from './consignment-intake-condition.js';
+import {matchesIntakeConditionSnapshot,matchesOriginalIntakeSnapshot} from './consignment-intake-condition.js';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Data=Record<string,string|number|boolean|null>;
 type ErrorFor=(message:string)=>Error;
@@ -31,15 +31,20 @@ export function canResolveIntakeFinding(source:Finding|null,current:{id:string;s
 }
 export function parseConsignmentIntakeFloorResolution(raw:unknown){
   const fields=['handoffId','handoffVersion','stockId','stockVersion','expectedFinding','reference','reason','verified'];
-  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==fields.length||fields.some(f=>!Object.hasOwn(raw,f)))
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('Invalid exact floor-resolution evidence.');
+  const body=raw as Record<string,unknown>,retained=Object.hasOwn(body,'decision'),retainedReason=body.retainedReason;
+  if(Object.keys(body).length!==fields.length+(retained?2:0)||fields.some(f=>!Object.hasOwn(body,f))||
+    (retained&&(body.decision!=='retain_received'||typeof retainedReason!=='string'||
+      !['condition_unresolved','tag_unverified','item_not_found','insufficient_evidence'].includes(retainedReason))))
     throw new Error('Invalid exact floor-resolution evidence.');
-  const {handoffId,handoffVersion,stockId,stockVersion,expectedFinding,reference,reason,verified}=raw as Record<string,unknown>;
+  const {handoffId,handoffVersion,stockId,stockVersion,expectedFinding,reference,reason,verified}=body;
   if(!id(handoffId)||!version(handoffVersion)||!id(stockId)||!version(stockVersion)||(!issue(expectedFinding)&&expectedFinding!=='condition_review')||
     typeof reference!=='string'||typeof reason!=='string'||verified!==true)throw new Error('Invalid exact floor-resolution evidence.');
   const ref=reference.trim().toUpperCase(),note=reason.trim();
   if(!/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/.test(ref)||note.length<10||note.length>160||/[\x00-\x1f\x7f]/.test(note))
     throw new Error('Invalid exact floor-resolution evidence.');
-  return {handoffId,handoffVersion,stockId,stockVersion,expectedFinding,reference:ref,reason:note};
+  return {handoffId,handoffVersion,stockId,stockVersion,expectedFinding,reference:ref,reason:note,
+    ...(retained?{decision:'retain_received',retainedReason:String(retainedReason)}:{})};
 }
 /** Protect already sealed exceptions on generic received-to-floor movement. */
 export async function assertConsignmentIntakeCanMoveToFloor(tx:Tx,tenantId:string,
@@ -57,13 +62,17 @@ export async function assertConsignmentIntakeCanMoveToFloor(tx:Tx,tenantId:strin
 export async function recordConsignmentIntakeFloorResolution(tx:Tx,{tenantId,actorId}:{tenantId:string;actorId:string},
   command:Data,bad:ErrorFor,missing:ErrorFor){
   // Serialized by the same native module transaction lock as regular stock movement.
-  const lane=scope(tenantId);
+  const lane=scope(tenantId),retained=command.decision==='retain_received';
+  const conflicts=retained?sql`(
+    ${items.data}->>'decision' IS DISTINCT FROM 'retain_received' OR ${items.data}->>'stockVersion' = ${String(command.stockVersion)}
+  )`:sql`${items.data}->>'decision' IS DISTINCT FROM 'retain_received'`;
   const prior=await tx.select().from(items).where(and(...lane,eq(items.itemType,kind),sql`(
-    ${items.data}->>'reference' = ${command.reference} OR ${items.data}->>'stockId' = ${command.stockId})`)).limit(2);
+    ${items.data}->>'reference' = ${command.reference} OR (${items.data}->>'stockId' = ${command.stockId} AND ${conflicts}))`)).limit(2);
   if(prior.length){
-    if(prior.length===1&&prior[0].createdByUserId===actorId&&Object.entries(command).every(([k,v])=>prior[0].data[k]===v))
+    if(prior.length===1&&prior[0].createdByUserId===actorId&&prior[0].data.decision===command.decision&&
+      Object.entries(command).every(([k,v])=>prior[0].data[k]===v))
       return {record:prior[0],replay:true};
-    throw bad('Original intake item or reference already has a floor resolution.');
+    throw bad('This evidence reference was used, or a decision already exists for this exact review.');
   }
   const [handoff]=await tx.select().from(items).where(and(...lane,eq(items.itemType,handoffType),eq(items.status,'recorded'),
     eq(items.id,String(command.handoffId)))).limit(1);
@@ -77,11 +86,20 @@ export async function recordConsignmentIntakeFloorResolution(tx:Tx,{tenantId,act
   if(checks.length!==1||!finding||!canResolveIntakeFinding(finding,{id:stock.id,sku:stock.data.sku,status:stock.status,version:stock.version},
     command.stockVersion,command.expectedFinding,stock.data.batchCondition==='needs_review'))throw bad('Evidence or stock changed. Recheck the exact original receipt and current item.');
   const conditionReview=stock.data.batchCondition==='needs_review';
-  if(conditionReview){
+  if(conditionReview||retained){
     const [batch]=await tx.select().from(items).where(and(...lane,eq(items.itemType,'industry_v1:batch_intake'),
       eq(items.id,String(stock.data.batchIntakeId)))).limit(1);
-    if(!batch||!matchesIntakeConditionSnapshot(batch,{batchId:handoff.data.batchId,batchVersion:handoff.data.batchVersion},stock))
-      throw bad('The exact original condition, tag, asking price or frozen agreement did not match. Nothing was placed on the floor.');
+    const match=conditionReview?matchesIntakeConditionSnapshot:matchesOriginalIntakeSnapshot;
+    if(!batch||!match(batch,{batchId:handoff.data.batchId,batchVersion:handoff.data.batchVersion},stock))
+      throw bad('The exact original condition, tag, asking price or frozen agreement did not match. No stock changed.');
+  }
+  if(retained){
+    const [record]=await tx.insert(items).values({tenantId,createdByUserId:actorId,moduleSlug:slug,itemType:kind,status:'recorded',
+      title:'Inspected and left in receiving',data:{...command,batchId:handoff.data.batchId,originalBatchVersion:handoff.data.batchVersion,
+        sku:finding.sku,originalObservedVersion:finding.version,recordedOn:new Date().toISOString().slice(0,10)}}).returning();
+    await tx.insert(activityFeed).values({tenantId,userId:actorId,action:'consignment_intake_retained_after_review',entityType:kind,entityId:record.id,
+      metadata:{moduleSlug:slug,handoffId:handoff.id,stockId:stock.id,retainedReason:command.retainedReason}});
+    return {record,replay:false};
   }
   try{consignmentContract.stock_item.validateState({status:'on_floor',data:stock.data},stock);}
   catch(err){throw bad(err instanceof Error?err.message:'Original stock validation failed.');}

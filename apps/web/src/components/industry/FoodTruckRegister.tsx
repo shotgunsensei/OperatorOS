@@ -403,6 +403,27 @@ function loadCash(tenant:string,drawer:string):Recovery {
   } catch {return {command:null,unreadable:true};}
 }
 
+type PendingMovement={id:string;kind:FoodRegisterMovementInput['kind'];amountCents:number;reasonDigest:string};
+type MovementRecovery={pending:PendingMovement|null;unreadable:boolean};
+const movementStorage=(tenant:string,station:string,drawer:string)=>
+  'operatoros:register-movement:'+tenant+':'+station+':'+drawer;
+const movementKind=(kind:unknown):kind is FoodRegisterMovementInput['kind']=>kind==='pay-in'||kind==='pay-out'||kind==='drop';
+function loadMovement(storage:string):MovementRecovery {
+  try {
+    const raw=sessionStorage.getItem(storage);
+    if(raw===null)return {pending:null,unreadable:false};
+    const row=JSON.parse(raw) as PendingMovement;
+    if(!row||typeof row.id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.id)||
+      !movementKind(row.kind)||!Number.isSafeInteger(row.amountCents)||row.amountCents<1||row.amountCents>999_999_999||
+      typeof row.reasonDigest!=='string'||!/^[a-f0-9]{64}$/.test(row.reasonDigest))return {pending:null,unreadable:true};
+    return {pending:row,unreadable:false};
+  } catch {return {pending:null,unreadable:true};}
+}
+async function movementReasonDigest(id:string,reason:string) {
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([id,reason])));
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+
 function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
   const [heldRead,setHeldRead]=useState<'loading'|'current'|'unavailable'>('loading');
@@ -427,7 +448,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const [fault,setFault]=useState('');
   const [notice,setNotice]=useState('');
   const [closing,setClosing]=useState<FoodRegisterClose|null>(null);
-  const movementRef=useRef<{id:string;command:FoodRegisterMovementInput}|null>(null);
+  const movementKey=movementStorage(tenant,stationId,drawer.id);
+  const [movement,setMovement]=useState<MovementRecovery>(()=>loadMovement(movementKey));
+  const movementPending=movement.pending;
+  const movementBlocked=!!movementPending||movement.unreadable;
   const [closePending,setClosePending]=useState<number|null>(null);
   const [countedCash,setCountedCash]=useState('');
   const [busy,setBusy]=useState(false);
@@ -627,31 +651,46 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function move(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(closing||recovery.command||recovery.unreadable||closePending!==null)return;
+    if(closing||recovery.command||recovery.unreadable||closePending!==null||movement.unreadable)return;
     const form=e.currentTarget, values=new FormData(form);
-    const amount=dollar(values,'movementAmount'), reason=text(values,'movementReason').trim(), kind=text(values,'kind');
-    if(!amount||!reason||!(kind==='pay-in'||kind==='pay-out'||kind==='drop')){
+    const amount=movementPending?.amountCents??dollar(values,'movementAmount'), reason=text(values,'movementReason').trim(),
+      kind=movementPending?.kind??text(values,'kind');
+    if(!amount||!reason||reason.length>240||!movementKind(kind)){
       setFault('Enter a movement type, positive amount and reason.');return;
     }
     await run(async()=>{
       setNotice('');
       const command={kind,amountCents:amount,reason} satisfies FoodRegisterMovementInput;
-      const pending=movementRef.current??{id:key(),command};
-      if(JSON.stringify(pending.command)!==JSON.stringify(command)){
-        throw new Error('Retry with the original movement details; it may already be recorded.');
+      const id=movementPending?.id??key();
+      const reasonDigest=await movementReasonDigest(id,reason);
+      if(movementPending&&reasonDigest!==movementPending.reasonDigest){
+        throw new Error('Enter the original movement reason; the cash may already be recorded.');
       }
-      movementRef.current=pending;
-      try{await api.move(tenant,drawer.id,pending.id,pending.command);}
-      catch(error){
-        if(code(error)==='REGISTER_MOVEMENT_EXCEEDS_CASH'||code(error)==='REGISTER_INVALID_MOVEMENT')movementRef.current=null;
+      const pending={id,kind,amountCents:amount,reasonDigest};
+      // Persist before sending; a storage failure must not create an unrecoverable write.
+      sessionStorage.setItem(movementKey,JSON.stringify(pending));
+      setMovement({pending,unreadable:false});
+      try {
+        const saved=await api.move(tenant,drawer.id,id,command);
+        if(saved?.id!==id||saved.kind!==kind||saved.amountCents!==amount||saved.reason!==reason||
+          typeof saved.movedAt!=='string'||!Number.isFinite(Date.parse(saved.movedAt))){
+          throw new Error('Could not verify the original cash movement. Retry the original details.');
+        }
+      } catch(error){
+        // These refusals are only possible after the scoped transaction checks for this exact operation.
+        if(['REGISTER_MOVEMENT_EXCEEDS_CASH','REGISTER_MOVEMENT_LIMIT'].includes(String(code(error)))){
+          sessionStorage.removeItem(movementKey);
+          setMovement({pending:null,unreadable:false});
+        }
         throw error;
       }
-      movementRef.current=null;form.reset();setNotice('Cash movement recorded.');
+      sessionStorage.removeItem(movementKey);
+      setMovement({pending:null,unreadable:false});form.reset();setNotice('Cash movement recorded.');
     });
   }
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(closing||recovery.command||recovery.unreadable||movementRef.current||saveAttempt||
+    if(closing||recovery.command||recovery.unreadable||movementBlocked||saveAttempt||
       (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0)))return;
     const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
@@ -811,23 +850,27 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         Resume {order.quote.lines[0]?.name??'ticket'} · {usd(order.remainingCents)}
       </button>)}
     </section>}
-    {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&<details><summary>Cash movements</summary>
+    {movement.unreadable&&<p role="alert">This tab cannot verify the last cash movement. Ask a manager to reconcile the drawer before closing.</p>}
+    {!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&!movement.unreadable&&
+      <details open={movementPending?true:undefined}><summary>Cash movements</summary>
+      {movementPending&&<p role="status">Last cash movement unconfirmed. Do not move the cash again.</p>}
       <form onSubmit={e=>void move(e)} style={{display:'grid',gap:8}}>
-        <label>Movement type<select name="kind" style={input}>
+        <label>Movement type<select name="kind" style={input} key={movementPending?.id??'new'} defaultValue={movementPending?.kind} disabled={busy||!!movementPending}>
           <option value="pay-in">Pay in</option><option value="pay-out">Pay out</option><option value="drop">Safe drop</option>
         </select></label>
-        <label>Movement amount<input name="movementAmount" style={input} inputMode="decimal" required/></label>
-        <label>Movement reason<input name="movementReason" style={input} required maxLength={240}/></label>
-        <div><button style={button} disabled={busy}>Record cash movement</button></div>
+        <label>Movement amount<input name="movementAmount" style={input} inputMode="decimal" required readOnly={!!movementPending}
+          key={movementPending?.id??'new'} defaultValue={movementPending?(movementPending.amountCents/100).toFixed(2):undefined}/></label>
+        <label>Movement reason<input name="movementReason" style={input} required maxLength={240} autoComplete="off" disabled={busy}/></label>
+        <div><button style={button} disabled={busy}>{movementPending?'Retry original cash movement':'Record cash movement'}</button></div>
       </form>
     </details>}
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
       {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id}
-        disabled={busy||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
+        disabled={busy||movementBlocked||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Retry the original amount before taking more orders.</p>}
-      <div style={row}><button style={button} disabled={busy||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
+      <div style={row}><button style={button} disabled={busy||movementBlocked||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
         {closePending===null?'Close drawer':'Recover closing count'}
       </button>
       {closePending===null&&<button type="button" style={button} disabled={busy}

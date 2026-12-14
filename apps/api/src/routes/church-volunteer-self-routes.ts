@@ -3,7 +3,7 @@ import { registerChurchVolunteerSubstitutionOfferRoutes } from './church-volunte
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../schema.js';
+import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../schema.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { registerChurchSelfAvailabilityRoutes } from './church-volunteer-self-availability-routes.js';
@@ -150,6 +150,39 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
   }
   const applies=(row:typeof items.$inferSelect,coverageVersion:number, serviceVersion:number)=>
     row.itemType==='industry_v1:'+materialKind&&row.data.coverageVersion===coverageVersion&&row.data.serviceVersion===serviceVersion;
+  async function ownBrief(tx:Tx,actor:Actor,coverageId:string,expected:{coverageVersion:number;serviceVersion:number}){
+    const volunteer=await linkedRoster(tx,actor);
+    if(!volunteer)throw notFound();
+    const links=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),
+      eq(items.status,'active'),eq(json('userId'),actor.userId),eq(json('volunteerId'),volunteer))).limit(2);
+    if(links.length!==1)throw notFound();
+    const [link]=links;
+    const {coverage,service}=await currentRole(tx,actor,coverageId);
+    if(coverage.data.volunteerId!==volunteer)throw notFound();
+    const [receipt]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),
+      eq(items.createdByUserId,actor.userId),eq(items.status,'recorded'),eq(json('coverageId'),coverage.id),
+      eq(json('volunteerId'),volunteer),sql`${items.data}->>'identityLinkId' = ${link.id}`,sql`${items.data}->>'response' = 'accept'`,
+      sql`${items.data}->>'coverageVersion' = ${String(coverage.version-1)}`,
+      sql`${items.data}->>'serviceVersion' = ${String(service.version)}`)).limit(1);
+    if(!receipt)throw notFound();
+    if(expected.coverageVersion!==coverage.version||expected.serviceVersion!==service.version)
+      throw badState('The assignment changed. Load your assignments again.');
+    await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'coverage',current:{...coverage,status:'assigned'},
+      next:{status:'confirmed',data:coverage.data},badState,notFound});
+    const brief=await latestBrief(tx,actor,coverage.id);
+    const stored=brief&&applies(brief,coverage.version,service.version)?materialSteps.safeParse(String(brief.data.steps).split(',')):null;
+    if(!stored?.success)throw notFound();
+    return {brief,steps:stored.data,linkId:link.id,acceptanceId:receipt.id};
+  }
+  const acknowledgementKind='volunteer_role_brief_acknowledgment';
+  const ackInput=z.object({coverageVersion:version,serviceVersion:version,briefId:uuid,acknowledged:z.literal(true)}).strict();
+  async function briefAcknowledgment(tx:Tx,actor:Actor,briefId:string){
+    const rows=await tx.select().from(items).where(and(...scope(actor.tenantId,acknowledgementKind),
+      eq(items.status,'recorded'),sql`${items.data}->>'briefId' = ${briefId}`)).limit(2);
+    if(rows.length>1)throw badState('This brief acknowledgment requires manager review.');
+    return rows[0];
+  }
+  const acknowledgment=(row:typeof items.$inferSelect)=>({id:row.id,recordedAt:row.createdAt.toISOString()});
   app.get(base+'/brief/:coverageId',home,async(request,reply)=>{
     try {
       const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params);
@@ -157,30 +190,39 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
       if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
       return await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
-        const volunteer=await linkedRoster(tx,actor);
-        if(!volunteer)throw notFound();
-        const [link]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_identity_link'),
-          eq(items.status,'active'),eq(json('userId'),actor.userId),eq(json('volunteerId'),volunteer))).limit(1);
-        if(!link)throw notFound();
-        const {coverage,service}=await currentRole(tx,actor,coverageId);
-        if(coverage.data.volunteerId!==volunteer)throw notFound();
-        // Manager confirmation alone is insufficient. Require the currently linked member's own exact acceptance.
-        const [receipt]=await tx.select({id:items.id}).from(items).where(and(...scope(actor.tenantId,'volunteer_self_receipt'),
-          eq(items.createdByUserId,actor.userId),eq(items.status,'recorded'),eq(json('coverageId'),coverage.id),
-          eq(json('volunteerId'),volunteer),sql`${items.data}->>'identityLinkId' = ${link.id}`,sql`${items.data}->>'response' = 'accept'`,
-          sql`${items.data}->>'coverageVersion' = ${String(coverage.version-1)}`,
-          sql`${items.data}->>'serviceVersion' = ${String(service.version)}`)).limit(1);
-        if(!receipt)throw notFound();
-        if(expected.coverageVersion!==coverage.version||expected.serviceVersion!==service.version)
-          throw badState('The assignment changed. Load your assignments again.');
-        await enforceChurchScheduling({tx,tenantId:actor.tenantId,slug,kind:'coverage',current:{...coverage,status:'assigned'},
-          next:{status:'confirmed',data:coverage.data},badState,notFound});
-        const latest=await latestBrief(tx,actor,coverage.id);
-        const stored=latest&&applies(latest,coverage.version,service.version)?materialSteps.safeParse(String(latest.data.steps).split(',')):null;
-        if(!stored?.success)throw notFound();
-        return {coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:service.version,steps:stored.data};
+        const current=await ownBrief(tx,actor,coverageId,expected);
+        const ack=await briefAcknowledgment(tx,actor,current.brief.id);
+        return {coverageId,coverageVersion:expected.coverageVersion,serviceVersion:expected.serviceVersion,briefId:current.brief.id,
+          steps:current.steps,acknowledgment:ack&&ack.createdByUserId===actor.userId&&ack.data.identityLinkId===current.linkId&&
+          ack.data.acceptanceId===current.acceptanceId&&ack.data.coverageVersion===expected.coverageVersion&&
+          ack.data.serviceVersion===expected.serviceVersion?acknowledgment(ack):null};
       });
     } catch(error) {return failure(reply,error);}
+  });
+  app.post(base+'/brief/:coverageId/acknowledge',home,async(request,reply)=>{
+    try {
+      const actor=authority(request),{coverageId}=z.object({coverageId:uuid}).strict().parse(request.params);
+      const input=ackInput.parse(request.body);
+      if(!await tenantHasModuleEntitlement(actor.tenantId,slug))throw notFound();
+      const result=await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const current=await ownBrief(tx,actor,coverageId,input);
+        if(current.brief.id!==input.briefId||current.brief.data.adultRoleAttested!==true)
+          throw badState('The role brief changed. Open the current checklist again.');
+        const old=await briefAcknowledgment(tx,actor,input.briefId);
+        if(old){
+          if(old.createdByUserId!==actor.userId||old.data.identityLinkId!==current.linkId||old.data.acceptanceId!==current.acceptanceId||
+             old.data.coverageVersion!==input.coverageVersion||old.data.serviceVersion!==input.serviceVersion)throw notFound();
+          return {created:false,acknowledgment:acknowledgment(old)};
+        }
+        const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+acknowledgementKind,title:'Private adult role brief acknowledgment',status:'recorded',
+          data:{briefId:input.briefId,coverageId,coverageVersion:input.coverageVersion,serviceVersion:input.serviceVersion,
+            identityLinkId:current.linkId,acceptanceId:current.acceptanceId}}).returning();
+        return {created:true,acknowledgment:acknowledgment(saved)};
+      });
+      return reply.code(result.created?201:200).send({briefId:input.briefId,acknowledgment:result.acknowledgment});
+    }catch(error){return failure(reply,error);}
   });
   app.post(base+'/brief',manager,async(request,reply)=>{
     try {
@@ -222,7 +264,14 @@ export async function registerChurchVolunteerSelfRoutes(app:FastifyInstance,hasM
         const {coverage,service}=await currentRole(tx,actor,coverageId);
         const row=await latestBrief(tx,actor,coverageId);
         if(!row||!applies(row,coverage.version,service.version))return {briefId:null,basis:row?.id??null,steps:[]};
-        return {briefId:row.id,basis:row.id,steps:materialSteps.parse(String(row.data.steps).split(','))};
+        const ack=await briefAcknowledgment(tx,actor,row.id);
+        const [active]=ack?.createdByUserId?await tx.select({id:items.id}).from(items)
+          .innerJoin(tenantUsers,eq(tenantUsers.userId,ack.createdByUserId)).innerJoin(users,eq(users.id,tenantUsers.userId))
+          .where(and(...scope(actor.tenantId,'volunteer_identity_link'),eq(items.id,String(ack.data.identityLinkId)),eq(items.status,'active'),
+            eq(json('userId'),ack.createdByUserId),eq(json('volunteerId'),String(coverage.data.volunteerId)),
+            eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),isNull(users.deletedAt))).limit(1):[];
+        return {briefId:row.id,basis:row.id,steps:materialSteps.parse(String(row.data.steps).split(',')),
+          acknowledgment:ack&&active&&ack.data.coverageVersion===coverage.version&&ack.data.serviceVersion===service.version?acknowledgment(ack):null};
       });
     } catch(error) {return failure(reply,error);}
   });

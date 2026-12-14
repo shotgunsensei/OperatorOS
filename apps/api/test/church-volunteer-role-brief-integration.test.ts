@@ -87,18 +87,34 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     check(await view(staff,a.version+1,service.version+1),409);
     check(await request('GET',staff,'/brief/'+a.id),400);
     assert.deepEqual(check(await view(staff),200),{coverageId:a.id,coverageVersion:a.version+1,serviceVersion:service.version,
-      steps:['check-in','reset-station']});
+      briefId:published.briefId,steps:['check-in','reset-station'],acknowledgment:null});
     check(await view(second),404);check(await view(outsider),404);
     const admin=check(await request('GET',owner,'/brief-admin/'+a.id),200);
     assert.equal(admin.briefId,published.briefId);
     check(await request('GET',staff,'/brief-admin/'+a.id),403);
+    const ackPath='/brief/'+a.id+'/acknowledge';
+    const ackCommand={briefId:published.briefId,coverageVersion:a.version+1,serviceVersion:service.version,acknowledged:true};
+    check(await request('POST',second,ackPath,ackCommand),404);
+    check(await request('POST',outsider,ackPath,ackCommand),404);
+    check(await request('POST',staff,ackPath,{...ackCommand,acknowledged:false}),400);
+    check(await request('POST',staff,ackPath,{...ackCommand,coverageVersion:a.version}),409);
+    const acknowledgments=await Promise.all([request('POST',staff,ackPath,ackCommand),request('POST',staff,ackPath,ackCommand)]);
+    assert.deepEqual(acknowledgments.map(row=>row.statusCode).sort(),[200,201]);
+    const acknowledged=acknowledgments[0].json().acknowledgment;
+    assert.deepEqual(acknowledgments[1].json().acknowledgment,acknowledged);
+    assert.deepEqual(Object.keys(acknowledged).sort(),['id','recordedAt']);
+    assert.deepEqual(check(await view(staff),200).acknowledgment,acknowledged);
+    assert.deepEqual(check(await request('GET',owner,'/brief-admin/'+a.id),200).acknowledgment,acknowledged);
     const withdrawal={action:'withdraw',coverageId:a.id,coverageVersion:a.version+1,
       serviceVersion:service.version,briefId:published.briefId};
     check(await request('POST',owner,'/brief',withdrawal),200);
     check(await view(staff),404);
+    check(await request('POST',staff,ackPath,ackCommand),404);
     check(await request('POST',owner,'/brief',briefBody),409);
     const withdrawn=check(await request('GET',owner,'/brief-admin/'+a.id),200);
     check(await request('POST',owner,'/brief',{...briefBody,basis:withdrawn.basis}),200);
+    check(await request('POST',staff,ackPath,ackCommand),409);
+    assert.equal(check(await view(staff),200).acknowledgment,null);
     await link(owner,staff,alice.id,'revoke');check(await view(staff),404);
     await link(owner,staff,alice.id);check(await view(staff),404);
     const decline={...answer,response:'decline',coverageVersion:a.version+1,requestId:'8ac28464-9b52-435e-8781-69a33122bfb7'};
@@ -107,7 +123,7 @@ test('Church role brief denies foreign readers and exact revoke or relink makes 
     const visible=check(await list(),200).records as Array<{id:string;kind:string;status:string;data:Record<string,unknown>}>;
     assert.equal(visible.find(row=>row.id===a.id)?.status,'open');
     assert.equal(visible.filter(row=>row.kind==='coverage_receipt'&&row.data.coverageId===a.id&&typeof row.data.source==='string').length,2);
-    assert.equal(visible.some(row=>['volunteer_identity_link','volunteer_self_receipt','volunteer_role_brief','volunteer_role_brief_withdrawal'].includes(row.kind)),false);
+    assert.equal(visible.some(row=>['volunteer_identity_link','volunteer_self_receipt','volunteer_role_brief','volunteer_role_brief_withdrawal','volunteer_role_brief_acknowledgment'].includes(row.kind)),false);
     check(await link(owner,second,bob.id,'revoke'),200);
     assert.deepEqual(check(await request('GET',second),200).assignments,[]);
     check(await request('POST',second,'/respond',{...answer,coverageId:b.id}),404);

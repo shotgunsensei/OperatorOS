@@ -13,7 +13,7 @@ const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/maintenance-handoffs';
 type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
 
-test('Maintenance handoff pins reviewed resident receipt and accepts or supersedes officer evidence', async ()=>{
+test('Maintenance handoff returns exact incomplete proof atomically, preserves history and accepts only fresh evidence', async ()=>{
   await ensureSchemaReady();
   const dbTarget=new URL(databasePool.options.connectionString ?? '');
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
@@ -130,6 +130,12 @@ test('Maintenance handoff pins reviewed resident receipt and accepts or supersed
     assert.equal(reviewedAgain.statusCode,200,reviewedAgain.body);
     const acceptance={snapshotDigest:evidence.json().snapshotDigest,outcome:'accepted',reason:'Reviewed the fictional retained evidence.',internalOnlyConfirmed:true};
     assert.equal((await call('PUT',path+'/finish',manager,acceptance)).statusCode,409);
+    const {rows:[clock]}=await databasePool.query<{date:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS date`);
+    const yesterday=new Date(Date.parse(clock.date+'T00:00:00Z')-86_400_000).toISOString().slice(0,10);
+    const correction={snapshotDigest:evidence.json().snapshotDigest,dueOn:clock.date,
+      scope:'Measure whether the serviced latch engages fully from both sides.',
+      reason:'The work log does not show the full latch engagement test.',returnConfirmed:true};
+    assert.equal((await call('PUT',path+'/return-for-correction',manager,correction)).statusCode,409);
     const superseded=await call('PUT',path+'/finish',manager,{...acceptance,outcome:'superseded',reason:'The source concern was revised after assignment.'});
     assert.equal(superseded.statusCode,200,superseded.body);
     assert.equal(superseded.json().evidenceRef,work.reference);
@@ -142,14 +148,56 @@ test('Maintenance handoff pins reviewed resident receipt and accepts or supersed
     assert.equal((await call('PUT','/'+randomUUID(),manager,replacement)).statusCode,409);
     const revised=await call('PUT',next+'/evidence',alternate,{...work,reference:'SYNTHETIC-WORK-2'});
     assert.equal(revised.statusCode,200,revised.body);
-    const finish={...acceptance,snapshotDigest:revised.json().snapshotDigest};
-    assert.equal((await call('PUT',next+'/finish',alternate,finish)).statusCode,404);
-    const accepted=await Promise.all([1,2].map(()=>call('PUT',next+'/finish',manager,finish)));
+    const command=next+'/return-for-correction',exact={...correction,snapshotDigest:revised.json().snapshotDigest};
+    const priorFinish={...acceptance,snapshotDigest:revised.json().snapshotDigest};
+    assert.equal((await call('GET',next,manager)).json().canReturnForCorrection,true);
+    assert.equal((await call('PUT',command,manager,{...exact,returnConfirmed:false})).statusCode,400);
+    assert.equal((await call('PUT',command,alternate,exact)).statusCode,404);
+    assert.equal((await call('PUT',command,reviewer,exact)).statusCode,404);
+    assert.equal((await call('PUT',command,vendor,exact)).statusCode,403);
+    assert.equal((await call('PUT',command,outsider,exact,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',command,manager,{...exact,snapshotDigest:'9'.repeat(64)})).statusCode,409);
+    assert.equal((await call('PUT',command,manager,{...exact,scope:body.scope})).statusCode,409);
+    assert.equal((await call('PUT',command,manager,{...exact,dueOn:yesterday})).statusCode,409);
+    assert.equal((await call('GET',next,manager)).json().handoff.state,'evidence_recorded');
+    const corrected=await Promise.all([call('PUT',command,manager,exact),call('PUT',command,manager,exact)]);
+    assert.deepEqual(corrected.map(item=>item.statusCode).sort(),[200,201],corrected.map(item=>item.body).join('\n'));
+    assert.deepEqual(corrected[0].json(),corrected[1].json());
+    const success=corrected[0].json().handoff,successPath='/'+success.id;
+    assert.equal(success.caseId,caseId);assert.equal(success.unitId,unit.id);assert.equal(success.sourceVersion,4);
+    assert.equal(success.state,'routed');assert.equal(success.replacesId,nextId);
+    assert.equal((await call('PUT',command,manager,{...exact,reason:exact.reason+' Different version.'})).statusCode,409);
+    const previous=(await call('GET',next,manager)).json();
+    assert.equal(previous.handoff.evidenceNote,work.note);
+    assert.equal(previous.handoff.evidenceRef,'SYNTHETIC-WORK-2');
+    assert.equal(previous.handoff.state,'superseded');
+    assert.equal(previous.handoff.outcomeNote,exact.reason);
+    assert.equal(previous.canReplace,false);
+    assert.deepEqual(previous.correctedSuccessor,{id:success.id,dueOn:clock.date});
+    assert.equal((await call('PUT',next+'/finish',manager,priorFinish)).statusCode,409);
+    const active=(await call('GET',successPath,alternate)).json();
+    assert.deepEqual(active.returnedFrom,{id:nextId,reason:exact.reason});
+    assert.equal(active.handoff.scope,exact.scope);
+    assert.equal(active.handoff.evidenceRef,null);
+    assert.equal(active.canRecord,true);
+    assert.equal((await call('PUT',successPath+'/evidence',manager,work)).statusCode,404);
+    assert.equal((await call('PUT',successPath+'/evidence',alternate,{...work,reference:'synthetic-work-2'})).statusCode,409);
+    assert.equal((await call('PUT',successPath+'/evidence',alternate,{...work,reference:'SYNTHETIC-WORK-1'})).statusCode,409);
+    const verified=await call('PUT',successPath+'/evidence',alternate,{reference:'SYNTHETIC-CORRECTION-3',
+      note:'Both latch directions were independently measured in the new work visit.'});
+    assert.equal(verified.statusCode,200,verified.body);
+    const finish={...acceptance,snapshotDigest:verified.json().snapshotDigest};
+    assert.equal((await call('PUT',successPath+'/finish',alternate,finish)).statusCode,404);
+    const accepted=await Promise.all([1,2].map(()=>call('PUT',successPath+'/finish',manager,finish)));
     assert.ok(accepted.every(r=>r.statusCode===200),accepted.map(r=>r.body).join('\n'));
     assert.deepEqual(accepted[0].json(),accepted[1].json());
     assert.match(accepted[0].json().outcomeHash,/^[a-f0-9]{64}$/);
     assert.equal(accepted[0].json().state,'accepted');
     assert.ok(!accepted[0].body.includes(privateSummary)&&!accepted[0].body.includes(boardNote));
+    const preserved=(await call('GET',next,manager)).json();
+    assert.deepEqual(preserved,previous);
+    const handoffCount=await databasePool.query<{n:number}>(`SELECT count(*)::int n FROM hoa_maintenance_handoffs WHERE tenant_id=$1 AND replaces_id=$2`,[tenant,nextId]);
+    assert.equal(handoffCount.rows[0].n,1);
   } finally {
     await app?.close();
     if(tenants.length){

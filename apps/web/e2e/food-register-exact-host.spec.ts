@@ -766,12 +766,55 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       quantity:1,allergyNotes:'Prepared in a shared kitchen',modifiers:[]}]}]);
   } finally { await auditDb.end(); }
 
-  await page.getByText('Cash movements',{exact:true}).click();
-  await page.getByLabel('Movement type').selectOption('drop');
-  await page.getByLabel('Movement amount').fill('1.00');
-  await page.getByLabel('Movement reason').fill('Deposited in shift safe');
-  await page.getByRole('button',{name:'Record cash movement'}).click();
-  await expect(page.getByText('Cash movement recorded.')).toBeVisible();
+  await test.step('Recover one actual safe drop after a committed response is lost and the same register tab reloads',async()=>{
+    const movement=/\/register\/drawers\/[^/]+\/movements\/[^/]+$/;
+    const writes:{path:string;body:unknown}[]=[],statuses:number[]=[];
+    const record=(request:import('@playwright/test').Request)=>{
+      const path=new URL(request.url()).pathname;
+      if(request.method()==='PUT'&&movement.test(path))writes.push({path,body:request.postDataJSON()});
+    };
+    const result=(response:import('@playwright/test').Response)=>{
+      if(response.request().method()==='PUT'&&movement.test(new URL(response.url()).pathname))statuses.push(response.status());
+    };
+    page.on('request',record);page.on('response',result);
+    await page.evaluate(pattern=>{
+      const native=window.fetch;
+      window.fetch=async(input,init)=>{
+        const target=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin);
+        if(target.origin!==location.origin||!new RegExp(pattern).test(target.pathname)||init?.method!=='PUT')return native(input,init);
+        window.fetch=native;
+        const saved=await native(input,init);
+        if(saved.status!==201)return saved;
+        throw new TypeError('Synthetic response lost after the signed local cash movement committed');
+      };
+    },movement.source);
+    try{
+      await page.getByText('Cash movements',{exact:true}).click();
+      await page.getByLabel('Movement type').selectOption('drop');
+      await page.getByLabel('Movement amount').fill('1.00');
+      await page.getByLabel('Movement reason').fill('Deposited in shift safe');
+      await page.getByRole('button',{name:'Record cash movement'}).click();
+      await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
+      await expect(page.getByRole('button',{name:'Close drawer',exact:true})).toBeDisabled();
+      expect(await page.evaluate(()=>Object.values(sessionStorage).some(value=>value.includes('Deposited in shift safe')))).toBe(false);
+      await page.reload();
+      await page.getByRole('button',{name:'Open register',exact:true}).click();
+      await expect(page.getByText('Last cash movement unconfirmed. Do not move the cash again.')).toBeVisible();
+      await expect(page.getByRole('button',{name:'Close drawer',exact:true})).toBeDisabled();
+      await page.getByLabel('Movement reason').fill('Deposited in shift safe');
+      await page.getByRole('button',{name:'Retry original cash movement'}).click();
+      await expect(page.getByText('Cash movement recorded.')).toBeVisible();
+      expect(writes).toHaveLength(2); expect(writes[1]).toEqual(writes[0]);expect(statuses).toEqual([201,200]);
+      const scope=new Client({connectionString:database.url});await scope.connect();
+      try{
+        const drawerId=new URL(writes[0].path,'https://app.operatoros.net').pathname.split('/').at(-3);
+        expect(drawerId).toMatch(/^[0-9a-f-]{36}$/);
+        const result=await scope.query("SELECT kind,amount_cents,reason FROM food_register_movements WHERE tenant_id=$1 AND drawer_id=$2",
+          [actor.tenant_id,drawerId]);
+        expect(result.rows).toEqual([{kind:'drop',amount_cents:100,reason:'Deposited in shift safe'}]);
+      }finally{await scope.end();}
+    }finally{page.off('request',record);page.off('response',result);}
+  });
   await page.getByText('Shift history and receipt lookup', { exact: true }).click();
   const managerDesk=page.getByRole('region',{name:'Shift history and receipt lookup'});
   await managerDesk.getByLabel('Receipt or order ID').fill(receiptId);

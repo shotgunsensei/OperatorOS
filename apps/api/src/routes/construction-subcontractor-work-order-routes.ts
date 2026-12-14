@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {acknowledgeSubcontractorOrder,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,WorkOrderError} from '../lib/industry/construction-subcontractor-work-orders.js';
+import {acknowledgeSubcontractorOrder,answerSubcontractorClarification,issueSubcontractorOrder,listSubcontractorOrders,withdrawSubcontractorOrder,WorkOrderError,workOrderWithdrawalReasons} from '../lib/industry/construction-subcontractor-work-orders.js';
 
 const slug='permit-warranty';
 const path='/v1/modules/'+slug+'/projects/:projectId/subcontractor-work-orders';
@@ -20,6 +20,8 @@ const response=z.object({requestId:uuid,expectedVersion:version,decision:z.enum(
   note:z.string().trim().max(750)}).strict();
 const clarification=z.object({requestId:uuid,expectedVersion:version,expectedReceiptId:uuid,
   expectedEditionSha256:z.string().regex(/^[a-f0-9]{64}$/),answer:z.string().trim().min(4).max(1500)}).strict();
+const withdrawal=z.object({requestId:uuid,expectedVersion:version,expectedEditionSha256:z.string().regex(/^[a-f0-9]{64}$/),
+  expectedReceiptId:uuid.nullable(),reasonCode:z.enum(workOrderWithdrawalReasons)}).strict();
 const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
 const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_WORK_ORDER_INVALID',error:'Check the work order request.'});
 function failure(reply:FastifyReply,e:unknown){
@@ -64,6 +66,14 @@ export function registerConstructionWorkOrderRoutes(app:FastifyInstance,manager:
       r.log.error('Unexpected error in protected Permit work-order clarification.');
       return reply.code(500).send({code:'PERMIT_WORK_ORDER_UNAVAILABLE',error:'The exact clarification could not be confirmed.'});
     }
+  });
+  app.post(path+'/:id/withdraw',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=order.safeParse(r.params),c=withdrawal.safeParse(r.body);
+    if(!p.success||!c.success||!empty.safeParse(r.query).success)return invalid(reply);
+    try{
+      const result=await withdrawSubcontractorOrder(scope(r,p.data.projectId),p.data.id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
   });
   app.post(path+'/:id/respond',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=order.safeParse(r.params),c=response.safeParse(r.body);

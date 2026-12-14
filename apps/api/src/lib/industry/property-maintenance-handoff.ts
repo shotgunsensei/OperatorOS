@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
@@ -9,6 +9,7 @@ type Handoff={handoff_id:string;case_id:string;unit_id:string|null;source_versio
   due_on:string;assignee_id:string|null;author_id:string|null;state:'routed'|'evidence_recorded'|'accepted'|'superseded';evidence_ref:string|null;
   evidence_note:string|null;evidence_at:Date|null;outcome_note:string|null;outcome_at:Date|null;outcome_hash:string|null};
 type Open={caseId:string;sourceVersion:number;sourceDigest:string;replacesId:string|null;title:string;scope:string;dueOn:string;assigneeId:string};
+type Correction={snapshotDigest:string;scope:string;dueOn:string;reason:string};
 const fields='handoff_id,case_id,unit_id,source_version,source_digest,replaces_id,title,scope,due_on::text,assignee_id,author_id,state,evidence_ref,evidence_note,evidence_at,outcome_note,outcome_at,outcome_hash';
 const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -17,6 +18,15 @@ const hash=(values:unknown[])=>createHash('sha256').update(JSON.stringify(values
 const sourceDigest=(s:Source)=>hash([s.case_id,s.unit_id,s.status,s.version]);
 const snapshot=(r:Handoff)=>hash([r.handoff_id,r.case_id,r.unit_id,r.source_version,r.source_digest,r.replaces_id,r.title,r.scope,r.due_on,
   r.assignee_id,r.evidence_ref,r.evidence_note,r.evidence_at?.toISOString()??null]);
+const normalizeText=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase();
+const correctionHash=(tenantId:string,r:Handoff,reason:string,scope:string,dueOn:string)=>hash([
+  'hoa-maintenance-evidence-return-v1',tenantId,r.handoff_id,snapshot(r),r.author_id,reason,scope,dueOn,
+]);
+const isCorrection=(tenantId:string,prior:Handoff,successor:Handoff)=>prior.state==='superseded'&&!!prior.evidence_at&&!!prior.outcome_note&&
+  successor.replaces_id===prior.handoff_id&&successor.case_id===prior.case_id&&successor.unit_id===prior.unit_id&&
+  successor.source_version===prior.source_version&&successor.source_digest===prior.source_digest&&successor.title===prior.title&&
+  successor.assignee_id===prior.assignee_id&&successor.author_id===prior.author_id&&
+  prior.outcome_hash===correctionHash(tenantId,prior,prior.outcome_note,successor.scope,successor.due_on);
 const metadata=(r:Handoff)=>({id:r.handoff_id,caseId:r.case_id,unitId:r.unit_id,sourceVersion:r.source_version,
   replacesId:r.replaces_id,title:r.title,dueOn:r.due_on,state:r.state});
 const present=(r:Handoff)=>({...metadata(r),sourceDigest:r.source_digest,scope:r.scope,snapshotDigest:snapshot(r),evidenceRef:r.evidence_ref,
@@ -118,6 +128,11 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
     `,[tenant,id]);
     return rows.rows[0]??null;
   }
+  async function replacement(db:Query,tenant:string,id:string){
+    const result=await db.query<Handoff>(`SELECT ${fields} FROM hoa_maintenance_handoffs WHERE tenant_id=$1 AND replaces_id=$2`,[tenant,id]);
+    return result.rows[0]??null;
+  }
+  const utcToday=async(db:Query)=>(await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`)).rows[0].today;
   async function isCurrent(db:Query,tenant:string,r:Handoff){
     const now=await source(db,tenant,r.case_id);
     return Boolean(now&&r.unit_id===now.unit_id&&r.source_version===now.version&&sourceDigest(now)===r.source_digest);
@@ -157,9 +172,16 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
         const isAuthor=r.author_id===actor.userId,isAssignee=r.assignee_id===actor.userId&&await officer(db,actor.tenantId,actor.userId);
         if(!isAuthor&&!isAssignee)throw missing();
         const sourceCurrent=await isCurrent(db,actor.tenantId,r);
+        const next=r.state==='superseded'?await replacement(db,actor.tenantId,r.handoff_id):null;
+        const prior=r.replaces_id?await record(db,actor.tenantId,r.replaces_id,'plain'):null;
+        const canReturnForCorrection=Boolean(isAuthor&&sourceCurrent&&r.state==='evidence_recorded'&&r.assignee_id&&
+          await officer(db,actor.tenantId,r.assignee_id));
         return {handoff:present(r),sourceCurrent,canRecord:isAssignee&&sourceCurrent&&r.state==='routed',
-          canAccept:isAuthor&&sourceCurrent&&r.state==='evidence_recorded',
-          canSupersede:isAuthor&&(r.state==='routed'||r.state==='evidence_recorded'),canReplace:isAuthor&&r.state==='superseded'};
+          canAccept:isAuthor&&sourceCurrent&&r.state==='evidence_recorded',canReturnForCorrection,
+          ...(canReturnForCorrection?{correctionEarliestDue:await utcToday(db)}:{}),
+          ...(next&&isCorrection(actor.tenantId,r,next)?{correctedSuccessor:{id:next.handoff_id,dueOn:next.due_on}}:{}),
+          ...(prior&&isCorrection(actor.tenantId,prior,r)?{returnedFrom:{id:prior.handoff_id,reason:prior.outcome_note}}:{}),
+          canSupersede:isAuthor&&(r.state==='routed'||r.state==='evidence_recorded'),canReplace:isAuthor&&r.state==='superseded'&&!next};
       });
     },
     open(actor:PropertyActor,id:string,input:Open){
@@ -202,11 +224,46 @@ export function propertyMaintenanceHandoffService(pool:Pick<Pool,'connect'>){
           return present(r);
         }
         if(r.state!=='routed'||!await isCurrent(db,actor.tenantId,r))throw conflict();
+        const prior=r.replaces_id?await record(db,actor.tenantId,r.replaces_id,'plain'):null;
+        if(prior&&isCorrection(actor.tenantId,prior,r)){
+          // A return asks for a fresh field check, not a copy of any earlier proof on this concern.
+          const references=await db.query<{evidence_ref:string}>(`
+            SELECT evidence_ref FROM hoa_maintenance_handoffs
+            WHERE tenant_id=$1 AND case_id=$2 AND handoff_id<>$3 AND evidence_ref IS NOT NULL
+          `,[actor.tenantId,r.case_id,r.handoff_id]);
+          if(references.rows.some(row=>normalizeText(row.evidence_ref)===normalizeText(reference)))throw conflict();
+        }
         const saved=await db.query<Handoff>(`
           UPDATE hoa_maintenance_handoffs SET state='evidence_recorded',evidence_ref=$3,evidence_note=$4,evidence_at=now()
           WHERE tenant_id=$1 AND handoff_id=$2 RETURNING ${fields}
         `,[actor.tenantId,id,reference,note]);
         return present(saved.rows[0]);
+      });
+    },
+    returnForCorrection(actor:PropertyActor,id:string,input:Correction){
+      return managed(actor,async db=>{
+        const r=await record(db,actor.tenantId,id,'write');
+        if(!r||r.author_id!==actor.userId||r.assignee_id===actor.userId)throw missing();
+        if(snapshot(r)!==input.snapshotDigest||!r.unit_id||!r.evidence_at||!r.assignee_id||
+          !await isCurrent(db,actor.tenantId,r)||!await officer(db,actor.tenantId,r.assignee_id))throw conflict();
+        const seal=correctionHash(actor.tenantId,r,input.reason,input.scope,input.dueOn);
+        if(r.state==='superseded'){
+          const saved=await replacement(db,actor.tenantId,id);
+          if(!saved||r.outcome_hash!==seal||!isCorrection(actor.tenantId,r,saved))throw conflict();
+          return {created:false,handoff:metadata(saved)};
+        }
+        if(r.state!=='evidence_recorded'||normalizeText(r.scope)===normalizeText(input.scope)||input.dueOn<await utcToday(db))throw conflict();
+        // Release the old active slot and insert the unique replacement in the same transaction.
+        // A concurrent accept or retry serializes on the original handoff row; failures roll both writes back.
+        await db.query(`
+          UPDATE hoa_maintenance_handoffs SET state='superseded',outcome_note=$3,outcome_at=now(),outcome_hash=$4
+          WHERE tenant_id=$1 AND handoff_id=$2
+        `,[actor.tenantId,id,input.reason,seal]);
+        const saved=await db.query<Handoff>(`
+          INSERT INTO hoa_maintenance_handoffs(tenant_id,handoff_id,case_id,unit_id,source_version,source_digest,replaces_id,title,scope,due_on,assignee_id,author_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12) RETURNING ${fields}
+        `,[actor.tenantId,randomUUID(),r.case_id,r.unit_id,r.source_version,r.source_digest,r.handoff_id,r.title,input.scope,input.dueOn,r.assignee_id,actor.userId]);
+        return {created:true,handoff:metadata(saved.rows[0])};
       });
     },
     finish(actor:PropertyActor,id:string,expected:string,outcome:'accepted'|'superseded',note:string){

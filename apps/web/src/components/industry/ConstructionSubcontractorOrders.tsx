@@ -5,12 +5,14 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
-type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean;canResolveClarification:boolean};
+type Order={id:string;title:string;status:string;version:number;data:Fields;canRespond:boolean;canReplace:boolean;canResolveClarification:boolean;canWithdraw?:boolean};
 type Binding={id:string;name:string;title:string;crew:string;workArea:string;endsAt:string};
 type Queue={orders:Order[];eligible:Binding[]};
 const deck={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
-const status:Record<string,string>={issued:'Issued internally',acknowledged:'Acknowledged',clarification_requested:'Clarification requested',superseded:'Superseded'};
+const status:Record<string,string>={issued:'Issued internally',acknowledged:'Acknowledged',clarification_requested:'Clarification requested',superseded:'Superseded',withdrawn:'Withdrawn internally'};
+const withdrawalReasons={scope_incorrect:'Scope was incorrect',superseded_direction:'Direction is obsolete',
+  work_not_required:'Work is not required',unsafe_instruction:'Instructions should not be followed'} as const;
 const val=(f:FormData,key:string)=>String(f.get(key)??'').trim();
 
 export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,canWrite}:{
@@ -48,14 +50,15 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     })();
     return()=>ctrl.abort();
   },[base,tenantId,rev]);
-  async function post(path:string,data:Record<string,string|number>,notice:string,reset?:HTMLFormElement){
+  async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown)=>boolean){
     if(!controller.current||busy.current)return;
     const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{const current=await api<Queue>('',{signal});if(!signal.aborted)setQueue(current);};
     try{
       const key=path+JSON.stringify(data);
       if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
-      await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId:pending.current.id})});
+      const result=await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId:pending.current.id})});
+      if(verify&&!verify(result))throw new Error('The exact withdrawal receipt was not confirmed.');
       if(signal.aborted)return;
       pending.current=undefined;reset?.reset();setMessage(notice);await refresh();
     }catch(e){
@@ -84,6 +87,20 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     void post('/'+row.id+'/resolve-clarification',{expectedVersion:row.version,
       expectedReceiptId:String(row.data.receiptId),expectedEditionSha256:String(row.data.editionSha256),answer:val(f,'answer')},
       'Clarification answered. The same assigned worker must acknowledge the new edition. No message was sent.',target);
+  }
+  function withdraw(event:FormEvent<HTMLFormElement>,row:Order){
+    event.preventDefault();
+    if(!canWrite||!canManage||!row.canWithdraw||busy.current)return;
+    const target=event.currentTarget,fields=new FormData(target),reasonCode=val(fields,'withdrawalReason');
+    const editionSha256=String(row.data.editionSha256??'');
+    if(!fields.get('confirmed')||!Object.hasOwn(withdrawalReasons,reasonCode)||!/^[a-f0-9]{64}$/.test(editionSha256))return;
+    void post('/'+row.id+'/withdraw',{expectedVersion:row.version,expectedEditionSha256:editionSha256,
+      expectedReceiptId:typeof row.data.receiptId==='string'?row.data.receiptId:null,reasonCode},
+      'Internal direction withdrawn. The appointment and prior response are unchanged. No message was sent.',target,
+      result=>{
+        const receipt=(result as {receipt?:{id?:string;orderId?:string;fromVersion?:number;reasonCode?:string}}|null)?.receipt;
+        return !!receipt?.id&&receipt.orderId===row.id&&receipt.fromVersion===row.version&&receipt.reasonCode===reasonCode;
+      });
   }
   function orderForm(prior?:Order){
     return <form style={formStyle} onSubmit={e=>issue(e,prior)}>
@@ -129,6 +146,21 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
         <label>Notes for the manager <textarea name="note" maxLength={750}/></label>
         <button type="submit" disabled={working} style={buttonStyles.secondary}>Record written response</button>
       </form>}
+      {canManage&&o.status==='withdrawn'&&o.data.withdrawalReceiptId&&<p>
+        Withdrawn: {withdrawalReasons[String(o.data.withdrawalReason) as keyof typeof withdrawalReasons]??'Internal direction withdrawn'}.
+        {' '}Receipt {String(o.data.withdrawalReceiptId)}. The appointment and recorded response stay in history.
+      </p>}
+      {canManage&&canWrite&&o.canWithdraw&&<details><summary>Withdraw this internal direction</summary>
+        <form style={formStyle} aria-label="Withdraw exact work direction" onSubmit={e=>withdraw(e,o)}>
+          <p>The earlier direction and response stay in history. The crew appointment is not cancelled. No message is sent.</p>
+          <label>Withdrawal reason <select name="withdrawalReason" defaultValue="" required>
+            <option value="" disabled>Select the reason</option>
+            {Object.entries(withdrawalReasons).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+          </select></label>
+          <label><input type="checkbox" name="confirmed" required/> I reviewed this exact edition and want to withdraw its direction.</label>
+          <button type="submit" style={buttonStyles.secondary} disabled={working}>Record internal withdrawal</button>
+        </form>
+      </details>}
       {canWrite&&o.canReplace&&!!queue?.eligible.length&&<details><summary>Replace scope or assignment separately</summary>{o.canResolveClarification&&
           <p>This is not an answer to the worker’s question. Use the clarification action to answer and require reacknowledgment from the same worker.</p>}{orderForm(o)}</details>}
     </article>)}

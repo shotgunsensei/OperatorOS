@@ -25,6 +25,8 @@ const evidence=z.object({reference:z.string().trim().min(4).max(100).regex(/^[A-
   note:z.string().trim().min(8).max(600)}).strict();
 const finish=z.object({snapshotDigest:digest,outcome:z.enum(['accepted','superseded']),
   reason:z.string().trim().min(8).max(600),internalOnlyConfirmed:z.literal(true)}).strict();
+const correction=z.object({snapshotDigest:digest,scope:z.string().trim().min(8).max(600),dueOn:dateOnly(),
+  reason:z.string().trim().min(8).max(600),returnConfirmed:z.literal(true)}).strict();
 function actor(request:FastifyRequest):PropertyActor{
   const auth=request as FastifyRequest & {tenantContext:TenantContext;user:{id:string};tenantModuleAccessLevel:string;hoaPortalOnly?:boolean};
   const manager=!auth.hoaPortalOnly&&(auth.tenantModuleAccessLevel==='manager'||(auth.tenantModuleAccessLevel==='user'&&
@@ -71,6 +73,13 @@ export function registerPropertyMaintenanceHandoffRoutes(app:FastifyInstance,ser
     try{
       empty.parse(request.query);const e=evidence.parse(request.body);
       return await service.evidence(actor(request),handoffPath.parse(request.params).handoffId,e.reference,e.note);
+    }catch(error){return sendError(reply,request,error);}
+  });
+  app.put(base+'/:handoffId/return-for-correction',write,async(request,reply)=>{
+    try{
+      empty.parse(request.query);
+      const result=await service.returnForCorrection(actor(request),handoffPath.parse(request.params).handoffId,correction.parse(request.body));
+      return reply.code(result.created?201:200).send({handoff:result.handoff});
     }catch(error){return sendError(reply,request,error);}
   });
   app.put(base+'/:handoffId/finish',write,async(request,reply)=>{

@@ -161,7 +161,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    }
    if(path.startsWith('drawers/drawer-one/movements/')) {
      expect(r.request().postDataJSON()).toEqual({kind:'drop',amountCents:2000,reason:'Moved to safe'});
-     return r.fulfill({status:201,json:{id:'movement-one'}});
+     return r.fulfill({status:201,json:{id:path.split('/').at(-1),...r.request().postDataJSON(),movedAt:'2026-12-14T00:00:00Z'}});
    }
    if(path.endsWith('/close')){
      expect(r.request().postDataJSON()).toEqual({countedCents:3550});
