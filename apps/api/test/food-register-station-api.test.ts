@@ -1437,6 +1437,51 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('GET',second+'/history/'+d+'/safe-drops?movementId='+target.id,manager),404);
       check(await call('GET',dropsPath+'?movementId='+randomUUID(),manager),404);
     }
+    await(async()=>{
+      const suffix=receipt.id.slice(-6).toLowerCase(),original='/drawers/'+d+'/receipts/sealed-'+suffix;
+      const exact=await call('GET',original,cashier);
+      assert.match(String(exact.headers['cache-control']),/no-store/);
+      assert.deepEqual(check(exact,200),receipt);
+      assert.deepEqual(check(await call('GET',original,manager),200),receipt);
+      check(await call('GET',original+'x',cashier),400);
+      const notFound=check(await call('GET',original.replace(suffix,suffix==='000000'?'ffffff':'000000'),cashier),404);
+      assert.deepEqual(check(await call('GET',original,coworker),404),notFound);
+      assert.deepEqual(check(await call('GET',original,outsider,undefined,outsider.currentTenantId),404),notFound);
+      check(await call('PUT',original+'/cash-refunds/'+randomUUID(),manager,refundInput),400);
+
+      try{
+        await db.execute(sql`UPDATE food_register_closes SET closed_at=closed_at+interval '1 millisecond' WHERE tenant_id=${t} AND drawer_id=${d}`);
+        assert.deepEqual(check(await call('GET',original,cashier),404),notFound);
+      }finally{
+        await db.execute(sql`UPDATE food_register_closes c SET closed_at=d.closed_at FROM food_register_drawers d
+          WHERE c.tenant_id=${t} AND c.drawer_id=${d} AND d.tenant_id=c.tenant_id AND d.id=c.drawer_id`);
+      }
+
+      // Synthetic, disposable collision only: two shape-valid immutable
+      // originals in the same history with identical printed suffixes.
+      const duplicateOrder=randomUUID(), duplicateReceipt=randomUUID().slice(0,-6)+suffix;
+      try{
+        await db.execute(sql`INSERT INTO food_register_orders
+          (tenant_id,drawer_id,id,total_cents,remaining_cents,version,quote,station_id,menu_id,create_request)
+          SELECT tenant_id,drawer_id,${duplicateOrder},total_cents,remaining_cents,version,quote,station_id,menu_id,create_request
+          FROM food_register_orders WHERE tenant_id=${t} AND drawer_id=${d} AND id=${receipt.orderId}`);
+        const copied=await db.execute(sql`INSERT INTO food_register_cash_postings
+          (tenant_id,drawer_id,order_id,operation_id,actor_id,expected_version,received_cents,applied_cents,remaining_cents,receipt_id,receipt_quote,posted_at)
+          SELECT tenant_id,drawer_id,${duplicateOrder},operation_id,actor_id,expected_version,received_cents,applied_cents,remaining_cents,
+          ${duplicateReceipt},receipt_quote,posted_at FROM food_register_cash_postings
+          WHERE tenant_id=${t} AND drawer_id=${d} AND receipt_id=${receipt.id} RETURNING receipt_id`);
+        assert.deepEqual(copied.rows,[{receipt_id:duplicateReceipt}]);
+        const collision=await call('GET',original,cashier);
+        assert.deepEqual(check(collision,404),notFound);
+        assert.equal(collision.body.includes(duplicateReceipt)||collision.body.includes(receipt.id),false);
+        assert.deepEqual(check(await call('GET',receiptPath,cashier),200),receipt);
+      }finally{
+        await db.execute(sql`DELETE FROM food_register_cash_postings WHERE tenant_id=${t} AND drawer_id=${d} AND order_id=${duplicateOrder}`);
+        await db.execute(sql`DELETE FROM food_register_orders WHERE tenant_id=${t} AND drawer_id=${d} AND id=${duplicateOrder}`);
+      }
+      assert.deepEqual(check(await call('GET',original,cashier),200),receipt);
+      assert.deepEqual(check(await call('GET',closePath,manager),200),closed);
+    })();
     const contestedId = randomUUID(), contested = '/drawers/'+nextDrawer+'/orders/'+contestedId;
     check(await call('PUT',contested,cashier,{...orderInput,expectedMenuId:next}),201);
     const [voidAttempt,cashAttempt] = await Promise.all([
@@ -1517,6 +1562,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       const finalCash={operationId:'finish-offline',expectedVersion:2,receivedCents:500};
       const finalPayment=check(await call('POST',partial+'/cash',cashier,finalCash),200);
       assert.ok(finalPayment.receiptId);
+      check(await call('GET',url+'/receipts/sealed-'+finalPayment.receiptId.slice(-6),cashier),404);
       const racedOrder=url+'/orders/'+randomUUID();
       const raced=await Promise.allSettled([
         enrollOfflineDrawer(offlineScope,request),

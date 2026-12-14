@@ -3674,7 +3674,8 @@ export const foodRegisterApi = {
   void: (tenant: string, drawer: string, id: string, expectedVersion: number, reason: string) =>
     foodRegisterFetch<unknown>(tenant,registerOrder(drawer,id)+'/void','PUT',{expectedVersion,reason}),
   receipt: (tenant: string, drawer: string, id: string) =>
-    foodRegisterFetch<FoodRegisterReceipt>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
+    foodRegisterFetch<FoodRegisterReceipt & Pick<FoodRegisterDrawerReceiptSummary,'stationId'>>(
+      tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(id)),
   receiptRefunds:(tenant:string,drawer:string,receipt:string,after?:string)=>
     foodRegisterFetch<FoodRegisterRefundPage>(tenant,registerDrawer(drawer)+'/receipts/'+encodeURIComponent(receipt)+'/cash-refunds'+registerParams(after)),
   recordReceiptRefund:(tenant:string,drawer:string,receipt:string,id:string,command:FoodRegisterRefundInput)=>

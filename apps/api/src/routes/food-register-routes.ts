@@ -7,7 +7,7 @@ import { registerFoodRegisterStopLedgerRoutes } from './food-register-stop-ledge
 import { registerFoodRegisterDiscountRoutes } from './food-register-discount-routes.js';
 import { databasePool } from '../db.js';
 import { createRegisterOrder, listPendingRegisterOrders, readRegisterOrder, registerOrderInput, RegisterOrderError } from '../lib/industry/food-register-orders.js';
-import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
+import { findStationReceipt, listRegisterReceipts, readRegisterReceipt, readSealedRegisterReceiptSuffix, RegisterReceiptNotFound } from '../lib/industry/food-register-receipts.js';
 import { readClosedRegisterShift, listClosedRegisterShifts, closeRegisterDrawer, readRegisterDrawerClose, RegisterCloseError } from '../lib/industry/food-register-close.js';
 import { listClosedRegisterMovements, listRegisterMovements, recordRegisterMovement, registerMovementInput, RegisterMovementError } from '../lib/industry/food-register-movements.js';
 import { voidRegisterOrder, RegisterVoidError } from '../lib/industry/food-register-void.js';
@@ -245,9 +245,10 @@ export async function registerFoodRegisterRoutes(app: FastifyInstance): Promise<
     catch (error) { return receiptFailure(request,reply,error); }
   });
   app.get(receiptListPath + '/:receiptId', read, async (request, reply) => {
-    const path = receiptPath.safeParse(request.params);
+    const path = drawerSchema.extend({receiptId:z.union([id,z.string().regex(/^sealed-[a-f0-9]{6}$/)])}).safeParse(request.params);
     if (!path.success || !querySchema.safeParse(request.query).success) return invalidReceipt(reply);
-    try { return await readRegisterReceipt(registerReadScope(request,path.data.drawerId),path.data.receiptId); }
+    const key=path.data.receiptId,scope=registerReadScope(request,path.data.drawerId);
+    try { return key.startsWith('sealed-')?await readSealedRegisterReceiptSuffix(scope,key.slice(7)):await readRegisterReceipt(scope,key); }
     catch (error) { return receiptFailure(request,reply,error); }
   });
   const refundPath=receiptListPath+'/:receiptId/cash-refunds';

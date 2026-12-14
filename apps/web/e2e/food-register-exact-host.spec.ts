@@ -898,6 +898,21 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
       expect(listRows.find(row=>row.id===receiptId)).toMatchObject({id:receiptId,drawerId:sealedDrawer,
         stationId:station.split('/').at(-1),totalCents:200});
       const list=closedRow.getByRole('region',{name:'Original receipts for this closed shift'});
+      const suffix=receiptId.slice(-6).toLowerCase(),drawerPath='/api/modules/food-truck-ops/register/drawers/'+sealedDrawer+'/receipts/';
+      await list.getByLabel('Last six receipt characters').fill(suffix.toUpperCase());
+      const suffixRead=page.waitForResponse(response=>new URL(response.url()).pathname===drawerPath+'sealed-'+suffix&&response.request().method()==='GET');
+      await list.getByRole('button',{name:'Find one sealed receipt'}).click();
+      const suffixResponse=await suffixRead;
+      expect(suffixResponse.status()).toBe(200);
+      expect(await suffixResponse.json()).toMatchObject({id:receiptId,drawerId:sealedDrawer});
+      const wrong=await page.evaluate(async path=>{
+        const r=await fetch(path,{headers:{'X-Tenant-Id':localStorage.getItem('activeTenantId')??''},cache:'no-store'});
+        return {status:r.status,body:await r.text()};
+      },drawerPath.replace(sealedDrawer,randomUUID())+'sealed-'+suffix);
+      expect(wrong.status).toBe(404);
+      expect(wrong.body).not.toContain(receiptId);
+      await expect(history.getByRole('heading',{name:'Original receipt '+receiptId})).toBeFocused();
+      await expect(history.getByRole('button',{name:/Record cash refund|Attach purchase evidence/i})).toHaveCount(0);
       const lookup=page.waitForResponse(response=>{
         const url=new URL(response.url());
         return response.request().method()==='GET'&&url.pathname===station+'/receipt-lookup'&&url.searchParams.get('receiptId')===receiptId&&
