@@ -24,7 +24,7 @@ import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
 import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
 import ChurchAdultAttendance from './ChurchAdultAttendance';
 import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
-import { ChurchFreeEventCoordinator } from './ChurchFreeEvents';
+import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchFreeEvents';
 import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
 import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
@@ -41,6 +41,8 @@ const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Sat
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const { records, loading, error, working, canManage, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
+  const [capacityReceipt,setCapacityReceipt]=useState<(ChurchCapacityReceipt&{tenantId:string})|null>(null);
+  const confirmedCapacity=canManage&&canWrite&&capacityReceipt?.tenantId===tenantId?capacityReceipt:null;
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
@@ -152,8 +154,11 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
         {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
+        {confirmedCapacity&&<p role="status">Registration limit increased to {confirmedCapacity.capacity} ·
+          {' '}{confirmedCapacity.promotedCount} promoted from the waitlist · Receipt {confirmedCapacity.receiptId}.</p>}
         {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
-          create={create} update={update} run={handle}/>}
+          create={create} update={update} run={handle} reload={reload}
+          onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} records={records} disabled={disabled||!!error}

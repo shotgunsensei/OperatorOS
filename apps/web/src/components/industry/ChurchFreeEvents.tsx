@@ -23,12 +23,15 @@ async function request<T>(tenant:string,path:string,body?:unknown):Promise<T> {
   return content as T;
 }
 type Workflow=ReturnType<typeof useIndustryRecords>;
-export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,update,run}:{
+export type ChurchCapacityReceipt={eventId:string;receiptId:string;capacity:number;promotedCount:number};
+export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,update,run,reload,onCapacityReceipt}:{
   tenantId:string;records:IndustryRecord[];disabled:boolean;create:Workflow['create'];update:Workflow['update'];
   run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+  reload:()=>void;onCapacityReceipt:(receipt:ChurchCapacityReceipt)=>void;
 }) {
   const [queue,setQueue]=useState<{eventId:string;rows:Registration[]}|null>(null);
   const [confirm,setConfirm]=useState('');
+  const [capacityReview,setCapacityReview]=useState<{id:string;version:number;requestId:string}|null>(null);
   const [queueWorking,setQueueWorking]=useState(false);
   const busy=useRef(false);
   const events=records.filter(row=>row.kind==='church_free_event');
@@ -41,6 +44,18 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
     busy.current=true;setQueueWorking(true);
     try{await run(action);}
     finally{busy.current=false;setQueueWorking(false);}
+  }
+  function raiseCapacity(event:FormEvent<HTMLFormElement>,row:IndustryRecord){
+    event.preventDefault();
+    const fields=new FormData(event.currentTarget);
+    if(!capacityReview||row.id!==capacityReview.id||row.version!==capacityReview.version||fields.get('verified')!=='on')return;
+    void transact(async()=>{
+      const saved=await request<{receiptId:string;capacity:number;promotedCount:number}>(tenantId,'/'+row.id+'/coordinator/increase-capacity',{
+        eventVersion:row.version,expectedCapacity:Number(row.data.capacity),capacity:Number(fields.get('capacity')),
+        requestId:capacityReview.requestId,seatLimitVerified:true,confirmed:true,reason:String(fields.get('reason')),
+      });
+      onCapacityReceipt({eventId:row.id,...saved});setCapacityReview(null);reload();
+    });
   }
   function createEvent(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -64,6 +79,23 @@ export function ChurchFreeEventCoordinator({tenantId,records,disabled,create,upd
     {events.map(row=><article key={row.id} aria-label={row.title}>
       <h4>{row.title}</h4><p>{String(row.data.date)} at {String(row.data.time)} · {String(row.data.location)} · {String(row.data.capacity)} seats · {row.status}</p>
       {row.status==='draft'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'open'}))}>Open to signed-in organization members</button>}
+      {row.status==='open'&&Number(row.data.capacity)<200&&capacityReview?.id!==row.id&&
+        <button type="button" disabled={disabled||queueWorking} onClick={()=>setCapacityReview({
+          id:row.id,version:row.version,requestId:crypto.randomUUID(),
+        })}>Review higher registration limit</button>}
+      {capacityReview?.id===row.id&&capacityReview.version!==row.version&&<p role="status">The event changed. Close this review and load the current version.</p>}
+      {capacityReview?.id===row.id&&<form aria-label="Review exact registration limit increase" onSubmit={event=>raiseCapacity(event,row)}>
+        <p>Existing confirmed registrations remain. The earliest eligible waitlist members fill newly available places.
+          This changes the internal registration limit, not any room approval or prior attendance record. Nothing is sent.</p>
+        <label>New registration limit <input type="number" name="capacity" min={Number(row.data.capacity)+1} max={200} required/></label>
+        <label>Reason for increasing <select name="reason" defaultValue="" required>
+          <option value="">Choose a reason</option><option value="more-staffed-seats">More staffed places available</option>
+          <option value="seating-plan-reviewed">Seating plan reviewed</option><option value="operational-limit-raised">Staffing limit raised</option>
+        </select></label>
+        <label><input type="checkbox" name="verified" required/> I verified that the new internal registration limit is appropriate.</label>
+        <button type="submit" disabled={disabled||queueWorking||capacityReview.version!==row.version}>Confirm registration limit increase</button>
+        <button type="button" disabled={queueWorking} onClick={()=>setCapacityReview(null)}>Keep current limit</button>
+      </form>}
       {row.status!=='closed'&&<button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:'closed'}))}>Close registration</button>}
       {row.status!=='draft'&&<button type="button" disabled={disabled||queueWorking} onClick={()=>void transact(()=>refresh(row.id))}>Load coordinator queue</button>}
       {row.status!=='draft'&&<ChurchFreeEventReadiness key={'readiness:'+tenantId+':'+row.id+':'+row.version}

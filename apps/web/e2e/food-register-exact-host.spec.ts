@@ -325,8 +325,25 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await coldReadiness.getByLabel('Missing quantity').fill('1');
   await coldReadiness.getByRole('button',{name:'Record shortage',exact:true}).click();
   await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
+  const shortageShortcut=prepReadiness.getByRole('button',{name:'Review next shortage',exact:true});
+  const freshShortage=page.waitForResponse(response=>response.request().method()==='GET'&&
+    response.url().endsWith('/prep-readiness')&&response.ok());
+  await shortageShortcut.press('Enter');
+  await freshShortage;
+  await expect(coldReadiness.getByRole('heading',{name:'Iced tea carafes'})).toBeFocused();
+  await expect(coldReadiness.getByText('Shortage: 1 missing · Revision 1',{exact:true})).toBeVisible();
+  // Simulate loss of the fresh read only; the earlier shortage and its next reread are genuine.
+  await page.route('**/prep-readiness',route=>route.abort(),{times:1});
+  await shortageShortcut.click();
+  await expect(prepReadiness.getByRole('alert')).toBeVisible();
+  await expect(coldReadiness).toHaveCount(0);
+  await shortageShortcut.click();
+  await expect(coldReadiness.getByRole('heading',{name:'Iced tea carafes'})).toBeFocused();
   await coldReadiness.getByRole('button',{name:'Mark ready',exact:true}).click();
   await expect(coldReadiness.getByText('Ready · Revision 2',{exact:true})).toBeVisible();
+  await shortageShortcut.click();
+  await expect(prepReadiness.getByRole('status')).toHaveText('No recorded shortages on this quote. Lines needing review are not confirmed ready.');
+  await expect(coldReadiness.getByRole('heading',{name:'Iced tea carafes'})).not.toBeFocused();
   if(process.env.OPERATOROS_FOOD_CATERING_PREP_HANDOFF_ENABLED==='1'){
     await prepReadiness.getByRole('button',{name:'Load private handoff receipts',exact:true}).click();
     await expect(prepReadiness.getByText(/A different manager must record the receiving station/)).toBeVisible();
