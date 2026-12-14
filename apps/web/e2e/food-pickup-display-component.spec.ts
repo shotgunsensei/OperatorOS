@@ -51,6 +51,7 @@ test.beforeAll(async()=>{
         export const foodRegisterApi={
           pickupMenuPreview:(tenant,stop,station,signal)=>send(tenant,'/menu/'+station+'/'+stop,'GET',undefined,signal),
           pickupBoard:(tenant,station,signal)=>send(tenant,path(station)+'/board','GET',undefined,signal),
+          pickupStatus:(tenant,station,code,signal)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'GET',undefined,signal),
           admitPickup:(tenant,station,receipt)=>send(tenant,path(station)+'/receipts/'+encodeURIComponent(receipt),'PUT',{}),
           endPickup:(tenant,station,code,command)=>send(tenant,path(station)+'/entries/'+encodeURIComponent(code),'PUT',command),
         };
@@ -64,6 +65,8 @@ type Disposition={action:string;commandId:string};
 
 async function mount(page:Page) {
   let mode:'good'|'malformed'|'failed'='good';
+  let lookupState='preparing';
+  const lookups:string[]=[];
   const dispositions:Disposition[]=[];
   const admissions:string[]=[];
   const denied:string[]=[];
@@ -83,6 +86,11 @@ async function mount(page:Page) {
       return route.fulfill({json:mode==='malformed'?{ready:[code,privateName]}:{
         ready:[code],receiptId:receipt,name:privateName,untrustedLink:privateLink,
       }});
+    }
+    if(request.method()==='GET'&&url.pathname===base+'/entries/'+code){
+      lookups.push(code);
+      if(lookupState==='missing')return route.fulfill({status:404,json:{code:'REGISTER_PICKUP_NOT_FOUND',error:privateName}});
+      return route.fulfill({json:{state:lookupState,name:privateName,receiptId:receipt}});
     }
     if(request.method()==='PUT'&&url.pathname===base+'/receipts/'+receipt){
       admissions.push(receipt);return route.fulfill({status:201,json:{code}});
@@ -104,7 +112,7 @@ async function mount(page:Page) {
   });
   await page.goto(origin);
   await page.addScriptTag({content:bundle});
-  return {setMode:(next:typeof mode)=>{mode=next;},dispositions,admissions,denied};
+  return {setMode:(next:typeof mode)=>{mode=next;},setLookupState:(next:string)=>{lookupState=next;},lookups,dispositions,admissions,denied};
 }
 
 test('390px staff popup exposes anonymous ready codes only and clears malformed and failed polls',async({page})=>{
@@ -191,4 +199,65 @@ test('390px staff menu clears immediately offline, and reconnect rechecks before
   }finally{restore();}
   await expect(menu.getByRole('status')).toContainText('No current preview');
   await expect(menu.getByText('Pickup lemonade')).toHaveCount(0);
+});
+
+test('390px exact pickup status is read-only, short-lived, and discarded when disconnected',async({page},testInfo)=>{
+  await page.clock.install();
+  const boundary=await mount(page);
+  const lookup=page.getByRole('form',{name:'Check one pickup'});
+  const field=lookup.getByLabel('Code to check');
+  const submit=lookup.getByRole('button',{name:'Check status'});
+  await field.fill(code.toLowerCase());
+  await submit.click();
+  await expect(lookup.getByRole('status')).toHaveText('Still in prep. Check again before handoff.');
+  boundary.setLookupState('ready');
+  await submit.click();
+  await expect(lookup.getByRole('status')).toHaveText('Ready when checked. This does not record a handoff.');
+  await lookup.screenshot({path:testInfo.outputPath('pickup-status-390px.png')});
+  await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+  await expect(lookup.getByRole('status')).toHaveText('Offline. Pickup status is not verified.');
+  await expect(submit).toBeDisabled();
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await expect(submit).toBeEnabled();
+  await expect(lookup.getByRole('status')).toHaveCount(0);
+  boundary.setLookupState('collected');
+  await submit.click();
+  await expect(lookup.getByRole('status')).toHaveText('Already collected.');
+  await page.clock.runFor(12_100);
+  await expect(lookup.getByRole('status')).toHaveText('Status expired. Check again.');
+  boundary.setLookupState('missing');
+  await submit.click();
+  await expect(lookup.getByRole('alert')).toHaveText('No current pickup found for this code at this station.');
+  expect(await lookup.innerText()).not.toContain(privateName);
+  expect(await lookup.innerText()).not.toContain(receipt);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(boundary.lookups).toEqual([code,code,code,code]);
+  expect(boundary.dispositions).toEqual([]);
+  expect(boundary.admissions).toEqual([]);
+  expect(boundary.denied).toEqual([]);
+});
+
+test('390px an outstanding pickup status response cannot be shown offline or fill disposition',async({page})=>{
+  const boundary=await mount(page);
+  const lookup=page.getByRole('form',{name:'Check one pickup'});
+  let resume!:()=>void;
+  const hold=new Promise<void>(resolve=>{resume=resolve;});
+  await page.route('**/entries/'+code,async route=>{
+    await hold;
+    await route.fulfill({json:{state:'ready'}}).catch(()=>{});
+  });
+  try{
+    await lookup.getByLabel('Code to check').fill(code);
+    const requested=page.waitForRequest(request=>request.url().endsWith('/entries/'+code)&&request.method()==='GET');
+    await lookup.getByRole('button',{name:'Check status'}).click();
+    await requested;
+    await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+    await expect(lookup.getByRole('status')).toHaveText('Offline. Pickup status is not verified.');
+    resume();
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await expect(lookup.getByRole('status')).toHaveCount(0);
+    const disposition=page.getByRole('form',{name:'Remove pickup code'});
+    await expect(disposition.getByLabel('Pickup code')).toHaveValue('');
+    expect(boundary.dispositions).toEqual([]);
+  }finally{resume();}
 });

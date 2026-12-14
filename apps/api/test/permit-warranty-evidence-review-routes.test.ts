@@ -119,10 +119,39 @@ test('signed claim evidence review pins exact asset, turnover entry and reports 
     assert.equal(accepted.legalCoverageDetermined,false);
     assert.equal(accepted.snapshot.installation.entrySha256,entry.entrySha256);
     assert.equal(expectStatus(await call(owner,'POST',endpoint,review),200).review.id,accepted.id);
+    const candidate=expectStatus(await add('warranty','Second synthetic same-asset callback',{projectId:project.id,
+      reported:'2027-01-13',due:'2027-01-21',contact:'NO-CANDIDATE-CONTACT',note:'NO-CANDIDATE-NOTE',resolution:''}),201);
+    const pairPath=endpoint+'/same-asset';
+    const candidateRoute='/projects/'+project.id+'/warranty/'+candidate.id+'/evidence-review';
+    expectStatus(await call(staff,'GET',pairPath),404);
+    expectStatus(await call(other,'GET',pairPath),404);
+    assert.deepEqual(expectStatus(await call(owner,'GET',pairPath),200).candidates,[]);
+    const candPreview=expectStatus(await call(owner,'GET',candidateRoute+'?assetId='+edition.id+'&entryId='+entry.id),200).comparison;
+    const sameAsset=expectStatus(await call(owner,'POST',candidateRoute,{...review,requestId:randomUUID(),expectedSourceSha256:candPreview.sha256}),201).review;
+    const readyPair=expectStatus(await call(owner,'GET',pairPath),200);
+    assert.equal(readyPair.current.reviewId,accepted.id);
+    const candidateSummary=readyPair.candidates[0];
+    assert.equal(candidateSummary.id,candidate.id);assert.equal(candidateSummary.reviewId,sameAsset.id);
+    assert.doesNotMatch(JSON.stringify(readyPair),/NO-CANDIDATE|Synthetic sensitive|SYN-CHECKLIST|SYN-MFG/);
+    const coordinate={requestId:randomUUID(),candidateId:candidate.id,sourceReviewId:accepted.id,candidateReviewId:sameAsset.id,
+      decision:'review_together',confirmed:true};
+    expectStatus(await call(staff,'POST',pairPath,coordinate),403);
+    expectStatus(await call(owner,'POST',pairPath,{...coordinate,candidateId:otherJob.id}),404);
+    expectStatus(await call(owner,'POST',pairPath,{...coordinate,candidateReviewId:randomUUID()}),409);
+    const decisionRace=await Promise.all([call(owner,'POST',pairPath,coordinate),call(owner,'POST',pairPath,coordinate)]);
+    assert.deepEqual(decisionRace.map(r=>r.statusCode).sort(),[200,201]);
+    const pairing=decisionRace[0].json().receipt;
+    assert.equal(decisionRace[1].json().receipt.id,pairing.id);
+    const reverse=expectStatus(await call(owner,'GET',candidateRoute+'/same-asset'),200);
+    assert.equal(reverse.candidates[0].coordination.id,pairing.id);
+    const unchanged=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((v:{id:string})=>v.id===candidate.id);
+    assert.deepEqual(unchanged,candidate);
     const corrected=expectStatus(await call(owner,'POST',register,{...cmd,requestId:randomUUID(),expectedVersion:1,startsOn:'2027-02-01',
       reviewNote:'Corrected the written start date.'}),201).edition;
     const stale=expectStatus(await call(owner,'GET',endpoint),200);
     assert.equal(stale.current,null);
+    assert.deepEqual(expectStatus(await call(owner,'GET',pairPath),200).candidates,[]);
+    expectStatus(await call(owner,'POST',pairPath,{...coordinate,requestId:randomUUID()}),409);
     assert.equal(stale.history[0].id,accepted.id);
     expectStatus(await call(owner,'POST',endpoint,{...review,requestId:randomUUID(),previousReviewId:accepted.id}),409);
     const out=expectStatus(await call(owner,'GET',endpoint+'?assetId='+corrected.id+'&entryId='+entry.id),200).comparison;

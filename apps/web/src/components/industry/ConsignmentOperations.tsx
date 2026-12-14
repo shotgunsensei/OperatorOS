@@ -152,9 +152,12 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const selectedItem=scanPending?undefined:stock.find(r=>r.id===selected);
   const receipts=ops.records.filter(r=>r.kind==='recorded_cart'&&(!receiptLookup.trim()||String(r.data.tenderReference).toLowerCase()===receiptLookup.trim().toLowerCase()));
   const outstandingTotal=visibleOutstanding.reduce((sum,r)=>sum+split(r).seller,0);
-  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard') {
+  async function downloadStockTag(record:typeof stock[number],format:'standard'|'thermal'='standard',markdownApplication?:typeof stock[number]) {
     if(!canWrite||tagPrintBusy||ops.refreshRequired||getActiveTenantId()!==tenantId||record.tenantId!==tenantId||
       !['received','on_floor'].includes(record.status))return;
+    if(markdownApplication&&(!ops.canManage||markdownApplication.tenantId!==tenantId||markdownApplication.kind!=='markdown_application'||
+      markdownApplication.status!=='applied'||record.status!=='on_floor'||markdownApplication.data.stockId!==record.id||
+      markdownApplication.data.newVersion!==record.version||markdownApplication.data.newCents!==record.data.askingPriceCents))return;
     const sku=record.data.sku;
     if(typeof sku!=='string')return;
     setTagPrintBusy(true);setTagPrintError('');
@@ -164,12 +167,14 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       const response=await fetch('/api/modules/consignment/industry-operations/tag-reprint',{
         method:'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,
         headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId},
-        body:JSON.stringify({id:record.id,version:record.version,sku}),
+        body:JSON.stringify({id:record.id,version:record.version,sku,
+          ...(markdownApplication?{markdownApplicationId:markdownApplication.id}:{})}),
       });
       const value=await response.json();
       if(getActiveTenantId()!==tenantId)throw new Error('Shop changed. Open its inventory before printing.');
       if(!response.ok)throw new Error(typeof value?.error==='string'?value.error:'Could not verify the exact tag.');
       if(value.id!==record.id||value.version!==record.version||value.sku!==sku||
+        (markdownApplication&&value.askingCents!==markdownApplication.data.newCents)||
         typeof value.title!=='string'||!Number.isSafeInteger(value.askingCents)||value.askingCents<1||value.askingCents>99_999_999)
         throw new Error('The returned tag did not match the selected inventory item.');
       const html=consignmentLabelDocument(value.title,value.sku,money(value.askingCents),format);
@@ -293,7 +298,8 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       }}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock report'&&<ConsignmentStockReport key={tenantId} tenantId={tenantId} consignors={consignors}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
+      shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
     {ops.error && <p role="alert">{ops.error}</p>}

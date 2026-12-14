@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect,useRef,useState,type FormEvent } from 'react';
+import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { foodRegisterApi as api } from '@/lib/auth';
 import { buttonStyles,cardStyle,semantic } from '@/lib/design-tokens';
 
@@ -103,6 +103,83 @@ export function FoodTruckPaidPickupHandoff({tenant,station,receiptId}:{tenant:st
   </section>;
 }
 
+const statusText={
+  preparing:'Still in prep. Check again before handoff.',
+  ready:'Ready when checked. This does not record a handoff.',
+  collected:'Already collected.',
+  dismissed:'Removed without handoff.',
+} as const;
+const staleAfterMs=12_000;
+
+/** Point-in-time read only. The disposition form never consumes its result. */
+function PickupStatusLookup({tenant,station}:{tenant:string;station:string}) {
+  const [code,setCode]=useState('');
+  const [offline,setOffline]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [status,setStatus]=useState('');
+  const [problem,setProblem]=useState('');
+  const active=useRef<AbortController|null>(null);
+  const expiry=useRef<ReturnType<typeof setTimeout>|null>(null);
+
+  const cancel=useCallback(()=>{
+    active.current?.abort();active.current=null;
+    if(expiry.current)clearTimeout(expiry.current);
+    expiry.current=null;
+  },[]);
+  useEffect(()=>{
+    function reset(disconnected:boolean){
+      cancel();setBusy(false);setStatus('');setProblem('');setOffline(disconnected);
+    }
+    const lost=()=>reset(true);
+    const restored=()=>reset(false);
+    const hidden=()=>{if(document.hidden)reset(!navigator.onLine);};
+    if(!navigator.onLine)lost();
+    window.addEventListener('offline',lost);window.addEventListener('online',restored);
+    document.addEventListener('visibilitychange',hidden);
+    return ()=>{
+      cancel();
+      window.removeEventListener('offline',lost);window.removeEventListener('online',restored);
+      document.removeEventListener('visibilitychange',hidden);
+    };
+  },[cancel]);
+
+  async function check(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const exact=code.trim().toUpperCase();
+    if(!codePattern.test(exact)||offline||!navigator.onLine||active.current)return;
+    cancel();setStatus('');setProblem('');setBusy(true);
+    const controller=new AbortController();
+    active.current=controller;
+    expiry.current=setTimeout(()=>{
+      cancel();setBusy(false);setStatus('Status expired. Check again.');
+    },staleAfterMs);
+    try{
+      const result=await api.pickupStatus(tenant,station,exact,controller.signal);
+      if(controller.signal.aborted)return;
+      if(!Object.hasOwn(statusText,result.state))throw new Error('Unexpected pickup status');
+      setStatus(statusText[result.state]);
+    }catch(error){
+      if(controller.signal.aborted)return;
+      cancel();
+      setProblem(statusCode(error)==='REGISTER_PICKUP_NOT_FOUND'
+        ?'No current pickup found for this code at this station.'
+        :'Could not verify pickup status. Check connectivity or station access.');
+      setBusy(false);
+    }finally{
+      if(active.current===controller){active.current=null;setBusy(false);}
+    }
+  }
+  return <form aria-label="Check one pickup" onSubmit={check} style={{display:'grid',gap:6,color:semantic.text}}>
+    <label>Code to check<input style={field} value={code} required minLength={6} maxLength={6} autoComplete="off"
+      autoCapitalize="characters" spellCheck={false} onChange={event=>{
+        cancel();setCode(event.target.value.toUpperCase());setBusy(false);setStatus('');setProblem('');
+      }}/></label>
+    <button type="submit" style={button} disabled={busy||offline||!codePattern.test(code)}>{busy?'Checking…':'Check status'}</button>
+    {(offline||status)&&<p role="status">{offline?'Offline. Pickup status is not verified.':status}</p>}
+    {problem&&<p role="alert">{problem}</p>}
+  </form>;
+}
+
 /** Register renders these controls only for a server-enabled pickup pilot station. */
 export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:string;station:string}) {
   const [busy,setBusy]=useState(false);
@@ -202,6 +279,7 @@ export default function FoodTruckPickupDisplayPilot({tenant,station}:{tenant:str
         disabled={busy||!!pending} autoComplete="off"/></label>
       <button style={button} disabled={busy||!!pending}>Add paid pickup</button>
     </form>
+    <PickupStatusLookup key={tenant+':'+station} tenant={tenant} station={station}/>
     <form aria-label="Remove pickup code" onSubmit={end} style={{display:'grid',gap:6}}>
       {pending?<p>Saved action: {pending.code} · {pending.command.action}. Retry it to avoid duplicate handoff records.</p>:<>
         <label>Pickup code<input style={field} name="code" required minLength={6} maxLength={6} disabled={busy}/></label>

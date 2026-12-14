@@ -9,6 +9,7 @@ import {ConstructionCloseoutError,readConstructionCloseout} from '../lib/industr
 import {constructionEquipmentWarrantyEditionType,verifiesConstructionEquipmentEdition} from '../lib/industry/construction-equipment-register-integrity.js';
 
 const slug='permit-warranty',reviewType='construction_warranty_claim_evidence_review_v1';
+const coordinationType='construction_warranty_same_asset_coordination_v1';
 const url='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/evidence-review';
 const uuid=z.string().uuid().transform(s=>s.toLowerCase()),path=z.object({projectId:uuid,claimId:uuid}).strict();
 const query=z.object({assetId:uuid.optional(),entryId:uuid.optional()}).strict().refine(x=>!x.entryId||!!x.assetId);
@@ -86,8 +87,105 @@ function compare(s:Scope,claim:Row,asset:Row,source:Awaited<ReturnType<typeof in
     dateFinding,legalCoverageDetermined:false as const};
   return {...snapshot,sha256:hash(JSON.stringify(snapshot))};
 }
+const openClaim=(row:Row)=>['reported','scheduled'].includes(row.status);
+const coordinate=z.object({requestId:uuid,candidateId:uuid,sourceReviewId:uuid,candidateReviewId:uuid,
+  decision:z.enum(['review_together','keep_separate']),confirmed:z.literal(true)}).strict();
+type Coordinate=z.output<typeof coordinate>;
+type PairFocus={id:string;version:number;reported:string;reviewId:string;reviewSha256:string};
+function sameKey(left:PairFocus,right:PairFocus){
+  return hash(JSON.stringify([left,right].sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.version,row.reviewId,row.reviewSha256])));
+}
+function coordinationReceipt(row:Row,key:string){
+  const {digest,decision,pairKey}=row.data;
+  if(pairKey!==key||!['review_together','keep_separate'].includes(String(decision))||row.status!=='recorded'||
+    digest!==hash(JSON.stringify([pairKey,decision,row.createdByUserId,row.data.requestId])))
+    throw new Conflict('A saved coordination decision could not be verified.');
+  return {id:row.id,decision,recordedAt:row.createdAt.toISOString()};
+}
+async function pairCandidates(tx:Tx,s:Scope){
+  const ctx=await sources(tx,s);
+  const root=ctx.rows[0]?safeReview(ctx.rows[0]):null;
+  const asset=ctx.assets.find(row=>row.id===root?.snapshot?.asset?.id);
+  if(!root||!asset||!openClaim(ctx.claim))return {current:null,candidates:[]};
+  let installed:Awaited<ReturnType<typeof installation>>;
+  try{
+    installed=await installation(tx,s,asset);
+    if(compare(s,ctx.claim,asset,installed,root.snapshot.installation.entryId).sha256!==root.sourceSha256)
+      return {current:null,candidates:[]};
+  }catch(e){if(e instanceof Conflict||e instanceof ConstructionCloseoutError)return {current:null,candidates:[]};throw e;}
+  const focus=(claim:Row,signed:ReturnType<typeof safeReview>):PairFocus=>({
+    id:claim.id,version:claim.version,reported:view(claim,'reported'),reviewId:signed.id,reviewSha256:signed.reviewSha256,
+  });
+  const current=focus(ctx.claim,root);
+  const claims=await tx.select().from(items).where(and(jobItems(s),eq(items.itemType,'industry_v1:warranty'),
+    sql`${items.status} in ('reported','scheduled') AND ${items.id}<>${s.claimId}`)).orderBy(items.id).limit(51);
+  if(claims.length>50)throw new Conflict('Narrow the job before comparing same-asset callbacks.');
+  const historical=await tx.select().from(items).where(and(jobItems(s),eq(items.itemType,coordinationType))).limit(201);
+  if(historical.length>200)throw new Conflict('The job exceeded the same-asset coordination history limit.');
+  const candidates=[];
+  for(const claim of claims){
+    const [head]=await tx.select().from(items).where(and(jobItems(s),eq(items.itemType,reviewType),
+      sql`${items.data}->>'claimId'=${claim.id}`)).orderBy(desc(sql`(${items.data}->>'edition')::integer`),desc(items.id)).limit(1);
+    if(!head)continue;
+    const saved=safeReview(head);
+    if(saved.snapshot?.asset?.id!==asset.id||saved.snapshot?.installation?.entryId!==root.snapshot.installation.entryId)continue;
+    const checked=compare(s,claim,asset,installed,saved.snapshot.installation.entryId);
+    if(checked.sha256!==saved.sourceSha256)continue;
+    const row=focus(claim,saved),key=sameKey(current,row),decisions=historical.filter(v=>v.data.pairKey===key);
+    if(decisions.length>1)throw new Conflict('The exact coordination decision could not be verified.');
+    candidates.push({...row,coordination:decisions[0]?coordinationReceipt(decisions[0],key):null});
+  }
+  return {current,candidates};
+}
+async function recordPair(tx:Tx,s:Scope,input:Coordinate){
+  const report=await pairCandidates(tx,s);
+  if(input.candidateId===s.claimId)throw new Conflict('Choose a different open callback.');
+  const [candidate]=await tx.select({id:items.id}).from(items).where(and(jobItems(s),eq(items.itemType,'industry_v1:warranty'),eq(items.id,input.candidateId))).limit(1);
+  if(!candidate)throw new Missing();
+  const target=report.candidates.find(row=>row.id===input.candidateId),current=report.current;
+  if(!current||!target||current.reviewId!==input.sourceReviewId||target.reviewId!==input.candidateReviewId)
+    throw new Conflict('The current exact equipment evidence changed. Recheck both callbacks.');
+  const key=sameKey(current,target);
+  const [prior]=await tx.select().from(items).where(and(jobItems(s),eq(items.itemType,coordinationType),
+    sql`(${items.data}->>'requestId'=${input.requestId} OR ${items.data}->>'pairKey'=${key})`)).limit(1);
+  if(prior){
+    if(prior.createdByUserId!==s.actorId||prior.data.requestId!==input.requestId||prior.data.pairKey!==key||prior.data.decision!==input.decision)
+      throw new Conflict('This comparison already has a coordination decision.');
+    return {receipt:coordinationReceipt(prior,key),replayed:true};
+  }
+  const [count]=(await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM ${items} WHERE ${jobItems(s)} AND ${items.itemType}=${coordinationType}`)).rows;
+  if(!count||count.total>=200)throw new Conflict('The job reached the same-asset coordination history limit.');
+  const digest=hash(JSON.stringify([key,input.decision,s.actorId,input.requestId]));
+  const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:coordinationType,status:'recorded',
+    createdByUserId:s.actorId,title:'Internal same-asset callback coordination',data:{projectId:s.projectId,pairKey:key,digest,
+      decision:input.decision,requestId:input.requestId,firstClaimId:current.id,firstReviewId:current.reviewId,
+      secondClaimId:target.id,secondReviewId:target.reviewId}}).returning();
+  await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:coordinationType,entityId:saved.id,
+    action:'permit_warranty_same_asset_coordinated',metadata:{projectId:s.projectId}});
+  return {receipt:coordinationReceipt(saved,key),replayed:false};
+}
 export function registerConstructionWarrantyEvidenceReview(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  for(const method of ['GET','POST'] as const)app.route({method,url:url+'/same-asset',onRequest:noStore,
+    preHandler:method==='GET'?read:write,...(method==='POST'?{bodyLimit:2048}:{}),handler:async(r,reply)=>{
+      if(!manager(r))return method==='GET'?missing(reply):reject(reply,403,'A Permit manager must coordinate warranty callbacks.');
+      const p=path.safeParse(r.params),command=method==='POST'?coordinate.safeParse(r.body):null;
+      if(!p.success||command?.success===false||!empty.safeParse(r.query).success)return reject(reply,400,'Choose two exact current callback evidence reviews.');
+      const {tenantContext:{tenantId},user:{id:actorId}}=r as unknown as {tenantContext:{tenantId:string};user:{id:string}};
+      const s={...p.data,tenantId,actorId};
+      try{
+        const result=await db.transaction(async tx=>{
+          await lock(tx,s);
+          return command?.success?recordPair(tx,s,command.data):pairCandidates(tx,s);
+        });
+        return reply.code('replayed' in result&&!result.replayed?201:200).send(result);
+      }catch(e){
+        if(e instanceof Missing)return missing(reply);
+        if(e instanceof Conflict||e instanceof ConstructionCloseoutError)return reject(reply,409,'The current exact callback or coordination evidence could not be verified.');
+        r.log.error('Unexpected error checking same-asset warranty evidence.');
+        return reply.code(500).send({error:'The internal callback comparison is unavailable.'});
+      }
+  }});
   for(const method of ['GET','POST'] as const)app.route({method,url,onRequest:noStore,preHandler:method==='GET'?read:write,
     ...(method==='POST'?{bodyLimit:4096}:{}),handler:async(r,reply)=>{
       if(!manager(r))return method==='GET'?missing(reply):reject(reply,403,'A Permit manager must review warranty evidence.');

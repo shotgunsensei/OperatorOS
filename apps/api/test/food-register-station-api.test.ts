@@ -1025,23 +1025,36 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     const remove=pickup+'/entries/'+assigned.code, done={action:'collected',commandId:randomUUID()};
     assert.equal(check(await call('PUT',remove,cashier,done),409).code,'REGISTER_PICKUP_NOT_READY');
+    const status=await call('GET',remove,cashier);
+    assert.equal(status.headers['cache-control'],'no-store');
+    assert.deepEqual(check(status,200),{state:'preparing'});
+    assert.equal((await app.inject({method:'GET',url:base+remove})).statusCode,401);
+    const missingPickup=check(await call('GET',pickup+'/entries/AAAAAA',cashier),404);
+    assert.deepEqual(check(await call('GET',second+'/pickup-display/entries/'+assigned.code,manager),404),missingPickup);
+    assert.deepEqual(check(await call('GET',remove,coworker),404),missingPickup);
+    assert.deepEqual(check(await call('GET',remove,outsider,undefined,outsider.currentTenantId),404),missingPickup);
+    check(await call('GET',remove+'?extra=1',cashier),400);
     const coldAction=cold+'/tickets/'+d+'/'+orderId+'/action';
     check(await call('PUT',ticketPath,cashier,{action:'ready',revision:2,commandId:randomUUID()}),200);
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     check(await call('PUT',coldAction,manager,{action:'ready',revision:0,commandId:randomUUID()}),200);
     assert.deepEqual(check(await call('GET',board,manager),200),{ready:[assigned.code]});
+    assert.deepEqual(check(await call('GET',remove,cashier),200),{state:'ready'});
     assert.deepEqual(check(await call('GET',second+'/pickup-display/board',manager),200),{ready:[]});
     check(await call('PUT',coldAction,manager,{action:'recall',revision:1,commandId:randomUUID()}),200);
+    assert.deepEqual(check(await call('GET',remove,cashier),200),{state:'preparing'});
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     assert.equal(check(await call('PUT',remove,cashier,done),409).code,'REGISTER_PICKUP_NOT_READY');
     check(await call('PUT',coldAction,manager,{action:'ready',revision:2,commandId:randomUUID()}),200);
     await db.update(tenantUserModuleAccess).set({accessLevel:'viewer'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
     check(await call('GET',board,cashier),403);
+    check(await call('GET',remove,cashier),403);
     await db.update(tenantUserModuleAccess).set({accessLevel:'user'}).where(eq(tenantUserModuleAccess.userId,cashier.id));
     const collects=await Promise.all([call('PUT',remove,cashier,done),call('PUT',remove,cashier,done)]);
     assert.deepEqual(collects.map(r=>r.statusCode).sort(),[200,201]);
     assert.deepEqual(collects[0].json(),{code:assigned.code,action:'collected'});
     assert.deepEqual(collects[1].json(),collects[0].json());
+    assert.deepEqual(check(await call('GET',remove,cashier),200),{state:'collected'});
     assert.deepEqual(check(await call('GET',board,cashier),200),{ready:[]});
     check(await call('PUT',remove,cashier,{...done,action:'dismissed'}),409);
     assert.deepEqual(check(await call('PUT',admit,manager,{}),200),assigned);
@@ -1065,6 +1078,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
     check(await call('PUT',neighborPickup+'/receipts/'+neighborReceipt+'?current=1',cashier,{}),404);
+    const neighborStatus=neighborPickup+'/entries/'+neighborCode;
+    assert.deepEqual(check(await call('GET',neighborStatus,cashier),404),missingPickup);
     await db.execute(sql`UPDATE food_register_pickup_display SET admitted_at=statement_timestamp()
       WHERE tenant_id=${t} AND station_id=${stationTwo} AND receipt_id=${neighborReceipt}`);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[neighborCode]});
@@ -1089,12 +1104,14 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     });
     assert.ok(contestedPickup);
     assert.equal(check(await contestedPickup,409).code,'REGISTER_PICKUP_NOT_READY');
+    assert.deepEqual(check(await call('GET',neighborStatus,cashier),404),missingPickup);
     check(await call('PUT',neighborPickup+'/receipts/'+neighborReceipt+'?current=1',cashier,{}),404);
     assert.deepEqual(check(await call('GET',neighborBoard,cashier),200),{ready:[]});
     assert.equal(check(await call('PUT',neighborPickup+'/entries/'+neighborCode,cashier,
       {action:'collected',commandId:randomUUID()}),409).code,'REGISTER_PICKUP_NOT_READY');
     check(await call('PUT',neighborPickup+'/entries/'+neighborCode,manager,
       {action:'dismissed',commandId:randomUUID()}),201);
+    assert.deepEqual(check(await call('GET',neighborStatus,cashier),200),{state:'dismissed'});
     assert.equal(check(await call('GET',receipts+'?orderId='+orderId,cashier),200).receipts[0].id,receipt.id);
     assert.deepEqual(check(await call('GET',receipts+'?after='+receipt.id,cashier),200),{ receipts:[], nextCursor:null });
     const missing = check(await call('GET',receipts+'/'+randomUUID(),cashier),404);

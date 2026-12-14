@@ -378,6 +378,19 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     assert.equal(markdownAlteredStock.status,'on_floor');
     assert.equal(markdownAlteredStock.version,dueStock.version+1);
     assert.deepEqual(markdownAlteredStock.data,{...dueStock.data,askingPriceCents:7901});
+    const changedShelfTag={id:dueStock.id,version:markdownAlteredStock.version,sku:dueStock.data.sku,markdownApplicationId:auditEvent.id};
+    const verifiedShelfTag=await call('POST',reprintPath,changedShelfTag);
+    assert.equal(verifiedShelfTag.statusCode,200,verifiedShelfTag.body);
+    assert.equal(verifiedShelfTag.json().askingCents,7901);
+    assert.equal((await call('POST',reprintPath,changedShelfTag,coworker,staff.currentTenantId)).statusCode,403);
+    assert.equal((await call('POST',reprintPath,changedShelfTag,outsider)).statusCode,409);
+    for(const patch of [{markdownApplicationId:intent.id},{version:dueStock.version},
+      {id:markdownFixture.id,sku:'MARKDOWN-LIVE',version:markdownFixture.version}]){
+      assert.equal((await call('POST',reprintPath,{...changedShelfTag,...patch})).statusCode,409);
+    }
+    const [afterShelfDownload]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,dueStock.id));
+    assert.equal(afterShelfDownload.version,markdownAlteredStock.version);
+    assert.deepEqual(afterShelfDownload.data,markdownAlteredStock.data);
     const markdownAudit=await db.select().from(activityFeed).where(and(eq(activityFeed.tenantId,staff.currentTenantId),
       eq(activityFeed.entityId,auditEvent.id),eq(activityFeed.action,'consignment_markdown_applied')));
     assert.equal(markdownAudit.length,1);

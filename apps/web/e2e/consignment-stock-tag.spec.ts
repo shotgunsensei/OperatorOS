@@ -19,6 +19,14 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
  await page.route('**/*',async r=>{
   const u=new URL(r.request().url());if(u.hostname!=='desk.invalid')return r.abort();
   if(u.pathname==='/'+path)return r.fulfill({contentType:'text/html',body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:12px;font:16px system-ui;background:#172026;color:white"><div id="root"></div></body></html>'});
+  if(path==='pos-associate'&&u.pathname.endsWith('/industry-operations/pos-native-line/pos-linked-once')){
+    expect(r.request().method()).toBe('GET');
+    expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
+    expect(Object.fromEntries(u.searchParams)).toEqual({sourceId:'saved-pos-fingerprint',sourceVersion:'1',
+      sourceSha256:'e'.repeat(64),associationVersion:'1',row:'2'});
+    return r.fulfill({json:{sourceLine:2,recordedOn:'2026-12-10',originalItemCents:2001,
+      originalReceiptId:'native-receipt-01',sku:'POS-TAG-01',stage:'sold'}});
+  }
   if(u.pathname.endsWith('/industry-operations/tag-print-batch')){
     expect(r.request().method()).toBe('POST');
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
@@ -38,6 +46,12 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     const [item]=matches;
     if(matches.length!==1||!item||item.id!==d.id||item.version!==d.version||item.data.sku!==d.sku||!['on_floor','received'].includes(item.status))
       return r.fulfill({status:409,json:{error:'No unique current printable tag. Refresh inventory and verify the item and barcode.'}});
+    if(d.markdownApplicationId){
+      const applied=rows.find(record=>record.kind==='markdown_application'&&record.id===d.markdownApplicationId);
+      if(!applied||item.status!=='on_floor'||applied.data.stockId!==item.id||applied.data.newVersion!==item.version||
+        applied.data.newCents!==item.data.askingPriceCents)
+        return r.fulfill({status:409,json:{error:'The markdown no longer matches current stock.'}});
+    }
     return r.fulfill({json:{id:item.id,version:item.version,sku:item.data.sku,title:item.title,askingCents:item.data.askingPriceCents}});
   }
   if(r.request().method()==='PATCH'&&/\/industry-operations\/stock-cart-[ab]$/.test(u.pathname)){
@@ -246,7 +260,7 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
       const stock=rows.find(item=>item.id==='fixture-markdown-due-stock')!;
       rows[rows.indexOf(stock)]={...stock,version:stock.version+1,data:{...stock.data,askingPriceCents:7901}};
       const saved=row('fixture-apply-1','markdown_application','Applied markdown','applied',
-        {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,appliedOn:new Date().toISOString().slice(0,10)});
+        {planId:'fixture-plan-due',stockId:stock.id,oldCents:9500,newCents:7901,priorVersion:stock.version,newVersion:stock.version+1,appliedOn:new Date().toISOString().slice(0,10)});
       rows.push(saved);return r.fulfill({status:201,json:saved});
     }
     if(d.kind==='return_medium_review'){
@@ -702,10 +716,27 @@ test('manager schedules a future markdown then independently applies a previousl
  await page.getByRole('button',{name:'Markdowns',exact:true}).click();
  await region.getByText(/MD-DUE-071 · MD-BOWL/).click();
  await expect(region.getByText(/Applied .* UTC · Audit fixture-apply-1/)).toBeVisible();
+ const pendingTag=page.waitForEvent('download');
+ const request=page.waitForRequest(req=>req.url().endsWith('/industry-operations/tag-reprint'));
+ await region.getByRole('button',{name:'Download replacement shelf tag'}).click();
+ const actualTag=await request;
+ expect(actualTag.postDataJSON()).toEqual({id:'fixture-markdown-due-stock',version:2,sku:'MD-BOWL',markdownApplicationId:'fixture-apply-1'});
+ const tagFile=await pendingTag;
+ const tagStream=await tagFile.createReadStream(),tagChunks:Buffer[]=[];
+ for await(const part of tagStream)tagChunks.push(Buffer.from(part));
+ const tagHtml=Buffer.concat(tagChunks).toString();
+ expect(tagHtml).toContain('$79.01');
+ expect(tagHtml).not.toContain('$95.00');
  await region.getByText(/MD-NEW-071 · MD-PLATE/).click();
  await expect(region.getByText('Not due yet. No price has changed.')).toBeVisible();
  await form.getByLabel('On-floor item').selectOption({label:'MD-BOWL · Bowl'});
  await expect(form.getByText('Current asking price: $79.01')).toBeVisible();
+ const changed=rows.findIndex(row=>row.id==='fixture-markdown-due-stock');
+ rows[changed]={...rows[changed],status:'held',version:3};
+ await page.getByRole('button',{name:'Refresh records'}).click();
+ await region.getByText(/MD-DUE-071 · MD-BOWL/).click();
+ await expect(region.getByText('The applied price is no longer the exact current floor version.',{exact:false})).toBeVisible();
+ await expect(region.getByRole('button',{name:'Download replacement shelf tag'})).toHaveCount(0);
 });
 
 test('markdown authority blocks legacy same-version price overlaps but leaves withdrawal available on phone',async({page})=>{
@@ -979,7 +1010,11 @@ test('manager links one reviewed POS line to the original sale and reopens the i
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await showMatched();
  await page.getByText('Recorded sale associated · $20.01',{exact:true}).click();
- await expect(page.getByText('Original receipt native-receipt-01 · Association pos-linked-once',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Open original checkout line',exact:true}).click();
+ const line=page.getByRole('region',{name:'Verified original checkout line'});
+ await expect(line).toContainText('POS-TAG-01 · $20.01 before tax');
+ await expect(line).toContainText('Native receipt native-receipt-01.');
+ await expect(line).not.toContainText('POS-NATIVE-REF-01');
  await expect(page.getByText('Manager-attested source row. No inventory, sale, or balance changed.',{exact:true})).toBeVisible();
  expect(rows.filter(record=>record.kind==='stock_item')).toEqual([native]);
 });
@@ -1249,9 +1284,9 @@ test('independent manager reviews exact sealed drawer discrepancy on a phone and
  await start(page,'drawer-review-phone',rows);
  await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
  const desk=page.getByRole('region',{name:'Drawer discrepancy reviews'});
- await desk.getByText('Needs review · 2026-12-12 UTC · Variance -$0.05',{exact:true}).click();
+ await desk.getByText('Needs first manager review · 2026-12-12 UTC · Variance -$0.05',{exact:true}).click();
  await expect(desk.getByText('A different manager must review this cashier count.',{exact:true})).toBeVisible();
- await desk.getByText('Needs review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await desk.getByText('Needs first manager review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
  await expect(desk.getByText('Expected $42.26 · Counted $42.20 · 1 linked receipt(s)',{exact:true})).toBeVisible();
  const form=desk.getByRole('form',{name:'Review sealed drawer variance'});
  await form.getByLabel('Review outcome').selectOption('unexplained');
@@ -1262,7 +1297,7 @@ test('independent manager reviews exact sealed drawer discrepancy on a phone and
  await expect(desk.getByRole('region',{name:'Manager drawer evidence'})).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await page.getByRole('button',{name:'Drawer reviews',exact:true}).click();
- await desk.getByText('Reviewed · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await desk.getByText('Manager evidence recorded · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
  await expect(desk.getByText('Still unexplained · DRAWER-PHONE-REV · 2026-12-12 UTC',{exact:true})).toBeVisible();
  await expect(desk.getByText('Expected $42.26 · Counted $42.20 · 1 linked receipt(s)',{exact:true})).toBeVisible();
  expect(rows.filter(record=>record.kind==='cash_drawer_discrepancy_review')).toHaveLength(1);
@@ -1449,7 +1484,7 @@ test('manager records a dated agreement and receiving form uses its frozen split
  await page.getByRole('button',{name:'Consignors',exact:true}).click();
  await page.getByRole('combobox',{name:'Agreement consignor',exact:true}).selectOption('consignor-test');
  const today=new Date().toISOString().slice(0,10);
- await page.getByLabel('Effective date (UTC)').fill(today);
+ await page.getByLabel('Effective date (UTC)',{exact:true}).fill(today);
  await page.getByLabel('Agreement consignor share (%)').fill('62.50');
  await page.getByRole('button',{name:'Save agreement'}).click();
  const history=page.getByRole('region',{name:'Consignment agreement history'});
@@ -1461,7 +1496,7 @@ test('manager records a dated agreement and receiving form uses its frozen split
  await expect(share).toHaveAttribute('readonly','');
  await page.getByLabel('Item name').fill('Reading chair');
  await page.getByLabel('SKU or tag number').fill('CHAIR-01');
- await page.getByLabel('Asking price (USD)').fill('127.50');
+ await page.getByLabel('Asking price (USD)',{exact:true}).fill('127.50');
  await page.getByRole('button',{name:'Receive stock'}).click();
  await expect(page.getByText('Reading chair',{exact:true})).toBeVisible();
  expect(rows[2].data.consignorShareBps).toBe(6250);

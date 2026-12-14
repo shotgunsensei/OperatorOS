@@ -3642,6 +3642,9 @@ export const foodRegisterApi = {
     foodRegisterFetch<FoodRecipe>(tenant,stockRecipes(station,menu)+'/'+encodeURIComponent(id),'PUT',command),
   pickupBoard:(tenant:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<{ready:string[]}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/board','GET',undefined,signal),
+  pickupStatus:(tenant:string,station:string,code:string,signal?:AbortSignal)=>
+    foodRegisterFetch<{state:'collected'|'dismissed'|'ready'|'preparing'}>(tenant,
+      '/stations/'+encodeURIComponent(station)+'/pickup-display/entries/'+encodeURIComponent(code),'GET',undefined,signal),
   admitPickup:(tenant:string,station:string,receipt:string)=>
     foodRegisterFetch<{code:string}>(tenant,'/stations/'+encodeURIComponent(station)+'/pickup-display/receipts/'+encodeURIComponent(receipt),'PUT',{}),
   admitCurrentPickup:(tenant:string,station:string,receipt:string,signal?:AbortSignal)=>

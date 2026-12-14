@@ -14,6 +14,10 @@ Permit exception triage supports the three deadline windows with scoped stable p
 
 Internal Church newcomer intake verifies one known active team owner before recording the opaque reference and due date. No newcomer email, outreach, module grant or portal. CH-14 remains partial.
 
+## 2026-12-14 - Food Truck verifies one recent pickup at the till
+
+The selected-workspace pickup pilot supports a fresh read of one anonymous code at its exact station. The four-hour eligibility bound and existing cashier/manager access remain server-authoritative. The result expires or clears offline and never drives a collection or removal. FT-14 remains partial; no public channel, messaging, or hosted acceptance.
+
 ## 2026-12-14 - Food Truck exact safe-drop handoff from audit
 
 The existing Food Truck drawer handoff now supports one exact safe drop selected from the sealed audit. No change to physical custody, cashier blind count or bank deposit evidence.

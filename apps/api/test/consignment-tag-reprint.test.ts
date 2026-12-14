@@ -11,3 +11,12 @@ test('only one exact current active tag has a minimal print projection',()=>{
   }
   assert.equal(validateStockTagSnapshot(cmd,[]),null);
 });
+test('an applied markdown permits a tag only for its exact current floor revision and cents',()=>{
+  const applied={stockId:cmd.id,priorVersion:2,newVersion:3,oldCents:2000,newCents:1701};
+  const floor={...row,status:'on_floor'};
+  assert.equal(validateStockTagSnapshot(cmd,[floor],applied)?.askingCents,1701);
+  for(const off of [{stockId:'another'},{priorVersion:1},{newVersion:2},{newCents:1601},{oldCents:1500}])
+    assert.equal(validateStockTagSnapshot(cmd,[floor],{...applied,...off}),null);
+  assert.equal(validateStockTagSnapshot(cmd,[row],applied),null);
+  assert.equal(validateStockTagSnapshot(cmd,[floor,{...floor,id:'duplicate'}],applied),null);
+});

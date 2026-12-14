@@ -80,7 +80,8 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useI
     </section>}
   </details>;
 }
-export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void}){
+export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
+  shelfTagBusy?:boolean;shelfTagError?:string;onShelfTag?:(record:ReturnType<typeof useIndustryRecords>['records'][number],application:ReturnType<typeof useIndustryRecords>['records'][number])=>void}){
   const stock=ops.records.filter(row=>row.kind==='stock_item');
   const floor=stock.filter(item=>item.status==='on_floor');
   const [selected,setSelected]=useState('');
@@ -138,6 +139,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
     <p>Schedule a lower price for a future UTC date. Nothing changes automatically. Apply a due plan only if the original on-floor price and version are still current.</p>
     {(notice||appliedNotice)&&<p role="status">{notice||appliedNotice}</p>}
     {error&&<p role="alert">{error}</p>}
+    {shelfTagError&&<p role="alert">{shelfTagError}</p>}
     <form aria-label="Schedule markdown" onSubmit={schedule} style={{display:'grid',gap:space.sm}}>
       <label>On-floor item <select value={selected} required onChange={event=>setSelected(event.target.value)}>
         <option value="">Choose stock</option>
@@ -168,7 +170,14 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
           <p>{String(plan.data.stockTitle)} · Effective {String(plan.data.effectiveOn)} UTC</p>
           <p>{String(plan.data.reason)}</p>
           {withdrawn?<p>Withdrawn {String(withdrawn.data.withdrawnOn)} UTC · {String(withdrawn.data.reference)} · {String(withdrawn.data.reason)} · Audit {withdrawn.id}</p>:
-            applied?<p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>:
+            applied?<>
+              <p>Applied {String(applied.data.appliedOn)} UTC · Audit {applied.id}</p>
+              {onShelfTag&&canEdit&&(current?.status==='on_floor'&&current.version===applied.data.newVersion&&
+                current.data.askingPriceCents===applied.data.newCents&&applied.data.stockId===current.id&&current.tenantId===applied.tenantId?
+                <button type="button" style={buttonStyles.secondary} disabled={shelfTagBusy||ops.refreshRequired}
+                  onClick={()=>onShelfTag(current,applied)}>Download replacement shelf tag</button>:
+                <p>The applied price is no longer the exact current floor version. Review Inventory before making a replacement shelf tag.</p>)}
+            </>:
             stale?<p>Original floor price or version changed. This plan cannot be applied.</p>:
             overlap?<p>Multiple open markdowns cover this floor price/version. Withdraw overlaps before applying any price.</p>:
             due?<form aria-label={'Apply markdown '+String(plan.data.reference)} onSubmit={event=>void apply(event,plan.id)}>

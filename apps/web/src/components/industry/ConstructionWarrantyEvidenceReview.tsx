@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+import {ConstructionWarrantySameAsset} from './ConstructionWarrantySameAsset';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Asset={id:string;assetTag:string;name:string;edition:number};
 type Installation={id:string;title:string;reference:string;entrySha256:string};
@@ -69,6 +70,9 @@ export function ConstructionWarrantyEvidenceReview({tenantId,projectId,claimId,c
       <p>Recorded callback report date: {report.claim.reported||'Not verified'} · Claim version {report.claim.version}.</p>
       {report.current?<p>{stages[report.current.decision]}. No eligibility determination.</p>
         :report.history.length>0?<p>Earlier review is historical. Recheck the current claim and asset sources.</p>:<p>No current evidence review. Eligibility is not determined.</p>}
+      {report.current&&report.claim.version===claimVersion&&<ConstructionWarrantySameAsset
+        key={JSON.stringify([tenantId,projectId,claimId,claimVersion,report.current.id])} tenantId={tenantId} projectId={projectId}
+        claimId={claimId} claimVersion={claimVersion} reviewId={report.current.id} canWrite={canWrite}/>}
       {!report.assets.length?<p>Record an exact equipment warranty edition from an attested turnover packet first.</p>:
         <label>Current equipment edition <select value={assetId} disabled={working} onChange={e=>changeAsset(e.target.value)}>
           <option value="">Choose equipment</option>{report.assets.map(a=><option key={a.id} value={a.id}>{a.assetTag} · {a.name} · Edition {a.edition}</option>)}

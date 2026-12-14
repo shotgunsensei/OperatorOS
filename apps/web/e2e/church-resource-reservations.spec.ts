@@ -32,7 +32,7 @@ test('Church room reservation keeps manager approval and release separate from a
     if(url.pathname===path&&method==='GET')return route.fulfill({json:{records,nextCursor:null,capabilities:{manager}}});
     if(url.pathname===path&&method==='POST') {
       const command=route.request().postDataJSON();audit.push(command);
-      const booking={...base,...command,id:'booking'};records.push(booking);
+      const booking={...base,...command,id:records.some(row=>row.id==='booking')?'follow-booking':'booking'};records.push(booking);
       return route.fulfill({json:booking});
     }
     if(url.pathname===path+'/booking'&&method==='PATCH'&&manager){
@@ -80,5 +80,17 @@ test('Church room reservation keeps manager approval and release separate from a
   await page.getByRole('button',{name:'Confirm complete choir practice'}).click();
   await expect(page.getByRole('listitem').filter({hasText:'Choir practice'}).getByText('Completed; released',{exact:false})).toBeVisible();
   expect(audit.slice(1)).toEqual([{status:'approved',expectedVersion:1},{status:'completed',expectedVersion:2}]);
+  const countBeforeDraft=audit.length;
+  const original=page.getByRole('listitem').filter({hasText:'Choir practice'});
+  await original.getByText('Prepare another date for Choir practice',{exact:true}).click();
+  await original.getByLabel('New booking date',{exact:true}).fill('2099-12-05');
+  await original.getByRole('button',{name:'Review follow-on times',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Reviewed follow-on booking'})).toContainText('Setup: 2099-12-05 08:30');
+  expect(audit).toHaveLength(countBeforeDraft);
+  await original.getByRole('button',{name:'Send follow-on request for review'}).click();
+  await expect(page.getByText('Requested; not held',{exact:false})).toBeVisible();
+  expect(audit.slice(countBeforeDraft)).toEqual([{kind:'resource_reservation',status:'requested',title:'Choir practice',
+    data:{resourceId:'room',date:'2099-12-05',setupStart:'08:30',useStart:'09:00',useEnd:'09:45',resetEnd:'10:00'}}]);
+  expect(records.find(record=>record.id==='booking')).toMatchObject({status:'completed',version:3});
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });

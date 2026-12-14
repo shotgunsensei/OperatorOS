@@ -1,4 +1,5 @@
 'use client';
+import {churchFollowOnResourceRequest} from './church-resource-follow-on';
 import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
 import { ChurchReschedule, ChurchRescheduleHistory, ChurchRescheduleSummary, type RescheduleReceipt } from './ChurchResourceReschedule';
@@ -136,6 +137,39 @@ function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced}:{
   </details>;
 }
 
+function FollowOnResourceRequest({source,resource,campus,tenantId,today,disabled,create,run,completed}:{
+  source:IndustryRecord;resource:IndustryRecord;campus?:IndustryRecord;tenantId:string;today:string;disabled:boolean;
+  create:Props['create'];run:Props['run'];completed:(date:string)=>void;
+}){
+  const [target,setTarget]=useState(''),[review,setReview]=useState<ReturnType<typeof churchFollowOnResourceRequest>|null>(null),[error,setError]=useState('');
+  function prepare(){
+    setReview(null);setError('');
+    try{
+      if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before preparing a request.');
+      setReview(churchFollowOnResourceRequest({source,resource,campus,tenantId,today,targetDate:target}));
+    }catch(e){setError(e instanceof Error?e.message:'The follow-on dates could not be verified.');}
+  }
+  async function submit(){
+    if(!review||disabled||getActiveTenantId()!==tenantId)return;
+    const checked=churchFollowOnResourceRequest({source,resource,campus,tenantId,today,targetDate:target});
+    if(JSON.stringify(checked)!==JSON.stringify(review))throw new Error('The original scope or dates changed. Review the new request again.');
+    await create(checked);
+  }
+  return <details>
+    <summary>Prepare another date for {source.title}</summary>
+    <p>Copy only the existing setup, use and reset timing as one new request. The original stays unchanged; a request does not hold the room or equipment.</p>
+    <label>New booking date <input type="date" min={today} value={target} disabled={disabled}
+      onChange={event=>{setTarget(event.target.value);setReview(null);setError('');}}/></label>
+    <button type="button" disabled={disabled||!target} onClick={prepare}>Review follow-on times</button>
+    {error&&<p role="alert">{error}</p>}
+    {review&&<section aria-label="Reviewed follow-on booking">
+      <p>{review.title} · {optionName(resource)} · {typeof resource.data.campusTimeZone==='string'?resource.data.campusTimeZone:'same-day local time'}</p>
+      <p>Setup: {review.data.date} {review.data.setupStart} · Use: {review.data.useDate||review.data.date} {review.data.useStart} to {review.data.useEndDate||review.data.date} {review.data.useEnd} · Reset ends: {review.data.resetDate||review.data.date} {review.data.resetEnd}</p>
+      <button type="button" disabled={disabled} onClick={()=>void run(submit,()=>{setReview(null);completed(target);})}>Send follow-on request for review</button>
+    </section>}
+  </details>;
+}
+
 export default function ChurchResources({tenantId,records,today,canWrite,canManage,disabled,reload,create,update,run}:Props) {
   const [latestReschedule,setLatestReschedule]=useState<RescheduleReceipt|null>(null);
   const [latestMove,setLatestMove]=useState<ReplacementReceipt|null>(null);
@@ -264,6 +298,11 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
                 <button type="button" style={buttonStyles.secondary} disabled={disabled}
                   onClick={()=>void run(()=>update(record,{status:'rejected'}))}>Reject {record.title}</button>
               </>}
+              {resource?.status==='active'&&['requested','approved','completed'].includes(record.status)&&
+                <FollowOnResourceRequest key={tenantId+':'+record.id+':'+record.version+':'+resource.version}
+                  tenantId={tenantId} source={record} resource={resource} today={today} disabled={disabled} create={create} run={run}
+                  campus={campuses.find(c=>c.tenantId===tenantId&&c.id===resource.data.campusId)}
+                  completed={target=>{setDate(target);setFilter('');}}/>}
               {record.status==='approved'&&release(record,'completed','Complete '+record.title)}
               {['requested','approved'].includes(record.status)&&release(record,'cancelled','Cancel '+record.title)}
             </div>}

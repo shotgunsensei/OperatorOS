@@ -116,6 +116,23 @@ export async function readRegisterPickupBoard(s:Scope) {
   });
 }
 
+/** Read one anonymous code in the existing station grant and pickup window. */
+export async function readRegisterPickupStatus(s:Scope,code:string) {
+  return db.transaction(async tx=>{
+    await authorize(tx,s,false);
+    const row=(await tx.execute<{state:'collected'|'dismissed'|'ready'|'preparing'|null}>(sql`
+      SELECT CASE WHEN e.terminal_action IN ('collected','dismissed') THEN e.terminal_action
+        WHEN NOT COALESCE((${eligible}),false) THEN NULL
+        WHEN ${ready} THEN 'ready' ELSE 'preparing' END AS state
+      ${entryJoin}
+      WHERE ${entriesScope(s)} AND e.code=${code}
+        AND e.admitted_at>statement_timestamp()-${openWindow}`)).rows[0];
+    if(!row?.state)throw notFound();
+    // Only return the disposition or prep state; no receipt, customer, staff or order data.
+    return {state:row.state};
+  });
+}
+
 export async function endRegisterPickup(s:Scope,code:string,input:{action:PickupTerminal;commandId:string}) {
   return db.transaction(async tx=>{
     await authorize(tx,s,true);
