@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {compareTradeBids,type TradeBid} from './construction-trade-bids.js';
 import {and,desc,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
 import {activityFeed,moduleWorkflowItems as items} from '../../schema.js';
@@ -381,5 +382,50 @@ export async function closeConstructionCostReview(s:Scope,c:CloseInput){
     await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:costCloseType,entityId:saved.id,
       action:'permit_internal_final_cost_review_recorded',metadata:{projectId:s.projectId,estimateId:s.estimateId,estimateVersion:estimate.version}});
     return {close:costCloseReceipt(saved),replayed:false};
+  });
+}
+
+const bidReviewType='construction_trade_bid_review_v1';
+type BidReviewInput={requestId:string;estimateVersion:number;trade:string;note:string;bids:TradeBid[]};
+function bidReviewRows(s:Scope){
+  return and(base(s),eq(items.itemType,bidReviewType),eq(items.status,'recorded'),
+    sql`${items.data}->>'projectId'=${s.projectId}`,sql`${items.data}->>'estimateId'=${s.estimateId}`);
+}
+function bidReviewDto(row:Row){
+  const {projectId,estimateId,estimateVersion,trade,note,bidsJson,inputDigest}=row.data;
+  const facts={projectId,estimateId,estimateVersion,trade,note,bidsJson};
+  if(typeof bidsJson!=='string'||digest(facts)!==inputDigest)throw blocked('The stored quote evidence cannot be verified.');
+  try{
+    const rows=JSON.parse(bidsJson) as ReturnType<typeof compareTradeBids>;
+    if(JSON.stringify(compareTradeBids(rows))!==bidsJson)throw new Error('Quote comparison changed.');
+    return {id:row.id,recordedAt:row.createdAt.toISOString(),projectId,estimateId,estimateVersion,trade,note,bids:rows};
+  }catch{throw blocked('The stored quote comparison is inconsistent.');}
+}
+export function listConstructionBidReviews(s:Scope){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    const history=await tx.select().from(items).where(bidReviewRows(s)).orderBy(desc(items.createdAt),desc(items.id)).limit(21);
+    return {estimateVersion:estimate.version,reviews:history.slice(0,20).map(bidReviewDto),hasEarlier:history.length>20};
+  });
+}
+export function recordConstructionBidReview(s:Scope,input:BidReviewInput){
+  return db.transaction(async tx=>{
+    await lock(tx,s);
+    const {estimate}=await accepted(tx,s);
+    let bids:ReturnType<typeof compareTradeBids>;
+    try{bids=compareTradeBids(input.bids);}catch(e){throw blocked(e instanceof Error?e.message:'The quote evidence could not be verified.');}
+    const facts={...scopes(s),estimateVersion:input.estimateVersion,trade:input.trade,note:input.note,bidsJson:JSON.stringify(bids)};
+    const inputDigest=digest(facts);
+    const [previous]=await tx.select().from(items).where(and(bidReviewRows(s),
+      sql`${items.data}->>'requestId'=${input.requestId}`)).limit(1);
+    if(previous){
+      if(previous.createdByUserId!==s.actorId||previous.data.inputDigest!==inputDigest)throw blocked('This review request no longer matches the sealed evidence.');
+      return {review:bidReviewDto(previous),replayed:true};
+    }
+    if(estimate.version!==input.estimateVersion)throw blocked('The accepted estimate changed. Reload the comparison.');
+    const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:bidReviewType,title:'Internal trade bid comparison',
+      status:'recorded',createdByUserId:s.actorId,data:{...facts,requestId:input.requestId,inputDigest}}).returning();
+    return {review:bidReviewDto(saved),replayed:false};
   });
 }

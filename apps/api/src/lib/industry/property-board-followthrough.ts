@@ -139,8 +139,9 @@ export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
           const source=origin(s,i);if(!source)return [];
           const row=unique.rows.find(r=>r.meeting_id===s.meeting_id&&r.source_revision===s.revision&&r.item_id===i.id);
           const due=row?.due_on??source.sourceDueOn;
+          const dueTiming=due<today?'overdue':due===today?'due':'upcoming';
           return [{...source,followthrough:row?view(row):null,canAcknowledge:Boolean(row&&row.officer_id===actor.userId&&!row.ack_at),
-            timing:row?.ack_at?'acknowledged':due<today?'overdue':due===today?'due':'upcoming'}];
+            dueTiming,timing:row?.ack_at?'acknowledged':dueTiming}];
         })).sort((a,b)=>((a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.followthrough?.dueOn??b.sourceDueOn)));
         const history=await db.query<Row>(`
           SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1 AND f.meeting_id=ANY($2::uuid[])

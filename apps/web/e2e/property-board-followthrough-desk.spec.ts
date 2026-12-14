@@ -62,14 +62,14 @@ test('390px follow-through desk records a separately assigned action and keeps s
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path===''&&method==='GET'){
       return {status:200,body:{officers:[officer],superseded:superseded?[tracking]:[],current:[
-        superseded?{...source,revision:2,sourceDigest:'b'.repeat(64),sourceDueOn:'2026-12-28',followthrough:null,canAcknowledge:false,timing:'upcoming'}:
+        superseded?{...source,revision:2,sourceDigest:'b'.repeat(64),sourceDueOn:'2026-12-28',followthrough:null,canAcknowledge:false,timing:'upcoming',dueTiming:'upcoming'}:
           {...source,followthrough:tracking,canAcknowledge:assignedViewer&&Boolean(tracking&&!tracking.acknowledgedAt),
-            timing:tracking?.acknowledgedAt?'acknowledged':'overdue'}]}};
+            timing:tracking?.acknowledgedAt?'acknowledged':'overdue',dueTiming:'overdue'}]}};
     }
     if(method==='PUT'&&!path.endsWith('/acknowledge')){
       expect(body).toEqual({meetingId:source.meetingId,revision:1,itemId:source.itemId,sourceDigest:source.sourceDigest,officerId:officer.id,
-        dueOn:'2026-12-22',directive:'Record the synthetic follow-through.'});
-      tracking={id:path.slice(1),revision:1,officerId:officer.id,dueOn:'2026-12-22',directive:'Record the synthetic follow-through.',
+        dueOn:'2026-12-12',directive:'Record the synthetic follow-through.'});
+      tracking={id:path.slice(1),revision:1,officerId:officer.id,dueOn:'2026-12-12',directive:'Record the synthetic follow-through.',
         acknowledgment:null,acknowledgedAt:null};
       return {status:201,body:tracking};
     }
@@ -84,16 +84,23 @@ test('390px follow-through desk records a separately assigned action and keeps s
   await openFixture(page);
   await expect(page.getByText(/Original due 2026-12-10/)).toBeVisible();
   await page.getByRole('combobox',{name:'Follow-through officer',exact:true}).selectOption(officer.id);
-  await page.getByLabel('Next due date',{exact:true}).fill('2026-12-22');
+  await page.getByLabel('Next due date',{exact:true}).fill('2026-12-12');
   await page.getByLabel('Next step',{exact:true}).fill('Record the synthetic follow-through.');
   await page.getByRole('button',{name:'Assign follow-through',exact:true}).click();
-  await expect(page.getByText(/Follow-through due 2026-12-22/)).toBeVisible();
+  await expect(page.getByText(/Follow-through due 2026-12-12/)).toBeVisible();
   await expect(page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true})).toHaveCount(0);
   assignedViewer=true;
   await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
   await page.getByLabel('Acknowledgment notes',{exact:true}).fill('Logged the fictional follow-through.');
   await page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true}).click();
   await expect(page.getByText(/Officer acknowledgment: Logged the fictional/)).toBeVisible();
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('overdue');
+  const work=page.getByRole('article',{name:'Shared gate follow-through'});
+  await expect(work).toContainText('Overdue');
+  await expect(work).toContainText('Acknowledged; completion not tracked');
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('acknowledged');
+  await expect(work).toBeVisible();
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('all');
   superseded=true;
   await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
   await expect(page.getByText(/Original due 2026-12-28/)).toBeVisible();

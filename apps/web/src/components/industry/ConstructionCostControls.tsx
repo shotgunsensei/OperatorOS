@@ -1,6 +1,7 @@
 'use client';
 
 import {ConstructionCostToComplete} from './ConstructionCostToComplete';
+import {ConstructionTradeBidReviews} from './ConstructionTradeBidReviews';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
@@ -103,6 +104,7 @@ export function ConstructionCostControls({tenantId,projectId,estimateId,canWrite
   const plan=ledger?.unapprovedPlans.find(p=>p.id===planId);
   return <section aria-label="Accepted estimate cost controls" style={layout}>
     <h4>Estimate vs trade costs</h4>
+    <ConstructionTradeBidReviews key={tenantId+projectId+estimateId} tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite}/>
     <ConstructionCostToComplete tenantId={tenantId} projectId={projectId} estimateId={estimateId} canWrite={canWrite} ledgerRevision={ledgerRevision}/>
     <p>This private ledger records written approvals, committed trade costs and actual incurred costs. It does not create invoices, move money or send anything.</p>
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}

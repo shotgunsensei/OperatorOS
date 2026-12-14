@@ -89,7 +89,7 @@ test('HOA follow-through comes only from current signed minutes and preserves su
     assert.equal(source.sourceOwnerId,manager.id);
     assert.equal(source.revision,1);
     const id=randomUUID();
-    const details={meetingId,itemId,revision:1,sourceDigest:source.sourceDigest,officerId:reviewer.id,dueOn:'2026-12-20',
+    const details={meetingId,itemId,revision:1,sourceDigest:source.sourceDigest,officerId:reviewer.id,dueOn:'2026-12-08',
       directive:'Write the maintenance follow-through in the operations notebook.'};
     assert.equal((await call('PUT','/'+id,vendor,details)).statusCode,403);
     assert.equal((await call('PUT','/'+id,manager,{...details,officerId:resident.id})).statusCode,409);
@@ -120,7 +120,10 @@ test('HOA follow-through comes only from current signed minutes and preserves su
     assert.ok(finished.every(r=>r.statusCode===200),finished.map(r=>r.body).join('\n'));
     assert.deepEqual(finished[0].json(),finished[1].json());
     assert.ok(finished[0].json().acknowledgedAt);
-    assert.equal((await call('GET','',reviewer)).json().current[0].timing,'acknowledged');
+    const tracked=(await call('GET','',reviewer)).json().current[0];
+    assert.equal(tracked.timing,'acknowledged'); // Retain the existing API field for older clients.
+    assert.equal(tracked.dueTiming,'overdue'); // Acknowledging never resolves the due date.
+    assert.equal(tracked.followthrough.dueOn,details.dueOn);
   } finally {
     await app?.close();
     if(tenants.length){

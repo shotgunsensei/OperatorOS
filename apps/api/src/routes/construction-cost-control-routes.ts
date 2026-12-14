@@ -1,7 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
-import {closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
+import {listConstructionBidReviews,recordConstructionBidReview,closeConstructionCostReview,ConstructionCostError,inspectConstructionChangeComparison,listConstructionCostToComplete,listConstructionCosts,recordConstructionCost,reviewConstructionCostToComplete} from '../lib/industry/construction-cost-controls.js';
 
 const slug='permit-warranty';
 const base='/v1/modules/'+slug+'/projects/:projectId/estimates/:estimateId/cost-controls';
@@ -42,6 +42,22 @@ function scope(r:FastifyRequest,p:z.output<typeof ids>){
 }
 export function registerConstructionCostRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
   const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  const bid=z.object({reference:z.string().trim().min(2).max(80),amountCents:cents,
+    scope:z.string().trim().min(2).max(300),exclusions:z.string().trim().min(2).max(300)}).strict();
+  const bidReview=z.object({requestId:uuid,estimateVersion:version,trade:z.string().trim().min(2).max(100),
+    note:z.string().trim().min(6).max(500),bids:z.array(bid).min(2).max(4),confirmedReceived:z.literal(true)}).strict();
+  app.get(base+'/bid-reviews',{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send(await listConstructionBidReviews(scope(r,p.data)));}catch(e){return failure(r,reply,e);}
+  });
+  app.post(base+'/bid-reviews',{onRequest:noStore,preHandler:write,bodyLimit:8192},async(r,reply)=>{
+    if(!manager(r))return hide(reply);
+    const p=ids.safeParse(r.params),body=bidReview.safeParse(r.body);
+    if(!p.success||!body.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await recordConstructionBidReview(scope(r,p.data),body.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(r,reply,e);}
+  });
   app.get(base+'/changes/:planId/comparison',{onRequest:noStore,preHandler:read},async(r,reply)=>{
     if(!manager(r))return hide(reply);
     const p=comparePath.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);

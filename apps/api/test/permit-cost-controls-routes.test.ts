@@ -71,6 +71,25 @@ test('signed cost ledger uses only written change approvals and exactly accounts
     expectStatus(await call(other,'GET',cost),404);
     expectStatus(await call(staff,'GET',cost),404);
     expectStatus(await call(owner,'GET','/projects/'+sibling.id+'/estimates/'+estimate.id+'/cost-controls'),404);
+    const bidPath=cost+'/bid-reviews';
+    const review={requestId:randomUUID(),estimateVersion:estimate.version,trade:'Electrical',
+      note:'Compared included scope and cleanup exclusions.',confirmedReceived:true,bids:[
+        {reference:'QUOTE-11',amountCents:30025,scope:'Panel installation',exclusions:'Cleanup'},
+        {reference:'QUOTE-12',amountCents:29000,scope:'Panel installation',exclusions:'Disposal'},
+      ]};
+    expectStatus(await call(staff,'GET',bidPath),404);
+    expectStatus(await call(staff,'POST',bidPath,review),404);
+    expectStatus(await call(other,'GET',bidPath),404);
+    expectStatus(await call(owner,'POST',bidPath,{...review,estimateVersion:estimate.version+1}),409);
+    const bidResponses=await Promise.all([call(owner,'POST',bidPath,review),call(owner,'POST',bidPath,review)]);
+    assert.deepEqual(bidResponses.map(r=>r.statusCode).sort(),[200,201]);
+    assert.deepEqual(bidResponses[0].json().review,bidResponses[1].json().review);
+    expectStatus(await call(owner,'POST',bidPath,{...review,note:'Different review detail.'}),409);
+    const bidList=expectStatus(await call(owner,'GET',bidPath),200);
+    assert.equal(bidList.reviews.length,1);
+    assert.deepEqual(bidList.reviews[0].bids.map((bid:{spreadCents:number})=>bid.spreadCents),[1025,0]);
+    assert.deepEqual(expectStatus(await call(owner,'GET',foreign+'/bid-reviews'),200).reviews,[]);
+    assert.equal(expectStatus(await call(owner,'GET',cost),200).committedCents,0);
     async function seedPlan(estimateId:string,title:string,status:string,delta:string){
       const data={estimateId,scope:'Synthetic scope variation',costDeltaCents:delta,scheduleDeltaDays:'2',reason:'Synthetic scope change'};
       const response=await add('change_order_plan',title,data);

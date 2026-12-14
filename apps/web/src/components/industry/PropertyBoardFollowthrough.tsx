@@ -8,11 +8,15 @@ const field={display:'grid',gap:4,minWidth:0} as const;
 const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
 type RecordView={id:string;meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string|null;dueOn:string;directive:string;
   acknowledgment:string|null;acknowledgedAt:string|null};
+type DueTiming='overdue'|'due'|'upcoming';
 type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;
-  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;timing:'overdue'|'due'|'upcoming'|'acknowledged'};
+  sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged'};
 type Queue={current:Action[];superseded:RecordView[];officers:Array<{id:string;name:string}>};
 type Draft={path:string;body:unknown;kind:'assign'|'acknowledge'};
-const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming',acknowledged:'Acknowledged'};
+const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
+const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
+const acknowledged=(action:Action)=>Boolean(action.followthrough?.acknowledgedAt);
+const dateLabel=(action:Action)=>{const status=dateStatus(action);return status?timing[status]:'Date status unavailable';};
 const messages:Record<number,string>={400:'Check the officer, date and follow-up notes.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'This signed action or assignment is not available.',409:'The signed decision or assignment changed. Reload current signed actions before trying again.'};
 class FollowError extends Error{constructor(readonly status:number){super(messages[status]??'Could not confirm this operation.');}}
@@ -32,7 +36,7 @@ export default function PropertyBoardFollowthrough({tenantId}:{tenantId:string})
 }
 function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
-  const [filter,setFilter]=useState<'all'|'overdue'|'acknowledged'>('all');
+  const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'>('all');
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
@@ -90,7 +94,7 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const locked=busy||Boolean(retry);
   const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
-  const visible=queue?.current.filter(action=>filter==='all'||action.timing===filter)??[];
+  const visible=queue?.current.filter(action=>filter==='all'||(filter==='acknowledged'?acknowledged(action):dateStatus(action)===filter))??[];
   return <section aria-label="Signed board action follow-through" style={card}>
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
@@ -99,12 +103,13 @@ function Desk({tenantId}:{tenantId:string}){
       Retry the same {retry.kind==='assign'?'assignment':'acknowledgment'}</button>}
     <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={refresh}>Reload current signed actions</button>
     <label style={field}>Action timing<select value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
-      <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="acknowledged">Acknowledged</option>
+      <option value="all">All current signed actions</option><option value="overdue">Overdue</option><option value="due">Due today</option>
+      <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
     </select></label>
     {queue&&!visible.length&&<p>No signed actions match this view.</p>}
     {visible.map(action=><article style={card} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
       <h3 style={wrap}>{action.topic}</h3>
-      <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} · {timing[action.timing]}</p>
+      <p style={wrap}>{action.meetingTitle} · Signed version {action.revision} · {dateLabel(action)}{acknowledged(action)&&' · Acknowledged; completion not tracked'}</p>
       <p style={wrap}>Signed action: {action.sourceAction}</p>
       <p>Original owner: {name(action.sourceOwnerId)} · Original due {action.sourceDueOn}</p>
       <p style={wrap}>Signed action digest: {action.sourceDigest}</p>
