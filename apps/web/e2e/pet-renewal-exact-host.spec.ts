@@ -149,6 +149,25 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     expect((await current()).filter(row=>row.id===mossSeat.id||row.id===pineSeat.id)
       .map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)))
       .toEqual([mossSeat,pineSeat].map(({id,version,status})=>({id,version,status})).sort((x,y)=>x.id.localeCompare(y.id)));
+    const reviewBlocked=readiness.getByRole('button',{name:'Review blocked reservation',exact:true});
+    await expect(reviewBlocked).toHaveCount(1);
+    await reviewBlocked.click();
+    const exactReservation=roster.getByRole('group',{name:'Synthetic Pine reservation',exact:true});
+    await expect(exactReservation).toBeFocused();
+    await expect(exactReservation.getByRole('status')).toContainText('Selected from the readiness check');
+    const releaseSeat=exactReservation.getByRole('button',{name:'Release seat',exact:true});
+    page.once('dialog',dialog=>void dialog.dismiss());
+    await releaseSeat.click();
+    expect((await current()).find(row=>row.id===pineSeat.id)).toMatchObject({status:'reserved',version:pineSeat.version});
+    page.once('dialog',dialog=>void dialog.accept());
+    const [release]=await Promise.all([page.waitForResponse(res=>
+      new URL(res.url()).pathname===operations+'/'+pineSeat.id&&res.request().method()==='PATCH'),releaseSeat.click()]);
+    expect(release.status(),await release.text()).toBe(200);
+    expect(release.request().postDataJSON()).toMatchObject({status:'cancelled',expectedVersion:pineSeat.version});
+    await expect(exactReservation.getByText('Synthetic Pine · Cancelled',{exact:true})).toBeVisible();
+    const currentRoster=await current();
+    expect(currentRoster.find(row=>row.id===pineSeat.id)).toMatchObject({status:'cancelled',version:pineSeat.version+1});
+    expect(currentRoster.find(row=>row.id===mossSeat.id)).toMatchObject({status:'reserved',version:mossSeat.version,data:mossSeat.data});
     // Use the actual authenticated agenda, queue and persisted review, not an intercepted fixture.
     const agenda=page.getByRole('region',{name:'Visit agenda',exact:true});
     await agenda.getByLabel('Agenda date').fill(visitDay);
