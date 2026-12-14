@@ -70,6 +70,7 @@ function elapsed(ms:number){
 export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defaultDay:string;canWrite:boolean}){
   const [from,setFrom]=useState(defaultDay),[through,setThrough]=useState(defaultDay);
   const [worker,setWorker]=useState('');
+  const [reason,setReason]=useState('');
   const evidence=useMemo(()=>store.canManage?analyzePetVisitTime(store.records):[],[store.canManage,store.records]);
   if(!store.canManage)return null;
   const qualifications=store.records.filter(row=>row.kind==='worker_qualification'&&typeof row.data.workerId==='string');
@@ -77,6 +78,10 @@ export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defa
     ...evidence.filter(item=>item.worker).map(item=>[item.worker,String(item.visit.data.staff)] as const)]).entries()];
   const visible=evidence.filter(item=>String(item.visit.data.date)>=from&&String(item.visit.data.date)<=through&&(!worker||item.worker===worker));
   const review=visible.filter(item=>Boolean(item.issue));
+  const reasonCounts=new Map<string,number>();
+  for(const {issue} of review)reasonCounts.set(issue,(reasonCounts.get(issue)??0)+1);
+  const selectedReason=reasonCounts.has(reason)?reason:'';
+  const visibleReview=selectedReason?review.filter(item=>item.issue===selectedReason):review;
   const verified=visible.filter(item=>!item.issue);
   const total=verified.reduce((sum,item)=>sum+item.end-item.start,0);
   const detail=(item:Evidence)=><span>{item.visit.data.date} · {item.visit.data.staff} · {item.visit.title}</span>;
@@ -84,9 +89,9 @@ export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defa
     <summary>Assigned visit time review</summary>
     <p style={styles.note}>Observed visit time only, from recorded check-in and finish. Not payroll or total shift hours. The date filter uses the service date; observed timestamps are UTC. Legacy named visits are not included.</p>
     <div style={styles.fields}>
-      <label style={styles.label}>Review from<input type="date" value={from} onChange={event=>setFrom(event.target.value)} style={styles.input}/></label>
-      <label style={styles.label}>Review through<input type="date" value={through} onChange={event=>setThrough(event.target.value)} style={styles.input}/></label>
-      <label style={styles.label}>Review worker<select value={worker} onChange={event=>setWorker(event.target.value)} style={styles.input}>
+      <label style={styles.label}>Review from<input type="date" value={from} onChange={event=>{setFrom(event.target.value);setReason('');}} style={styles.input}/></label>
+      <label style={styles.label}>Review through<input type="date" value={through} onChange={event=>{setThrough(event.target.value);setReason('');}} style={styles.input}/></label>
+      <label style={styles.label}>Review worker<select value={worker} onChange={event=>{setWorker(event.target.value);setReason('');}} style={styles.input}>
         <option value="">All assigned workers</option>{workers.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     </div>
     <PetObservedTimeExport key={[from,through,worker].join(':')} store={store} canWrite={canWrite} from={from} through={through} worker={worker}/>
@@ -94,7 +99,18 @@ export function PetVisitTimeReview({store,defaultDay,canWrite}:{store:Store;defa
     <h3>Observed total: {elapsed(total)}</h3><p>{verified.length} verified · {review.length} need review</p>
     <section aria-label="Visit evidence needing review">
       <h4>Needs review</h4>
-      {review.length>0?<ul>{review.map(item=><li key={item.visit.id}>{detail(item)}: {item.issue}</li>)}</ul>:<p>No discrepancies in this range.</p>}
+      {review.length>0?<>
+        <label style={{...styles.label,justifyItems:'start'}}>Review reason<select value={selectedReason} onChange={event=>setReason(event.target.value)}
+          style={{...styles.input,maxWidth:'100%'}}>
+          <option value="">All reasons ({review.length})</option>
+          {[...reasonCounts].map(([issue,count])=><option key={issue} value={issue}>{issue} ({count})</option>)}
+        </select></label>
+        {selectedReason==='Overlapping observed visits for this worker'&&<p style={styles.note}>Compare these intervals with the other recorded visits for this worker before using any of them as time evidence.</p>}
+        {selectedReason==='Finish not recorded'&&<p style={styles.note}>Confirm whether the visit is still in progress with the assigned worker. Do not replace a missing finish with the scheduled time.</p>}
+        <ul>{visibleReview.map(item=><li key={item.visit.id}>{detail(item)}: <span>{item.issue}</span><br/>
+          <small style={styles.note}>{Number.isFinite(item.start)?new Date(item.start).toISOString():'Not recorded'} to {Number.isFinite(item.end)?new Date(item.end).toISOString():'Not recorded'}</small>
+        </li>)}</ul>
+      </>:<p>No discrepancies in this range.</p>}
     </section>
     <section aria-label="Verified visit time">
       <h4>Verified visit time</h4>

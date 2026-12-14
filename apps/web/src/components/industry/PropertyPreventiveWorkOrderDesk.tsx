@@ -116,7 +116,7 @@ export default function PropertyPreventiveWorkOrderDesk({tenantId,planId,dueOn,o
  </section>;
 }
 
-type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;canCreate:boolean};
+type CompletedReview={status:string;dueOn:string;unitId:string|null;today:string;sourceDigest:string|null;completedAt:string|null;observation:string|null;receipt:Row|null;workState?:string|null;canCreate:boolean};
 type CorrectionCommand={sourceDigest:string;correctionDue:string;correctionRequiredConfirmed:true};
 /** The source observation stays in the manager's existing inspection archive. */
 export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,dueOn,completedAt,observation}:{
@@ -126,6 +126,9 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
   '/occurrences/'+encodeURIComponent(dueOn)+'?basis=completed-correction';
  const [review,setReview]=useState<CompletedReview|null>(null),[receipt,setReceipt]=useState<Row|null>(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[retry,setRetry]=useState<CorrectionCommand|null>(null);
+ const workLabels:Record<string,string>={reported:'reported',assigned:'assigned',scheduled:'scheduled',
+   awaiting_acceptance:'awaiting manager acceptance',accepted:'accepted'};
+ const workLabel=receipt?.workState&&Object.hasOwn(workLabels,receipt.workState)?workLabels[receipt.workState]:null;
  const active=useRef<AbortController|null>(null);
  const verifiedReceipt=(r:Row|null)=>r?.dueOn===dueOn&&r.unitId===unitId&&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.workOrderId)&&/^[a-f0-9]{64}$/.test(r.sourceDigest);
@@ -151,7 +154,7 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
        !data.sourceDigest||!/^[a-f0-9]{64}$/.test(data.sourceDigest)||!/^20\d\d-\d\d-\d\d$/.test(data.today))throw 409;
     if(data.receipt){
      if(!verifiedReceipt(data.receipt)||data.canCreate)throw 409;
-     setReceipt(data.receipt);setReview(null);
+     setReceipt({...data.receipt,workState:data.workState??'work-order-unavailable'});setReview(null);
     }else if(data.canCreate){setReview(data);setReceipt(null);}
     else throw 409;
    }
@@ -176,7 +179,11 @@ export function PropertyPreventiveCompletedCorrection({tenantId,planId,unitId,du
  }
  return <section aria-label="Corrective work from completed inspection" style={{display:'grid',gap:8,minWidth:0,overflowWrap:'anywhere'}}>
   {busy&&<p role="status">Checking the exact inspection…</p>}{error&&<p role="alert">{error}</p>}
-  {receipt&&<p role="status">An internal order is recorded for this exact inspection: {receipt.workOrderId}. No dispatch was made.</p>}
+  {receipt&&<div role="status">
+    <p>An internal order is recorded for this exact inspection: {receipt.workOrderId}. This review does not dispatch work.</p>
+    {workLabel?<p>Current native work status: {workLabel}.</p>:receipt.workState?
+      <p>The original receipt is retained, but its native work status is unavailable.</p>:null}
+  </div>}
   {retry&&<button type="button" disabled={busy} onClick={()=>void run(retry)}>Retry the same corrective work order</button>}
   {review&&<form onSubmit={confirm} style={{display:'grid',gap:8}}>
    <label>Internal correction due (UTC) <input type="date" name="correctionDue" min={review.today} max="2099-12-31" required disabled={busy}/></label>

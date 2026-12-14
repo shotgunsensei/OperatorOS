@@ -16,7 +16,7 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
     {id:'punch-two',kind:'field_punch',title:'Repair north bracket',version:2,state:'blocked',code:'punch_pending',message:'Accept the exact punch proof.'},
     {id:'turnover-three',kind:'closeout',title:'Recorded turnover',version:2,state:'ready',code:null,message:null},
   ];
-  let ready = false;
+  let ready = false, referenceMissing = true;
   const bundle = await build({
     stdin:{resolveDir:web,loader:'tsx',contents:`
       import { createRoot } from 'react-dom/client';
@@ -45,6 +45,8 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
       requirements:ready?rows.map(row=>({...row,state:'ready',code:null,message:null})):rows,
       counts:ready?{ready:3,blocked:0}:{ready:1,blocked:2},
       packetIssue:null,packetReady:ready,sourceSha256:ready?'a'.repeat(64):null,
+      unreferencedPassingVisits:ready&&referenceMissing?[{id:'visit-four',title:'Recorded north bracket pass',
+        version:4,inspectionId:'inspection-four'}]:[],
       externalAuthorityVerified:false,originalFilesIncluded:0,
     }});
   });
@@ -68,4 +70,11 @@ test('permit closeout shows ordered blockers and opens the exact source at phone
   await expect(section).toContainText('0 blocked · 3 ready');
   await expect(section).toContainText('No sign-off or external approval was added');
   await expect(section.getByText('Accept the exact punch proof.')).toHaveCount(0);
+  const advisory=section.getByRole('complementary',{name:'Recorded passes without authority references'});
+  await expect(advisory).toContainText('Recorded north bracket pass · v4');
+  await expect(advisory).toContainText('Do not record a second visit unless one actually occurred.');
+  referenceMissing = false;
+  await section.getByRole('button',{name:'Refresh closeout readiness'}).click();
+  await expect(advisory).toHaveCount(0);
+  await expect(section).toContainText('0 blocked · 3 ready');
 });

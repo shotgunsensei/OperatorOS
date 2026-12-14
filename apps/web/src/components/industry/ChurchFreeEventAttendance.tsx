@@ -86,6 +86,10 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
   const [draft,setDraft]=useState<{receipt:Receipt;reason:Correction['reason'];checked:boolean}|null>(null);
   const [correctionReview,setCorrectionReview]=useState<{correction:Correction;decision:'approve'|'decline'}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+  const [search,setSearch]=useState(''),[onlyUnrecorded,setOnlyUnrecorded]=useState(false);
+  const query=search.trim().toLowerCase();
+  const visibleCandidates=view?.candidates.filter(row=>
+    (!onlyUnrecorded||!row.alreadyRecorded)&&(!query||row.name.toLowerCase().includes(query)))??[];
   const inFlight=useRef(false);
   async function run(action:()=>Promise<void>){
     if(disabled||inFlight.current)return;
@@ -147,7 +151,15 @@ export default function ChurchFreeEventAttendance({tenantId,eventId,disabled}:{
       {view.event.status==='closed'&&<AttendanceCloseout key={tenantId+':'+eventId+':'+view.event.version}
         tenantId={tenantId} eventId={eventId} disabled={disabled||busy||!!pending||!!draft||!!correctionReview}/>}
       {view.event.status!=='closed'&&<p>Close registration before recording outcomes.</p>}
-      {view.candidates.length>0&&<ul aria-label="Exact confirmed roster links">{view.candidates.map(row=><li key={row.registrationId}>
+      {view.candidates.length>0&&<fieldset disabled={disabled||busy||!!pending||!!draft||!!correctionReview}>
+        <legend>Filter loaded adult seats</legend>
+        <label>Find linked adult <input type="search" value={search} autoComplete="off" maxLength={160}
+          onChange={event=>setSearch(event.target.value)}/></label>
+        <label><input type="checkbox" checked={onlyUnrecorded} onChange={event=>setOnlyUnrecorded(event.target.checked)}/>
+          Only adults without a recorded outcome</label>
+      </fieldset>}
+      {view.candidates.length>0&&visibleCandidates.length===0&&<p>No loaded linked adults match these filters.</p>}
+      {visibleCandidates.length>0&&<ul aria-label="Exact confirmed roster links">{visibleCandidates.map(row=><li key={row.registrationId}>
         <strong>{row.name}</strong> · Registration v{row.registrationVersion}
         {row.alreadyRecorded?<p>Attendance receipt already recorded.</p>:view.event.status==='closed'&&<>
           <button type="button" disabled={disabled||busy||!!pending} onClick={()=>choose(row,'attended')}>Review attended for {row.name}</button>

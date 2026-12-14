@@ -45,6 +45,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
   const [waste,setWaste]=useState<Awaited<ReturnType<typeof api.stockWasteReview>>|null>(null);
   const [usage,setUsage]=useState<Awaited<ReturnType<typeof api.stockSaleUsage>>|null>(null);
   const [usageView,setUsageView]=useState<'all'|'exceptions'>('all');
+  const [spotCountRequest,setSpotCountRequest]=useState(0);
+  const [countDraft,setCountDraft]=useState(false);
   const [kind,setKind]=useState<FoodStockMovementInput['kind']>('count');
   const [pair,setPair]=useState('');
   const [published,setPublished]=useState<Awaited<ReturnType<typeof api.recipes>>|null>(null);
@@ -87,6 +89,12 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
     const result=await api.stockIngredients(tenant,station,after);
     setStock(prev=>({...result,ingredients:after?[...(prev?.ingredients??[]),...result.ingredients]:result.ingredients}));
     if(!after)setHistory(null);
+  });
+  const openSpotCount=()=>void run(async()=>{
+    if(countDraft||pending)return;
+    const fresh=await api.stockIngredients(tenant,station);
+    setStock(fresh);setHistory(null);
+    setSpotCountRequest(request=>request+1);
   });
   const loadWaste=()=>void run(async()=>{
     setWaste(null);
@@ -223,6 +231,8 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
         {usage?.entries.length===0&&<p>{usageView==='exceptions'?'No recorded ingredient exceptions in this station.':'No tracked paid cash receipts in this station.'}</p>}
         {usage&&<ul>{usage.entries.map(entry=><li key={entry.receiptId} style={{overflowWrap:'anywhere'}}>
           <strong>{usageLabels[entry.status]??'Ingredient usage could not be confirmed.'}</strong>
+          {usageView==='exceptions'&&entry.status==='unsupported_modifiers'&&<button type="button" style={button}
+            disabled={disabled||countDraft} onClick={openSpotCount}>Review a physical spot count</button>}
           <p>Receipt {entry.receiptId} · <time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time></p>
         </li>)}</ul>}
         {usage?.nextCursor&&<button type="button" style={button} disabled={disabled}
@@ -236,7 +246,7 @@ export default function FoodTruckStock({tenant,station}:{tenant:string;station:s
           <button style={button} disabled={disabled}>Add ingredient</button>
         </form>
         <FoodTruckStockCountRun key={tenant+':'+station} ingredients={stock.ingredients} disabled={disabled}
-          refresh={()=>loadStock()} record={countRunMovement}/>
+          refresh={()=>loadStock()} record={countRunMovement} spotCountRequest={spotCountRequest} reportDraft={setCountDraft}/>
         <label>Ingredient<select style={field} value={selected} disabled={disabled} onChange={event=>{
           setSelected(event.currentTarget.value);setKind('count');setHistory(null);
         }}><option value="">Choose an ingredient</option>{stock.ingredients.map(i=><option key={i.id} value={i.id}>{i.name} · {i.unit}</option>)}</select></label>

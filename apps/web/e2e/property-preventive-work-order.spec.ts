@@ -283,8 +283,13 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
    if(path==='/'+planId+'/completions')return {status:200,body:{checks:[{dueOn,completedAt,observation:'Private fixture observation.'}]}};
    if(path==='/occurrences/'+dueOn){
      expect(query?.get('basis')).toBe('completed-correction');
-     if(method==='GET')return {status:200,body:{status:'completion-verified',unitId,dueOn,
-       completedAt,observation:++rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,receipt:null,canCreate:true}};
+     if(method==='GET'){
+       rechecks++;
+       const existing=rechecks>=3;
+       return {status:200,body:{status:'completion-verified',unitId,dueOn,completedAt,
+         observation:rechecks===1?'Changed fixture observation.':'Private fixture observation.',today,sourceDigest,
+         receipt:existing?record:null,workState:existing?(rechecks===3?'accepted':'work-order-unavailable'):null,canCreate:!existing}};
+     }
      writes.push(body);
      expect(body).toEqual({sourceDigest,correctionDue:'2026-02-16',correctionRequiredConfirmed:true});
      if(writes.length===1)return {status:201,abort:true};
@@ -307,6 +312,12 @@ test('390px reviews a recorded inspection and retries only the exact unassigned 
  await expect(desk.getByRole('alert')).toContainText('result is unconfirmed');
  await desk.getByRole('button',{name:'Retry the same corrective work order'}).click();
  await expect(desk.getByRole('status')).toContainText(record.workOrderId);
+ await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
+ await toggle.click();await toggle.click();
+ await expect(desk.getByText('Current native work status: accepted.')).toBeVisible();
+ await toggle.click();await toggle.click();
+ await expect(desk.getByText('Current native work status: accepted.')).toHaveCount(0);
+ await expect(desk.getByText('The original receipt is retained, but its native work status is unavailable.')).toBeVisible();
  expect(writes).toHaveLength(2);
  expect(writes[0]).toEqual(writes[1]);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

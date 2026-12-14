@@ -10,14 +10,17 @@ const field={boxSizing:'border-box',width:'100%',minHeight:44,background:semanti
 export type FoodCountRunBasis=Pick<FoodStockIngredient,'id'|'name'|'unit'|'revision'>;
 type CountRun={items:FoodCountRunBasis[];index:number;reason:string;stale:boolean};
 type Props={ingredients:FoodStockIngredient[];disabled:boolean;refresh:()=>void;
+  spotCountRequest?:number; reportDraft?:(hasDraft:boolean)=>void;
   record:(basis:FoodCountRunBasis,quantity:number,reason:string,accepted:()=>void,stale:()=>void)=>void};
 const exactBasis=({id,name,unit,revision}:FoodStockIngredient):FoodCountRunBasis=>({id,name,unit,revision});
 
-export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record}:Props){
+export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,reportDraft}:Props){
   const [chosen,setChosen]=useState<string[]>([]);
   const [reason,setReason]=useState('');
   const [measured,setMeasured]=useState('');
   const [run,setRun]=useState<CountRun|null>(null);
+  const details=useRef<HTMLDetailsElement>(null);
+  const summary=useRef<HTMLElement>(null);
   const heading=useRef<HTMLHeadingElement|null>(null);
   const focus=useRef(false);
   const current=run?.items[run.index];
@@ -28,6 +31,16 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     if(!focus.current||disabled)return;
     focus.current=false;heading.current?.focus();
   },[disabled,current?.id,run?.index]);
+  const hasDraft=Boolean(chosen.length||reason||run);
+  useEffect(()=>{reportDraft?.(hasDraft);},[hasDraft,reportDraft]);
+  const handledSpotCount=useRef(0);
+  useEffect(()=>{
+    if(disabled||!spotCountRequest||spotCountRequest===handledSpotCount.current)return;
+    handledSpotCount.current=spotCountRequest;
+    if(hasDraft||!details.current)return;
+    details.current.open=true;
+    summary.current?.focus();
+  },[disabled,hasDraft,spotCountRequest]);
   function start(){
     if(disabled||!reason.trim()||!chosen.length||chosen.length>limit)return;
     const items=chosen.flatMap(id=>ingredients.filter(row=>row.id===id).map(exactBasis));
@@ -48,8 +61,10 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
       setRun(previous=>previous===run?{...previous,stale:true}:previous);
     });
   }
-  return <details><summary>Physical count run</summary><section aria-label="Physical count run" style={panel}>
+  return <details ref={details}><summary ref={summary}>Physical count run</summary><section aria-label="Physical count run" style={panel}>
     <p>Count up to {limit} loaded ingredients in sequence. Enter a real measurement for each item. Every confirmation records one count, never a purchase or delivery.</p>
+    {spotCountRequest&&!hasDraft&&<p role="status">No ingredients are preselected because this modified order does not identify what was used. Choose items you can physically count.</p>}
+    {!ingredients.length&&!run&&<p>No ingredients are loaded for this station.</p>}
     {!run?<div style={panel}>
       <label>Private count reason<input style={field} maxLength={200} value={reason} disabled={disabled}
         onChange={event=>setReason(event.currentTarget.value)} /></label>

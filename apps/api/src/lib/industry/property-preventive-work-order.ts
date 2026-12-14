@@ -178,7 +178,8 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
     return {status:v.status==='unit-unavailable'?'unit-unavailable':basis?'completion-verified':'completion-not-verified',
       dueOn,unitId:v.plan.unit_id,today:v.plan.today,completedAt:basis?.completedAt??null,observation:basis?.observation??null,
       sourceDigest:basis?.sourceDigest??null,
-      receipt:v.prior?view(v.prior):null,canCreate:Boolean(basis&&!v.prior)};
+      receipt:v.prior?view(v.prior):null,workState:v.prior?(v.work?.status??'work-order-unavailable'):null,
+      canCreate:Boolean(basis&&!v.prior)};
    });
   },
   createCorrection(actor:PropertyActor,planId:string,dueOn:string,input:Correction){

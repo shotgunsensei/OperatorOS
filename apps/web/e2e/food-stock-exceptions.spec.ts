@@ -6,7 +6,7 @@ test('390px manager loads only paid stock exceptions and uses an exact mode-scop
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41993',tenant='synthetic-ingredient-exception',station='station';
   const path='/api/modules/food-truck-ops/register/stations/'+station+'/stock/sale-usage';
   const success={receiptId:'deducted-sale',recordedAt:'2027-01-02T16:00:00.000Z',status:'deducted'};
-  const gap={receiptId:'count-needed',recordedAt:'2027-01-02T14:00:00.000Z',status:'uncounted_stock'};
+  const gap={receiptId:'count-needed',recordedAt:'2027-01-02T14:00:00.000Z',status:'unsupported_modifiers'};
   const older={receiptId:'recipe-missing',recordedAt:'2027-01-01T16:00:00.000Z',status:'missing_recipe'};
   const checks: string[]=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -21,6 +21,12 @@ test('390px manager loads only paid stock exceptions and uses an exact mode-scop
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(url.pathname===path.replace('/sale-usage','/ingredients')){
+      expect(req.method()).toBe('GET');
+      expect(req.headers()['x-tenant-id']).toBe(tenant);
+      checks.push('fresh ingredients');
+      return route.fulfill({json:{ingredients:[{id:'i1',name:'Fresh tea',unit:'mL',revision:2,onHand:20,lowStockAt:null}],nextCursor:null}});
+    }
     if(url.pathname!==path)return route.abort();
     expect(req.method()).toBe('GET');
     expect(req.headers()['x-tenant-id']).toBe(tenant);
@@ -40,11 +46,21 @@ test('390px manager loads only paid stock exceptions and uses an exact mode-scop
   await expect(desk.getByText('Receipt count-needed',{exact:false})).toBeVisible();
   await expect(desk.getByText('Recipe ingredients deducted',{exact:true})).toHaveCount(0);
   await expect(desk.getByText(/do not charge the customer again/i)).toBeVisible();
+  await desk.getByRole('button',{name:'Review a physical spot count',exact:true}).click();
+  const count=page.getByRole('region',{name:'Physical count run'});
+  await expect(count.getByText(/No ingredients are preselected/i)).toBeVisible();
+  await expect(page.getByText('Physical count run',{exact:true})).toBeFocused();
+  const tea=count.getByRole('checkbox',{name:'Count Fresh tea · mL'});
+  await expect(tea).not.toBeChecked();
+  await expect(count.getByLabel('Private count reason')).toBeEmpty();
+  await expect(count.getByRole('button',{name:'Start count run'})).toBeDisabled();
+  await tea.check();
+  await expect(desk.getByRole('button',{name:'Review a physical spot count',exact:true})).toBeDisabled();
   await desk.getByRole('button',{name:'Older exceptions',exact:true}).click();
   await expect(desk.getByText('Receipt recipe-missing',{exact:false})).toBeVisible();
   await expect(desk.getByText('Receipt count-needed',{exact:false})).toBeVisible();
   await desk.getByRole('button',{name:'Show all paid receipts'}).click();
   await expect(desk.getByText('Recipe ingredients deducted',{exact:true})).toBeVisible();
   await expect(desk.getByText('Receipt recipe-missing',{exact:false})).toHaveCount(0);
-  expect(checks).toEqual(['','?outcome=exceptions','?after=count-needed&outcome=exceptions','']);
+  expect(checks).toEqual(['','?outcome=exceptions','fresh ingredients','?after=count-needed&outcome=exceptions','']);
 });

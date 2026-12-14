@@ -291,13 +291,17 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.deepEqual(acceptedOrigin.json(),{workOrderId:workId,workVersion:accepted.json().version,
       unitId:unit.id,planId:correctivePlan,dueOn:correctiveDue,sourceDigest:correctiveReceipt.sourceDigest,workState:'accepted'});
     assert.doesNotMatch(acceptedOrigin.body,new RegExp(observation));
-    assert.deepEqual((await correction('GET',manager)).json().receipt,correctiveReceipt);
+    const acceptedCorrection=(await correction('GET',manager)).json();
+    assert.deepEqual(acceptedCorrection.receipt,correctiveReceipt);
+    assert.equal(acceptedCorrection.workState,'accepted');
     assert.equal((await call('GET','',manager)).json().plans.find((row:{id:string})=>row.id===correctivePlan).nextDue,days(13));
     const oldCompletion=(await call('GET','/'+correctivePlan+'/completions',manager)).json().checks[0];
     assert.equal(oldCompletion.observation,observation);
     assert.equal(oldCompletion.completedAt,completedReview.json().completedAt);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
-    assert.equal((await correction('GET',manager)).json().canCreate,false);
+    const retiredCorrection=(await correction('GET',manager)).json();
+    assert.equal(retiredCorrection.canCreate,false);
+    assert.equal(retiredCorrection.workState,'work-order-unavailable');
     assert.equal((await correction('PUT',manager,corrective)).statusCode,409);
     await databasePool.query('UPDATE module_workflow_items SET deleted_at=NULL WHERE tenant_id=$1 AND id=$2',[tenant,unit.id]);
   } finally {

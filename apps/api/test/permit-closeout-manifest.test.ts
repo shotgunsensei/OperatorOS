@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {buildConstructionCloseout,verifyConstructionCloseoutV2,type ConstructionPacketRow} from '../src/lib/industry/construction-closeout-manifest.js';
+import {inspectConstructionCloseoutReadiness,buildConstructionCloseout,verifyConstructionCloseoutV2,type ConstructionPacketRow} from '../src/lib/industry/construction-closeout-manifest.js';
 const scope={tenantId:'first',projectId:'job',attestedBy:'verified-manager-id',attestedAt:'2026-12-20T12:00:00.000Z'};
 const row=(id:string,kind:string,status:string,data:ConstructionPacketRow['data'],tenantId='first'):ConstructionPacketRow=>({
   id,tenantId,kind,title:id,status,version:1,updatedAt:scope.attestedAt,data,
@@ -57,4 +57,16 @@ test('each v2 export reference has verified internal lineage while original file
   const forged={...built.packet,entries:built.packet.entries.map(entry=>entry===proof?{...entry,reference:'WRONG'}:entry)};
   assert.equal(verifyConstructionCloseoutV2(forged),false);
   assert.equal(verifyConstructionCloseoutV2({...built.packet,coverage:undefined}),false);
+});
+
+test('readiness flags the exact current native pass missing its authority reference without rewriting or blocking the packet',()=>{
+  const unreferenced={...pass,data:{...pass.data,reference:'  '}};
+  const source=[...ready.filter(item=>item!==pass),unreferenced];
+  const preview=inspectConstructionCloseoutReadiness(scope.tenantId,scope.projectId,source);
+  assert.deepEqual(preview.unreferencedPassingVisits,[{id:pass.id,title:pass.title,version:pass.version,inspectionId:inspection.id}]);
+  assert.equal(preview.requirements.find(item=>item.id===inspection.id)?.state,'ready');
+  assert.equal(buildConstructionCloseout(scope,source).packet.entries.find(item=>item.id===pass.id)?.reference,'  ');
+  const later={...pass,id:'referenced subsequent actual visit',data:{...pass.data,occurred:'2026-12-19'}};
+  assert.deepEqual(inspectConstructionCloseoutReadiness(scope.tenantId,scope.projectId,[...source,later]).unreferencedPassingVisits,[]);
+  assert.deepEqual(inspectConstructionCloseoutReadiness(scope.tenantId,scope.projectId,[...ready,{...unreferenced,id:'foreign',tenantId:'other'}]).unreferencedPassingVisits,[]);
 });

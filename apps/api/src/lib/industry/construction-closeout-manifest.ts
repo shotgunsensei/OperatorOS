@@ -131,7 +131,12 @@ function projectEvidence(tenantId:string,projectId:string,records:readonly Const
 }
 export function inspectConstructionCloseoutReadiness(tenantId:string,projectId:string,records:readonly ConstructionPacketRow[]){
   const found=projectEvidence(tenantId,projectId,records);
-  return {projectId,projectVersion:found.project.version,requirements:found.requirements};
+  const unreferencedPassingVisits=found.inspections.flatMap(inspection=>{
+    const visit=found.lastAttempts.get(inspection.id);
+    return visit&&get(visit,'outcome')==='passed'&&!get(visit,'reference').trim()
+      ?[{id:visit.id,title:visit.title,version:visit.version,inspectionId:inspection.id}]:[];
+  });
+  return {projectId,projectVersion:found.project.version,requirements:found.requirements,unreferencedPassingVisits};
 }
 
 /** All rows must be loaded from the same authorized transaction using a trusted tenant. */

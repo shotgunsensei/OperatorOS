@@ -6,6 +6,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Kind='permit'|'inspection'|'assigned_correction'|'field_punch'|'crew_milestone'|'closeout';
 export type CloseoutRequirement={id:string|null;kind:Kind;title:string;version:number|null;state:'ready'|'blocked';code:string|null;message:string|null};
 type Checklist={projectId:string;projectVersion:number;requirements:CloseoutRequirement[];counts:{ready:number;blocked:number};
+  unreferencedPassingVisits?:{id:string;title:string;version:number;inspectionId:string}[];
   packetReady:boolean;packetIssue:string|null;sourceSha256:string|null;externalAuthorityVerified:false;originalFilesIncluded:0};
 const names:Record<Kind,string>={permit:'Permit record',inspection:'Inspection result',assigned_correction:'Assigned correction',
   field_punch:'Punch item',crew_milestone:'Crew proof',closeout:'Turnover sign-off'};
@@ -41,6 +42,11 @@ export function ConstructionCloseoutReadiness({tenantId,projectId,canWrite,recor
     {!check&&!failure&&<p>Checking all job requirements…</p>}
     {check&&<>
       <p><strong>{check.counts.blocked} blocked · {check.counts.ready} ready</strong> · Project record v{check.projectVersion}</p>
+      {!!check.unreferencedPassingVisits?.length&&<aside aria-label="Recorded passes without authority references">
+        <p><strong>Authority reference missing from the recorded pass</strong></p>
+        <ul>{check.unreferencedPassingVisits.map(visit=><li key={visit.id}>{visit.title} · v{visit.version}</li>)}</ul>
+        <p>Follow up for the original authority record before sharing the packet. The stored visit is unchanged. Do not record a second visit unless one actually occurred.</p>
+      </aside>}
       {check.packetIssue&&<p role="alert">{check.packetIssue}</p>}
       {check.packetReady?<p>The exact source is ready for a manager to review and attest below. No sign-off or external approval was added by this check.</p>:
         show(check.requirements.filter(r=>r.state==='blocked'))}

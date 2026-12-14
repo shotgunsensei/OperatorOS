@@ -12,6 +12,7 @@ test('Phone manager verifies confirmed linked adult and observed event outcome b
   const commands:unknown[]=[];
   const event={id:'event',title:'Synthetic event',date:'2026-12-05',version:3,status:'closed'};
   const seat={registrationId:'seat',registrationVersion:2,rosterId:'roster',name:'Synthetic verified adult',alreadyRecorded:false};
+  const prior={registrationId:'prior-seat',registrationVersion:1,rosterId:'prior-roster',name:'Synthetic earlier adult',alreadyRecorded:true};
   const receipts:Array<{id:string;registrationId:string;registrationVersion:number;rosterId:string;eventVersion:number;date:string;outcome:string}>=[];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
@@ -26,7 +27,7 @@ test('Phone manager verifies confirmed linked adult and observed event outcome b
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
-    if(url.pathname===path&&route.request().method()==='GET')return route.fulfill({json:{event,candidates:[seat],confirmedCount:1,receipts}});
+    if(url.pathname===path&&route.request().method()==='GET')return route.fulfill({json:{event,candidates:[seat,prior],confirmedCount:2,receipts}});
     if(url.pathname===path){
       const body=route.request().postDataJSON();commands.push(body);
       const receipt={id:'immutable-receipt',registrationId:seat.registrationId,registrationVersion:seat.registrationVersion,
@@ -43,6 +44,14 @@ test('Phone manager verifies confirmed linked adult and observed event outcome b
   await page.addScriptTag({content:js.text});
   await page.getByText('Adult attendance and no-show receipts',{exact:true}).click();
   await page.getByRole('button',{name:'Load linked confirmed seats',exact:true}).click();
+  const search=page.getByRole('searchbox',{name:'Find linked adult'});
+  await search.fill('earlier');
+  await expect(page.getByText('Synthetic earlier adult',{exact:true})).toBeVisible();
+  await expect(page.getByText('Synthetic verified adult',{exact:true})).toHaveCount(0);
+  await page.getByRole('checkbox',{name:'Only adults without a recorded outcome'}).check();
+  await expect(page.getByText('No loaded linked adults match these filters.')).toBeVisible();
+  await search.fill(' VERIFIED ');
+  expect(commands).toEqual([]);
   await page.getByRole('button',{name:'Review no-show for Synthetic verified adult',exact:true}).click();
   const confirm=page.getByRole('button',{name:'Confirm no-show',exact:true});
   await expect(confirm).toBeDisabled();
@@ -52,7 +61,8 @@ test('Phone manager verifies confirmed linked adult and observed event outcome b
   await confirm.click();
   await expect(page.getByRole('status')).toContainText('Receipt immutable-receipt');
   await expect(page.getByRole('list',{name:'Locked event attendance receipts'})).toContainText('no-show');
-  await expect(page.getByText('1 linked eligible roster entries of 1 confirmed seats.',{exact:false})).toBeVisible();
+  await expect(page.getByText('2 linked eligible roster entries of 2 confirmed seats.',{exact:false})).toBeVisible();
+  await expect(page.getByText('No loaded linked adults match these filters.')).toBeVisible();
   expect(commands).toEqual([{registrationId:'seat',registrationVersion:2,eventVersion:3,rosterId:'roster',outcome:'no-show',
     adultVerified:true,observedVerified:true,requestId:expect.any(String)}]);
 });
