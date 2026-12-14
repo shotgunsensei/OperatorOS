@@ -1,3 +1,7 @@
+## 2026-12-14 - Permit scoped deadline windows
+
+Permit staff can focus overdue, due-today, or upcoming job exceptions in the signed cross-job queue. The server filters before stable paging; the UI clears earlier rows if access changes or a read cannot be confirmed. Signed disposable API and 390px component cases passed. No deadlines changed, notices sent or authority decisions inferred.
+
 ## 2026-12-14 - Church verifies internal newcomer task owners
 
 Church managers can check a known staff account and assign the confirmed name instead of typing a UUID. The exact lookup is tenant-scoped, nonenumerating for unknown or ineligible accounts, no-store and does not include email in its response. Intake saves only the confirmed account ID and rechecks the account is active at write. Team assignment does not grant Church Ops access or record consent. Two signed disposable API/contract checks passed.

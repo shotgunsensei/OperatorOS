@@ -5,7 +5,11 @@ export type PermitExceptionKind='correction'|'warranty'|'crew';
 type Scope={tenantId:string;actorId:string;manager:boolean};
 type Row={id:string;jobId:string;jobTitle:string;title:string;kind:PermitExceptionKind;rank:number;status:string;due:string;sourceReference:string|null};
 export type PermitExceptionCursor={due:string;rank:number;id:string};
-type Input={asOf:string;kind?:PermitExceptionKind;after?:PermitExceptionCursor};
+export type PermitExceptionUrgency='overdue'|'due_today'|'due_soon';
+type Input={asOf:string;kind?:PermitExceptionKind;urgency?:PermitExceptionUrgency;after?:PermitExceptionCursor};
+export function permitExceptionUrgency(due:string,asOf:string):PermitExceptionUrgency{
+  return due<asOf?'overdue':due===asOf?'due_today':'due_soon';
+}
 const addDays=(day:string,days:number)=>new Date(Date.parse(day+'T00:00:00Z')+days*86_400_000).toISOString().slice(0,10);
 
 /** Only ordinary assigned correction rows, or manager summaries; no generic customer or job data is returned. */
@@ -43,11 +47,13 @@ export async function listPermitExceptions(scope:Scope,q:Input) {
     SELECT id,"jobId","jobTitle",title,kind,rank,status,due,"sourceReference" FROM exceptions
     WHERE due ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND due<=${through}
       ${q.kind?sql`AND kind=${q.kind}`:sql``}
+      ${q.urgency==='overdue'?sql`AND due<${q.asOf}`:q.urgency==='due_today'?sql`AND due=${q.asOf}`:
+        q.urgency==='due_soon'?sql`AND due>${q.asOf}`:sql``}
       ${q.after?sql`AND (due,rank,id)>(${q.after.due},${q.after.rank},${q.after.id})`:sql``}
     ORDER BY due,rank,id LIMIT 101`);
   const page=result.rows.slice(0,100);
   const rows=page.map(({rank:_,...row})=>({...row,sourceReference:row.sourceReference||null,
-    urgency:row.due<q.asOf?'overdue':row.due===q.asOf?'due_today':'due_soon'}));
+    urgency:permitExceptionUrgency(row.due,q.asOf)}));
   const last=page.at(-1);
   const next=last&&result.rows.length>100?{due:last.due,rank:last.rank,id:last.id}:null;
   return {asOf:q.asOf,through,rows,next,manager:scope.manager};

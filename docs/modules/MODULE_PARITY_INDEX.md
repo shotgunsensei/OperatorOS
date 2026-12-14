@@ -1,3 +1,7 @@
+## 2026-12-14 - Permit scoped deadline windows
+
+Permit exception triage supports the three deadline windows with scoped stable paging. Signed workers still see only assigned corrections and can open the original job. PW-18 remains partial; this is internal triage, not an authority deadline or reminder.
+
 ## 2026-12-14 - Church verifies internal newcomer task owners
 
 Internal Church newcomer intake verifies one known active team owner before recording the opaque reference and due date. No newcomer email, outreach, module grant or portal. CH-14 remains partial.

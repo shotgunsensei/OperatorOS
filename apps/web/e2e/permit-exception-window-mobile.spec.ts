@@ -1,0 +1,69 @@
+import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
+
+const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
+test('Permit staff triage deadline windows on a phone without mixing access across pages',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const origin='https://permit-exception.invalid',tenant='synthetic-tenant',endpoint='/api/modules/permit-warranty/exception-desk';
+  const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {ConstructionExceptionDesk} from './src/components/industry/ConstructionExceptionDesk';
+    localStorage.setItem('activeTenantId','${tenant}');
+    createRoot(document.getElementById('root')).render(<ConstructionExceptionDesk tenantId="${tenant}" canManage={true}
+      open={row=>document.body.dataset.opened=row.id}/>);
+  `},write:false,bundle:true,format:'iife',platform:'browser',outdir:'permit-exception-window-fixture',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+  const script=built.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
+  let manager=true,all=0,paged=0,today=0;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+    if(url.pathname!==endpoint)return route.abort();
+    expect(request.method()).toBe('GET');
+    expect(request.headers()['x-tenant-id']).toBe(tenant);
+    const params=url.searchParams,asOf=params.get('asOf')!;
+    const through=new Date(Date.parse(asOf+'T00:00:00Z')+7*86400000).toISOString().slice(0,10);
+    const counts={jobId:'job',jobTitle:'Synthetic job',status:'assigned',sourceReference:null};
+    const claim={...counts,id:'claim',title:'Warranty due today',kind:'warranty',due:asOf,urgency:'due_today'};
+    const repair={...counts,id:'repair',title:'My assigned repair',kind:'correction',due:asOf,urgency:'due_today'};
+    if(params.has('afterId')){
+      expect(params.get('afterId')).toBe('claim');
+      expect(params.get('afterDate')).toBe(asOf);
+      expect(params.get('afterRank')).toBe('2');
+      paged++;manager=false;
+      return route.fulfill({json:{asOf,through,manager,rows:[repair],next:null}});
+    }
+    if(params.get('urgency')==='due_today'){
+      today++;expect(params.has('afterId')).toBe(false);
+      return route.fulfill({json:{asOf,through,manager,rows:[manager?claim:repair],next:null}});
+    }
+    expect(params.has('urgency')).toBe(false);
+    all++;
+    return route.fulfill({json:{asOf,through,manager,rows:[manager?claim:repair],next:manager?{due:asOf,rank:2,id:'claim'}:null}});
+  });
+  await page.goto(origin);
+  await page.addScriptTag({content:script});
+  const desk=page.getByRole('region',{name:'Cross-job exception desk'});
+  const window=desk.getByLabel('Deadline window');
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toBeVisible();
+  await window.selectOption('due_today');
+  await expect.poll(()=>today).toBe(1);
+  await expect(desk.getByRole('button',{name:'Open Warranty due today in Synthetic job'})).toBeEnabled();
+  await expect(desk.getByRole('button',{name:'Load more exceptions'})).toHaveCount(0);
+  await window.selectOption('');
+  await desk.getByRole('button',{name:'Load more exceptions'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Access or the deadline view changed.');
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
+  await expect(desk.getByRole('heading',{name:'My assigned repair'})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Refresh exceptions'}).click();
+  await expect(desk.getByRole('heading',{name:'My assigned repair'})).toBeVisible();
+  await expect(desk.getByLabel('Show exceptions')).toHaveCount(0);
+  await expect(desk.getByRole('heading',{name:'Warranty due today'})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Open My assigned repair in Synthetic job'}).click();
+  await expect(page.locator('body')).toHaveAttribute('data-opened','repair');
+  expect({all,today,paged}).toEqual({all:3,today:1,paged:1});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

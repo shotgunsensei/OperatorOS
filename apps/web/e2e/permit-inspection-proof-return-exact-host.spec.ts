@@ -183,6 +183,24 @@ test('signed Permit worker replaces returned exact inspection proof while author
     async function recordAndSubmit(title:string,reference:string,expectedVersion:number,loseResponse=false){
       const technicianPage=await useTechnician();
       const workerBoard=await board(technicianPage);
+      if(expectedVersion===assigned.version){
+        await technicianPage.getByRole('button',{name:'Job exceptions',exact:true}).click();
+        const exceptions=technicianPage.getByRole('region',{name:'Cross-job exception desk',exact:true});
+        const window=exceptions.getByLabel('Deadline window');
+        await expect(window).toBeEnabled();
+        const [read]=await Promise.all([technicianPage.waitForResponse(res=>{
+          const url=new URL(res.url());
+          return url.pathname==='/api/modules/permit-warranty/exception-desk'&&url.searchParams.get('urgency')==='due_soon';
+        }),window.selectOption('due_soon')]);
+        expect(read.status()).toBe(200);
+        expect(read.request().method()).toBe('GET');
+        expect(read.headers()['cache-control']).toContain('no-store');
+        await expect(exceptions.getByLabel('Show exceptions')).toHaveCount(0);
+        expect(await read.json()).toMatchObject({manager:false,rows:[{id:assigned.id,jobId:job.id,kind:'correction',status:'assigned',urgency:'due_soon'}]});
+        await exceptions.getByRole('button',{name:/Open Synthetic failed bracket inspection in Synthetic inspection proof revision job/}).click();
+        await expect(exceptions).toHaveCount(0);
+        await expect(workerBoard).toBeVisible();
+      }
       await expect(workerBoard.getByRole('button',{name:'Review this repair for reinspection',exact:true})).toHaveCount(0);
       const card=visibleInspection(technicianPage);
       const evidenceDesk=card.locator('details').filter({has:technicianPage.getByText(/^Field evidence \(/)});

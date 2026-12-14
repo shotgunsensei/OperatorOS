@@ -4321,7 +4321,7 @@
       "type": "apiRoute",
       "key": "GET '/v1/modules/'+slug+'/exception-desk'",
       "source": "apps/api/src/routes/construction-exception-desk-routes.ts",
-      "line": 18,
+      "line": 20,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -37399,7 +37399,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
-      "line": 27,
+      "line": 28,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37407,7 +37407,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
-      "line": 36,
+      "line": 38,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37415,7 +37415,15 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
-      "line": 75,
+      "line": 71,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
+      "line": 83,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37423,7 +37431,31 @@
     },
     {
       "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
-      "line": 94,
+      "line": 84,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
+      "line": 88,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
+      "line": 102,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/ConstructionExceptionDesk.tsx",
+      "line": 106,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

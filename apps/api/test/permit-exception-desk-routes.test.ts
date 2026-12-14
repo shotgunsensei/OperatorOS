@@ -97,6 +97,17 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     assert.deepEqual(results.rows.map((x:{id:string;urgency:string;status:string})=>[x.id,x.urgency,x.status]),[
       [c.c.id,'overdue','submitted'],[crew.id,'overdue','blocked'],[claim.id,'due_today','reported'],[otherWorker.c.id,'due_soon','assigned'],
     ]);
+    const byUrgency=async(user:Actor,urgency:string,extra='')=>expectStatus(
+      await call(user,'GET',endpoint+'&urgency='+urgency+extra),200).rows.map((row:{id:string})=>row.id);
+    assert.deepEqual(await byUrgency(owner,'overdue'),[c.c.id,crew.id]);
+    assert.deepEqual(await byUrgency(owner,'due_today'),[claim.id]);
+    assert.deepEqual(await byUrgency(owner,'due_soon'),[otherWorker.c.id]);
+    assert.deepEqual(await byUrgency(staff,'overdue'),[c.c.id]);
+    assert.deepEqual(await byUrgency(staff,'due_today'),[]);
+    assert.deepEqual(await byUrgency(staff,'overdue','&kind=crew'),[]);
+    assert.deepEqual(await byUrgency(unassigned,'due_soon'),[otherWorker.c.id]);
+    expectStatus(await call(owner,'GET',endpoint+'&urgency=unknown'),400);
+    expectStatus(await call(owner,'GET',endpoint+'&urgency=due_today&afterDate=2026-12-10&afterRank=1&afterId='+c.c.id),400);
     assert.equal(results.rows[0].jobId,a.id);
     assert.equal(results.rows[0].sourceReference,'REF-ASSIGNED');
     assert.ok(!JSON.stringify(results).match(/customer phone|expose notes|Sensitive synthetic|Private operational|REF-OTHER-TENANT/));
@@ -128,6 +139,11 @@ test('signed cross-job desk sorts real deadlines and only reveals own correction
     assert.equal(two.rows.length,2);
     assert.equal(two.next,null);
     assert.equal(new Set([...one.rows,...two.rows].map((row:{id:string})=>row.id)).size,102);
+    const overdue=expectStatus(await call(owner,'GET',endpoint+'&kind=crew&urgency=overdue'),200);
+    assert.equal(overdue.rows.length,100);assert.ok(overdue.next);
+    const tail=await byUrgency(owner,'overdue','&kind=crew&afterDate='+overdue.next.due+'&afterRank='+overdue.next.rank+'&afterId='+overdue.next.id);
+    assert.equal(tail.length,2);
+    assert.deepEqual(await byUrgency(owner,'due_today'),[claim.id]);
   }finally{
     await app.close();
     for(const membership of memberships){
