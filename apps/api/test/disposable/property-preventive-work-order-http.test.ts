@@ -262,6 +262,36 @@ test('signed preventive action creates one ordinary internal work order with exa
     const work=(await databasePool.query('SELECT status,data FROM module_workflow_items WHERE tenant_id=$1 AND id=$2',[tenant,workId])).rows[0];
     assert.deepEqual([work.status,work.data.priority,work.data.dueDate,work.data.assignee,work.data.scheduledDate],['reported','standard',followUpOn,null,null]);
     assert.doesNotMatch(JSON.stringify(work),new RegExp(observation));
+    const correctiveReceipt=submittedCorrection[0].json();
+    const reported=(await api.inject({method:'GET',url:nativePath,headers:signed(manager)})).json().records
+      .find((row:{id:string})=>row.id===workId);
+    assert.ok(reported,'the exact corrective order is reachable in the native maintenance board');
+    const stage=(actor:FixtureUser,expectedVersion:number,status:string,data:Record<string,string|null>,tenantId=tenant)=>
+      api.inject({method:'PATCH',url:nativePath+'/'+workId,headers:signed(actor,tenantId),payload:{expectedVersion,status,data}});
+    const assigned=await stage(manager,reported.version,'assigned',{assignee:'Synthetic maintenance crew'});
+    assert.equal(assigned.statusCode,200,assigned.body);
+    const scheduled=await stage(manager,assigned.json().version,'scheduled',{scheduledDate:followUpOn});
+    assert.equal(scheduled.statusCode,200,scheduled.body);
+    const resolution='Synthetic latch resecured and cycled twice.';
+    const submitted=await stage(manager,scheduled.json().version,'awaiting_acceptance',{resolution});
+    assert.equal(submitted.statusCode,200,submitted.body);
+    const reviewNote='Synthetic reviewer observed proper gate operation.';
+    assert.equal((await stage(reviewer,scheduled.json().version,'accepted',{reviewNote})).statusCode,409);
+    assert.equal((await stage(outsider,submitted.json().version,'accepted',{reviewNote},outsider.currentTenantId)).statusCode,404);
+    const accepted=await stage(reviewer,submitted.json().version,'accepted',{reviewNote});
+    assert.equal(accepted.statusCode,200,accepted.body);
+    assert.equal(accepted.json().id,workId);
+    assert.equal(accepted.json().version,submitted.json().version+1);
+    assert.equal(accepted.json().status,'accepted');
+    assert.deepEqual([accepted.json().data.unitId,accepted.json().data.resolution,accepted.json().data.reviewNote],
+      [unit.id,resolution,reviewNote]);
+    assert.equal((await origin(manager,workId,submitted.json().version)).statusCode,404);
+    const acceptedOrigin=await origin(reviewer,workId,accepted.json().version);
+    assert.equal(acceptedOrigin.statusCode,200,acceptedOrigin.body);
+    assert.deepEqual(acceptedOrigin.json(),{workOrderId:workId,workVersion:accepted.json().version,
+      unitId:unit.id,planId:correctivePlan,dueOn:correctiveDue,sourceDigest:correctiveReceipt.sourceDigest,workState:'accepted'});
+    assert.doesNotMatch(acceptedOrigin.body,new RegExp(observation));
+    assert.deepEqual((await correction('GET',manager)).json().receipt,correctiveReceipt);
     assert.equal((await call('GET','',manager)).json().plans.find((row:{id:string})=>row.id===correctivePlan).nextDue,days(13));
     const oldCompletion=(await call('GET','/'+correctivePlan+'/completions',manager)).json().checks[0];
     assert.equal(oldCompletion.observation,observation);

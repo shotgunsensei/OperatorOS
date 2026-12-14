@@ -216,6 +216,19 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
     const [returnWrite]=await Promise.all([waitForWrite(ownerPage),form.getByRole('button',{name:'Record original item return'}).click()]);
     expect(returnWrite.status(),await returnWrite.text()).toBe(201);
     const originalReturn=(await returnWrite.json()).id;
+    // A lost confirmation must not reverse the consignor balance twice.
+    const originalCommand=returnWrite.request().postDataJSON();
+    const replay=await api(ownerPage,'POST',operationsPath,tenant,originalCommand);
+    expect(replay.status,replay.body).toBe(200);
+    expect(JSON.parse(replay.body).id).toBe(originalReturn);
+
+    // Even a valid second line cannot use the first line's external refund evidence.
+    const reusedEvidence=await api(ownerPage,'POST',operationsPath,tenant,{
+      ...originalCommand,data:{...originalCommand.data,stockId:keptId,expectedVersion:retained.version,
+        refundedItemCents:2001,refundReference:refundReference.toLowerCase()},
+    });
+    expect(reusedEvidence.status,reusedEvidence.body).toBe(409);
+    expect(reusedEvidence.body).toContain('This refund reference already identifies a different recorded return.');
     const quarantinePath=operationsPath+'/return-quarantine/'+originalReturn;
     const ownQuarantine=await api(ownerPage,'GET',quarantinePath,tenant);
     expect(ownQuarantine.status,ownQuarantine.body).toBe(200);
