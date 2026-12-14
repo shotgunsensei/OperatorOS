@@ -59,6 +59,15 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
        excludes:{issue:0,visit:complete?0:1,adjustment:0},invalidTotals:false,issuedCredits:5,
        openingCredits:complete?5:null,closingCredits:complete?3:null,currentUnallocated:complete?3:null}});
    }
+   if(u.pathname.endsWith('/visit-time-export-scope')){
+     expect(r.request().method()).toBe('GET');
+     const snapshot=rows.find(row=>row.kind==='visit_time_export_review'&&row.id===u.searchParams.get('id'));
+     if(!session?.manager||!snapshot||String(snapshot.version)!==u.searchParams.get('expectedVersion')||
+       ['workerId','from','through'].some(key=>snapshot.data[key]!==u.searchParams.get(key))||snapshot.data.state!=='recorded')
+       return r.fulfill({status:404,json:{error:'Not verified'}});
+     const {from,through,state,snapshotJson,unplaced}=snapshot.data;
+     return r.fulfill({json:{id:snapshot.id,version:snapshot.version,from,through,state,snapshotJson,unplaced}});
+   }
    if(u.pathname.endsWith('/practice-export-scope')){
      expect(r.request().method()).toBe('GET');
      const kind=u.searchParams.get('kind'),record=rows.find(row=>row.id===u.searchParams.get('id')&&row.kind===kind);
@@ -2600,6 +2609,12 @@ test('Pet manager downloads clean exact duration handoff without names or writes
   const result=await downloaded;
   expect(result.suggestedFilename()).toBe('pet-verified-visit-duration-2027-06-10-to-2027-06-11.csv');
   expect(await readFile((await result.path())!, 'utf8')).toBe('service_date,verified_visit_count,observed_duration_ms\r\n2027-06-10,1,1801250\r\n2027-06-11,2,2450001\r\n');
+  let extraDownloads=0;
+  page.on('download',()=>{extraDownloads++;});
+  await page.route('**/visit-time-export-scope?*',route=>route.fulfill({status:404,json:{error:'Not verified'}}));
+  await handoff.click();
+  await expect(report.getByRole('alert')).toContainText('No file was downloaded.');
+  expect(extraDownloads).toBe(0);
   expect(writes).toEqual([]);
   await openFixture(page,'pet',records,{userId:'synthetic-member',manager:false});
   await expect(handoff).toHaveCount(0);

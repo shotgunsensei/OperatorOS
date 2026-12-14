@@ -33,3 +33,12 @@ export function cleanVisitDurationHandoffCsv(snapshot:{state?:unknown;unplaced?:
   return ['service_date,verified_visit_count,observed_duration_ms',
     ...days.map(([date,count,ms])=>[date,count,ms].join(','))].join('\r\n')+'\r\n';
 }
+
+export function verifyFrozenVisitTimeExport(expected:{id:string;version:number;data:Record<string,unknown>},received:unknown,clean:boolean){
+  if(!received||typeof received!=='object')return null;
+  const row=received as Record<string,unknown>,data=expected.data;
+  if(row.id!==expected.id||row.version!==expected.version||row.state!=='recorded'||row.state!==data.state||
+    row.from!==data.from||row.through!==data.through||row.snapshotJson!==data.snapshotJson||row.unplaced!==data.unplaced||
+    typeof row.unplaced!=='number'||!Number.isSafeInteger(row.unplaced)||row.unplaced<0)return null;
+  return clean?cleanVisitDurationHandoffCsv(row):timeSnapshotCsv(row.snapshotJson);
+}

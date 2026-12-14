@@ -991,6 +991,7 @@
         "GET path + '/practice-export-scope'",
         "GET path + '/worker-coverage'",
         "GET path+'/renewal-receipt'",
+        "GET path+'/visit-time-export-scope'",
         "GET prepPath",
         "GET prepPath+'/lane-sheet/:lane'",
         "GET proof.pair",
@@ -8647,7 +8648,7 @@
       "type": "apiRoute",
       "key": "GET path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 470,
+      "line": 496,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8682,42 +8683,42 @@
       "type": "apiRoute",
       "key": "GET path + '/care-recovery-scope'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 325,
+      "line": 326,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/class-readiness'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 433,
+      "line": 459,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/eligibility-desk'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 451,
+      "line": 477,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/package-reconciliation'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 413,
+      "line": 439,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/practice-export-scope'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 345,
+      "line": 346,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
       "type": "apiRoute",
       "key": "GET path + '/worker-coverage'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 308,
+      "line": 309,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -8731,7 +8732,14 @@
       "type": "apiRoute",
       "key": "GET path+'/renewal-receipt'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 382,
+      "line": 383,
+      "ownerCapabilityId": "platform-workspace-runtime"
+    },
+    {
+      "type": "apiRoute",
+      "key": "GET path+'/visit-time-export-scope'",
+      "source": "apps/api/src/routes/industry-operations-routes.ts",
+      "line": 414,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -10159,7 +10167,7 @@
       "type": "apiRoute",
       "key": "PATCH path + '/:id'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 674,
+      "line": 700,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14303,7 +14311,7 @@
       "type": "apiRoute",
       "key": "POST path",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 495,
+      "line": 521,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -14352,7 +14360,7 @@
       "type": "apiRoute",
       "key": "POST path + '/worker-lookup'",
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 460,
+      "line": 486,
       "ownerCapabilityId": "platform-workspace-runtime"
     },
     {
@@ -27663,7 +27671,7 @@
     },
     {
       "source": "apps/api/src/routes/industry-operations-routes.ts",
-      "line": 648,
+      "line": 674,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44679,7 +44687,23 @@
     },
     {
       "source": "apps/web/src/components/industry/PetObservedTimeExport.tsx",
-      "line": 40,
+      "line": 36,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetObservedTimeExport.tsx",
+      "line": 38,
+      "term": "throw new Error",
+      "classification": "fail-closed-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Explicit validation, integrity, or unavailable-state guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PetObservedTimeExport.tsx",
+      "line": 59,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44687,7 +44711,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetObservedTimeExport.tsx",
-      "line": 43,
+      "line": 62,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -44695,7 +44719,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetObservedTimeExport.tsx",
-      "line": 64,
+      "line": 83,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

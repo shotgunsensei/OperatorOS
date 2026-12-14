@@ -1,9 +1,9 @@
 'use client';
 
-import {useState,type CSSProperties} from 'react';
+import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
-import {timeSnapshotCsv,timeSnapshotDays,cleanVisitDurationHandoffCsv} from './pet-observed-time-csv';
+import {timeSnapshotCsv,timeSnapshotDays,cleanVisitDurationHandoffCsv,verifyFrozenVisitTimeExport} from './pet-observed-time-csv';
 import {getActiveTenantId} from '@/lib/auth';
 
 type Store=ReturnType<typeof useIndustryRecords>;
@@ -22,11 +22,29 @@ function Saved({receipt,canDownload}:{receipt:IndustryRecord;canDownload:boolean
   const data=receipt.data, csv=data.state==='recorded'?timeSnapshotCsv(data.snapshotJson):null;
   const grouped=timeSnapshotDays(data.snapshotJson);
   const handoff=cleanVisitDurationHandoffCsv(data);
-  function download(contents:string|null,prefix:string){
-    if(!contents||!canDownload||getActiveTenantId()!==receipt.tenantId)return;
-    const url=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));
-    const link=document.createElement('a');link.href=url;link.download=prefix+data.from+'-to-'+data.through+'.csv';
-    link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const [busy,setBusy]=useState(false),[downloadError,setDownloadError]=useState('');
+  const pending=useRef<AbortController|null>(null);
+  useEffect(()=>{setBusy(false);return ()=>{pending.current?.abort();pending.current=null;};},[canDownload,receipt.id,receipt.version]);
+  async function download(clean:boolean,prefix:string){
+    if(!(clean?handoff:csv)||!canDownload||pending.current||getActiveTenantId()!==receipt.tenantId)return;
+    const controller=new AbortController();pending.current=controller;setBusy(true);setDownloadError('');
+    try{
+      const query=new URLSearchParams({id:receipt.id,expectedVersion:String(receipt.version),workerId:String(data.workerId),
+        from:String(data.from),through:String(data.through)});
+      const res=await fetch('/api/modules/pet-service-manager/industry-operations/visit-time-export-scope?'+query,
+        {headers:{'X-Tenant-Id':receipt.tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!res.ok)throw new Error();
+      const contents=verifyFrozenVisitTimeExport(receipt,await res.json(),clean);
+      if(!contents)throw new Error();
+      if(controller.signal.aborted||getActiveTenantId()!==receipt.tenantId)return;
+      const url=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));
+      const link=document.createElement('a');link.href=url;link.download=prefix+data.from+'-to-'+data.through+'.csv';
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch{
+      if(!controller.signal.aborted)setDownloadError('The exact snapshot or manager access could not be verified. No file was downloaded.');
+    }finally{
+      if(pending.current===controller){pending.current=null;setBusy(false);}
+    }
   }
   return <article aria-label="Saved operational time snapshot" style={css.panel}>
     <strong>{data.from} to {data.through} · {data.state==='recorded'?'Recorded evidence':'No verified time to export'}</strong>
@@ -37,11 +55,12 @@ function Saved({receipt,canDownload}:{receipt:IndustryRecord;canDownload:boolean
     {typeof data.unplaced==='number'&&data.unplaced>0&&<p>Cannot group {data.unplaced} record(s) by service date. They are excluded from the file.</p>}
     {grouped?.map(([date,count,ms,excluded])=><p style={{margin:0}} key={date}>{date} · {count} verified visit(s) ·
       {' '+Math.floor(ms/60000)+' whole observed minute(s)'}{ms%60000?' + '+ms%60000+' ms':''} · {excluded} excluded</p>)}
-    {csv&&<div><button type="button" style={buttonStyles.secondary} disabled={!canDownload}
-      onClick={()=>download(csv,'pet-visit-time-')}>Download verified-time CSV</button></div>}
+    {downloadError&&<p role="alert">{downloadError}</p>}
+    {csv&&<div><button type="button" style={buttonStyles.secondary} disabled={!canDownload||busy}
+      onClick={()=>void download(false,'pet-visit-time-')}>Download verified-time CSV</button></div>}
     {handoff?<div>
-      <button type="button" style={buttonStyles.secondary} disabled={!canDownload}
-        onClick={()=>download(handoff,'pet-verified-visit-duration-')}>Download clean duration handoff CSV</button>
+      <button type="button" style={buttonStyles.secondary} disabled={!canDownload||busy}
+        onClick={()=>void download(true,'pet-verified-visit-duration-')}>Download clean duration handoff CSV</button>
       <p style={css.quiet}>Exact verified visit duration only. No names, pay rates, shift totals, or payroll instructions.</p>
     </div>:data.state==='recorded'&&<p style={css.quiet}>A clean duration handoff needs a verified snapshot with no exclusions or unplaced records. Review the exceptions before sharing time evidence.</p>}
   </article>;

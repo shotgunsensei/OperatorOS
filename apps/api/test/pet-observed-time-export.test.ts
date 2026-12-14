@@ -65,6 +65,18 @@ test('signed operational visit-time snapshots freeze exact evidence and exclude 
     const frozen=race.find(r=>r.statusCode===201)!.json();
     assert.equal(frozen.data.state,'recorded');assert.equal(frozen.data.reviewedBy,manager.id);
     assert.deepEqual(JSON.parse(frozen.data.snapshotJson),[[day,1,1801250,1]]);
+    const scoped=(patch:Record<string,string>={},actor=manager,workspace=tenantId)=>req('GET',ops+'/visit-time-export-scope?'+
+      new URLSearchParams({id:frozen.id,expectedVersion:String(frozen.version),workerId:manager.id,from:day,through:day,...patch}),
+      actor,undefined,workspace);
+    const verified=await scoped();
+    assert.equal(verified.headers['cache-control'],'private, no-store');
+    assert.deepEqual(check(verified,200),{id:frozen.id,version:frozen.version,from:day,through:day,state:'recorded',
+      snapshotJson:frozen.data.snapshotJson,unplaced:0});
+    check(await scoped({expectedVersion:String(frozen.version+1)}),404);
+    check(await scoped({workerId:viewer.id}),404);
+    check(await scoped({through:'2027-06-11'}),404);
+    check(await scoped({},otherManager,otherManager.currentTenantId),404);
+    check(await scoped({},viewer),404);
     const csv=timeSnapshotCsv(frozen.data.snapshotJson);
     assert.equal(csv,'service_date,verified_visits,whole_observed_minutes,remaining_observed_milliseconds,excluded_visits\r\n2027-06-10,1,30,1250,1\r\n');
     assert.doesNotMatch(csv!,/PRIVATE|Synthetic Moss|payroll|[a-f0-9-]{36}/);
@@ -81,6 +93,7 @@ test('signed operational visit-time snapshots freeze exact evidence and exclude 
     assert.equal(timeSnapshotCsv(changed.data.snapshotJson),null);
     const [stillFrozen]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,frozen.id));
     assert.equal(stillFrozen.data.snapshotJson,frozen.data.snapshotJson);
+    assert.equal(check(await scoped(),200).snapshotJson,frozen.data.snapshotJson);
     assert.equal(stillFrozen.data.evidenceDigest,frozen.data.evidenceDigest);
     const [unchangedVisit]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,first.id));
     assert.equal(unchangedVisit.version,first.version);

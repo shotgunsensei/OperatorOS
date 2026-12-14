@@ -9,6 +9,7 @@ import { registerChurchRosterDuplicateReviewRoutes } from './church-roster-dupli
 import { registerChurchResourceReplacementRoutes } from './church-resource-replacement-routes.js';
 import { registerChurchCoverageReviewRoutes } from './church-coverage-review-routes.js';
 import {petRenewalReceipt} from '../lib/industry/pet-renewal-receipt.js';
+import {boundedPetTimeDates} from '../lib/industry/pet-observed-time-export.js';
 import {readPetPackageReconciliation,validPetPackagePeriod} from '../lib/industry/pet-package-reconciliation.js';
 import { registerChurchResourceAlternativeRoutes } from './church-resource-alternative-routes.js';
 import {readPetClassReadiness} from '../lib/industry/pet-class-readiness.js';
@@ -408,6 +409,31 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         }catch{
           request.log.error('Pet renewal receipt unavailable');
           return reply.code(503).send({error:'Renewal evidence could not be checked. No credits were issued by this check.'});
+        }
+      });
+      app.get(path+'/visit-time-export-scope',{preHandler:readGuards},async(request,reply)=>{
+        reply.header('Cache-Control','private, no-store');
+        const hidden={error:'Exact visit-time snapshot not found.'};
+        if(!hasManagerAccess(request))return reply.code(404).send(hidden);
+        const version=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(n=>n<=2147483646);
+        const parsed=z.object({id:idSchema,workerId:idSchema,expectedVersion:version,from:z.string(),through:z.string()}).strict()
+          .refine(row=>boundedPetTimeDates(row.from,row.through)).safeParse(request.query);
+        if(!parsed.success)return reply.code(400).send({error:'Choose the exact saved time snapshot and date range.'});
+        const {tenantId}=(request as any).tenantContext as {tenantId:string};
+        const {id,workerId,expectedVersion,from,through}=parsed.data;
+        try{
+          const [record]=await db.select({id:items.id,version:items.version,data:items.data}).from(items).where(and(
+            ...scope(tenantId,slug),eq(items.itemType,typeName('visit_time_export_review')),eq(items.id,id),
+            eq(items.version,expectedVersion),eq(items.status,'recorded'),
+            sql`${items.data}->>'workerId'=${workerId} and ${items.data}->>'from'=${from} and ${items.data}->>'through'=${through}`)).limit(1);
+          if(!record||record.data.state!=='recorded'||typeof record.data.snapshotJson!=='string'||
+            record.data.snapshotJson.length>1250||typeof record.data.unplaced!=='number'||
+            !Number.isSafeInteger(record.data.unplaced)||record.data.unplaced<0)return reply.code(404).send(hidden);
+          return {id:record.id,version:record.version,from,through,state:'recorded',snapshotJson:record.data.snapshotJson,
+            unplaced:record.data.unplaced};
+        }catch{
+          request.log.error('Pet visit-time snapshot export unavailable');
+          return reply.code(503).send({error:'Current download scope could not be verified.'});
         }
       });
       app.get(path + '/package-reconciliation', {preHandler:readGuards}, async (request,reply) => {
