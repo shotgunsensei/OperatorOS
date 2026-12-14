@@ -10,7 +10,9 @@ const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisf
 const field={width:'100%',minHeight:44,boxSizing:'border-box',background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 const actions={request:'Request expedite',approve:'Approve expedite',withdraw:'Withdraw expedite'} as const;
 
-export default function FoodTruckKitchenExpedite({tenant,active,ticket,refresh}:{tenant:string;active:FoodKitchenLane;ticket:FoodKitchenTicket;refresh:()=>void}){
+export default function FoodTruckKitchenExpedite({tenant,active,ticket,currentView,isCurrent,refresh}:{
+  tenant:string;active:FoodKitchenLane;ticket:FoodKitchenTicket;currentView:boolean;isCurrent:()=>boolean;refresh:()=>void;
+}){
   const [report,setReport]=useState<FoodKitchenExpedite|null>(null);
   const [pending,setPending]=useState<FoodKitchenExpediteInput|null>(null);
   const [mode,setMode]=useState<FoodKitchenExpediteAction>('request');
@@ -18,9 +20,9 @@ export default function FoodTruckKitchenExpedite({tenant,active,ticket,refresh}:
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const lock=useRef(false);
-  const disabled=busy||!!pending;
+  const disabled=busy||!!pending||!currentView;
   const run=async(task:()=>Promise<void>)=>{
-    if(lock.current)return;lock.current=true;setBusy(true);setError('');
+    if(lock.current||!currentView||!isCurrent())return;lock.current=true;setBusy(true);setError('');
     try{await task();}catch(e){setError(e instanceof Error?e.message:'Could not verify the expedite decision.');}
     finally{lock.current=false;setBusy(false);}
   };
@@ -61,7 +63,8 @@ export default function FoodTruckKitchenExpedite({tenant,active,ticket,refresh}:
       <p>Two managers must confirm priority. One active ticket per lane can be prioritized. This does not send work to another lane, skip prep checks, or mark the order ready.</p>
       {error&&<p role="alert">{error}</p>}
       {notice&&<p role="status">{notice}</p>}
-      {pending&&<button type="button" style={button} disabled={busy} onClick={()=>save(pending)}>Retry original expedite decision</button>}
+      {!currentView&&<p role="status">Rechecking this lane before allowing an expedite action.</p>}
+      {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={()=>save(pending)}>Retry original expedite decision</button>}
       <button type="button" style={button} disabled={disabled} onClick={()=>void run(load)}>{report?'Refresh expedite audit':'Load expedite audit'}</button>
       {report&&<>
         {!report.eligible&&<p>This is not a currently eligible paid active ticket.</p>}

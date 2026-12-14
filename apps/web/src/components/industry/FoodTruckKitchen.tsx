@@ -45,7 +45,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
       <button type="button" style={button} onClick={()=>load()}>Refresh prep lanes</button>
       {lobby?.nextCursor&&<button type="button" style={button} onClick={()=>load(lobby.nextCursor!)}>More stations</button>}
     </div>
-    {active&&<Queue key={key(active)} tenant={tenant} active={active} canManage={canManage}/>}
+    {active&&<Queue key={tenant+':'+key(active)} tenant={tenant} active={active} canManage={canManage}/>}
   </section>;
 }
 
@@ -68,6 +68,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const firstHeading=useRef<HTMLHeadingElement|null>(null);
   const [focusTarget,setFocusTarget]=useState<string|null>(null);
   const currentView=viewGeneration===refresh&&!offline;
+  const isCurrent=()=>fresh.current&&navigator.onLine;
   const first=view?.tickets[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
@@ -85,7 +86,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
     window.addEventListener('offline',lost);window.addEventListener('online',restored);
     if(!navigator.onLine)lost();
-    return()=>{window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+    return()=>{fresh.current=false;window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
   },[]);
   useEffect(()=>{
     if(offline)return;
@@ -173,8 +174,9 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         {line.modifiers.length>0&&<div>{line.modifiers.join(' · ')}</div>}
         {line.allergyNotes&&<div><strong>Allergy note:</strong> {line.allergyNotes}</div>}
       </li>)}</ul>
-      {canManage&&state==='active'&&currentView&&<FoodTruckKitchenExpedite tenant={tenant} active={active} ticket={ticket}
-        refresh={()=>go(null,false,true)}/>}
+      {canManage&&state==='active'&&!offline&&<FoodTruckKitchenExpedite key={exactIdentity(ticket)}
+        tenant={tenant} active={active} ticket={ticket} currentView={currentView} isCurrent={isCurrent}
+        refresh={()=>{if(isCurrent())go(null,false,true);}}/>}
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
         <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
         <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>

@@ -40959,7 +40959,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 155,
+      "line": 156,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40967,23 +40967,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 159,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 179,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 180,
+      "line": 160,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -40999,7 +40983,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 245,
+      "line": 182,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41007,7 +40991,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 251,
+      "line": 183,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41015,7 +40999,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
-      "line": 252,
+      "line": 247,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41030,8 +41014,16 @@
       "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
-      "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 21,
+      "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
+      "line": 254,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckKitchen.tsx",
+      "line": 255,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41039,7 +41031,15 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 53,
+      "line": 23,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
+      "line": 55,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -41047,7 +41047,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 64,
+      "line": 67,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41055,7 +41055,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 65,
+      "line": 68,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41063,7 +41063,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 65,
+      "line": 68,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41071,7 +41071,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 71,
+      "line": 74,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41079,7 +41079,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 71,
+      "line": 74,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41087,7 +41087,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 76,
+      "line": 79,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41095,7 +41095,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 76,
+      "line": 79,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41103,7 +41103,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 76,
+      "line": 79,
       "term": "placeholder",
       "classification": "input-guidance",
       "status": "ACTIVE_AND_PROVEN",
@@ -41111,7 +41111,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 77,
+      "line": 80,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -41119,7 +41119,7 @@
     },
     {
       "source": "apps/web/src/components/industry/FoodTruckKitchenExpedite.tsx",
-      "line": 77,
+      "line": 80,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",

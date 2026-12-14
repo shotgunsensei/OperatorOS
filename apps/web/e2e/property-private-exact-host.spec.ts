@@ -17,28 +17,34 @@ async function requestJson(page:Page,tenant:string,path:string,method='GET',body
   },{tenant,path,method,body});
 }
 
-test('HOA exact-host resident uses private receipts without opening the general board',async({page,request,browser,context})=>{
+test('HOA exact-host resident uses private receipts without opening the general board',async({page,request,browser,context},testInfo)=>{
   test.setTimeout(70_000);
   const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
   const residentEmail='hoa-resident-'+randomUUID()+'@example.test';
   const password='Hoa-Private-Disposable-842!';
+  // The guarded loopback TLS proxy represents two different synthetic devices.
+  const actorAddresses=['10.78.26.33','10.78.26.34'] as const;
   for(const [index,email] of [managerEmail,residentEmail].entries()){
     const res=await request.post(apiUrl+'/v1/auth/register',{headers:{
       host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
-      'x-forwarded-for':'10.78.26.'+(33+index),
+      'x-forwarded-for':actorAddresses[index],
     },data:{email,password,name:index?'Synthetic Resident':'Synthetic Manager'}});
     expect(res.status(),await res.text()).toBe(202);
   }
   const pg=new Client({connectionString:database.url});
   const residentContext=await browser.newContext({viewport:{width:390,height:844}});
-  await pg.connect();
+  let bodyFailed=false;
   let promoted=false;
   let moduleId:string|undefined;
   const permitted=new Set([rootUrl,app,'https://auth.operatoros.net']);
   try{
-    for(const c of [context,residentContext])await c.route('**/*',route=>
-      permitted.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    for(const [index,c] of [context,residentContext].entries())await c.route('**/*',route=>{
+      const browserRequest=route.request();
+      if(!permitted.has(new URL(browserRequest.url()).origin))return route.abort();
+      return route.continue({headers:{...browserRequest.headers(),'x-forwarded-for':actorAddresses[index]}});
+    });
+    await pg.connect();
     const {rows}=await pg.query<{id:string;current_tenant_id:string;email:string}>(
       'SELECT id,current_tenant_id,email FROM users WHERE email=ANY($1)',[[managerEmail,residentEmail]]);
     const manager=rows.find(row=>row.email===managerEmail)!;
@@ -114,9 +120,22 @@ test('HOA exact-host resident uses private receipts without opening the general 
       await expect(residentPage.getByText('Managed unit scheduling time zone',{exact:true})).toHaveCount(0);
     }
     expect(await residentPage.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  } catch(problem) {
+    bodyFailed=true;
+    throw problem;
   } finally {
-    await residentContext.close();
-    try {if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[moduleId]);}
-    finally {await pg.end();}
+    const [databaseCleanup,browserCleanup]=await Promise.allSettled([
+      (async()=>{
+        try {if(promoted)await pg.query("UPDATE modules SET status='coming_soon' WHERE id=$1 AND status='beta'",[moduleId]);}
+        finally {await pg.end();}
+      })(),
+      residentContext.close(),
+    ]);
+    const failures=[databaseCleanup,browserCleanup].filter(result=>result.status==='rejected');
+    if(failures.length){
+      if(databaseCleanup.status==='rejected')testInfo.annotations.push({type:'cleanup',description:'Disposable HOA database cleanup failed.'});
+      if(browserCleanup.status==='rejected')testInfo.annotations.push({type:'cleanup',description:'Synthetic HOA resident browser cleanup failed.'});
+      if(!bodyFailed&&testInfo.status!=='timedOut')throw new AggregateError(failures.map(result=>result.reason),'HOA fixture cleanup failed');
+    }
   }
 });

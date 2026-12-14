@@ -54,3 +54,79 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
   expect(writes).toEqual([{action:'ready',revision:3,commandId:expect.any(String)}]);
 });
+
+test('390px the exact expedite audit survives its queue refresh without enabling stale actions',async({page,context})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41995';
+  const tenant='synthetic-prep-expedite',station='station',drawerId='drawer',orderId='order-123456';
+  const stations='/api/modules/food-truck-ops/register/stations/',lanePath=stations+station+'/kitchen/hot';
+  const expedite=lanePath+'/tickets/'+drawerId+'/'+orderId+'/expedite';
+  const requests:unknown[]=[];
+  let requestStored=false,holdRefresh=false,refreshStarted=0;
+  let finishRefresh!:()=>void;const refreshHold=new Promise<void>(resolve=>{finishRefresh=resolve;});
+  const receipt={stationId:station,drawerId,orderId,lane:'hot',revision:1,ticketRevision:0,
+    action:'request',actorId:'fixture-manager',reason:'Synthetic priority review',actedAt:'2027-06-10T12:00:00Z'};
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Kitchen from './src/components/industry/FoodTruckKitchen';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Kitchen tenant={${JSON.stringify(tenant)}} canManage={true}/>);
+  `},bundle:true,write:false,outfile:'food-kitchen-expedite-lifetime.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(req.headers()['x-tenant-id']!==tenant)return route.abort();
+    if(url.pathname===stations+'kitchen'&&req.method()==='GET')return route.fulfill({json:{lanes:[
+      {stationId:station,label:'Test truck',lane:'hot'},{stationId:station,label:'Test truck',lane:'cold'}],nextCursor:null}});
+    if(url.pathname===lanePath&&req.method()==='GET'){
+      if(holdRefresh){refreshStarted++;await refreshHold;}
+      return route.fulfill({json:{tickets:[{drawerId,orderId,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:0,
+        lines:[{name:'Synthetic stew',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]}],next:null}});
+    }
+    if(url.pathname===stations+station+'/kitchen/cold'&&req.method()==='GET')return route.fulfill({json:{tickets:[],next:null}});
+    if(url.pathname===expedite&&req.method()==='PUT'){
+      requests.push(req.postDataJSON()); requestStored=true; return route.fulfill({status:201,json:receipt});
+    }
+    if(url.pathname===expedite&&req.method()==='GET'){
+      const current=requestStored?receipt:null;
+      if(current)holdRefresh=true;
+      return route.fulfill({json:{current,audit:current?[current]:[],revision:current?1:0,eligible:true,canApprove:false,ticketRevision:0}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});await page.goto(origin);
+  await page.addScriptTag({content:code.outputFiles[0].text});
+  const picker=page.getByLabel('Prep lane');
+  await picker.selectOption(station+':hot');
+  const queue=page.getByRole('region',{name:'Hot prep queue'});
+  const ticket=queue.getByRole('article').filter({hasText:'Ticket 123456'});
+  await ticket.getByText('Manager expedite review',{exact:true}).click();
+  const audit=ticket.getByRole('region',{name:'Manager expedite review'});
+  await audit.getByRole('button',{name:'Load expedite audit'}).click();
+  await audit.getByLabel('Private operational reason').fill(receipt.reason);
+  await audit.getByRole('button',{name:'Request expedite',exact:true}).click();
+  try{
+    await expect.poll(()=>refreshStarted).toBeGreaterThan(0);
+    await expect(audit.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
+    await expect(audit.getByRole('button',{name:'Withdraw expedite'})).toBeDisabled();
+    await expect(audit.getByRole('button',{name:'Refresh expedite audit'})).toBeDisabled();
+    await expect(audit.getByRole('button',{name:'Approve expedite',exact:true})).toHaveCount(0);
+    await expect(queue.getByRole('button',{name:'Mark ready'})).toBeDisabled();
+  }finally{finishRefresh();}
+  await expect(audit.getByRole('button',{name:'Withdraw expedite'})).toBeEnabled();
+  await expect(audit.getByRole('status')).toHaveText('Requested. Another current manager must approve.');
+  await picker.selectOption(station+':cold');
+  await expect(page.getByRole('region',{name:'Cold prep queue'}).getByText('No active tickets on this page.')).toBeVisible();
+  await expect(audit).toHaveCount(0);
+  await picker.selectOption(station+':hot');
+  await ticket.getByText('Manager expedite review',{exact:true}).click();
+  await audit.getByRole('button',{name:'Load expedite audit'}).click();
+  await expect(audit.getByText('Awaiting another current manager.',{exact:true})).toBeVisible();
+  await context.setOffline(true);
+  await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
+  await expect(audit).toHaveCount(0);
+  expect(requests).toEqual([{action:'request',commandId:expect.any(String),reason:receipt.reason,revision:0,ticketRevision:0}]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
