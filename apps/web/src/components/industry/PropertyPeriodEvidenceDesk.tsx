@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {checkJournalDraft} from './property-journal-draft';
 import {getActiveTenantId} from '@/lib/auth';
 type Source={date:string;cents:number;receipt:string};
 type Vendor=Source&{id:string};
@@ -13,6 +14,28 @@ const queueLabel:Record<QueueState,string>={'source-changed':'Historical only: e
 type Props={tenantId:string;unitId:string;reviewId:string;effectiveOn:string;isCurrent:()=>boolean};
 const root='/api/modules/hoa-property-management/period-evidence-packets';
 const safe=(value:string)=>encodeURIComponent(value);
+function JournalWorksheet({allowed}:{allowed:()=>boolean}){
+ const [result,setResult]=useState<ReturnType<typeof checkJournalDraft>|null>(null);
+ function validate(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();if(!allowed()){setResult(null);return;}
+  const form=new FormData(event.currentTarget);
+  const line=(side:string)=>({fund:String(form.get(side+'Fund')??''),label:String(form.get(side+'Label')??''),amount:String(form.get(side+'Amount')??'')});
+  setResult(checkJournalDraft(line('Debit'),line('Credit')));
+ }
+ return <section aria-label="Local journal draft worksheet">
+  <h3>Local journal draft worksheet</h3>
+  <p>Enter both sides from your own records. No opening balance is provided or inferred. Balanced here only means the two amounts match. Nothing is saved or posted, and this is not a bookkeeper approval.</p>
+  <form onSubmit={validate} onChange={()=>setResult(null)} onReset={()=>setResult(null)}>
+   {['Debit','Credit'].map(side=><fieldset key={side} style={{minWidth:0}}><legend>{side}</legend>
+    <label>{side} fund <select name={side+'Fund'} required defaultValue=""><option value="">Choose a fund</option><option value="operating">Operating</option><option value="reserve">Reserve</option></select></label><br/>
+    <label>{side} account label <input name={side+'Label'} required maxLength={60} autoComplete="off" style={{maxWidth:'100%'}}/></label><br/>
+    <label>{side} amount (USD) <input name={side+'Amount'} required maxLength={10} inputMode="decimal" autoComplete="off" style={{maxWidth:'100%'}}/></label>
+   </fieldset>)}
+   <button type="submit">Check draft balance</button>{' '}<button type="reset">Clear local worksheet</button>
+  </form>
+  {result&&allowed()&&(result.ok?<p role="status">Balanced draft: {result.amountCents} cents on each side in {result.fund}. Not saved or posted.</p>:<p role="alert">{result.error}</p>)}
+ </section>;
+}
 export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,effectiveOn,isCurrent}:Props){
  const [month,setMonth]=useState(effectiveOn.slice(0,7));
  const [choices,setChoices]=useState<Choices|null>(null);
@@ -147,6 +170,8 @@ export default function PropertyPeriodEvidenceDesk({tenantId,unitId,reviewId,eff
     <p>Native closeout reference: {original.reviewId}</p>
     <p>Independent verification receipt: {original.verificationHash}</p>
    </section>}
+   {!busy&&packet.sourceCurrent&&packet.reviewHash&&isCurrent()&&getActiveTenantId()===tenantId&&
+    <JournalWorksheet key={JSON.stringify([tenantId,unitId,reviewId,packet.id,packet.reviewHash])} allowed={()=>isCurrent()&&getActiveTenantId()===tenantId}/>}
    {packet.canReview&&<form onSubmit={event=>void review(event)}>
     <label><input name="scope" type="checkbox" required/> I verified both frozen references and the scope independently.</label>
     <div><button type="submit" disabled={busy}>Review exact evidence packet</button></div>
