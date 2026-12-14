@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {hasExactPermitPrivateEvidencePublicationProof as allows,type PermitPrivateEvidenceGuardSnapshot as Snapshot}
+import {hasExactPermitPrivateEvidencePublicationProof as allows,inspectPermitPrivateEvidenceReplay as replay,type PermitPrivateEvidenceGuardSnapshot as Snapshot}
   from './support/permit-private-evidence-publication-guard.js';
 
 const scope={tenantId:'tenant-a',jobId:'job-a',inspectionId:'inspection-a',correctionId:'correction-a',correctionVersion:4};
@@ -64,3 +64,35 @@ test('denies missing/revoked/stale receipt and mismatched scan, artifact or byte
   'infected scan':s=>{s.scan!.status='infected';},
   'scan error':s=>{s.scan!.status='error';},
 }));
+
+test('lost response restores one exact opaque receipt; new operation and altered digest are not replays',()=>{
+  const s=structuredClone(snapshot());
+  const operationId='operation-a';
+  const base={...s,receipt:{...s.receipt!,operationId}};
+  const request={operationId,proof,sha256:artifact.sha256};
+  const result={state:'replayed',receiptId,receiptVersion};
+  assert.deepEqual(replay(request,base),result);
+  assert.deepEqual(replay(request,base),result);
+  assert.deepEqual(replay({...request,sha256:'9'.repeat(64)},base),{state:'conflict'});
+  assert.deepEqual(replay({...request,operationId:'operation-b'},{...base,receipt:null,scan:null}),{state:'not_recorded'});
+  assert.deepEqual(replay({...request,operationId:'operation-b'},base),{state:'withheld'});
+});
+test('stale or revoked assignee cannot reclaim even the same artifact and operation',()=>{
+  const s=structuredClone(snapshot());
+  const operationId='operation-a',base={...s,receipt:{...s.receipt!,operationId}};
+  const request={operationId,proof,sha256:artifact.sha256};
+  for(const stale of [
+    {...base,actor:{...s.actor,userId:'other-worker'}},
+    {...base,assignment:{...s.assignment!,version:5}},
+    {...base,assignment:{...s.assignment!,state:'revoked' as const}},
+    {...base,correction:{...s.correction!,correctionVersion:5}},
+    {...base,receipt:{...base.receipt,state:'revoked' as const}},
+    {...base,receipt:{...base.receipt,version:receiptVersion+1}},
+    {...base,scan:{...s.scan!,status:'unavailable' as const}},
+    {...base,scan:{...s.scan!,sha256:'9'.repeat(64)}},
+    {...base,actor:{...s.actor,userId:'other-worker'},receipt:null,scan:null},
+  ])assert.deepEqual(replay(request,stale),{state:'withheld'});
+  const newProof={...proof,correctionVersion:5,assignmentVersion:5};
+  const moved={...base,correction:{...s.correction!,correctionVersion:5},assignment:{...s.assignment!,correctionVersion:5,version:5}};
+  assert.deepEqual(replay({...request,proof:newProof},moved),{state:'withheld'},'new assignment cannot reclaim the older receipt or scan');
+});

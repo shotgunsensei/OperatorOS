@@ -25,19 +25,22 @@ const sameJob=(a:Job,b:Job)=>a.tenantId===b.tenantId&&a.jobId===b.jobId;
 const sameCorrection=(a:CorrectionKey,b:CorrectionKey)=>sameJob(a,b)&&a.inspectionId===b.inspectionId&&
   a.correctionId===b.correctionId&&a.correctionVersion===b.correctionVersion;
 
+type CurrentProof = Pick<PermitPrivateEvidenceGuardSnapshot,'actor'|'correction'|'assignment'|'evidence'>;
+function ownsCurrentProof(p:ExactEvidence,{actor,correction:c,assignment:a,evidence:e}:CurrentProof):boolean{
+  return !!c&&!!a&&!!e&&
+    [p.tenantId,p.jobId,p.inspectionId,p.correctionId,p.assignmentId,p.workerId,p.evidenceId].every(id)&&
+    [p.correctionVersion,p.assignmentVersion,p.evidenceVersion].every(version)&&
+    actor.tenantId===p.tenantId&&actor.userId===p.workerId&&actor.activeMembership===true&&['user','manager'].includes(actor.permitAccess)&&
+    sameCorrection(c,p)&&c.status==='submitted'&&c.assigneeId===p.workerId&&c.submittedBy===p.workerId&&c.submittedEvidenceId===p.evidenceId&&
+    sameCorrection(a,p)&&a.state==='active'&&a.id===p.assignmentId&&a.version===p.assignmentVersion&&a.workerId===p.workerId&&
+    sameJob(e,p)&&e.inspectionId===p.inspectionId&&e.id===p.evidenceId&&e.version===p.evidenceVersion&&
+    e.kind==='inspection_evidence'&&e.active===true&&e.createdBy===p.workerId;
+}
+
 export function hasExactPermitPrivateEvidencePublicationProof(snapshot:PermitPrivateEvidenceGuardSnapshot):boolean{
   const {expected:{proof:p,receiptId,receiptVersion},actor,correction:c,assignment:a,evidence:e,receipt:r,scan:s}=snapshot;
-  if(!c||!a||!e||!r||!s||
-    ![p.tenantId,p.jobId,p.inspectionId,p.correctionId,p.assignmentId,p.workerId,p.evidenceId,receiptId,r.artifactId].every(id)||
-    ![p.correctionVersion,p.assignmentVersion,p.evidenceVersion,receiptVersion,r.artifactVersion].every(version))return false;
-  if(actor.tenantId!==p.tenantId||actor.userId!==p.workerId||actor.activeMembership!==true||
-    !['user','manager'].includes(actor.permitAccess))return false;
-  if(!sameCorrection(c,p)||c.status!=='submitted'||c.assigneeId!==p.workerId||
-    c.submittedBy!==p.workerId||c.submittedEvidenceId!==p.evidenceId)return false;
-  if(!sameCorrection(a,p)||a.state!=='active'||a.id!==p.assignmentId||
-    a.version!==p.assignmentVersion||a.workerId!==p.workerId)return false;
-  if(!sameJob(e,p)||e.inspectionId!==p.inspectionId||e.id!==p.evidenceId||e.version!==p.evidenceVersion||
-    e.kind!=='inspection_evidence'||e.active!==true||e.createdBy!==p.workerId)return false;
+  if(!r||!s||![receiptId,r.artifactId].every(id)||![receiptVersion,r.artifactVersion].every(version)||
+    !ownsCurrentProof(p,{actor,correction:c,assignment:a,evidence:e}))return false;
   if(!sameCorrection(r,p)||r.state!=='held'||r.id!==receiptId||r.version!==receiptVersion||
     r.assignmentId!==p.assignmentId||r.assignmentVersion!==p.assignmentVersion||r.workerId!==p.workerId||
     r.evidenceId!==p.evidenceId||r.evidenceVersion!==p.evidenceVersion||
@@ -46,4 +49,31 @@ export function hasExactPermitPrivateEvidencePublicationProof(snapshot:PermitPri
   return sameJob(s,p)&&s.receiptId===r.id&&s.receiptVersion===r.version&&s.artifactId===r.artifactId&&
     s.artifactVersion===r.artifactVersion&&s.sha256===r.sha256&&s.validatedAs===r.validatedAs&&
     s.scannerAttested===true&&s.status==='clean';
+}
+
+type StoredReplayReceipt=NonNullable<PermitPrivateEvidenceGuardSnapshot['receipt']>&{operationId:string};
+type ReplaySnapshot=Omit<PermitPrivateEvidenceGuardSnapshot,'expected'|'receipt'>&{receipt:StoredReplayReceipt|null};
+type ReplayRequest={operationId:string;proof:ExactEvidence;sha256:string};
+type ReplayResult={state:'withheld'|'not_recorded'|'conflict'}|{state:'replayed';receiptId:string;receiptVersion:number};
+
+/**
+ * An opaque operation ID is looked up by a future server using tenant and owner
+ * scope. This only releases the exact receipt after all current guards pass.
+ * "not_recorded" does not authorize a write, and this function never issues one.
+ */
+export function inspectPermitPrivateEvidenceReplay(request:ReplayRequest,snapshot:ReplaySnapshot):ReplayResult{
+  const {proof:p,operationId,sha256}=request;
+  const {actor,correction:c,assignment:a,evidence:e,receipt:r,scan:s}=snapshot;
+  // Denial is independent of whether a hidden receipt exists.
+  if(!id(operationId)||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)||
+    !ownsCurrentProof(p,{actor,correction:c,assignment:a,evidence:e}))return {state:'withheld'};
+  if(!r)return {state:'not_recorded'};
+  // A lookup crossing exact proof/actor/edition scope is never an existence oracle.
+  if(r.operationId!==operationId||!sameCorrection(r,p)||r.assignmentId!==p.assignmentId||r.assignmentVersion!==p.assignmentVersion||
+    r.workerId!==p.workerId||r.evidenceId!==p.evidenceId||r.evidenceVersion!==p.evidenceVersion)return {state:'withheld'};
+  if(!hasExactPermitPrivateEvidencePublicationProof({
+    actor,correction:c,assignment:a,evidence:e,receipt:r,scan:s,expected:{proof:p,receiptId:r.id,receiptVersion:r.version},
+  }))return {state:'withheld'};
+  if(r.sha256!==sha256)return {state:'conflict'};
+  return {state:'replayed',receiptId:r.id,receiptVersion:r.version};
 }
