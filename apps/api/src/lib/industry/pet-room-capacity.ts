@@ -1,0 +1,78 @@
+import {and,eq,isNull,sql} from 'drizzle-orm';
+import type {db} from '../../db.js';
+import {moduleWorkflowItems as items} from '../../schema.js';
+
+type Interval={start:number;end:number};
+type Data=Record<string,string|number|boolean|null>;
+type Item=typeof items.$inferSelect;
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export function petRoomInterval(start:string,duration:number,turnaroundMinutes:number):Interval|null {
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!Number.isInteger(duration)||duration<5||duration>480||
+    !Number.isInteger(turnaroundMinutes)||turnaroundMinutes<0||turnaroundMinutes>60)return null;
+  const [h,m]=start.split(':').map(Number);
+  const from=h*60+m;
+  const through=from+duration+turnaroundMinutes;
+  return through<=1440?{start:from,end:through}:null;
+}
+
+export function canFitPetRoomVisit(candidate:Interval,booked:readonly Interval[],capacity:number):boolean {
+  const deltas=booked.flatMap((other):[number,number][]=>{
+    const start=Math.max(candidate.start,other.start),end=Math.min(candidate.end,other.end);
+    return start<end?[[start,1],[end,-1]]:[];
+  }).sort((a,b)=>a[0]-b[0]||a[1]-b[1]); // End first; [start,end) boundaries never overlap.
+  let load=1;
+  for(const [,delta] of deltas)if((load+=delta)>capacity)return false;
+  return Number.isInteger(capacity)&&capacity>=1;
+}
+
+export async function enforcePetRoomCapacity({tx,tenantId,kind,next,current,badState,notFound}:{
+  tx:Tx;tenantId:string;kind:string;next:{status:string;data:Data};current?:Item;badState(message:string):Error;notFound():Error;
+}) {
+  const scope=(record:string)=>and(eq(items.tenantId,tenantId),eq(items.moduleSlug,'pet-service-manager'),
+    isNull(items.deletedAt),eq(items.itemType,'industry_v1:'+record));
+  const bookings=(roomId:string)=>and(scope('service_booking'),sql`${items.data}->>'roomId'=${roomId}`);
+  // The enclosing tenant/module transaction locks the room command and all visits together.
+  if(kind==='pet_room') {
+    if(!current) {
+      const [duplicate]=await tx.select({id:items.id}).from(items).where(and(scope('pet_room'),
+        sql`lower(${items.data}->>'roomLabel')=lower(${next.data.roomLabel})`)).limit(1);
+      if(duplicate)throw badState('Use the existing room or choose a distinct room name.');
+      const [unlinked]=await tx.select({id:items.id}).from(items).where(and(scope('service_booking'),
+        sql`${items.status} in ('booked','arrived')`,sql`${items.data}->>'roomId' is null`,
+        sql`lower(btrim(${items.data}->>'location'))=lower(${next.data.roomLabel})`)).limit(1);
+      if(unlinked)throw badState('Resolve open visits using this location name before turning it into a room.');
+    } else if(next.status==='retired') {
+      const [open]=await tx.select({id:items.id}).from(items).where(and(bookings(current.id),
+        sql`${items.status} in ('booked','arrived')`)).limit(1);
+      if(open)throw badState('Move or finish open visits before retiring this room.');
+    }
+    return;
+  }
+  if(kind!=='service_booking'||!['booked','arrived'].includes(next.status))return;
+  const roomId=next.data.roomId;
+  if(typeof roomId!=='string') {
+    const [known]=await tx.select({id:items.id}).from(items).where(and(scope('pet_room'),
+      sql`lower(${items.data}->>'roomLabel')=lower(btrim(${next.data.location}))`)).limit(1);
+    if(known)throw badState('Select this workspace room instead of entering its name as an external location.');
+    return;
+  }
+  const [room]=await tx.select({data:items.data,status:items.status}).from(items)
+    .where(and(scope('pet_room'),eq(items.id,roomId))).limit(1);
+  if(!room)throw notFound();
+  if(room.status!=='available')throw badState('This room is retired. Choose an available room.');
+  if(next.data.location!==room.data.roomLabel)throw badState('Use the selected room name as the visit location.');
+  const turnaroundMinutes=Number(room.data.turnaroundMinutes);
+  const candidate=petRoomInterval(String(next.data.startTime),Number(next.data.duration),turnaroundMinutes);
+  if(!candidate)throw badState('The visit and room turnaround must fit on the same calendar day.');
+  const existing=await tx.select({id:items.id,data:items.data}).from(items).where(and(bookings(roomId),
+    sql`${items.data}->>'date'=${next.data.date}`,sql`${items.status} in ('booked','arrived','completed')`));
+  const intervals:Interval[]=[];
+  for(const visit of existing) {
+    if(visit.id===current?.id)continue;
+    const time=petRoomInterval(String(visit.data.startTime),Number(visit.data.duration),turnaroundMinutes);
+    if(!time)throw badState('A saved room interval needs manager review.');
+    intervals.push(time);
+  }
+  if(!canFitPetRoomVisit(candidate,intervals,Number(room.data.capacity)))throw badState('This room is at capacity during the visit or its turnaround.');
+}

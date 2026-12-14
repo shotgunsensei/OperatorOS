@@ -1,0 +1,92 @@
+import {expect,test} from '@playwright/test';
+import {build} from 'esbuild';
+import {resolve} from 'node:path';
+
+test('390px cashier repeats a simple marked item directly from the draft without bypassing item choices',async({page})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996';
+  const tenant='synthetic-quick-repeat',station='station',drawer='drawer';
+  const prefix='/api/modules/food-truck-ops/register/';
+  const menuItem=(id:string,name:string,number:number)=>({id,name,quickPickBadge:{kind:'number',value:number},
+    variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]});
+  const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat'};
+  const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
+  let menuId='menu-one',soldOut=false,held:unknown;
+  const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import Register from './src/components/industry/FoodTruckRegister';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Register tenantId={${JSON.stringify(tenant)}} canWrite={true} canManage={false}/>);
+  `},bundle:true,write:false,outfile:'food-quick-repeat.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  await page.clock.install();
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    if(!url.pathname.startsWith(prefix))return route.abort();
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    const path=url.pathname.slice(prefix.length),method=req.method();
+    if(path==='stations'&&method==='GET')return route.fulfill({json:{stations:[
+      {id:station,label:'Test truck',assignedToYou:true,activeDrawer:{id:drawer,floatCents:1000}}],nextCursor:null}});
+    if(path==='stations/'+station+'/menus/active'&&method==='GET')return route.fulfill({json:{id:menuId,
+      availability:soldOut?[{itemId:'tea',soldOut:true}]:[],definition:{label:'Test menu',items:[tea,wrap,cookie],favoriteItemIds:[]}}});
+    if(path==='drawers/'+drawer+'/orders'&&method==='GET')return route.fulfill({json:{orders:[],nextCursor:null}});
+    if(path.startsWith('drawers/'+drawer+'/orders/')&&method==='PUT'){
+      held=req.postDataJSON();
+      return route.fulfill({status:201,json:{id:'held',remainingCents:600,version:1,quote:{lines:[{name:'Sweet tea'}]}}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:built.outputFiles[0].text});
+  const quick=page.getByRole('searchbox',{name:'Find a menu item'});
+  const draft=page.getByRole('region',{name:'Ticket draft'});
+  const menuTiles=page.getByRole('group',{name:'Menu tiles'});
+  const view=page.getByRole('group',{name:'Register menu view'});
+  const marks=view.getByRole('button',{name:'Quick picks only',exact:true});
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
+  await marks.click({timeout:3000});
+  await expect(marks).toHaveAttribute('aria-pressed','true');
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toHaveCount(0);
+  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea.*2.00/})).toBeVisible();
+  await quick.fill('cookie');
+  await expect(page.getByText('No matching quick picks. Show all items to search the full menu.')).toBeVisible();
+  await view.getByRole('button',{name:'All menu items',exact:true}).click();
+  await expect(quick).toHaveValue('cookie');
+  await expect(menuTiles.getByRole('button',{name:/Cookie/})).toBeVisible();
+  await marks.click();
+  await quick.fill('7');await quick.press('Enter');
+  const repeat=draft.getByRole('button',{name:'Add one more Sweet tea',exact:true});
+  await expect(repeat).toBeEnabled({timeout:2500});
+  await repeat.click();
+  await expect(repeat).toBeFocused();
+  await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
+  await expect(repeat).toHaveCount(1);
+  await page.screenshot({path:test.info().outputPath('draft-repeat-390px.png')});
+  await quick.fill('8');await quick.press('Enter');
+  await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
+  await expect(repeat).toBeDisabled();
+  await page.getByRole('button',{name:'Add to ticket',exact:true}).click();
+  await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
+  expect(held).toBeUndefined();
+  soldOut=true;await page.clock.runFor(15_050);
+  await expect(draft.getByText('Remove sold-out items before holding this ticket.')).toBeVisible();
+  await expect(repeat).toBeDisabled();
+  soldOut=false;await page.clock.runFor(15_050);
+  await expect(repeat).toBeEnabled();
+  await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Resume Sweet tea · $6.00'})).toBeVisible();
+  expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
+    itemId,variantId:'regular',quantity:1,modifierIds:[],
+  }))});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+
+  await quick.fill('7');await quick.press('Enter');
+  menuId='menu-two';await page.clock.runFor(15_050);
+  await expect(draft.getByText(/The menu changed/)).toBeVisible();
+  await expect(marks).toHaveAttribute('aria-pressed','false');
+  await expect(repeat).toBeDisabled();
+  await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled();
+  await page.screenshot({path:test.info().outputPath('draft-repeat-stale-390px.png')});
+});

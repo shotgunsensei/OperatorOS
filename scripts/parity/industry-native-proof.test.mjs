@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativeProof} from './lib/industry-native-proof.mjs';
+
+const completed = () => industryNativeProofCases.map(({file, title}) =>
+  ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
+test('the thirteen declared native browser cases point to exact tracked fixture titles', () => {
+  const pattern = new RegExp(industryNativeProofGrep);
+  assert.equal(industryNativeProofCases.length, 13);
+  const ids = new Set(industryNativeProofCases.map(({id}) => id));
+  assert.equal(ids.size, 13);
+  for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version']) assert.ok(ids.has(id), id);
+  for (const {file, title} of industryNativeProofCases) {
+    const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
+    assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
+    assert.match('[chromium] ' + file + ' ' + title, pattern);
+    assert.doesNotMatch(title + ' not this test', pattern);
+  }
+  assert.equal(auditIndustryNativeProof(completed()).passed, true);
+});
+
+test('missing, duplicate, unexpected, skipped or retried native browser cases cannot pass', () => {
+  const baseline = completed();
+  assert.equal(auditIndustryNativeProof(baseline.slice(1)).results[0].result, 'missing');
+  assert.equal(auditIndustryNativeProof([...baseline, baseline[0]]).results[0].result, 'duplicate');
+  assert.equal(auditIndustryNativeProof([...baseline, {...baseline[0], title:'Another native case'}]).unexpected, 1);
+  for (const overrides of [
+    {outcome:'skipped', statuses:['skipped']},
+    {expectedStatus:'failed', statuses:['failed']},
+    {outcome:'flaky', statuses:['failed','passed']},
+    {statuses:[]},
+  ]) {
+    assert.equal(auditIndustryNativeProof([{...baseline[0], ...overrides}, ...baseline.slice(1)]).passed, false);
+  }
+});
+
+test('native acceptance uses a complete, duplicate-free split below the real shared login budget',async()=>{
+  const {industryNativeProofGroups}=await import('./lib/industry-native-proof.mjs');
+  const ids=industryNativeProofGroups.flatMap(group=>group.ids);
+  assert.equal(ids.length,industryNativeProofCases.length);
+  assert.deepEqual([...new Set(ids)].sort(),industryNativeProofCases.map(({id})=>id).sort());
+  assert.equal(industryNativeProofGroups.length,2);
+  for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);
+  const receiptGroup = industryNativeProofGroups.find(group => group.ids.includes('consignment-mapped-receipt'));
+  assert.equal(receiptGroup?.id,'inspection-care-property');
+  assert.equal(receiptGroup?.authentications,8);
+  assert.ok(receiptGroup?.ids.includes('pet-dispatch-booking-version'));
+});

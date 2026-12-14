@@ -1,0 +1,163 @@
+'use client';
+
+import {useRef,useState,type CSSProperties,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import type {useIndustryRecords} from './useIndustryRecords';
+
+type Store=ReturnType<typeof useIndustryRecords>;
+type Row=Store['records'][number];
+const css={
+  panel:{...cardStyle,padding:'clamp(12px, 3vw, 20px)',display:'grid',gap:12},
+  field:{display:'grid',gap:4,fontSize:13,fontWeight:650},
+  fields:{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 145px), 1fr))',gap:8},
+  row:{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'},
+  input:{boxSizing:'border-box',width:'100%',minHeight:38,padding:'7px 9px',color:semantic.text,background:semantic.bg,border:'1px solid '+semantic.border,borderRadius:7},
+  quiet:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
+} satisfies Record<string,CSSProperties>;
+const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+
+function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
+  const [selectedDecision,setDecision]=useState('reassigned');
+  const visits=store.records.filter(row=>row.kind==='service_booking'&&row.tenantId===incident.tenantId&&row.id===incident.data.visitId);
+  const visit=visits.length===1?visits[0]:undefined;
+  const current=visit?.status==='booked'&&Number.isInteger(incident.data.originalBookingVersion)&&
+    visit.version===incident.data.originalBookingVersion&&typeof incident.data.originalQualificationId==='string'&&
+    visit.data.workerQualificationId===incident.data.originalQualificationId;
+  const decision=!current&&selectedDecision==='reassigned'?'':selectedDecision;
+  const candidates=workers.filter(worker=>worker.data.workerId!==incident.data.originalWorkerId &&
+    String(worker.data.effectiveFrom)<=String(incident.data.visitDate)&&String(worker.data.validThrough)>=String(incident.data.visitDate));
+  async function finish(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!ready||!store.canManage||getActiveTenantId()!==incident.tenantId||
+      (decision!=='closed_no_change'&&(decision!=='reassigned'||!current||!candidates.length)))return;
+    const f=new FormData(event.currentTarget);
+    try {
+      await store.update(incident,{status:decision,data:{resolutionNote:text(f,'reason'),
+        replacementQualificationId:decision==='reassigned'?text(f,'backup'):null}});
+      store.reload();
+    } catch { onUnconfirmed(incident); }
+  }
+  return <form aria-label="Resolve dispatch incident" style={css.fields} onSubmit={event=>void finish(event)}>
+    <label style={css.field}>Dispatch decision<select value={decision} onChange={event=>setDecision(event.target.value)} style={css.input}>
+      {!current&&<option value="" disabled>Choose how to close this incident</option>}
+      <option value="reassigned" disabled={!current}>Assign qualified backup</option><option value="closed_no_change">Close without changing visit</option>
+    </select></label>
+    {decision==='reassigned'&&<label style={css.field}>Backup worker<select name="backup" required defaultValue="" style={css.input}>
+      <option value="" disabled>Choose a backup</option>{candidates.map(worker=><option key={worker.id} value={worker.id}>{worker.title}</option>)}
+    </select></label>}
+    <label style={css.field}>Decision reason<textarea name="reason" maxLength={300} required style={css.input}/></label>
+    <div><button style={buttonStyles.primary} disabled={!ready||!decision||(decision==='reassigned'&&!candidates.length)}>Record dispatch decision</button></div>
+    {!current&&<p role="status" style={css.quiet}>{visit?'Visit changed since this incident was opened. Review the current appointment before assigning coverage.':'The original visit could not be verified in the current workspace. You can close the incident without changing an appointment.'}</p>}
+    {decision==='reassigned'&&!candidates.length&&<p style={css.quiet}>No other worker has a qualification covering this visit date.</p>}
+  </form>;
+}
+
+export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;ready:boolean}){
+  const [expanded,setExpanded]=useState(false),[result,setResult]=useState<'recorded'|'unconfirmed'|null>(null);
+  const pending=useRef(false);
+  const open=store.records.some(incident=>incident.tenantId===row.tenantId&&incident.kind==='visit_dispatch'&&
+    incident.status==='open'&&incident.data.visitId===row.id);
+  async function report(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!ready||store.refreshRequired||!store.canManage||open||pending.current||result||getActiveTenantId()!==row.tenantId)return;
+    const matches=store.records.filter(visit=>visit.id===row.id&&visit.tenantId===row.tenantId&&visit.kind==='service_booking');
+    if(matches.length!==1||matches[0].version!==row.version||matches[0].status!=='booked'||
+      matches[0].data.workerQualificationId!==row.data.workerQualificationId)return;
+    const f=new FormData(event.currentTarget),incident=text(f,'incident'),note=text(f,'note');
+    if(!['late','missed'].includes(incident)||!note||note.length>300)return;
+    pending.current=true;
+    try{
+      const saved=await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
+        data:{visitId:row.id,expectedVisitVersion:row.version,incident,incidentNote:note}});
+      if(saved.tenantId!==row.tenantId||saved.kind!=='visit_dispatch'||saved.status!=='open'||
+        saved.data.visitId!==row.id||saved.data.originalBookingVersion!==row.version||saved.data.incident!==incident)throw new Error();
+      if(getActiveTenantId()===row.tenantId)setResult('recorded');
+    }catch{
+      if(getActiveTenantId()===row.tenantId)setResult('unconfirmed');
+    }finally{pending.current=false;setExpanded(false);}
+  }
+  if(!store.canManage)return null;
+  return <div>
+    {result==='recorded'?<p role="status">Dispatch incident recorded for this visit. Appointment unchanged.</p>:
+     result==='unconfirmed'?<p role="alert">Could not confirm this dispatch report. Refresh and review Visit dispatch before reporting again.</p>:
+     open?<p>Open dispatch incident · review in Visit dispatch.</p>:<>
+      <button type="button" aria-expanded={expanded} style={buttonStyles.secondary} disabled={!ready||store.refreshRequired}
+        onClick={()=>setExpanded(!expanded)}>Report late or missed visit</button>
+      {expanded&&<form aria-label="Report dispatch for this exact visit" style={css.fields} onSubmit={event=>void report(event)}>
+        <label style={css.field}>Coverage issue<select name="incident" style={css.input}>
+          <option value="late">Late</option><option value="missed">Missed</option>
+        </select></label>
+        <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
+        <div><button style={buttonStyles.primary} disabled={!ready||store.refreshRequired}>Open dispatch incident</button></div>
+      </form>}
+    </>}
+  </div>;
+}
+
+export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
+  const [adding,setAdding]=useState(false);
+  const [expanded,setExpanded]=useState(false);
+  const [recovery,setRecovery]=useState<{id:string;version:number;checking:boolean}|null>(null);
+  // A failed response is not evidence of a failed write. Keep only the exact record key
+  // in this mounted organization; use a fresh authorized read, never a blind write retry.
+  if(!store.canManage&&(!recovery?.checking||!store.loading&&!store.error))return null;
+  const incidents=store.records.filter(row=>row.kind==='visit_dispatch');
+  const exact=recovery?.checking&&!store.loading&&!store.error&&!store.refreshRequired
+    ?incidents.find(row=>row.id===recovery.id):undefined;
+  const bookings=store.records.filter(row=>row.kind==='service_booking'&&row.status==='booked'&&row.data.workerQualificationId
+    &&!incidents.some(incident=>incident.status==='open'&&incident.data.visitId===row.id));
+  const workers=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
+  async function report(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const f=new FormData(event.currentTarget);
+    try {
+      await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
+        data:{visitId:text(f,'visit'),incident:text(f,'incident'),incidentNote:text(f,'note')}});
+      setAdding(false);
+    } catch { /* Keep an unconfirmed report. */ }
+  }
+  return <>
+    {recovery&&<section aria-label="Dispatch decision recovery" style={css.panel}>
+      {!recovery.checking?<p role="status">The decision response was not confirmed. Check this exact incident before trying again.</p>
+        :store.loading?<p role="status">Checking the exact dispatch incident…</p>
+        :!exact||exact.version<recovery.version?<p role="status">The exact incident could not be verified. Do not assume a decision was saved.</p>
+        :exact.status==='open'?<p role="status">The exact incident is still open. Review its current details before submitting any new decision.</p>
+        :exact.status==='reassigned'?<p role="status">The saved incident records reassignment to {exact.data.replacementStaff}. Verify this is the intended decision.</p>
+        :exact.status==='closed_no_change'?<p role="status">The saved incident was closed without changing the visit.</p>
+        :<p role="status">The exact incident has an unrecognized status. Do not assume a decision was saved.</p>}
+      <div style={css.row}>
+        <button type="button" style={buttonStyles.secondary} disabled={store.loading||store.working}
+          onClick={()=>{setRecovery({...recovery,checking:true});store.reload();}}>Check exact incident</button>
+        <button type="button" style={buttonStyles.secondary} disabled={store.loading||!recovery.checking||!exact}
+          onClick={()=>setRecovery(null)}>Return to dispatch</button>
+      </div>
+    </section>}
+    {store.canManage&&<details style={css.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
+    <summary>Visit dispatch</summary>
+    <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
+    {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready||!bookings.length} aria-expanded={adding}
+      onClick={()=>setAdding(!adding)}>Report coverage issue</button></div>}
+    {!bookings.length&&<p style={css.quiet}>No assigned booked visits are available for a new incident.</p>}
+    {canWrite&&adding&&<form aria-label="Report visit dispatch incident" style={css.fields} onSubmit={event=>void report(event)}>
+      <label style={css.field}>Affected visit<select name="visit" required defaultValue="" style={css.input}>
+        <option value="" disabled>Choose an assigned visit</option>
+        {bookings.map(booking=><option key={booking.id} value={booking.id}>{booking.data.date} {booking.data.startTime} · {booking.title} · {booking.data.staff}</option>)}
+      </select></label>
+      <label style={css.field}>Coverage issue<select name="incident" style={css.input}><option value="late">Late</option><option value="missed">Missed</option></select></label>
+      <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
+      <div><button style={buttonStyles.primary} disabled={!ready}>Open dispatch incident</button></div>
+    </form>}
+    {!incidents.length&&<p style={css.quiet}>No dispatch incidents recorded.</p>}
+    {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} style={css.panel}>
+      <strong>{incident.data.incident==='coverage_gap'?'Coverage gap':incident.data.incident==='late'?'Late':'Missed'} · {incident.data.visitDate} at {incident.data.visitTime}</strong>
+      <p style={css.quiet}>Original worker: {incident.data.originalStaff}</p>
+      <p style={css.quiet}>{incident.data.incidentNote}</p>
+      {incident.status==='reassigned'&&<p role="status">Reassigned to {incident.data.replacementStaff}</p>}
+      {incident.status==='closed_no_change'&&<p>Closed without changing visit.</p>}
+      {incident.status!=='open'&&<p style={css.quiet}>{incident.data.resolutionNote}</p>}
+      {incident.status==='open'&&canWrite&&<DispatchDecision incident={incident} workers={workers} store={store} ready={ready&&!store.refreshRequired&&!recovery} onUnconfirmed={row=>setRecovery({id:row.id,version:row.version,checking:false})}/>}
+    </article>)}
+  </details>}
+  </>;
+}
