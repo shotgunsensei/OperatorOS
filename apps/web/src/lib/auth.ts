@@ -3563,6 +3563,8 @@ export const foodRegisterApi = {
   recordPickupAllocation:(tenant:string,stop:string,station:string,drawer:string,ticket:string,command:string,input:FoodPickupAllocationAction)=>
     foodRegisterFetch<FoodPickupAllocation>(tenant,pickupCapacityPath(stop,station)+'/allocations/'+encodeURIComponent(drawer)+'/'+
       encodeURIComponent(ticket)+'/'+encodeURIComponent(command),'PUT',input),
+  pickupMenuPreview:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
+    foodRegisterFetch<import('@/lib/food-pickup-menu-board').PickupMenuPreview>(tenant,pickupCapacityPath(stop,station)+'/menu-preview','GET',undefined,signal),
   pickupMenuBoard:(tenant:string,stop:string,station:string,signal?:AbortSignal)=>
     foodRegisterFetch<import('@/lib/food-pickup-menu-board').PickupMenuBoard>(tenant,pickupCapacityPath(stop,station)+'/menu-board','GET',undefined,signal),
   upcomingStopMenus:(tenant:string,station:string,from:string,to:string,signal?:AbortSignal)=>

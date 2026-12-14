@@ -1666,9 +1666,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     assert.equal(capacityStaff.status,'reviewed');
     assert.deepEqual(capacityStaff.plan.slots,capacityInput.slots);
     assert.equal('reviewedBy' in capacityStaff.plan,false);
-    const menuReviewPath=planPath+'/menu-review', boardPath=planPath+'/menu-board';
+    const menuReviewPath=planPath+'/menu-review', boardPath=planPath+'/menu-board',redactedPath=planPath+'/menu-preview';
     const capacityFitMenu=randomUUID(),upcomingPath=spot+'/upcoming-stop-menus?from=2090-10-19&to=2090-10-19';
     check(await call('PUT',menus+capacityFitMenu,manager,{...definition,effectiveAt:'2090-10-19T20:00:00.000Z'}),201);
+    assert.deepEqual(check(await call('GET',redactedPath,manager),200),{status:'unavailable'});
+    check(await call('GET',redactedPath,coworker),404);
+    check(await call('GET',redactedPath,outsider,undefined,outsider.currentTenantId),404);
+    check(await call('GET',redactedPath+'?external=true',cashier),400);
     const menuCandidate=check(await call('GET',menuReviewPath,manager),200);
     assert.equal(menuCandidate.status,'candidate');
     assert.equal(menuCandidate.menu.id,capacityFitMenu);
@@ -1701,6 +1705,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.equal(board.status,'upcoming_reviewed_window');
       assert.equal(board.now.id,current.id);
       assert.equal(board.service.id,capacityFitMenu);
+      const redacted=check(await call('GET',redactedPath,cashier),200);
+      assert.equal(redacted.status,'upcoming');
+      assert.equal(redacted.menuLabel,definition.label);assert.equal(redacted.start,menuCandidate.windowStart);
+      assert.deepEqual(redacted.items,definition.items.map(item=>({label:item.name,soldOut:null,
+        variants:item.variants.map(variant=>({label:variant.name,baseCents:variant.priceCents}))})));
+      assert.deepEqual(Object.keys(redacted).sort(),['end','items','menuLabel','start','status','stopLabel']);
+      for(const privateValue of [capacityFitMenu,capacityStation,capacityStop,'Contains wheat'])assert.ok(!JSON.stringify(redacted).includes(privateValue));
       assert.ok(board.now.items.some((item:{physicalCount?:{units:number}})=>item.physicalCount?.units===0));
       assert.ok(board.service.items.every((item:Record<string,unknown>)=>Object.keys(item).sort().join(',')==='name,variants'));
       check(await call('GET',boardPath,coworker),404);
@@ -1731,6 +1742,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       assert.deepEqual(check(await call('PUT',bindRef,manager,bindInput),200),{planRevision:1,menuId:capacityFitMenu});
       assert.ok((await comparison()).entries.every((x:{status:string;menu:unknown})=>x.status==='overlapping_review'&&x.menu===null));
       assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'overlapping_review',planRevision:1,now:null,service:null});
+      assert.deepEqual(check(await call('GET',redactedPath,cashier),200),{status:'unavailable'});
       check(await call('PUT',overlapping+'/'+randomUUID(),manager,{...capacityInput,baseRevision:1,paused:true}),201);
       assert.equal(check(await call('GET',boardPath,cashier),200).status,'upcoming_reviewed_window');
       const newStops=[randomUUID(),randomUUID()];
@@ -1755,6 +1767,7 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',menus+randomUUID(),manager,{...definition,effectiveAt:'2090-10-19T21:45:00.000Z'}),201);
     assert.deepEqual(check(await call('GET',menuReviewPath,cashier),200),{status:'schedule_changed',menu:null,planRevision:1});
     assert.deepEqual(check(await call('GET',boardPath,cashier),200),{status:'schedule_changed',planRevision:1,now:null,service:null});
+    assert.deepEqual(check(await call('GET',redactedPath,cashier),200),{status:'unavailable'});
     const mismatch=check(await call('GET',upcomingPath,manager),200).entries.find((x:{stopId:string})=>x.stopId===capacityStop);
     assert.equal(mismatch.status,'schedule_changed');assert.equal(mismatch.menu,null);
     assert.equal(mismatch.priorReviewMenuId,capacityFitMenu);
