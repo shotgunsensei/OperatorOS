@@ -8,6 +8,7 @@ import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegister
 
 import { foodShiftCsv } from '@/lib/food-shift-export';
 import FoodTruckReceiptPrint from './FoodTruckReceiptPrint';
+import CashDenominationCounter from './CashDenominationCounter';
 import FoodTruckReceiptCost from './FoodTruckReceiptCost';
 import FoodTruckVoidReviews from './FoodTruckVoidReviews';
 import FoodTruckStationDayClose from './FoodTruckStationDayClose';
@@ -409,6 +410,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const [closing,setClosing]=useState<FoodRegisterClose|null>(null);
   const movementRef=useRef<{id:string;command:FoodRegisterMovementInput}|null>(null);
   const [closePending,setClosePending]=useState<number|null>(null);
+  const [countedCash,setCountedCash]=useState('');
   const [busy,setBusy]=useState(false);
   const operation=useRef(false);
   const resumeRequest=useRef<AbortController|null>(null);
@@ -741,7 +743,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
       </form>
     </details>}
     {!closing&&!recovery.command&&!recovery.unreadable&&<form aria-label="Blind cash count" style={section} onSubmit={e=>void close(e)}>
-      <label>Counted cash<input name="count" style={input} inputMode="decimal" required/></label>
+      {closePending===null&&<CashDenominationCounter key={tenant+':'+stationId+':'+drawer.id}
+        disabled={busy||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt} maximumCents={999_999_999} onUse={setCountedCash}/>}
+      <label>Counted cash<input name="count" style={input} inputMode="decimal" required
+        value={countedCash} readOnly={closePending!==null} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Retry the original amount before taking more orders.</p>}
       <div><button style={button} disabled={busy||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt}>
         {closePending===null?'Close drawer':'Recover closing count'}

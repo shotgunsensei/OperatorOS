@@ -785,10 +785,28 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
   await discountJournal.getByRole('button',{name:'View discount approval'}).click();
   await expect(discountJournal.getByText('Approved discount $0.50 · Original $2.50 · After discount $2.00')).toBeVisible();
   await expect(discountJournal.getByText('Approval reason: Synthetic manager accommodation')).toBeVisible();
-  await page.getByLabel('Counted cash').fill('10.50');
+  const blind=page.getByRole('form',{name:'Blind cash count'});
+  const submittedCounts:unknown[]=[];
+  page.on('request',req=>{
+    if(req.method()==='PUT'&&/\/drawers\/[^/]+\/close$/.test(new URL(req.url()).pathname))submittedCounts.push(req.postDataJSON());
+  });
+  await blind.getByText('Count bills and coins',{exact:true}).click();
+  await blind.getByLabel('$100 bills',{exact:true}).fill('100000');
+  await expect(blind.getByRole('alert')).toHaveText('This count exceeds the maximum for this drawer.');
+  await expect(blind.getByRole('button',{name:'Use physically counted total'})).toBeDisabled();
+  await blind.getByRole('button',{name:'Clear bill and coin counts'}).click();
+  await blind.getByLabel('$10 bills',{exact:true}).fill('1');
+  const quarters=blind.getByLabel('25¢ coins',{exact:true});
+  await quarters.fill('2');
+  await quarters.press('Enter');
+  expect(submittedCounts).toEqual([]);
+  await blind.getByRole('button',{name:'Use physically counted total'}).click();
+  await expect(blind.getByLabel('Counted cash')).toHaveValue('10.50');
+  expect(submittedCounts).toEqual([]);
   await expect(page.getByText('Expected $10.50', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Close drawer' }).click();
+  await blind.getByRole('button', { name: 'Close drawer' }).click();
   await expect(page.getByText('Expected $10.50', { exact: true })).toBeVisible();
+  expect(submittedCounts).toEqual([{countedCents:1050}]);
 
   await page.reload();
   await page.getByRole('button', { name: 'Open register' }).click();

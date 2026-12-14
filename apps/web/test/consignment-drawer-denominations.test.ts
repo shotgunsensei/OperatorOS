@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {countedDenominations} from '../src/components/industry/consignment-drawer-denominations.ts';
+import {countedDenominations} from '../src/components/industry/cash-denominations.ts';
 test('totals physical denominations in exact cents and permits a deliberately counted zero',()=>{
  assert.deepEqual(countedDenominations({}),{entered:false,total:0});
  assert.deepEqual(countedDenominations({'coin-1c':'0'}),{entered:true,total:0});

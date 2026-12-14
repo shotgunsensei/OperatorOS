@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
-import ConsignmentDrawerDenominations from './ConsignmentDrawerDenominations';
+import CashDenominationCounter from './CashDenominationCounter';
 import {getActiveTenantId} from '@/lib/auth';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0};
@@ -85,7 +85,7 @@ export default function ConsignmentCashShift({tenantId,canEdit,setActive}:{
     {loaded&&shift&&<form onSubmit={close} aria-label="Blind close cash shift" style={panel}>
       <p>Open shift · {shift.shiftOn} UTC · Opening float {money(shift.openingCents)}</p>
       {shift.shiftOn!==utcDay()&&<p>Earlier UTC shift. Close it before recording cash for today.</p>}
-      <ConsignmentDrawerDenominations key={tenantId+':'+shift.id+':'+refresh} disabled={pending||!canEdit} onUse={setBlindCount}/>
+      <CashDenominationCounter key={tenantId+':'+shift.id+':'+refresh} disabled={pending||!canEdit} onUse={setBlindCount}/>
       <label>Independently counted drawer (USD) <input name="counted" inputMode="decimal" required maxLength={14}
         value={blindCount} onChange={event=>setBlindCount(event.target.value)}/></label>
       <label>Count note <textarea name="note" minLength={5} maxLength={180} required/></label>
