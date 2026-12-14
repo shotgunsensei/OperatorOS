@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed, moduleWorkflowItems as items, tenantUsers } from '../schema.js';
+import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../schema.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
 import { requireTenantMember, requireTenantModuleAccess, requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 
@@ -15,6 +15,11 @@ const uuid=z.string().uuid();
 const payload=z.object({eventId:uuid,eventVersion:z.number().int().positive().max(2_147_483_647),
   action:z.enum(['register','cancel']),requestId:uuid}).strict();
 const params=z.object({eventId:uuid}).strict();
+const capacityChangeKind='church_free_event_capacity_increase';
+const increase=z.object({eventVersion:z.number().int().positive().max(2_147_483_646),
+  expectedCapacity:z.number().int().min(1).max(200),capacity:z.number().int().min(2).max(200),
+  requestId:uuid,seatLimitVerified:z.literal(true),confirmed:z.literal(true),
+  reason:z.enum(['more-staffed-seats','seating-plan-reviewed','operational-limit-raised'])}).strict();
 const remove=z.object({registrationId:uuid}).strict();
 const auth=(request:unknown):Actor=>{
   const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
@@ -54,17 +59,23 @@ async function audit(tx:Tx,actor:Actor,row:Row,action:string) {
 }
 /** Called only with the Church advisory lock. Former members never receive promotions. Existing seats
  * of former members remain reserved until cancelled by a coordinator, never implicitly overbooked. */
-async function promote(tx:Tx,actor:Actor,selected:Row) {
-  if(selected.status!=='open')return;
-  if(await reserved(tx,actor,selected.id)>=Number(selected.data.capacity))return;
-  const allowed=tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
-    inArray(tenantUsers.role,['owner','admin','member'])));
-  const [next]=await tx.select().from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),
-    inArray(items.createdByUserId,allowed))).orderBy(asc(items.createdAt),asc(items.id)).limit(1);
-  if(!next)return;
-  const [saved]=await tx.update(items).set({status:'confirmed',version:next.version+1,updatedAt:new Date()})
-    .where(eq(items.id,next.id)).returning();
-  await audit(tx,actor,saved,'church_free_event_waitlist_promoted');
+async function promote(tx:Tx,actor:Actor,selected:Row,maximum=1) {
+  if(selected.status!=='open')return 0;
+  const available=Math.min(maximum,Number(selected.data.capacity)-await reserved(tx,actor,selected.id));
+  if(!Number.isSafeInteger(available)||available<=0)return 0;
+  const allowed=tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId))
+    .where(and(eq(tenantUsers.tenantId,actor.tenantId),inArray(tenantUsers.role,['owner','admin','member']),
+      eq(users.status,'active'),isNull(users.deletedAt))).for('share');
+  const next=await tx.select({id:items.id}).from(items).where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),
+    inArray(items.createdByUserId,allowed))).orderBy(asc(items.createdAt),asc(items.id)).limit(available);
+  if(!next.length)return 0;
+  const saved=await tx.update(items).set({status:'confirmed',version:sql`${items.version}+1`,updatedAt:new Date()})
+    .where(and(...registration(actor,selected.id),eq(items.status,'waitlisted'),inArray(items.id,next.map(row=>row.id)))).returning();
+  if(saved.length!==next.length)throw new Refusal(409,'The exact queue changed before approval.');
+  await tx.insert(activityFeed).values(saved.map(row=>({tenantId:actor.tenantId,userId:actor.userId,
+    action:'church_free_event_waitlist_promoted',entityType:row.itemType,entityId:row.id,
+    metadata:{moduleSlug:slug,eventId:row.data.eventId,status:row.status}})));
+  return saved.length;
 }
 async function cancelRegistration(tx:Tx,actor:Actor,selected:Row,row:Row) {
   const [closed]=await tx.update(items).set({status:'cancelled',version:row.version+1,updatedAt:new Date()})
@@ -164,6 +175,42 @@ export async function registerChurchFreeEventRoutes(app:FastifyInstance,hasManag
           .where(and(...registration(actor,eventId),inArray(items.status,['confirmed','waitlisted']))).orderBy(asc(items.createdAt),asc(items.id)).limit(401);
         if(rows.length>400)throw new Refusal(409,'This queue exceeds the coordinator view limit.');
         return {registrations:rows};
+      });
+    } catch(e) {return fail(reply,e);}
+  });
+
+  app.post(base+'/:eventId/coordinator/increase-capacity',managers,async(request,reply)=>{
+    try {
+      managerOnly(request);
+      const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+      if(tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();
+      const actor=auth(request),{eventId}=params.parse(request.params),input=increase.parse(request.body);
+      if(input.capacity<=input.expectedCapacity)throw new Refusal(409,'This command can only increase the recorded registration limit.');
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const selected=await event(tx,actor,eventId);
+        const [prior]=await tx.select().from(items).where(and(...scope(actor.tenantId,capacityChangeKind),eq(field('eventId'),eventId),
+          eq(field('requestId'),input.requestId))).limit(1);
+        const result=(row:Row)=>({receiptId:row.id,capacity:row.data.capacity,newVersion:row.data.newVersion,promotedCount:row.data.promotedCount});
+        if(prior){
+          if(prior.createdByUserId===actor.userId&&Object.entries(input).every(([key,val])=>prior.data[key]===val))return result(prior);
+          throw new Refusal(409,'This capacity request already has a different receipt.');
+        }
+        if(selected.status!=='open'||selected.version!==input.eventVersion||String(selected.data.capacity)!==String(input.expectedCapacity))
+          throw new Refusal(409,'Open registration or its capacity changed. Load the event and review again.');
+        const confirmed=await reserved(tx,actor,eventId);
+        if(confirmed>input.expectedCapacity)throw new Refusal(409,'The existing registration count needs separate review. No seat changed.');
+        const [changed]=await tx.update(items).set({version:selected.version+1,updatedAt:new Date(),
+          data:{...selected.data,capacity:String(input.capacity)}}).where(and(
+            ...scope(actor.tenantId,'church_free_event'),eq(items.id,eventId),eq(items.status,'open'),eq(items.version,selected.version),
+          )).returning();
+        if(!changed)throw new Refusal(409,'The exact event changed. No seat changed.');
+        const promotedCount=await promote(tx,actor,changed,input.capacity-confirmed);
+        const [receipt]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+          itemType:'industry_v1:'+capacityChangeKind,title:'Reviewed free-event registration limit increase',status:'recorded',
+          data:{...input,eventId,oldCapacity:input.expectedCapacity,newVersion:changed.version,promotedCount,originalConfirmedCount:confirmed},
+        }).returning();
+        return result(receipt);
       });
     } catch(e) {return fail(reply,e);}
   });
