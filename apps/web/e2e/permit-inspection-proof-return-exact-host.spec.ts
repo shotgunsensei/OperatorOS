@@ -183,6 +183,7 @@ test('signed Permit worker replaces returned exact inspection proof while author
     async function recordAndSubmit(title:string,reference:string,expectedVersion:number,loseResponse=false){
       const technicianPage=await useTechnician();
       const workerBoard=await board(technicianPage);
+      await expect(workerBoard.getByRole('button',{name:'Review this repair for reinspection',exact:true})).toHaveCount(0);
       const card=visibleInspection(technicianPage);
       const evidenceDesk=card.locator('details').filter({has:technicianPage.getByText(/^Field evidence \(/)});
       await workerBoard.getByRole('button',{name:'Open this inspection’s evidence register',exact:true}).click();
