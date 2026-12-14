@@ -1,23 +1,33 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 import { build } from 'esbuild';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { randomUUID, verify, createPublicKey } from 'node:crypto';
 
 const origin='http://127.0.0.1:41779';
-test('signed cash journal preserves pending handoffs and sealed bytes across tab closure',async({context,browser,page})=>{
+test('signed cash journal preserves pending handoffs after tab closure and sealed bytes after a clean browser restart',async({browser})=>{
+  test.setTimeout(45_000);
+  const profile=await mkdtemp(join(tmpdir(),'op-food-journal-browser-'));
+  const launch=()=>browser.browserType().launchPersistentContext(profile,{headless:true,channel:'chromium',
+    executablePath:process.env.OPOS_TEST_CHROMIUM,args:['--disable-background-networking']});
+  let persistent:BrowserContext|undefined;
+  try {
   const bundle=await build({stdin:{
     resolveDir:resolve(import.meta.dirname,'../src/components/industry'),loader:'ts',
     contents:`import { withOfflineCashJournal } from './food-offline-journal';
       Object.assign(globalThis,{journal:withOfflineCashJournal});`,
   },bundle:true,write:false,format:'iife',platform:'browser'});
-  const attach=async(target:typeof context)=>target.route('**/*',route=>{
+  const attach=async(target:BrowserContext)=>target.route('**/*',route=>{
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
     return url.pathname==='/journal.js'
       ?route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text})
       :route.fulfill({contentType:'text/html',body:'<!doctype html><script src="/journal.js"></script>'});
   });
+  const context=persistent=await launch();
   await attach(context);
+  const page=context.pages()[0]??await context.newPage();
   await page.goto(origin);
   const scope={tenant:randomUUID(),actor:randomUUID(),drawer:randomUUID()};
   const stationId=randomUUID(),menuId=randomUUID(),grantId=randomUUID(),orderId=randomUUID(),receiptId=randomUUID();
@@ -143,6 +153,8 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
     [[orderId,270,300,0,[['tea','standard',1,['oat']]]]],
   ])),{key:publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(parsed.signature,'base64url'))).toBe(true);
   await second.close();
+  await context.close();
+  persistent=undefined;
 
   const other=await browser.newContext();
   try {
@@ -158,7 +170,12 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
     expect(observed.state).toBe('missing');
   }finally{await other.close();}
 
-  const reopened=await context.newPage(); await reopened.goto(origin);
+  // No live context is shared across this boundary. Reopen the same disk-backed
+  // browser profile in another process and verify the original sealed bytes.
+  const rebooted=persistent=await launch();
+  await attach(rebooted);
+  const reopened=rebooted.pages()[0]??await rebooted.newPage();
+  await reopened.goto(origin);
   const result=await reopened.evaluate(({scope,sale,grantId,receiptId})=>{
     const api=globalThis as unknown as {journal:typeof import('../src/components/industry/food-offline-journal').withOfflineCashJournal};
     return api.journal(scope,async j=>{
@@ -173,4 +190,8 @@ test('signed cash journal preserves pending handoffs and sealed bytes across tab
     });
   },{scope,sale,grantId,receiptId});
   expect(result).toEqual({afterRestart:firstSeal,state:'settled'});
+  } finally {
+    await persistent?.close();
+    await rm(profile,{recursive:true,force:true});
+  }
 });
