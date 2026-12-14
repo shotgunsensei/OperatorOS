@@ -47,19 +47,19 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
   const modules:string[]=[];
   let app:FastifyInstance | undefined;
   try {
-    for(let index=0;index<5;index++) users.push(await createTestUser());
-    const [manager,resident,reviewer,vendor,outsider]=users;
+    for(let index=0;index<6;index++) users.push(await createTestUser());
+    const [manager,resident,reviewer,vendor,outsider,secondary]=users;
     const tenant=manager.currentTenantId;
     tenants.push(tenant, outsider.currentTenantId);
     const module = await createTestModule(slug);
     modules.push(module.id);
-    await db.insert(tenantUsers).values([resident,reviewer,vendor].map(user=>({
-      tenantId:tenant,userId:user.id,role:user===reviewer?'admin' as const:'member' as const,
+    await db.insert(tenantUsers).values([resident,reviewer,vendor,secondary].map(user=>({
+      tenantId:tenant,userId:user.id,role:user===reviewer||user===secondary?'admin' as const:'member' as const,
     })));
     await db.insert(tenantModules).values(tenants.map(tenantId=>({
       tenantId,moduleId:module.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
-    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor].map(user=>({
+    await db.insert(tenantUserModuleAccess).values([resident,reviewer,vendor,secondary].map(user=>({
       tenantId:tenant,userId:user.id,moduleId:module.id,accessLevel:'user' as const,
     })));
     const [unit]=await db.insert(moduleWorkflowItems).values({
@@ -76,6 +76,9 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(await mountPropertyPeriodEvidenceIfEnabled(app,{}),'disabled');
     assert.equal(await mountPropertyPeriodEvidenceIfEnabled(app,{OPERATOROS_HOA_PERIOD_EVIDENCE_ENABLED:'1',
       OPERATOROS_HOA_RECEIVABLE_SOURCE_REVIEW_ENABLED:'1',OPERATOROS_HOA_VENDOR_REFERENCE_ENABLED:'1'}),'registered');
+    const {mountPropertyJournalRehearsal}=await import('../../src/routes/property-journal-rehearsal-routes.js');
+    assert.equal(await mountPropertyJournalRehearsal(app,tenant,{}),false);
+    assert.equal(await mountPropertyJournalRehearsal(app,tenant,process.env),true);
     await app.ready();
     const api=app;
     const signed=(user:FixtureUser,tenantId=tenant)=>({
@@ -216,7 +219,71 @@ test('signed exact same-unit period packet freezes separate evidence and indepen
     assert.equal(exactOriginal.statusCode,200,exactOriginal.body);
     assert.equal(exactOriginal.json().reference.verificationHash,ready.json().evidence.vendor.receipt);
     assert.equal((await make('GET',exactChoices,manager)).json().packets[0].reviewState,'reviewed');
+
+    const journal='/v1/modules/'+slug+'/journal-draft-rehearsal/'+packetPath+'/operating';
+    const entry=(method:'GET'|'PUT',url:string,by:FixtureUser,payload?:Record<string,unknown>,tenantId=tenant)=>
+      api.inject({method,url,payload,headers:signed(by,tenantId)});
+    const journalInput={packetReviewHash:verified.json().reviewHash,draftOnly:true,lines:[
+      {side:'credit',account:'OP-CASH',cents:12550},
+      {side:'debit',account:'OP-REPAIRS',cents:10000},
+      {side:'debit',account:'OP-UTILITIES',cents:2550},
+    ]};
+    const journalRead=journal+'?packetReviewHash='+journalInput.packetReviewHash;
+    assert.equal((await entry('GET',journalRead,manager)).statusCode,404);
+    assert.equal((await entry('PUT',journal,vendor,journalInput)).statusCode,403);
+    assert.equal((await entry('PUT',journal,resident,journalInput)).statusCode,403);
+    assert.equal((await entry('PUT',journal,outsider,journalInput,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await entry('PUT',journal,manager,{...journalInput,packetReviewHash:'0'.repeat(64)})).statusCode,409);
+    assert.equal((await entry('PUT',journal,manager,{...journalInput,draftOnly:false})).statusCode,400);
+    assert.equal((await entry('PUT',journal,manager,{...journalInput,lines:[...journalInput.lines.slice(0,2),{side:'debit',account:'RS-CASH',cents:2550}]})).statusCode,400);
+    assert.equal((await entry('PUT',journal,manager,{...journalInput,lines:[...journalInput.lines.slice(0,2),{side:'debit',account:'OP-UTILITIES',cents:2549}]})).statusCode,400);
+    const draftRace=await Promise.all([entry('PUT',journal,manager,journalInput),entry('PUT',journal,manager,journalInput)]);
+    assert.ok(draftRace.some(r=>r.statusCode===201),draftRace.map(r=>r.body).join(' '));
+    assert.ok(draftRace.every(r=>[200,201,409].includes(r.statusCode)),draftRace.map(r=>r.body).join(' '));
+    const draft=draftRace.find(r=>r.statusCode===201)!.json();
+    assert.equal(draft.status,'draft');
+    assert.equal(draft.debitCents,12550);
+    assert.equal(draft.creditCents,12550);
+    assert.equal(draft.noPostingOrBalances,true);
+    assert.deepEqual((await entry('PUT',journal,manager,{...journalInput,lines:[...journalInput.lines].reverse()})).json(),draft);
+    assert.equal((await entry('PUT',journal,manager,{...journalInput,lines:[
+      {side:'credit',account:'OP-CASH',cents:100},{side:'debit',account:'OP-UTILITIES',cents:100},
+    ]})).statusCode,409);
+    const draftRows=()=>databasePool.query(`SELECT id, status, data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='hoa-private-journal-rehearsal' AND item_type='synthetic_journal_draft_v1'
+      ORDER BY id`,[tenant]).then(r=>r.rows);
+    const prepared=await draftRows();
+    assert.equal(prepared.length,1);
+    const decision={packetReviewHash:journalInput.packetReviewHash,draftDigest:draft.digest,decision:'accepted',reviewedOnly:true};
+    assert.equal((await entry('PUT',journal+'/review',manager,decision)).statusCode,403);
+    assert.equal((await entry('PUT',journal+'/review',reviewer,{...decision,draftDigest:'a'.repeat(64)})).statusCode,409);
+    const proposals=[{by:reviewer,input:decision},{by:secondary,input:{...decision,decision:'returned'}}];
+    const compared=await Promise.all(proposals.map(v=>entry('PUT',journal+'/review',v.by,v.input)));
+    assert.deepEqual(compared.map(r=>r.statusCode).sort(),[201,409],compared.map(r=>r.body).join(' '));
+    const winnerIndex=compared.findIndex(r=>r.statusCode===201);
+    const winner=proposals[winnerIndex]!,loser=proposals[1-winnerIndex]!;
+    const reviewedDraft=compared[winnerIndex]!.json();
+    assert.equal(reviewedDraft.status,winner.input.decision);
+    assert.equal(reviewedDraft.noPostingOrBalances,true);
+    assert.deepEqual((await entry('PUT',journal+'/review',winner.by,winner.input)).json(),reviewedDraft);
+    assert.equal((await entry('PUT',journal+'/review',loser.by,winner.input)).statusCode,409);
+    assert.equal((await entry('PUT',journal+'/review',loser.by,loser.input)).statusCode,409);
+    const savedReviews=await databasePool.query(`SELECT created_by_user_id,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug='hoa-private-journal-rehearsal' AND item_type='synthetic_journal_review_v1'`,[tenant]);
+    assert.equal(savedReviews.rows.length,1);
+    assert.equal(savedReviews.rows[0].created_by_user_id,winner.by.id);
+    assert.equal(savedReviews.rows[0].data.decision,winner.input.decision);
+    assert.deepEqual(await draftRows(),prepared);
+    const internal=await entry('GET',journalRead,manager);
+    assert.equal(internal.headers['cache-control'],'private, no-store');
+    assert.deepEqual(internal.json(),reviewedDraft);
+    assert.ok(!internal.body.includes(vendor.id)&&!internal.body.includes(resident.id)&&!internal.body.includes(manager.id));
+    assert.deepEqual((await make('GET',packetPath,manager)).json(),ready.json());
+
     assert.equal((await operate(work,jobId+'/revoke',manager,{})).statusCode,200);
+    assert.equal((await entry('GET',journalRead,manager)).statusCode,409);
+    assert.equal((await entry('PUT',journal+'/review',reviewer,decision)).statusCode,409);
+    assert.deepEqual(await draftRows(),prepared);
     const held=await make('GET',exactChoices,manager);
     assert.equal(held.json().coverage,'no-current-verified-vendor');
     assert.equal(held.json().packets[0].reviewState,'source-changed');

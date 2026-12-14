@@ -136,6 +136,25 @@ export function propertyPeriodEvidenceService(pool:Pick<Pool,'connect'>){
   if([e.assessment.date,e.vendor.date].some(d=>d<from||d>=endBefore))throw conflict();
  }
  return {
+  // Shared proof boundary for the isolated non-posting journal rehearsal.
+  // Keep eligibility, both source checks, and the draft write in one transaction.
+  withCurrentReviewedDraftBasis<T>(actor:PropertyActor,unitId:string,id:string,reviewHash:string,op:(db:PoolClient)=>Promise<T>){
+   return managed(actor,async db=>{
+    const r=await readPacket(db,actor,unitId,id,true);
+    if(!r)throw missing();
+    if(!r.review_hash||!r.reviewed_by||!r.reviewed_at||r.review_hash!==reviewHash||r.reviewed_by===r.authored_by)throw conflict();
+    let current:Evidence;
+    try{current=await source(db,actor,unitId,r.assessment_id,r.vendor_id);}
+    catch(error){if(error instanceof PropertyCaseError&&error.code==='HOA_CASE_NOT_FOUND')throw conflict();throw error;}
+    verifyPeriod(current,r.period_start,r.period_end);
+    if(JSON.stringify(evidenceKey(current))!==JSON.stringify(evidenceKey(r.sources)))throw conflict();
+    const proposal=hash(['hoa-period-evidence-v1',actor.tenantId,unitId,id,r.period_start,r.period_end,r.assessment_id,r.vendor_id,
+     evidenceKey(current),r.authored_by]);
+    if(proposal!==r.proposal_hash||r.review_hash!==hash(['hoa-period-evidence-independent-review-v1',actor.tenantId,unitId,id,proposal,r.reviewed_by]))
+      throw conflict();
+    return op(db);
+   });
+  },
   choices(actor:PropertyActor,unitId:string,assessmentId:string,month:string){
    return managed(actor,async db=>{
     const bounds=hoaEvidenceMonthBounds(month);

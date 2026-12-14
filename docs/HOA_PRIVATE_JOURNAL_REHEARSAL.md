@@ -1,0 +1,9 @@
+# HOA private manual journal draft rehearsal
+
+This is a signed, disposable, **non-posting** workflow rehearsal. Normal startup does not import the rehearsal registrar. It requires a verified named loopback test database, one exact fixture tenant, the existing private evidence packet route mounted, and signed current HOA managers. It grants no bookkeeper permissions or new public access.
+
+A manager can prepare one durable manual journal draft for one exact already independently reviewed evidence packet and one fund. The rehearsal chart permits only fixed synthetic operating or reserve account codes. Entered debit and credit lines must use distinct accounts in the chosen fund, positive exact integer cents, and matching totals. The draft is pinned to the verified current packet and review hash. Nothing carries over native packet amounts, infers opening balances, records income or debt, or posts to a ledger. Identical input with a different line order replays the same draft; conflicting replacement does not overwrite it.
+
+A different current manager can accept or return the exact draft digest. The review is a separate stored decision; the original draft and period packet stay unchanged. If two managers send opposing decisions against one draft, only one is retained. An exact winner retry returns its saved decision; another reviewer cannot replay it. When the underlying period evidence changes or is revoked, current read or review is withheld rather than changing the retained draft. No outside communications, payments, deposits, bank or actual accounting permissions are involved.
+
+The integration test extends the exact native private period-evidence workflow, starting with real synthetic assessment/vendor evidence and independent source review. This is not a complete chart of accounts, journal posting, statements, audit policy, banking integration, accounting advice, or approval by a bookkeeper. Do not activate in a live tenant.
