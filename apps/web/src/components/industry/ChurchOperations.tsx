@@ -4,6 +4,7 @@ import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
 import ChurchCoverageReview from './ChurchCoverageReview';
 
 import { useEffect,useState, type FormEvent } from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
 import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
 import { getChurchRunOfShow } from './church-run-of-show';
@@ -46,7 +47,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceId, setServiceId] = useState('');
-  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string}|null>(null);
+  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
@@ -409,7 +410,13 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             </form>}
           </details>
           {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
-            <ChurchCoverageReview key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
+            <ChurchCoverageReview key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} service={selected}
+              disabled={disabled||!!error} openShortlist={(roleId,roleVersion)=>{
+                if(disabled||!!error||getActiveTenantId()!==tenantId||!slots.some(slot=>slot.tenantId===tenantId&&slot.id===roleId&&
+                  slot.version===roleVersion&&slot.status==='open'&&!slot.data.volunteerId))return false;
+                setReplacementJump({tenantId,roleId,roleVersion,serviceVersion:selected.version,requestId:crypto.randomUUID(),reviewedVacancy:true});
+                return true;
+              }}/>}
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
           {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
           {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} availability review.</p>}
@@ -439,7 +446,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
                 tenantId={tenantId} roster={activeVolunteers} disabled={disabled||!!error}
                 focusRequest={replacementJump?.tenantId===tenantId&&replacementJump.roleId===slot.id&&
                   replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version&&
-                  selectedDeclines.some(role=>role.id===slot.id)?replacementJump.requestId:undefined}
+                  (replacementJump.reviewedVacancy?slot.tenantId===tenantId&&!slot.data.volunteerId:
+                    selectedDeclines.some(role=>role.id===slot.id))?replacementJump.requestId:undefined}
                 onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
             {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
             {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&

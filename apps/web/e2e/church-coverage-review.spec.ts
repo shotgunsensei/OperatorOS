@@ -22,7 +22,7 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
       data:{volunteerId:'two',code:'AUDIO-DESK',from:'2027-01-01',through:'2027-01-18',proofRef:'QF-NEW001'}},
   ];
   let mode:string='manager';
-  let reviewed=0;
+  let reviewed=0,stale=false;
   const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -49,7 +49,7 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
       reviewed++;
       return route.fulfill({json:{serviceId:'service',serviceVersion:1,campus:'East campus',timeZone:'America/New_York',
         from:'2027-01-17',through:'2027-01-18',checkedAt:'2027-01-15T15:00:00.000Z',attention:[
-          {id:'lights',version:1,title:'Open lights',volunteer:null,coverageStatus:'open',requiredCode:null,verifiedThrough:null,flags:['open']},
+          {id:'slot',version:stale?2:1,title:'Sound desk',volunteer:stale?'Taylor Example':null,coverageStatus:stale?'assigned':'open',requiredCode:null,verifiedThrough:null,flags:[stale?'awaiting-confirmation':'open']},
           {id:'audio',version:3,title:'Night sound',volunteer:'Taylor Example',coverageStatus:'assigned',requiredCode:'AUDIO-DESK',
             verifiedThrough:'2027-01-17',flags:['awaiting-confirmation','proof-expires-before-end']},
         ]}});
@@ -66,13 +66,26 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
   await page.getByRole('button',{name:'Check coverage now',exact:true}).click();
   const review=page.getByRole('region',{name:'Exact service coverage results'});
   await expect(review).toContainText('East campus · America/New_York · Occupied local dates 2027-01-17 through 2027-01-18');
-  await expect(review).toContainText('Open lights');
+  await expect(review).toContainText('Sound desk');
   await expect(review).toContainText('Awaiting confirmation · Proof expires before the final occupied day');
   await expect(review).not.toContainText('QF-');
+  const shortlistButton=review.getByRole('button',{name:'Start shortlist for Sound desk',exact:true});
+  await expect(shortlistButton).toBeVisible();
+  await expect(review.getByRole('button',{name:'Start shortlist for Night sound',exact:true})).toHaveCount(0);
+  await shortlistButton.click();
+  const activeSlot=page.getByRole('article').filter({has:page.getByRole('heading',{name:'Sound desk',exact:true})});
+  const native=activeSlot.getByText('Compare eligible volunteers',{exact:true});
+  await expect(native).toBeFocused();
+  await native.click(); // Collapse. A now-assigned role must not reopen the native shortlist.
+  stale=true;
+  await shortlistButton.click();
+  await expect(page.getByRole('alert')).toContainText('This exact open role changed');
+  await expect(native).not.toBeFocused();
+  await expect(review.getByRole('button',{name:'Start shortlist for Sound desk',exact:true})).toHaveCount(0);
   mode='staff';
   await page.reload();
   await page.addScriptTag({content:js.text});
   await expect(page.getByLabel('Assign Sound desk')).toBeVisible();
   await expect(page.getByText('Manager coverage and qualification review',{exact:true})).toHaveCount(0);
-  expect(reviewed).toBe(1);
+  expect(reviewed).toBe(3);
 });

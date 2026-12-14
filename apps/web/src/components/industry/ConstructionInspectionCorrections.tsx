@@ -3,7 +3,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,space} from '@/lib/design-tokens';
-import {findConfirmedCorrectionSubmission} from './construction-correction-confirmation';
+import {classifyCorrectionReadback,type PendingCorrectionSubmission} from './construction-correction-confirmation';
 import {ConstructionCorrectionLocalFileCheck} from './ConstructionCorrectionLocalFileCheck';
 
 type Fields=Record<string,string|number|boolean|null>;
@@ -13,6 +13,10 @@ type Member={id:string;name:string};
 class ReplyError extends Error{constructor(readonly status:number,message:string){super(message);}}
 const formStyle={display:'grid',gap:space.sm,maxWidth:'36rem'};
 const gray=(e:unknown)=>e instanceof Error?e.message:'The correction request could not be confirmed.';
+const accessLost=(e:unknown)=>e instanceof ReplyError&&[401,403,404].includes(e.status);
+const savedNotice='Proof recorded for manager review. Confirmed from the saved assignment.';
+const knownSavedNotice='Saved. Refresh unavailable; check the saved assignment before further changes.';
+const uncertainNotice='Could not confirm your submission. Check the current assignment before submitting again.';
 function endpoint(tenantId:string,projectId:string) {
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspection-corrections';
   return async <T,>(path='',init:RequestInit={}):Promise<T>=>{
@@ -41,6 +45,9 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
   const request=useRef<AbortController>();
+  const [pending,setPending]=useState<PendingCorrectionSubmission>();
+  const references=useRef({attempts,evidence});
+  references.current={attempts,evidence};
   const inFlight=useRef(false);
   const returnTicket=useRef<{key:string;id:string}>();
   const visitContext=useRef({canManage,attempts,openRecordedVisit});
@@ -49,7 +56,7 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
 
   useEffect(()=>{
     const ctrl=new AbortController();
-    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setWorking(false);inFlight.current=false;returnTicket.current=undefined;
+    request.current=ctrl;setCorrections(undefined);setTeam(undefined);setError('');setNotice('');setPending(undefined);setWorking(false);inFlight.current=false;returnTicket.current=undefined;
     const get=endpoint(tenantId,projectId);
     void get<{records:Correction[]}>('',{signal:ctrl.signal}).then(v=>{
       if(!ctrl.signal.aborted)setCorrections(v.records);
@@ -64,40 +71,90 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     if(focusId&&corrections?.some(item=>item.id===focusId))document.getElementById('construction-record-'+focusId)?.focus();
   },[focusId,corrections]);
 
-  async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
-    payload:(f:FormData)=>Record<string,string|number>,message:string,expectedAssignee?:Fields[string]){
-    event.preventDefault();
-    if(inFlight.current||!request.current)return;
-    const form=event.currentTarget,fields=new FormData(form),{signal}=request.current;
-    inFlight.current=true;setWorking(true);setError('');setNotice('');
-    let command:Record<string,string|number>|undefined;
+  function clearDenied(){
+    setCorrections(undefined);setTeam(undefined);setPending(undefined);setNotice('');
+  }
+  function reflectReadback(records:Correction[],ticket:PendingCorrectionSubmission,explicit:boolean,form?:HTMLFormElement){
+    setCorrections(records);
+    const latest=references.current;
+    const failed=latest.attempts.find(a=>a.id===ticket.failureId&&a.data.outcome==='corrections_required');
+    const repair=latest.evidence.find(a=>a.id===ticket.evidenceId);
+    const row=records.find(a=>a.id===ticket.id);
+    const stillEligible=!!failed&&!!repair&&!!repair.data.reference&&repair.data.inspectionId===failed.data.inspectionId&&
+      repair.data.category!=='field_note'&&repair.id!==row?.data.returnedEvidenceId&&String(repair.data.observed)>=String(failed.data.occurred);
+    const result=classifyCorrectionReadback(records,ticket,projectId,stillEligible);
+    if(result.status==='confirmed'){
+      setPending(undefined);setError('');setNotice(savedNotice);form?.reset();
+      document.getElementById('construction-record-'+result.record.id)?.focus();
+    }else if(result.status==='same'&&explicit&&!ticket.knownSaved){
+      setPending(undefined);setError('');setNotice('No recorded submission was found. Review the evidence before choosing to submit again.');
+    }else if(result.status==='same'){
+      if(ticket.knownSaved){setError('');setNotice(knownSavedNotice);}
+      else setError(uncertainNotice);
+    }else{
+      setPending(undefined);form?.reset();
+      if(ticket.knownSaved){setError('');setNotice('Proof was saved. The assignment has since changed.');}
+      else setError('The current assignment or its evidence changed. Review it before taking another action.');
+    }
+  }
+  async function checkSavedAssignment(){
+    if(inFlight.current||!request.current||!pending)return;
+    const {signal}=request.current,ticket=pending;
+    inFlight.current=true;setWorking(true);setError('');
     try{
-      command=payload(fields);
-      await api(url,{signal,method,body:JSON.stringify(command)});
-      returnTicket.current=undefined;
-      const current=await api<{records:Correction[]}>('',{signal});
-      if(!signal.aborted){setCorrections(current.records);setNotice(message);form.reset();}
+      const latest=await api<{records:Correction[]}>('',{signal});
+      if(!signal.aborted)reflectReadback(latest.records,ticket,true);
     }catch(e){
       if(!signal.aborted){
-        const denied=e instanceof ReplyError&&(e.status===403||e.status===404);
-        const uncertain=command?.action==='submit'&&(!(e instanceof ReplyError)||e.status>=500);
-        setError(uncertain?'Could not confirm your submission. Checking the current assignment…':gray(e));
-        if(denied){setCorrections(undefined);setTeam(undefined);}
+        if(accessLost(e)||getActiveTenantId()!==tenantId){clearDenied();setError(gray(e));}
+        else if(ticket.knownSaved){setError('');setNotice(knownSavedNotice);}
+        else setError(uncertainNotice);
+      }
+    }finally{
+      if(!signal.aborted){inFlight.current=false;setWorking(false);}
+    }
+  }
+  async function change(event:FormEvent<HTMLFormElement>,url:string,method:'POST'|'PATCH',
+    payload:(f:FormData)=>Record<string,string|number>,message:string,submission?:Correction){
+    event.preventDefault();
+    if(inFlight.current||!request.current||(submission&&pending))return;
+    const form=event.currentTarget,fields=new FormData(form),{signal}=request.current;
+    inFlight.current=true;setWorking(true);setError('');setNotice('');
+    let ticket:PendingCorrectionSubmission|undefined;
+    try{
+      const command=payload(fields);
+      if(submission&&command.action==='submit'&&typeof command.evidenceId==='string'&&command.evidenceId&&
+        typeof submission.data.assigneeId==='string'&&typeof submission.data.failureId==='string')
+        ticket={id:submission.id,version:submission.version,evidenceId:command.evidenceId,assigneeId:submission.data.assigneeId,
+          failureId:submission.data.failureId,knownSaved:false};
+      await api(url,{signal,method,body:JSON.stringify(command)});
+      if(ticket)ticket={...ticket,knownSaved:true};
+      returnTicket.current=undefined;
+      const current=await api<{records:Correction[]}>('',{signal});
+      if(!signal.aborted){
+        setCorrections(current.records);setNotice(message);form.reset();
+        if(ticket&&current.records.filter(row=>row.id===ticket?.id).length===1)
+          document.getElementById('construction-record-'+ticket.id)?.focus();
+      }
+    }catch(e){
+      if(!signal.aborted){
+        if(accessLost(e)||getActiveTenantId()!==tenantId){clearDenied();setError(gray(e));return;}
+        if(ticket?.knownSaved){
+          setPending(ticket);setNotice(knownSavedNotice);form.reset();return;
+        }
+        const unknown=ticket&&(!(e instanceof ReplyError)||e.status>=500)?ticket:undefined;
+        if(unknown){setPending(unknown);setError('Could not confirm your submission. Checking the current assignment…');}
+        else setError(gray(e));
         try{
-          const v=await api<{records:Correction[]}>('',{signal});
+          const current=await api<{records:Correction[]}>('',{signal});
           if(signal.aborted)return;
-          setCorrections(v.records);
-          const confirmed=uncertain&&command&&findConfirmedCorrectionSubmission(v.records,
-            {id:url.slice(1),version:command.expectedVersion,evidenceId:command.evidenceId,assigneeId:expectedAssignee},projectId);
-          if(confirmed){
-            setError('');setNotice('Proof recorded for manager review. Confirmed from the saved assignment.');
-            form.reset();
-            document.getElementById('construction-record-'+confirmed.id)?.focus();
-          }else if(uncertain){
-            setError('Could not confirm your submission. Review the current assignment before submitting again.');
+          if(unknown)reflectReadback(current.records,unknown,false,form);
+          else setCorrections(current.records);
+        }catch(refreshError){
+          if(!signal.aborted){
+            if(accessLost(refreshError)||getActiveTenantId()!==tenantId){clearDenied();setError(gray(refreshError));}
+            else if(unknown)setError(uncertainNotice);
           }
-        }catch{
-          if(!signal.aborted&&uncertain)setError('Could not confirm your submission. Reopen this job before submitting again.');
         }
       }
     }finally{
@@ -144,6 +201,8 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
     <small>Internal work log only. Record the actual authority result in the inspection history; this does not book or submit an inspection.</small>
     {error&&<p role="alert">{error}</p>}
     {notice&&<p role="status">{notice}</p>}
+    {pending&&<button type="button" disabled={working} style={buttonStyles.secondary}
+      onClick={()=>void checkSavedAssignment()}>Check saved assignment</button>}
     {!corrections&&!error&&<p>Loading correction assignments…</p>}
     {corrections?.length===0&&<p>No active or verified assignments for this job yet.</p>}
     {canManage&&canWrite&&!!corrections&&!!team?.length&&!!unresolved.length&&
@@ -193,11 +252,11 @@ export function ConstructionInspectionCorrections({tenantId,projectId,canManage,
           <button type="button" disabled={working} style={buttonStyles.secondary}
             onClick={()=>openEvidence(String(fail.data.inspectionId))}>Open this inspection’s evidence register</button>}
         {canWrite&&item.canSubmit&&<ConstructionCorrectionLocalFileCheck key={tenantId+':'+projectId+':'+item.id+':'+item.version} tenantId={tenantId}/>}
-        {canWrite&&item.canSubmit&&(proofChoices.length?<form style={formStyle}
-          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item.data.assigneeId)}>
+        {canWrite&&item.canSubmit&&(proofChoices.length?<form key={item.version+':'+item.data.assigneeId} style={formStyle}
+          onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'submit',expectedVersion:item.version,evidenceId:field(f,'proof')}),'Proof recorded for manager review.',item)}>
           <label>Your recorded repair reference <select name="proof" defaultValue="" required><option value="" disabled>Select your evidence</option>
             {proofChoices.map(e=><option key={e.id} value={e.id}>{e.title} · {String(e.data.reference)}</option>)}</select></label>
-          <button type="submit" disabled={working} style={buttonStyles.secondary}>Submit repair proof</button>
+          <button type="submit" disabled={working||Boolean(pending)} style={buttonStyles.secondary}>Submit repair proof</button>
         </form>:<p>First add a dated correction, photo, or report reference to this inspection’s evidence register.</p>)}
         {canWrite&&canManage&&item.status==='submitted'&&(passes.length?<form style={formStyle}
           onSubmit={e=>void change(e,'/'+item.id,'PATCH',f=>({action:'verify',expectedVersion:item.version,reinspectionId:field(f,'pass')}),'Correction verified against the recorded reinspection.')}>

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef,useState } from 'react';
 import { buttonStyles } from '@/lib/design-tokens';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
+import {churchReviewedOpenObligation} from './church-review-open-obligation';
 
 const flags:Record<string,string>={
   open:'Open role',
@@ -16,24 +17,39 @@ const flags:Record<string,string>={
 type Row={id:string;version:number;title:string;volunteer:string|null;coverageStatus:string;requiredCode:string|null;verifiedThrough:string|null;flags:string[]};
 type Result={serviceId:string;serviceVersion:number;campus:string;timeZone:string;from:string;through:string;checkedAt:string;attention:Row[]};
 
-export default function ChurchCoverageReview({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
+export default function ChurchCoverageReview({tenantId,service,disabled,openShortlist}:{tenantId:string;service:IndustryRecord;disabled:boolean;openShortlist:(id:string,version:number)=>boolean}){
   const [working,setWorking]=useState(false),[result,setResult]=useState<Result|null>(null),[error,setError]=useState('');
+  const busy=useRef(false);
+  async function readReview():Promise<Result>{
+    if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before reviewing.');
+    const params=new URLSearchParams({serviceId:service.id,serviceVersion:String(service.version)});
+    const response=await fetch('/api/modules/church-ops/industry-operations/coverage-review?'+params,{
+      headers:{'X-Tenant-Id':tenantId},cache:'no-store',credentials:'same-origin',redirect:'error',
+    });
+    const body=await response.json();
+    if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check again.');
+    if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify service coverage.');
+    if(body.serviceId!==service.id||body.serviceVersion!==service.version||!Array.isArray(body.attention))
+      throw new Error('This service changed. Refresh before reviewing.');
+    return body;
+  }
   async function review(){
-    setWorking(true);setResult(null);setError('');
+    if(disabled||busy.current)return;
+    busy.current=true;setWorking(true);setResult(null);setError('');
+    try{setResult(await readReview());}
+    catch(e){setError(e instanceof Error?e.message:'Could not verify service coverage.');}
+    finally{busy.current=false;setWorking(false);}
+  }
+  async function openObligation(item:Row){
+    if(disabled||busy.current)return;
+    busy.current=true;setWorking(true);setError('');
     try{
-      if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before reviewing.');
-      const params=new URLSearchParams({serviceId:service.id,serviceVersion:String(service.version)});
-      const response=await fetch('/api/modules/church-ops/industry-operations/coverage-review?'+params,{
-        headers:{'X-Tenant-Id':tenantId},cache:'no-store',credentials:'same-origin',redirect:'error',
-      });
-      if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check again.');
-      const body=await response.json();
-      if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify service coverage.');
-      if(body.serviceId!==service.id||body.serviceVersion!==service.version||!Array.isArray(body.attention))
-        throw new Error('This service changed. Refresh before reviewing.');
-      setResult(body);
-    }catch(e){setError(e instanceof Error?e.message:'Could not verify service coverage.');}
-    finally{setWorking(false);}
+      const fresh=await readReview();
+      setResult(fresh);
+      if(!churchReviewedOpenObligation(fresh.attention,item.id,item.version)||!openShortlist(item.id,item.version))
+        throw new Error('This exact open role changed. Refresh before starting a shortlist.');
+    }catch(e){setError(e instanceof Error?e.message:'Could not verify this exact open role.');}
+    finally{busy.current=false;setWorking(false);}
   }
   return <details>
     <summary>Manager coverage and qualification review</summary>
@@ -49,6 +65,8 @@ export default function ChurchCoverageReview({tenantId,service,disabled}:{tenant
           <strong>{item.title}</strong>{item.volunteer?' · '+item.volunteer:''} · Coverage v{item.version}
           {item.requiredCode&&<p>Requires {item.requiredCode}{item.verifiedThrough?' · Verified through '+item.verifiedThrough:''}</p>}
           <p>{item.flags.map(flag=>flags[flag]??'Requires review').join(' · ')}</p>
+          {churchReviewedOpenObligation(result.attention,item.id,item.version)&&<button type="button" style={buttonStyles.secondary}
+            disabled={disabled||working} onClick={()=>void openObligation(item)}>Start shortlist for {item.title}</button>}
         </li>)}</ul>}
     </section>}
   </details>;

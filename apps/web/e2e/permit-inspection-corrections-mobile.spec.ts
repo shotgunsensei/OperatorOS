@@ -6,7 +6,7 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-async function exercise(browser:Browser) {
+async function exercise(browser:Browser,delivery:'lost'|'known'|'untouched'='lost') {
   const host='http://127.0.0.1:41987';
   const tenant='synthetic-permit-tenant';
   const routeBase='/api/modules/permit-warranty/projects/site-a/inspection-corrections';
@@ -44,7 +44,7 @@ async function exercise(browser:Browser) {
   const js=fixture.outputFiles.find(file=>file.path.endsWith('.js'))!.text;
   const css=fixture.outputFiles.find(file=>file.path.endsWith('.css'))!.text;
   type Correction={id:string;status:string;version:number;data:Record<string,string>};
-  let record:Correction|undefined, staleVisit=false;
+  let record:Correction|undefined, staleVisit=false, failedReads=0, workerTries=0;
   type Actor='assigner'|'worker'|'reviewer'|'unassigned'|'viewer';
   const writes:{actor:Actor;body:unknown}[]=[];
   const rosters:Actor[]=[];
@@ -72,6 +72,7 @@ async function exercise(browser:Browser) {
       }
       if(method==='GET'&&url.pathname===routeBase){
         seen.push(actor);
+        if(actor==='worker'&&failedReads>0){failedReads--;return route.abort('connectionreset');}
         if(!record||(!isManager&&actor!=='worker'))return route.fulfill({json:{records:[],capabilities:{manager:isManager}}});
         return route.fulfill({json:{records:[{...record,version:staleVisit?record.version+1:record.version,canSubmit:actor==='worker'&&record.status==='assigned'}],capabilities:{manager:isManager}}});
       }
@@ -85,8 +86,12 @@ async function exercise(browser:Browser) {
       if(method==='PATCH'&&url.pathname===routeBase+'/correction'&&record&&body.expectedVersion===record.version){
         if(actor==='worker'&&body.action==='submit'&&record.status==='assigned'){
           expect(body).toEqual({action:'submit',expectedVersion:1,evidenceId:'proof'});
+          workerTries++;
+          if(delivery==='untouched'&&workerTries===1){failedReads=2;return route.abort('connectionreset');}
           record={...record,version:2,status:'submitted',data:{...record.data,evidenceId:'proof',submittedBy:'worker',submittedAt:'2026-12-11T18:00:00Z'}};
-          // The server commits, then the response is lost before the phone receives it.
+          if(delivery==='known'&&workerTries===1){failedReads=1;return route.fulfill({json:{record}});}
+          if(delivery==='untouched')return route.fulfill({json:{record}});
+          failedReads=2;
           return route.abort('connectionreset');
         }
         if(actor==='reviewer'&&body.action==='verify'&&record.status==='submitted'){
@@ -142,8 +147,31 @@ async function exercise(browser:Browser) {
     await expect(work.getByText(/SHA-256:/)).toHaveCount(0);
     await work.getByText('Check a repair file on this device',{exact:true}).click();
     await work.getByLabel('Your recorded repair reference').selectOption('proof');
-    await work.getByRole('button',{name:'Submit repair proof'}).click();
-    await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
+    const submit=work.getByRole('button',{name:'Submit repair proof'});
+    await submit.click();
+    const check=work.getByRole('button',{name:'Check saved assignment'});
+    await expect(check).toBeEnabled();
+    await expect(submit).toBeDisabled();
+    expect(workerTries).toBe(1);
+    if(delivery==='known'){
+      await expect(work.getByRole('status')).toContainText('Saved. Refresh unavailable');
+      await check.click();
+    }else{
+      await expect(work.getByRole('alert')).toContainText('Could not confirm your submission');
+      await check.click();
+      await expect(work.getByRole('alert')).toContainText('Could not confirm your submission');
+      await expect(submit).toBeDisabled();
+      await check.click();
+    }
+    if(delivery==='untouched'){
+      await expect(work.getByRole('status')).toContainText('No recorded submission was found');
+      await expect(submit).toBeEnabled();
+      expect(workerTries).toBe(1);
+      await submit.click();
+      await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review.');
+    }else{
+      await expect(work.getByRole('status')).toHaveText('Proof recorded for manager review. Confirmed from the saved assignment.');
+    }
     await expect(work.getByRole('alert')).toHaveCount(0);
     await expect(work.locator('#construction-record-correction')).toBeFocused();
     await expect(work.getByText(/REPAIR-11/)).toBeVisible();
@@ -168,7 +196,7 @@ async function exercise(browser:Browser) {
     await expect(review.getByRole('alert')).toContainText('The exact verified correction or visit changed');
     await expect(reviewer.getByRole('heading',{name:'Recorded authority visit AUTH-12'})).not.toBeFocused();
     await expect.poll(()=>reviewer.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
-    expect(writes.map(value=>value.actor)).toEqual(['assigner','worker','reviewer']);
+    expect(writes.map(value=>value.actor)).toEqual(delivery==='untouched'?['assigner','worker','worker','reviewer']:['assigner','worker','reviewer']);
     expect(rosters.sort()).toEqual(['assigner','reviewer']);
     expect(errors).toEqual([]);
   }finally{
@@ -179,3 +207,6 @@ async function exercise(browser:Browser) {
 test('phone field workflow: manager assignment, assigned worker proof, separate manager verification',async({browser})=>{
   await exercise(browser);
 });
+
+test('phone proof: a successful save is not relabeled when refreshing fails',async({browser})=>{await exercise(browser,'known');});
+test('phone proof: a fresh unchanged assignment permits only deliberate retry',async({browser})=>{await exercise(browser,'untouched');});

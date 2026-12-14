@@ -1,4 +1,4 @@
-type CorrectionSnapshot = {id:string;status:string;version:number;data:Record<string,unknown>};
+type CorrectionSnapshot = {id:string;status:string;version:number;data:Record<string,unknown>;canSubmit?:boolean};
 
 /** Confirm only the exact immediate saved transition visible in the guarded job read. */
 export function findConfirmedCorrectionSubmission<T extends CorrectionSnapshot>(
@@ -15,4 +15,19 @@ export function findConfirmedCorrectionSubmission<T extends CorrectionSnapshot>(
     row.data.submittedBy!==pending.assigneeId||typeof row.data.submittedAt!=='string'||
     !Number.isFinite(Date.parse(row.data.submittedAt)))return;
   return row;
+}
+
+export type PendingCorrectionSubmission={id:string;version:number;evidenceId:string;assigneeId:string;failureId:string;knownSaved:boolean};
+
+/** An unchanged authorized read only makes another explicit versioned attempt possible. */
+export function classifyCorrectionReadback<T extends CorrectionSnapshot>(
+  records:readonly T[],pending:PendingCorrectionSubmission,projectId:string,selectedEvidenceStillEligible:boolean,
+):{status:'confirmed';record:T}|{status:'same'|'changed'}{
+  const confirmed=findConfirmedCorrectionSubmission(records,pending,projectId);
+  if(confirmed&&confirmed.data.failureId===pending.failureId)return {status:'confirmed',record:confirmed};
+  const recordsForId=records.filter(row=>row.id===pending.id);
+  const row=recordsForId[0];
+  return {status:recordsForId.length===1&&row.status==='assigned'&&row.version===pending.version&&
+    row.canSubmit===true&&row.data.projectId===projectId&&row.data.failureId===pending.failureId&&
+    row.data.assigneeId===pending.assigneeId&&selectedEvidenceStillEligible?'same':'changed'};
 }
