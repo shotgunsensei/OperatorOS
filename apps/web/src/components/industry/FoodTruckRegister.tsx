@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
@@ -390,8 +390,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
   const [cart,setCart]=useState<{line:FoodRegisterSelection;label:string}[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
-  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string}|null>(null);
+  const [choice,setChoice]=useState<{item:FoodRegisterItem;menuId:string;keyboard?:boolean}|null>(null);
   const [search,setSearch]=useState('');
+  const searchBox=useRef<HTMLInputElement>(null);
+  const quickPickHint=useId();
+  const [quickPickStatus,setQuickPickStatus]=useState('');
   const [channel,setChannel]=useState<FoodRegisterOrderInput['channel']>('walk-up');
   const [note,setNote]=useState('');
   const [cashTip,setCashTip]=useState('');
@@ -615,6 +618,29 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   const favorites=menu?.definition.favoriteItemIds??[];
   const sorted=[...favorites.flatMap(id=>matching.filter(item=>item.id===id)),...matching.filter(item=>!favorites.includes(item.id))];
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
+  const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
+  function startItem(item:FoodRegisterItem,keyboard=false){
+    if(!menu||!composing||busy||operation.current||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
+    if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes){
+      add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
+      if(keyboard)setQuickPickStatus(item.name+' added to the ticket draft.');
+    }else{
+      setChoice({item,menuId:menu.id,keyboard});
+    }
+    if(keyboard)setSearch('');
+  }
+  function pickFromKeyboard(event:KeyboardEvent<HTMLInputElement>){
+    if(event.key!=='Enter'||event.repeat||event.nativeEvent.isComposing||event.ctrlKey||event.altKey||event.metaKey||event.shiftKey)return;
+    if(!menu||!keypadEnabled||!/^([a-z]|[1-9][0-9]?)$/.test(term))return;
+    const hits=menu.definition.items.filter(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon'&&
+      String(item.quickPickBadge.value).toLowerCase()===term);
+    if(!hits.length)return;
+    event.preventDefault();
+    if(hits.length!==1){setQuickPickStatus('This quick pick is not unique. Choose a menu tile.');return;}
+    if(choice){setQuickPickStatus('Finish or cancel the open item choices first.');return;}
+    if(soldOut.has(hits[0].id)){setQuickPickStatus(hits[0].name+' is sold out. Nothing was added.');return;}
+    startItem(hits[0],true);
+  }
   return <div style={{display:'grid',gap:12,minWidth:0}}>
     <p style={{margin:0}}>Drawer {closing?'closed':'open'} · {usd(drawer.floatCents)} opening float</p>
     {canManage&&!closing&&closePending===null&&!recovery.command&&!recovery.unreadable&&
@@ -661,19 +687,23 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
     </section>}
     {composing&&menu&&<div style={{display:'grid',gap:12}}>
       <h3 style={{margin:0}}>{menu.definition.label}</h3>
-      <label>Find a menu item<input style={input} type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+      <label>Find a menu item<input ref={searchBox} style={input} type="search" value={search}
+        aria-describedby={keypadEnabled?quickPickHint:undefined} onKeyDown={pickFromKeyboard}
+        onChange={e=>{setSearch(e.target.value);setQuickPickStatus('');}}/></label>
+      {keypadEnabled&&<p id={quickPickHint} style={{margin:0}}>With a keyboard, type a quick pick number or letter here and press Enter.</p>}
+      {quickPickStatus&&<p role="status" style={{margin:0}}>{quickPickStatus}</p>}
       {!sorted.length&&<p>No matching items.</p>}
       <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
         disabled={busy||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
-        onClick={()=>{if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes) {
-          add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
-        }else setChoice({item,menuId:menu.id});}}>
+        onClick={()=>{setQuickPickStatus('');startItem(item);}}>
         {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
-      {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id} cancel={()=>setChoice(null)} add={line=>add(choice.item,line)}/>}
+      {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id}
+        focusHeading={choice.keyboard} cancel={()=>{setChoice(null);setQuickPickStatus('');if(choice.keyboard)searchBox.current?.focus();}}
+        add={line=>{add(choice.item,line);if(choice.keyboard)searchBox.current?.focus();}}/>}
       {cart.length>0&&<section style={section} aria-label="Ticket draft">
         <h3 style={{margin:0}}>New ticket</h3>
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
@@ -734,7 +764,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage}:{tenant:stri
   </div>;
 }
 
-function ItemChoice({item,cancel,add}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void}) {
+function ItemChoice({item,cancel,add,focusHeading}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean}) {
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
   const [variant,setVariant]=useState(item.variants[0].id);
   const [selected,setSelected]=useState<string[]>([]);
   const valid=item.modifierGroups.every(g=>{
@@ -742,7 +774,7 @@ function ItemChoice({item,cancel,add}:{item:FoodRegisterItem;cancel:()=>void;add
     return count>=g.minimum&&count<=g.maximum;
   });
   return <form style={section} onSubmit={e=>{e.preventDefault();if(valid)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
-    <h3 style={{margin:0}}>{item.name}</h3>
+    <h3 ref={heading} tabIndex={focusHeading?-1:undefined} style={{margin:0}}>{item.name}</h3>
     {item.allergyNotes&&<p>Allergy note: {item.allergyNotes}</p>}
     <label>Variant<select style={input} value={variant} onChange={e=>setVariant(e.target.value)}>
       {item.variants.map(option=><option key={option.id} value={option.id}>{option.name} · {usd(option.priceCents)}</option>)}
