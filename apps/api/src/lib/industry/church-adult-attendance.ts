@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as items } from '../../schema.js';
-import { enforceChurchServiceQualification } from './church-scheduling-integrity.js';
+import { verifyChurchAttendanceStaffingWindow } from './church-scheduling-integrity.js';
 import type { ChurchState } from './church-scheduling-policy.js';
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -28,14 +28,13 @@ export async function enforceChurchAdultAttendance({tx,tenantId,slug,kind,title,
   if(next.data.serviceDate!==service.data.date||title!==coverage.title)
     throw badState('The check-in must match the current service date and role title.');
   const qualificationCode=coverage.data.qualificationCode;
-  if(typeof qualificationCode==='string'&&qualificationCode)
-    await enforceChurchServiceQualification({tx,tenantId,data:service.data,volunteerId,code:qualificationCode,badState});
-  const date=String(service.data.date);
+  const occupied=await verifyChurchAttendanceStaffingWindow({tx,tenantId,data:service.data,volunteerId,
+    code:typeof qualificationCode==='string'?qualificationCode:undefined,badState});
   const [withdrawn]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,'volunteer_blackout'),
     eq(items.status,'blocked'),sql`(${items.data} ->> 'volunteerId') = ${volunteerId}`,
-    sql`(${items.data} ->> 'from') <= ${date}`,sql`(${items.data} ->> 'through') >= ${date}`,
+    sql`(${items.data} ->> 'from') <= ${occupied.through}`,sql`(${items.data} ->> 'through') >= ${occupied.from}`,
   )).limit(1);
-  if(withdrawn)throw badState('This volunteer is listed as unavailable on the service date. Review the roster before checking in.');
+  if(withdrawn)throw badState('This volunteer is listed as unavailable during the occupied service dates. Review the roster before checking in.');
   const [duplicate]=await tx.select({id:items.id}).from(items).where(and(...scope(tenantId,'volunteer_attendance'),
     sql`(${items.data} ->> 'coverageId') = ${coverageId}`,sql`(${items.data} ->> 'volunteerId') = ${volunteerId}`,
   )).limit(1);

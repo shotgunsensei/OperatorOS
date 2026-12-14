@@ -46,33 +46,47 @@ export function isDefinitelyUpcomingPetClass(data:Record<string,unknown>,now:num
   return Number.isFinite(civil)&&new Date(civil).toISOString().slice(0,10)===date&&civil>=Math.floor(now/day)*day+2*day;
 }
 
-export function planPetClassSeries(startsOn:string,startTime:string,timeZone:string,sessions:number,durationMinutes=0) {
-  const startDay=Date.parse(startsOn+'T00:00:00Z');
-  if(!Number.isFinite(startDay)||new Date(startDay).toISOString().slice(0,10)!==startsOn||
-    startsOn<'2026-01-01'||startsOn>'2100-12-31'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)||
-    !Number.isInteger(sessions)||sessions<2||sessions>12||!Number.isInteger(durationMinutes)||durationMinutes<0||durationMinutes>540)
-    throw new Error('Choose 2–12 weekly dates and a valid local schedule from 2026 through 2100.');
-  const format=formatter(timeZone);
+function civilStart(date:string,startTime:string,durationMinutes:number){
+  const start=Date.parse(date+'T00:00:00Z');
+  if(!Number.isFinite(start)||new Date(start).toISOString().slice(0,10)!==date||
+    date<'2026-01-01'||date>'2100-12-31'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)||
+    !Number.isInteger(durationMinutes)||durationMinutes<0||durationMinutes>540)return NaN;
+  return start;
+}
+
+function resolveOccurrence(date:string,startTime:string,format:Intl.DateTimeFormat,durationMinutes:number){
   function civil(instant:number){
     const parts=Object.fromEntries(format.formatToParts(instant).map(p=>[p.type,Number(p.value)]));
     return Date.UTC(parts.year,parts.month-1,parts.day,parts.hour,parts.minute);
   }
+  const target=Date.parse(date+'T'+startTime+':00Z');
+  // Verify all observed offsets by round-trip; reject skipped and repeated wall times.
+  const offsets=new Set<number>();
+  for(let hrs=-30;hrs<=30;hrs+=3){
+    const sample=target+hrs*60*minute;
+    offsets.add(civil(sample)-sample);
+  }
+  const matches=[...offsets].map(offset=>target-offset).filter(instant=>civil(instant)===target);
+  if(!matches.length)throw new Error(date+' at '+startTime+' does not exist in this time zone.');
+  if(matches.length>1)throw new Error(date+' at '+startTime+' occurs twice in this time zone.');
+  if(civil(matches[0]+durationMinutes*minute)!==target+durationMinutes*minute)
+    throw new Error(date+' crosses a daylight-saving clock change during the scheduled interval.');
+  return {date,startsAtUtc:new Date(matches[0]).toISOString()};
+}
+
+export function resolvePetOccurrence(date:string,startTime:string,timeZone:string,durationMinutes:number){
+  if(!Number.isFinite(civilStart(date,startTime,durationMinutes)))throw new Error('Choose a valid date, local time and duration.');
+  return resolveOccurrence(date,startTime,formatter(timeZone),durationMinutes);
+}
+
+export function planPetClassSeries(startsOn:string,startTime:string,timeZone:string,sessions:number,durationMinutes=0) {
+  const startDay=civilStart(startsOn,startTime,durationMinutes);
+  if(!Number.isFinite(startDay)||!Number.isInteger(sessions)||sessions<2||sessions>12)
+    throw new Error('Choose 2–12 weekly dates and a valid local schedule from 2026 through 2100.');
+  const format=formatter(timeZone);
   return Array.from({length:sessions},(_,i)=>{
     const date=new Date(startDay+i*7*day).toISOString().slice(0,10);
     if(date>'2100-12-31')throw new Error('The last class must fall in 2100 or earlier.');
-    const target=Date.parse(date+'T'+startTime+':00Z');
-    // Find the observed time-zone offsets either side of a transition, including
-    // zones with quarter-hour offsets. Verify each candidate by exact round-trip.
-    const offsets=new Set<number>();
-    for(let hrs=-30;hrs<=30;hrs+=3){
-      const sample=target+hrs*60*minute;
-      offsets.add(civil(sample)-sample);
-    }
-    const matches=[...offsets].map(offset=>target-offset).filter(instant=>civil(instant)===target);
-    if(!matches.length)throw new Error(date+' at '+startTime+' does not exist in this time zone.');
-    if(matches.length>1)throw new Error(date+' at '+startTime+' occurs twice in this time zone.');
-    if(civil(matches[0]+durationMinutes*minute)!==target+durationMinutes*minute)
-      throw new Error(date+' crosses a daylight-saving clock change during the class.');
-    return {date,startsAtUtc:new Date(matches[0]).toISOString()};
+    return resolveOccurrence(date,startTime,format,durationMinutes);
   });
 }

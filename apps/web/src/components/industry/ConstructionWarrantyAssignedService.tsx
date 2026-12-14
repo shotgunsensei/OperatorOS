@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean;canReplaceUnstarted?:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -94,23 +94,29 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
       }
     }finally{if(!signal.aborted){saving.current=false;setWorking(false);}}
   }
-  function schedule(e:FormEvent<HTMLFormElement>,previous?:Visit){
+  function schedule(e:FormEvent<HTMLFormElement>,previous?:Visit,replacing=false){
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
-    void save(previous?'/'+previous.id+'/reopen':'','POST',()=>({assigneeId:text(f,'technician'),
+    if(replacing&&(!previous?.canReplaceUnstarted||claimVersion===undefined||!canManage||!canWrite||
+      !['reported','scheduled'].includes(claimStatus??'')||!f.get('confirmReplacement')||
+      text(f,'technician')===previous.data.assigneeId||typeof previous.data.assigneeId!=='string'))return;
+    void save(previous?'/'+previous.id+(replacing?'/replace-unstarted':'/reopen'):'','POST',()=>({assigneeId:text(f,'technician'),
       startsAt:timestamp(text(f,'start')),endsAt:timestamp(text(f,'end')),workNote:text(f,'work'),...(previous?
         {expectedVersion:previous.version,reason:text(f,'reason')}:{}),
-    }),previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target);
+      ...(replacing?{expectedClaimVersion:claimVersion!,expectedAssigneeId:String(previous?.data.assigneeId)}:{}),
+    }),replacing?'Replacement assigned. The original visit remains in history. No message was sent.':previous?'A new follow-up visit was assigned. The prior visit proof was preserved.':'Service visit assigned. No message was sent.',target);
   }
-  function dispatch(previous?:Visit){
-    return <form style={formStyle} onSubmit={e=>schedule(e,previous)}>
-      <label>Assigned service technician <select name="technician" defaultValue={String(previous?.data.assigneeId??'')} required>
-        <option value="" disabled>Choose a technician</option>{team.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-      <label>{previous?'Follow-up local start':'Service local start'} <input name="start" type="datetime-local" required/></label>
-      <label>{previous?'Follow-up local end':'Service local end'} <input name="end" type="datetime-local" required/></label>
+  function dispatch(previous?:Visit,replacing=false){
+    const available=replacing?team.filter(t=>t.id!==previous?.data.assigneeId):team;
+    return <form style={formStyle} onSubmit={e=>schedule(e,previous,replacing)}>
+      <label>Assigned service technician <select name="technician" defaultValue={replacing?'':String(previous?.data.assigneeId??'')} required>
+        <option value="" disabled>Choose a technician</option>{available.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+      <label>{replacing?'Replacement local start':previous?'Follow-up local start':'Service local start'} <input name="start" type="datetime-local" required/></label>
+      <label>{replacing?'Replacement local end':previous?'Follow-up local end':'Service local end'} <input name="end" type="datetime-local" required/></label>
       <label>Service work note <textarea name="work" maxLength={750}/></label>
-      {previous&&<label>Reason for reopening <textarea name="reason" maxLength={750} required/></label>}
-      <button type="submit" style={buttonStyles.secondary} disabled={working}>{previous?'Reopen with a new visit':'Assign service visit'}</button>
+      {previous&&<label>{replacing?'Replacement reason':'Reason for reopening'} <textarea name="reason" minLength={replacing?6:1} maxLength={replacing?300:750} required/></label>}
+      {replacing&&<label><input type="checkbox" name="confirmReplacement" required/> I confirmed the original technician had not arrived.</label>}
+      <button type="submit" style={buttonStyles.secondary} disabled={working}>{replacing?'Assign replacement visit':previous?'Reopen with a new visit':'Assign service visit'}</button>
     </form>;
   }
   function proof(e:FormEvent<HTMLFormElement>,visit:Visit){
@@ -149,15 +155,18 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     {visits?.map(visit=>{
       const assignee=team.find(t=>t.id===visit.data.assigneeId);
       const canReopen=visit.id===visits[0]?.id&&visit.canReopen;
+      const replaced=visit.data.supersessionKind==='manager_replaced_unstarted';
+      const canReplace=canManage&&canWrite&&visit.id===visits[0]?.id&&visit.canReplaceUnstarted&&claimVersion!==undefined&&
+        ['reported','scheduled'].includes(claimStatus??'')&&team.some(t=>t.id!==visit.data.assigneeId);
       return <article key={visit.id} style={{...formStyle,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
-        <h5>{statuses[visit.status]??visit.status}</h5>
+        <h5>{replaced?'Replaced before arrival':statuses[visit.status]??visit.status}</h5>
         <p>{stamp(visit.data.startsAt)} to {stamp(visit.data.endsAt)}{assignee?' · '+assignee.name:''}</p>
         {visit.data.workNote&&<p>{String(visit.data.workNote)}</p>}
         {visit.data.arrivedAt&&<small>Arrival: {stamp(visit.data.arrivedAt)}</small>}
         {visit.data.repairSummary&&<p>{String(visit.data.repairSummary)} · Repair reference: {String(visit.data.proofReference)}</p>}
         {visit.data.ackReference&&<p>Recorded acknowledgment: {String(visit.data.ackReference)} · {String(visit.data.ackDate)}</p>}
         {visit.data.handbackAt&&<p>Handback: {reasons[String(visit.data.handbackReasonCode) as keyof typeof reasons]} · {String(visit.data.handbackDetail)} · {stamp(visit.data.handbackAt)}</p>}
-        {visit.data.reopenReason&&<p>Follow-up reason: {String(visit.data.reopenReason)}</p>}
+        {visit.data.reopenReason&&<p>{replaced?'Replacement reason:':'Follow-up reason:'} {String(visit.data.reopenReason)}</p>}
         {canWrite&&visit.canArrive&&<button type="button" style={buttonStyles.secondary} disabled={working}
           onClick={()=>void save('/'+visit.id,'PATCH',()=>({action:'arrive',expectedVersion:visit.version}),'Server-stamped arrival recorded.')}>Record my arrival now</button>}
         {canWrite&&visit.canHandBack&&<details><summary>Hand back this visit</summary>
@@ -209,6 +218,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
               <button type="submit" style={buttonStyles.secondary} disabled={working}>Release internal hold</button>
             </form>}
           </details>}
+        {canReplace&&<details><summary>Replace this unstarted visit</summary>{dispatch(visit,true)}</details>}
         {canWrite&&canReopen&&team.length>0&&<details><summary>Reopen this service visit</summary>{dispatch(visit)}</details>}
       </article>;
     })}

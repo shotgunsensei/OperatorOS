@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {and,eq,isNull,sql} from 'drizzle-orm';
 import {db} from '../../db.js';
-import {activityFeed,moduleWorkflowItems as items,tenantUsers} from '../../schema.js';
+import {activityFeed,moduleWorkflowItems as items,tenantUsers,users} from '../../schema.js';
 import {resolveTenantModuleAccess} from '../tenant-entitlements.js';
 
 const slug='permit-warranty';
@@ -11,7 +11,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Row=typeof items.$inferSelect;
 type Scope={tenantId:string;projectId:string;claimId:string;actorId:string;manager:boolean};
 type Dispatch={requestId:string;assigneeId:string;startsAt:string;endsAt:string;workNote:string};
-type Reopen={id:string;expectedVersion:number;reason:string};
+type Reopen={id:string;expectedVersion:number;reason:string;replaceUnstarted?:{expectedAssigneeId:string;expectedClaimVersion:number}};
 export const handbackReasons=['access_unavailable','parts_required','unsafe_to_continue','outside_assigned_scope','scheduled_window_missed'] as const;
 type HandbackReason=typeof handbackReasons[number];
 type Update={action:'hand_back';expectedVersion:number;reasonCode:HandbackReason;detail:string}|{action:'arrive';expectedVersion:number}|{action:'submit_proof';expectedVersion:number;repairSummary:string;proofReference:string}|
@@ -35,6 +35,11 @@ function missedWindow(status:string,data:Record<string,unknown>,now:number){
  const noArrival=data.arrivedAt==null&&data.arrivedBy==null;
  return status==='assigned'&&noArrival&&start<end&&end<=now;
 }
+function unstarted(row:Row){
+  return row.status==='assigned'&&typeof row.data.assigneeId==='string'&&
+    ['arrivedAt','arrivedBy','proofReference','proofSubmittedAt','proofSubmittedBy','repairSummary','ackReference','ackDate',
+     'acceptedAt','acceptedBy','handbackAt','handbackBy','successorId'].every(key=>row.data[key]==null);
+}
 function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistory:ReturnType<typeof holdView>[]=[],holdActor?:string){
   const {requestId:_,commandDigest:__,...data}=row.data;
   const canReviewHold=row.status==='handed_back'&&s.manager&&row.data.assigneeId!==s.actorId;
@@ -48,6 +53,7 @@ function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistor
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
     holdReview:holdReview??null,holdHistory,canReviewHold,canAmendHold:canReviewHold&&(!held||holdActor===s.actorId),
     canReleaseHold:canReviewHold&&held&&!!holdActor&&holdActor!==s.actorId,
+    canReplaceUnstarted:s.manager&&row.data.assigneeId!==s.actorId&&unstarted(row),
     canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId&&holdReview?.action!=='hold'};
 }
 async function claim(tx:Tx,s:Scope){
@@ -89,7 +95,7 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
   const commandDigest=createHash('sha256').update(JSON.stringify({c,reopen:reopen??null})).digest('hex');
   return db.transaction(async tx=>{
     await lock(tx,s);
-    await claim(tx,s);
+    const source=await claim(tx,s),replacement=reopen?.replaceUnstarted;
     const [retry]=await tx.select().from(items).where(and(visitScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
     if(retry){
       if(retry.createdByUserId!==s.actorId||retry.data.commandDigest!==commandDigest)throw blocked('That service dispatch request was already used.');
@@ -99,7 +105,11 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if((count.rows[0]?.total??0)>=50)throw blocked('This warranty claim has reached the service review limit.');
     if(!reopen&&(count.rows[0]?.total??0)>0)throw blocked('Use the recorded visit’s reopen action for a follow-up.');
     const prior=reopen?await visit(tx,s,reopen.id):undefined;
-    if(reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted','handed_back'].includes(prior.status)))
+    if(replacement&&(!prior||prior.version!==reopen?.expectedVersion||source.version!==replacement.expectedClaimVersion||
+      !['reported','scheduled'].includes(source.status)||!unstarted(prior)||prior.data.assigneeId!==replacement.expectedAssigneeId||
+      prior.data.assigneeId===c.assigneeId||Date.parse(c.startsAt)<Date.now()))
+      throw blocked('Review the current open callback, exact unstarted visit and a different technician with a future window.');
+    if(!replacement&&reopen&&prior&&(prior.version!==reopen.expectedVersion||!['proof_submitted','accepted','handed_back'].includes(prior.status)))
       throw blocked('Only the current handed-back visit or submitted or accepted service proof can receive a follow-up.');
     if(prior){
       const [latest]=await tx.select({id:items.id}).from(items).where(visitScope(s))
@@ -111,6 +121,15 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(prior?.data.assigneeId===s.actorId)throw blocked('A manager other than the technician must review this visit.');
     const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
     if(!member||member.role==='viewer')throw blocked('Choose a team member with Permit & Warranty write access.');
+    if(replacement){
+      const [eligible]=await tx.select({id:users.id}).from(users)
+        .where(and(eq(users.id,c.assigneeId),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+      if(!eligible)throw blocked('Choose an active technician for the replacement.');
+      const [crew]=await tx.select({id:items.id}).from(items).where(and(rootScope(s),eq(items.itemType,'construction_crew_dispatch_v1'),
+        sql`${items.status} in ('scheduled','acknowledged')`,sql`${items.data}->>'assigneeId'=${c.assigneeId}`,
+        sql`(${items.data}->>'startsAt') < ${c.endsAt} AND (${items.data}->>'endsAt') > ${c.startsAt}`)).limit(1);
+      if(crew)throw blocked('The technician already has a scheduled crew assignment during that time.');
+    }
     const [sameClaim]=await tx.select({id:items.id}).from(items).where(and(visitScope(s),
       sql`${items.status} in ('assigned','arrived','proof_submitted')`,prior?sql`${items.id}<>${prior.id}`:undefined)).limit(1);
     if(sameClaim)throw blocked('This claim already has an active service visit.');
@@ -121,13 +140,14 @@ export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
     if(sameWorker)throw blocked('The technician already has a warranty visit during that time.');
     const [saved]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,title:'Private warranty service visit',status:'assigned',
       createdByUserId:s.actorId,data:{projectId:s.projectId,claimId:s.claimId,...c,commandDigest,dispatchBy:s.actorId,
-        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null}}).returning();
+        dispatchAt:new Date().toISOString(),reopensVisitId:prior?.id??null,...(replacement?{replacesUnstarted:true}:{})}}).returning();
     if(prior&&reopen){
       const [old]=await tx.update(items).set({status:'reopened',version:prior.version+1,updatedAt:new Date(),data:{...prior.data,
-        reopenReason:reopen.reason,reopenedBy:s.actorId,reopenedAt:new Date().toISOString(),successorId:saved.id}})
+        reopenReason:reopen.reason,reopenedBy:s.actorId,reopenedAt:new Date().toISOString(),successorId:saved.id,
+        ...(replacement?{supersessionKind:'manager_replaced_unstarted'}:{})}})
         .where(and(visitScope(s),eq(items.id,prior.id),eq(items.version,prior.version))).returning();
       if(!old)throw blocked('The prior service visit changed. Reload before reopening.');
-      await audit(tx,s,old,'reopened');
+      await audit(tx,s,old,replacement?'replaced_unstarted':'reopened');
     }
     await audit(tx,s,saved,'dispatched');
     return {visit:view(saved,s),replayed:false};

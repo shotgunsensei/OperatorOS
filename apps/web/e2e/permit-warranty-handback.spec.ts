@@ -54,3 +54,58 @@ test('390px warranty hold owner cannot release it; an independent manager can',a
  await expect(page.getByRole('status')).toContainText('Internal hold released.');
  expect(writes).toBe(1);
 });
+
+for(const arrives of [false,true])test('390px manager reviews exact unstarted warranty replacement: '+(arrives?'arrival wins':'replacement saved'),async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" claimVersion={7} claimStatus="scheduled" canManage canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-replace-unstarted.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const original={id:'visit-syn',version:2,status:'assigned',canReplaceUnstarted:true,data:{assigneeId:'former',startsAt:'2040-01-01T10:00:00Z',endsAt:'2040-01-01T11:00:00Z'}};
+ let writes=0;
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><main></main>'});
+  if(url.pathname.endsWith('/inspection-corrections/team'))return route.fulfill({json:{team:[
+    {id:'former',name:'Former technician'},{id:'successor',name:'Replacement technician'}]}});
+  if(url.pathname===api&&req.method()==='GET')return route.fulfill({json:{visits:!writes?[original]:arrives?[
+   {...original,version:3,status:'arrived',canReplaceUnstarted:false,data:{...original.data,arrivedAt:'2040-01-01T09:55:00Z'}}]:[
+   {id:'visit-next',version:1,status:'assigned',canReplaceUnstarted:false,data:{assigneeId:'successor',startsAt:'2040-01-02T12:00:00Z',endsAt:'2040-01-02T13:00:00Z'}},
+   {...original,version:3,status:'reopened',canReplaceUnstarted:false,data:{...original.data,supersessionKind:'manager_replaced_unstarted',reopenReason:'Original technician unavailable.'}}]}});
+  if(url.pathname===api+'/visit-syn/replace-unstarted'&&req.method()==='POST'){
+   writes++;
+   expect(req.headers()['x-tenant-id']).toBe('lab-org');
+   const submitted=req.postDataJSON();
+   expect(submitted).toMatchObject({expectedVersion:2,expectedClaimVersion:7,expectedAssigneeId:'former',
+     assigneeId:'successor',reason:'Original technician unavailable.',workNote:''});
+   expect(submitted.requestId).toMatch(/^[a-f0-9-]{36}$/);
+   expect(Date.parse(submitted.endsAt)-Date.parse(submitted.startsAt)).toBe(3600_000);
+   return route.fulfill(arrives?{status:409,json:{error:'The exact visit is no longer awaiting arrival.'}}:
+     {status:201,json:{visit:{id:'visit-next'},replayed:false}});
+  }
+  return route.abort();
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Replace this unstarted visit',{exact:true}).click();
+ await expect(page.getByLabel('Assigned service technician')).toHaveValue('');
+ await expect(page.locator('select[name=technician] option[value=former]')).toHaveCount(0);
+ await page.getByLabel('Assigned service technician').selectOption('successor');
+ await page.getByLabel('Replacement local start').fill('2040-01-02T12:00');
+ await page.getByLabel('Replacement local end').fill('2040-01-02T13:00');
+ await page.getByLabel('Replacement reason').fill('Original technician unavailable.');
+ await page.getByRole('button',{name:'Assign replacement visit'}).click();
+ expect(writes).toBe(0);
+ await page.getByRole('checkbox',{name:'I confirmed the original technician had not arrived.'}).check();
+ await page.getByRole('button',{name:'Assign replacement visit'}).click();
+ if(arrives){
+  await expect(page.getByRole('alert')).toContainText('no longer awaiting arrival');
+  await expect(page.getByRole('heading',{name:'Arrival recorded'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Replaced before arrival'})).toHaveCount(0);
+ }else{
+  await expect(page.getByRole('status')).toContainText('The original visit remains in history');
+  await expect(page.getByRole('heading',{name:'Replaced before arrival'})).toBeVisible();
+  await expect(page.getByText('Replacement reason: Original technician unavailable.')).toBeVisible();
+ }
+ await expect(page.getByText('Replace this unstarted visit',{exact:true})).toHaveCount(0);
+ expect(writes).toBe(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

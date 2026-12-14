@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {isDefinitelyUpcomingPetClass,petClassAttendanceWindow,planPetClassSeries} from '../src/lib/industry/pet-class-calendar.js';
+import {isDefinitelyUpcomingPetClass,petClassAttendanceWindow,planPetClassSeries,resolvePetOccurrence} from '../src/lib/industry/pet-class-calendar.js';
 import {petContract} from '../src/lib/industry/pet.js';
 
 test('weekly civil times keep the same local start across daylight saving changes',()=>{
@@ -43,6 +43,15 @@ test('a makeup only issues before the exact zoned start or with conservative leg
   assert.equal(isDefinitelyUpcomingPetClass({date:'2027-03-15'},start),false);
   assert.equal(isDefinitelyUpcomingPetClass({date:'2027-03-16'},start),true);
   assert.equal(isDefinitelyUpcomingPetClass({date:'2027-02-30'},Date.parse('2027-02-01T00:00:00Z')),false);
+});
+
+test('a single moved occurrence uses the same DST rules and can use the last supported date',()=>{
+  assert.deepEqual(resolvePetOccurrence('2027-03-14','10:00','America/New_York',60),
+    {date:'2027-03-14',startsAtUtc:'2027-03-14T14:00:00.000Z'});
+  assert.throws(()=>resolvePetOccurrence('2027-03-14','02:30','America/New_York',30),/does not exist/);
+  assert.throws(()=>resolvePetOccurrence('2027-11-07','01:30','America/New_York',30),/occurs twice/);
+  assert.throws(()=>resolvePetOccurrence('2027-03-14','01:30','America/New_York',45),/crosses a daylight-saving/);
+  assert.equal(resolvePetOccurrence('2100-12-31','10:00','UTC',60).startsAtUtc,'2100-12-31T10:00:00.000Z');
 });
 
 test('a draft is explicit and series settings freeze after preview',()=>{

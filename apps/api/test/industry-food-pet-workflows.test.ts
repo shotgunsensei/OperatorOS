@@ -1010,6 +1010,33 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
       startTime:'07:00',serviceType:'training',packageId:seriesPass.id}});
     check(lostCredit,409);
     assert.match(lostCredit.body,/No available visits/);
+    // A different series has no package-date boundary and uses a qualified worker on all target dates.
+    // The clock policy, not another business rule, must refuse these otherwise eligible moves.
+    const clockWorkerAccount=await createTestUser(); users.push(clockWorkerAccount);
+    await db.insert(tenantUsers).values({tenantId:owner.currentTenantId,userId:clockWorkerAccount.id,role:'member'});
+    const clockWorker=check(await post(pet,{...qualification(clockWorkerAccount.id,'Synthetic clock-qualified worker'),
+      data:{workerId:clockWorkerAccount.id,effectiveFrom:'2027-01-01',validThrough:'2027-12-31'}}),201);
+    const clockPet=await extra('Synthetic clock review pet');
+    const clockDraft=check(await post(pet,{...privatePlan(null,'2027-06-06','06:30'),data:{
+      ...privatePlan(null,'2027-06-06','06:30').data,petId:clockPet.id,workerQualificationId:clockWorker.id}}),201);
+    check(await patch(pet,clockDraft,{status:'published'}),200);
+    const clockChildren=(await children(clockDraft.id)).sort((a,b)=>String(a.data.date).localeCompare(String(b.data.date)));
+    assert.equal(clockChildren.length,2);
+    const clockOccurrence=clockChildren[0];
+    for(const [date,startTime,pattern] of [
+      ['2027-03-14','02:30',/does not exist/],['2027-11-07','01:30',/occurs twice/],
+      ['2027-03-14','01:15',/crosses a daylight-saving/],
+    ] as const){
+      assert.match(check(await patch(pet,clockOccurrence,{data:{date,startTime}}),409).error,pattern);
+      const unchanged=(await children(clockDraft.id)).find(row=>row.id===clockOccurrence.id);
+      assert.deepEqual(unchanged?.data,clockOccurrence.data);
+      assert.equal(unchanged?.version,clockOccurrence.version);
+    }
+    const shiftedClock=check(await patch(pet,clockOccurrence,{data:{date:'2027-03-14',startTime:'03:30'}}),200);
+    assert.equal(shiftedClock.data.date,'2027-03-14');
+    assert.equal(shiftedClock.data.seriesOriginalDate,'2027-06-06');
+    const clockPeer=(await children(clockDraft.id)).find(row=>row.id===clockChildren[1].id);
+    assert.deepEqual(clockPeer?.data,clockChildren[1].data);
     const carried=check(await patch(pet,firstOccurrence,{data:{date:'2027-06-07',startTime:'08:45'}}),200);
     assert.deepEqual([carried.data.date,carried.data.seriesOriginalDate,carried.data.visitSeriesId,carried.data.packageId],
       ['2027-06-07','2027-06-06',recDraft.id,seriesPass.id]);

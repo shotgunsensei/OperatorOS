@@ -33,11 +33,12 @@ function windowFor(data:ChurchState['data'],zones:Map<string,string>,badState:In
   if(!window)throw badState('Resolve this service’s missing or repeated campus-local time before staffing it.');
   return window;
 }
-export async function enforceChurchServiceQualification({tx,tenantId,data,volunteerId,code,badState}:{
-  tx:Transaction;tenantId:string;data:ChurchState['data'];volunteerId:string;code:string;badState:Input['badState'];
+export async function verifyChurchAttendanceStaffingWindow({tx,tenantId,data,volunteerId,code,badState}:{
+  tx:Transaction;tenantId:string;data:ChurchState['data'];volunteerId:string;code?:string;badState:Input['badState'];
 }) {
   const window=windowFor(data,await timeZones(tx,tenantId,[data]),badState);
-  await enforceChurchQualificationWindows({tx,tenantId,requirements:[{volunteerId,code}],from:window.from,through:window.through,badState});
+  if(code)await enforceChurchQualificationWindows({tx,tenantId,requirements:[{volunteerId,code}],from:window.from,through:window.through,badState});
+  return window;
 }
 async function checkTime({tx,tenantId,badState}:Input,serviceId:string,data:ChurchState['data'],volunteerIds:string[],requirements:ChurchQualificationNeed[]=[]) {
   const date=String(data.date),dayStart=Date.parse(date+'T00:00:00Z');

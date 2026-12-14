@@ -68,6 +68,53 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const separate=expectStatus(await claim(neighbor.id,'Other warranty issue'),201);
     const path=(p:string,c:string)=>'/projects/'+p+'/warranty/'+c+'/service-dispatch';
     const scope=path(job.id,original.id),outside=path(neighbor.id,separate.id);
+    {
+      const replacementClaim=expectStatus(await claim(job.id,'Synthetic unstarted visit'),201);
+      const p=path(job.id,replacementClaim.id);
+      const d={requestId:randomUUID(),assigneeId:staff.id,startsAt:offset(24*10*h),endsAt:offset((24*10+1)*h),workNote:'Synthetic replacement rehearsal.'};
+      const old=expectStatus(await call(owner,'POST',p,d),201).visit;
+      const cmd={...d,assigneeId:unassigned.id,requestId:randomUUID(),expectedVersion:old.version,expectedAssigneeId:staff.id,
+        expectedClaimVersion:replacementClaim.version,reason:'Technician unexpectedly unavailable.'};
+      const replace=p+'/'+old.id+'/replace-unstarted';
+      expectStatus(await call(staff,'POST',replace,cmd),403);
+      expectStatus(await call(other,'POST',replace,cmd),404);
+      expectStatus(await call(owner,'POST',replace,{...cmd,expectedVersion:old.version+1}),409);
+      expectStatus(await call(owner,'POST',replace,{...cmd,expectedClaimVersion:replacementClaim.version+1}),409);
+      expectStatus(await call(owner,'POST',replace,{...cmd,assigneeId:staff.id}),409);
+      const writes=await Promise.all([call(owner,'POST',replace,cmd),call(owner,'POST',replace,cmd)]);
+      assert.deepEqual(writes.map(r=>r.statusCode).sort(),[200,201]);
+      const next=writes[0].json().visit;
+      assert.equal(next.id,writes[1].json().visit.id);
+      const [newest,preserved]=expectStatus(await call(owner,'GET',p),200).visits;
+      assert.equal(newest.id,next.id);assert.equal(newest.data.assigneeId,unassigned.id);
+      assert.equal(preserved.id,old.id);assert.equal(preserved.data.startsAt,d.startsAt);
+      assert.equal(preserved.data.assigneeId,staff.id);assert.equal(preserved.data.handbackBy,undefined);
+      assert.equal(preserved.data.supersessionKind,'manager_replaced_unstarted');
+      expectStatus(await call(staff,'PATCH',p+'/'+old.id,{action:'arrive',expectedVersion:old.version}),409);
+      assert.equal(expectStatus(await call(unassigned,'GET',p),200).visits[0].canArrive,true);
+      const stillOpen=expectStatus(await call(owner,'GET','/industry-operations'),200).records.find((r:{id:string})=>r.id===replacementClaim.id);
+      assert.equal(stillOpen.version,replacementClaim.version);assert.equal(stillOpen.status,replacementClaim.status);
+      const raceClaim=expectStatus(await claim(neighbor.id,'Synthetic arrival race'),201);
+      const raceRoute=path(neighbor.id,raceClaim.id);
+      const raceOriginal=expectStatus(await call(owner,'POST',raceRoute,{...d,requestId:randomUUID(),
+        assigneeId:reviewer.id,startsAt:offset(h),endsAt:offset(2*h)}),201).visit;
+      const raceCommand={...cmd,requestId:randomUUID(),expectedVersion:raceOriginal.version,expectedAssigneeId:reviewer.id,
+        expectedClaimVersion:raceClaim.version,startsAt:offset(24*11*h),endsAt:offset((24*11+1)*h)};
+      const [replacementRace,arrivalRace]=await Promise.all([
+        call(owner,'POST',raceRoute+'/'+raceOriginal.id+'/replace-unstarted',raceCommand),
+        call(reviewer,'PATCH',raceRoute+'/'+raceOriginal.id,{action:'arrive',expectedVersion:raceOriginal.version})
+      ]);
+      const raceVisits=expectStatus(await call(owner,'GET',raceRoute),200).visits;
+      if(replacementRace.statusCode===201){
+        expectStatus(arrivalRace,409);assert.equal(raceVisits.length,2);
+        const archived=raceVisits.find((v:{id:string})=>v.id===raceOriginal.id);
+        assert.equal(archived.data.arrivedAt,undefined);
+        assert.equal(archived.data.supersessionKind,'manager_replaced_unstarted');
+      }else{
+        expectStatus(replacementRace,409);expectStatus(arrivalRace,200);assert.equal(raceVisits.length,1);
+        assert.equal(raceVisits[0].status,'arrived');assert.equal(raceVisits[0].data.arrivedBy,reviewer.id);
+      }
+    }
     const data={requestId:randomUUID(),assigneeId:staff.id,startsAt:offset(-h),endsAt:offset(h),workNote:'Inspect the synthetic work area.'};
     expectStatus(await call(other,'GET',scope),404);
     expectStatus(await call(staff,'POST',scope,data),403);

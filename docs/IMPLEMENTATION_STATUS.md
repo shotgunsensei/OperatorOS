@@ -1,3 +1,19 @@
+## 2026-12-14 - Permit replaces an unstarted warranty visit without rewriting history
+
+A manager can assign a different active technician to the still-current open callback before arrival. The original assignment and window stay visible as replaced, not handed back. Exact same-command retries return one successor; if the technician’s arrival wins the native lock, no replacement is written. The signed disposable service suite and five 390px browser cases passed. No claim, coverage, external schedule, notice or live change.
+
+## 2026-12-14 - Church checks the entire staffed service before recording arrival
+
+A late availability blackout on a later occupied local day blocks a new check-in for that overnight service. The previously accepted assignment and past receipts are preserved; a manager can record arrival after the exact blackout is withdrawn. The signed disposable attendance and existing qualification suites passed. No change to roster access, messages or earlier attendance.
+
+## 2026-12-14 - Consignment keeps a bin transfer pinned to the scanned item
+
+Scanning a different item clears the prior source review and the unsubmitted destination and attestation. A move still requires a unique same-shop current tag, exact source bin and version, and explicit review. Unit checks and the 390px scan, transfer and reload flow passed. No price, stock stage, cash, settlement or live change.
+
+## 2026-12-14 - Pet rejects invalid clock times when moving one visit in a series
+
+The move validates the exact original occurrence, its series time zone and the destination visit including room turnaround. Skipped, repeated or crossed clock times are refused without moving that visit or its siblings. The signed synthetic scheduling workflow and six calendar checks passed. No notice, new appointment, credit, provider or live change.
+
 ## 2026-12-14 - HOA records an inspection directly from the overdue review
 
 An authorized manager can read the current instructions and record an inspection they actually performed without reopening the plan elsewhere. The signed write checks the exact due occurrence, unit, follow-up and UTC review date, preserves the original follow-up and advances cadence only once. If a response is lost, an explicit retry of the same observation recovers the original receipt. Signed disposable PostgreSQL and three 390px browser cases passed; no order, assignment, notice or live change.

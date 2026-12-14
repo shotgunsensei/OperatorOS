@@ -20,6 +20,7 @@ const note=z.string().trim().min(1).max(750);
 const reference=z.string().trim().min(2).max(240);
 const dispatch=z.object({requestId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,workNote:z.string().trim().max(750)}).strict();
 const reopen=dispatch.extend({expectedVersion:version,reason:note});
+const replaceUnstarted=dispatch.extend({expectedVersion:version,expectedAssigneeId:uuid,expectedClaimVersion:version,reason:z.string().trim().min(6).max(300)});
 const command=z.discriminatedUnion('action',[
   z.object({action:z.literal('hand_back'),expectedVersion:version,reasonCode:z.enum(handbackReasons),detail:z.string().trim().min(6).max(300)}).strict(),
   z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
@@ -83,6 +84,15 @@ export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyIns
       if(e instanceof WarrantyServiceError)return failure(reply,e);
       return reply.code(500).send({code:'PERMIT_WARRANTY_HOLD_UNAVAILABLE',error:'The internal handback review could not be confirmed.'});
     }
+  });
+  app.post(base+'/:id/replace-unstarted',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=replaceUnstarted.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data,{expectedVersion,expectedAssigneeId,expectedClaimVersion,reason,...dispatch}=c.data;
+      const result=await assignWarrantyService(scope(r,parent),dispatch,{id,expectedVersion,reason,replaceUnstarted:{expectedAssigneeId,expectedClaimVersion}});
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/reopen',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
     const p=visit.safeParse(r.params),c=reopen.safeParse(r.body);

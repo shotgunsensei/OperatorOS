@@ -619,6 +619,16 @@ test('manager scans, assigns and transfers a physical bin; inventory can find th
  await expect(bins.getByRole('alert')).toContainText('Only received or on-floor items');
  await scan.fill('store-lamp-01');await scan.press('Enter');
  const review=bins.getByRole('form',{name:'Review stock bin movement'});
+ await review.getByRole('textbox',{name:'Destination bin'}).fill('SHOP/WRONG/A');
+ await review.getByRole('checkbox').check();
+ await scan.fill('HELD-BIN-01');
+ await expect(review).toHaveCount(0);
+ expect(rows.filter(row=>row.kind==='bin_transfer')).toHaveLength(0);
+ await scan.fill('store-lamp-01');
+ await expect(review).toHaveCount(0);
+ await scan.press('Enter');
+ await expect(review.getByRole('textbox',{name:'Destination bin'})).toHaveValue('');
+ await expect(review.getByRole('checkbox')).not.toBeChecked();
  const move=async(from:string,to:string,reference:string)=>{
    await expect(review.getByText('Source bin: '+from,{exact:true})).toBeVisible();
    await review.getByRole('textbox',{name:'Destination bin'}).fill(to);
