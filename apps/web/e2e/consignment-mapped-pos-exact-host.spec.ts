@@ -152,6 +152,58 @@ test('Consignment exact-host manager reviews a mapped register file, reloads its
     const replay=await api(managerPage,'POST',operationsPath,tenant,sent);
     expect(replay.status,replay.body).toBe(200);
     expect(JSON.parse(replay.body).id).toBe(receipt.id);
+    const handoffReference='SYN-HANDOFF-'+suffix.toUpperCase();
+    const batchTags=['RUN-'+suffix.toUpperCase()+'-1','RUN-'+suffix.toUpperCase()+'-10'];
+    const batch=await api(managerPage,'POST',operationsPath,tenant,{kind:'batch_intake',title:'Synthetic receiving handoff',
+      data:{consignorId:JSON.parse(party.body).id,reference:handoffReference,consignorShareBps:6000,
+        rowsA:JSON.stringify(batchTags.map(sku=>({title:'Synthetic physical item '+sku,sku,askingCents:800,condition:'excellent',category:'Home'}))),
+        rowsB:'[]',verified:true}});
+    expect(batch.status,batch.body).toBe(201);
+    const sealed=JSON.parse(batch.body);
+    const originalLines=JSON.parse(sealed.data.receiptRows) as {id:string;sku:string}[];
+    expect(originalLines.map(row=>row.sku)).toEqual(batchTags);
+    await managerPage.reload({waitUntil:'domcontentloaded'});
+    await managerPage.getByRole('button',{name:'Batch intake',exact:true}).click();
+    const receiving=managerPage.getByRole('region',{name:'Batch intake receipts',exact:true});
+    await receiving.getByText(new RegExp('^'+handoffReference+' · 2 received')).click();
+    await receiving.getByText('Review physical intake handoff',{exact:true}).click();
+    const scanner=receiving.getByRole('form',{name:'Scan a received batch tag'});
+    const field=scanner.getByRole('textbox',{name:'Scan an original handoff tag'});
+    const handoff=receiving.getByRole('form',{name:'Review physical intake handoff'});
+    const first=handoff.getByRole('combobox',{name:batchTags[0],exact:true});
+    const second=handoff.getByRole('combobox',{name:batchTags[1],exact:true});
+    await field.fill(batchTags[0]);await field.press('Enter');
+    await expect(first).toBeFocused();
+    await expect(first).toHaveValue('');
+    await expect(second).toHaveValue('');
+    const reviews=async()=>await pg.query<{id:string;data:Record<string,unknown>}>(
+      "SELECT id,data FROM module_workflow_items WHERE tenant_id=$1 AND item_type='industry_v1:intake_review' AND data->>'batchId'=$2",[tenant,sealed.id]);
+    expect((await reviews()).rows).toHaveLength(0);
+    await first.selectOption('damaged');
+    await field.fill(batchTags[1]);await field.press('Enter');
+    await expect(second).toBeFocused();
+    await expect(second).toHaveValue('');
+    await second.selectOption('present');
+    await handoff.getByLabel('Handoff evidence reference').fill(handoffReference+'-REVIEW');
+    await handoff.getByRole('checkbox').check();
+    const [reviewedHandoff]=await Promise.all([waitForWrite(managerPage),
+      handoff.getByRole('button',{name:'Seal intake handoff',exact:true}).click()]);
+    expect(reviewedHandoff.status(),await reviewedHandoff.text()).toBe(201);
+    await managerPage.reload({waitUntil:'domcontentloaded'});
+    await managerPage.getByRole('button',{name:'Batch intake',exact:true}).click();
+    await receiving.getByText(new RegExp('^'+handoffReference+' · 2 received')).click();
+    const sealedHandoff=receiving.getByRole('region',{name:'Sealed intake handoff',exact:true});
+    await expect(sealedHandoff.getByRole('listitem').filter({hasText:batchTags[0]+': Damaged'})).toBeVisible();
+    await expect(sealedHandoff.getByRole('listitem').filter({hasText:batchTags[1]+': Present and matched'})).toBeVisible();
+    const receiptRows=(await reviews()).rows;
+    expect(receiptRows).toHaveLength(1);
+    expect(receiptRows[0].data).toMatchObject({batchId:sealed.id,batchVersion:sealed.version,discrepancies:1});
+    const retainedBatch=await pg.query<{status:string;version:number;data:Record<string,unknown>}>(
+      "SELECT status,version,data FROM module_workflow_items WHERE tenant_id=$1 AND id=ANY($2::text[]) ORDER BY data->>'sku'",
+      [tenant,originalLines.map(row=>row.id)]);
+    expect(retainedBatch.rows).toHaveLength(2);
+    for(const stockRow of retainedBatch.rows)expect(stockRow).toMatchObject({status:'received',version:1,
+      data:{saleCents:null,settlementReference:null}});
     const cashierPage=await signIn(cashierEmail,1);
     await requireCapability(cashierPage,tenant,false);
     await expect(cashierPage.getByRole('button',{name:'POS review',exact:true})).toHaveCount(0);
