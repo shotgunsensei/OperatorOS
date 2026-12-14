@@ -121,7 +121,7 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
    modifierGroups:[{id:'side',name:'Choose a side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:25}]}],
  }]};
  const drawer={id:'drawer-one',floatCents:5000};
- const quote={totalCents:567,taxCents:42,tipCents:0,lines:[{name:'Taco combo',quantity:1,lineCents:525}]};
+ const quote={totalCents:567,taxCents:42,tipCents:0,lines:[{name:'Taco combo',variantName:'Regular at order time',quantity:1,lineCents:525,modifiers:[{name:'Beans at order time',cents:25}]}]};
  let active=false;
  let ticket:{id:string;version:number;remainingCents:number;quote:typeof quote;channel:string;voidedAt:null}|undefined;
  const commands=new Map<string,{version:number;receiptId:string|null;changeCents:number;remainingCents:number}>();
@@ -194,6 +194,9 @@ test('phone register holds a real-shaped ticket and recovers a lost final cash r
  await page.keyboard.press('Enter');
  await expect(page.getByRole('heading',{name:'Balance due $5.67',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Balance due $5.67',exact:true})).toBeFocused();
+ const payment=page.getByRole('region',{name:'Open ticket',exact:true});
+ await expect(payment.getByText('1 × Taco combo · Regular at order time · $5.25',{exact:true})).toBeVisible();
+ await expect(payment.getByText('Beans at order time $0.25',{exact:true})).toBeVisible();
  expect(commands.size).toBe(0);
  await page.keyboard.press('Tab');
  await expect(page.getByLabel('Cash received')).toBeFocused();

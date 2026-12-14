@@ -822,7 +822,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <h3 ref={paymentHeading} tabIndex={-1} style={{margin:0}}>Balance due {usd(ticket.remainingCents)}</h3>
       {ticket.quote.tipCents>0&&<p>Original cash tip {usd(ticket.quote.tipCents)} · Original tax {usd(ticket.quote.taxCents)}</p>}
       {(ticket.quote.discountCents??0)>0&&<p>{ticket.quote.compLineIndex===undefined?'Manager discount':'Manager item comp'} {usd(ticket.quote.discountCents??0)} · One cash tender required.</p>}
-      {ticket.quote.lines.map((line,i)=><p key={i}>{line.quantity} × {line.name} · {usd(line.lineCents)}</p>)}
+      {ticket.quote.lines.map((line,i)=><div key={i}>
+        <p style={{margin:0}}>{line.quantity} × {line.name}{line.variantName?' · '+line.variantName:''} · {usd(line.lineCents)}</p>
+        {!!line.modifiers?.length&&<p style={{margin:0}}>{line.modifiers.map(mod=>mod.name+' '+usd(mod.cents)).join(' · ')}</p>}
+      </div>)}
       <form onSubmit={e=>void record(e)} style={{display:'grid',gap:8}}>
         <label>Cash received<input style={input} inputMode="decimal" value={cashValue} onChange={e=>setCashValue(e.target.value)} required/></label>
         <div style={row}><button style={primary} disabled={busy}>Record cash</button>
