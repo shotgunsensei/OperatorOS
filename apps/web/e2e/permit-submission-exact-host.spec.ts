@@ -98,8 +98,14 @@ test('Permit exact-host signed manager verifies readiness and logs an actual ref
     await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
     await expect.poll(async()=>(await context.cookies(app)).find(cookie=>cookie.name==='operatoros_session'))
       .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
-    await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-    expect(new URL(page.url()).origin).toBe(app);
+    // /sso can set the HttpOnly cookie and scrub the code before it leaves the
+    // callback document. Do not begin a seed write while that document is navigating.
+    await expect(page).toHaveURL(app+'/');
+    await page.waitForLoadState('domcontentloaded');
+    const identityProof=await json<{user:{id:string;email:string}}>(page,tenant,'/api/auth/me');
+    expect(identityProof.data.user).toMatchObject({id:manager.id,email});
+    await expect(page).toHaveURL(app+'/');
+    expect(new URL(page.url()).searchParams.has('code')).toBe(false);
 
     const date=new Date(Date.now()+14*86_400_000).toISOString().slice(0,10);
     const job=await json<{id:string}>(page,tenant,operations,'POST',{kind:'project',title:'Synthetic permit readiness job',
