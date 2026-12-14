@@ -198,6 +198,8 @@ try {
       'e2e/food-catering-prep-lane.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
+      'e2e/food-close-held-recheck.spec.ts',
+      'e2e/property-preventive-exceptions-desk.spec.ts',
       'e2e/food-handoff-summary.spec.ts',
       'e2e/permit-warranty-handback.spec.ts',
       'e2e/permit-trade-bids-mobile.spec.ts',

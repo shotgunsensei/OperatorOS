@@ -2,11 +2,13 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 type Receipt={originalDue:string;reviewDue:string;reason:string;recordedAt:string};
-type Desk={currentDue:string;today:string;exceptions:Receipt[]};
+type Desk={currentDue:string;today:string;exceptions:Receipt[];inspectionInstructions?:string};
+type InspectionDraft={unitId:string;asOf:string;reviewDue:string|null;inspectionPerformed:true;observation:string};
+type Inspected={check:{dueOn:string;completedAt:string;observation:string};plan:{id:string;unitId:string;nextDue:string}};
 type ReviewBasis={unitId:string;dueOn:string;asOf:string;reviewDue:string|null};
 type QueueItem=Omit<ReviewBasis,'asOf'>&{planId:string;unitLabel:string;assetLabel:string};
 type QueueSnapshot={asOf:string;hasMore:boolean;items:QueueItem[]};
-type Props={tenantId:string;planId:string;expected?:ReviewBasis;onRecorded?:()=>void};
+type Props={tenantId:string;planId:string;expected?:ReviewBasis;onRecorded?:()=>void;onInspectionPending?:(pending:boolean)=>void};
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown):Promise<T>{
  if(getActiveTenantId()!==tenantId)throw 403;
@@ -21,12 +23,16 @@ export default function PropertyPreventiveExceptions(props:Props){
  const expected=props.expected;
  return <DeskBody key={JSON.stringify([props.tenantId,props.planId,expected?.unitId,expected?.dueOn,expected?.asOf,expected?.reviewDue])} {...props}/>;
 }
-function DeskBody({tenantId,planId,expected,onRecorded}:Props){
+function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Props){
  const base='/'+encodeURIComponent(planId)+'/missed-exceptions';
  const reviewQuery=expected?'?'+new URLSearchParams({...expected,reviewDue:expected.reviewDue??'none'}):'';
  const [desk,setDesk]=useState<Desk|null>(null);
  const [error,setError]=useState('');
  const [recorded,setRecorded]=useState<Receipt|null>(null);
+ const [inspected,setInspected]=useState<Inspected|null>(null);
+ const [confirmed,setConfirmed]=useState(false);
+ const [retryInspection,setRetryInspection]=useState<InspectionDraft|null>(null);
+ const sendingInspection=useRef(false);
  const [busy,setBusy]=useState(false);
  const current=useRef<AbortController|null>(null);
  function begin(){
@@ -41,7 +47,7 @@ function DeskBody({tenantId,planId,expected,onRecorded}:Props){
  }
  async function refresh(){
   const c=begin();
-  if(expected)setDesk(null);
+  if(expected){setDesk(null);setConfirmed(false);}
   try{
    const data=await request<Desk>(tenantId,c.signal,base+reviewQuery);
    if(expected&&(data.currentDue!==expected.dueOn||data.today!==expected.asOf||
@@ -66,13 +72,56 @@ function DeskBody({tenantId,planId,expected,onRecorded}:Props){
   }catch(status){if(!c.signal.aborted)fail(status);}
   finally{if(!c.signal.aborted)setBusy(false);}
  }
- const eligible=desk&&desk.currentDue<desk.today&&!desk.exceptions.some(item=>item.originalDue===desk.currentDue);
+ async function recordInspection(draft:InspectionDraft){
+  if(!expected||sendingInspection.current)return;
+  sendingInspection.current=true;
+  onInspectionPending?.(true);
+  const c=begin();
+  try{
+   const result=await request<Inspected>(tenantId,c.signal,base+'/'+encodeURIComponent(expected.dueOn)+'/inspection-completion',draft);
+   if(c.signal.aborted)return;
+   if(result.check?.dueOn!==expected.dueOn||result.check.observation!==draft.observation||
+     result.plan?.id!==planId||result.plan.unitId!==expected.unitId||!/^20\d\d-\d\d-\d\d$/.test(result.plan.nextDue)||
+     result.plan.nextDue<=expected.dueOn)throw Error('Inspection receipt could not be verified');
+   setRetryInspection(null);setDesk(null);setInspected(result);
+   onInspectionPending?.(false);onRecorded?.();
+  }catch(status){
+   if(!c.signal.aborted){
+    if(typeof status==='number'&&[400,401,403,404,409].includes(status)){
+     setRetryInspection(null);setConfirmed(false);onInspectionPending?.(false);fail(status);
+    }else{
+     setRetryInspection(draft);
+     setError('Could not confirm whether the inspection was recorded. Retry the same observation to recover its receipt.');
+    }
+   }
+  }finally{
+   sendingInspection.current=false;if(!c.signal.aborted)setBusy(false);
+  }
+ }
+ function submitInspection(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  if(!expected||!desk?.inspectionInstructions||!confirmed||busy||retryInspection)return;
+  const observation=String(new FormData(event.currentTarget).get('observation')??'').trim();
+  if(observation.length<8||observation.length>1500)return;
+  void recordInspection({unitId:expected.unitId,asOf:expected.asOf,reviewDue:expected.reviewDue,observation,inspectionPerformed:true});
+ }
+ const eligible=!retryInspection&&desk&&desk.currentDue<desk.today&&!desk.exceptions.some(item=>item.originalDue===desk.currentDue);
  return <section aria-label="Missed inspection review" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h2>Missed inspection review</h2>
   <p>Set an internal follow-up date. The original inspection remains overdue until recorded as completed. The inspection cadence does not change. Nothing is dispatched.</p>
-  <div><button type="button" disabled={busy} onClick={()=>void refresh()}>Refresh review</button></div>
+  {!inspected&&<div><button type="button" disabled={busy||Boolean(retryInspection)} onClick={()=>void refresh()}>Refresh review</button></div>}
   {error&&<p role="alert">{error}</p>}
   {recorded&&<p role="status">Internal review recorded for {recorded.reviewDue}.</p>}
+  {inspected&&<p role="status">Inspection for {inspected.check.dueOn} recorded. Current next inspection due {inspected.plan.nextDue} UTC.</p>}
+  {retryInspection&&<div><button type="button" disabled={busy} onClick={()=>void recordInspection(retryInspection)}>Retry the same inspection observation</button></div>}
+  {expected&&desk?.inspectionInstructions&&!retryInspection&&<form onSubmit={submitInspection} style={{display:'grid',gap:8}}>
+   <h3 style={{margin:0}}>Record an inspection you performed</h3>
+   <p style={{margin:0,whiteSpace:'pre-wrap'}}>{desk.inspectionInstructions}</p>
+   <label style={{display:'grid'}}>Actual inspection observation<textarea name="observation" required minLength={8} maxLength={1500} rows={3} disabled={busy}/></label>
+   <label><input type="checkbox" required checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} disabled={busy}/> I performed this exact inspection.</label>
+   <small>The observation records what you saw, not that the inspection passed. No repair is created or dispatched.</small>
+   <div><button type="submit" disabled={busy||!confirmed}>Record performed inspection</button></div>
+  </form>}
   {desk&&<p>Current inspection due: {desk.currentDue} (UTC)</p>}
   {eligible&&<form onSubmit={event=>void submit(event)} style={{display:'grid',gap:8}}>
    <label style={{display:'grid'}}>Internal follow-up due date<input name="reviewDue" type="date" required max="2099-12-31"/></label>
@@ -95,6 +144,7 @@ function QueueDesk({tenantId}:{tenantId:string}){
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  const [needsRefresh,setNeedsRefresh]=useState(false);
+ const [inspectionPending,setInspectionPending]=useState(false);
  const active=useRef<AbortController|null>(null);
  const refresh=useCallback(async()=>{
   active.current?.abort();
@@ -112,10 +162,10 @@ function QueueDesk({tenantId}:{tenantId:string}){
  useEffect(()=>{void refresh();return()=>active.current?.abort();},[refresh]);
  return <section aria-label="Cross-unit missed inspection queue" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Cross-unit missed inspection queue</h3>
-  <p style={{margin:0}}>Original inspections that are still overdue, with no follow-up set or a follow-up now due. Future follow-ups stay out of this queue. Nothing is completed or dispatched here.</p>
-  <div><button type="button" disabled={busy} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
+  <p style={{margin:0}}>Original inspections that are still overdue, with no follow-up set or a follow-up now due. Nothing is completed or dispatched automatically.</p>
+  <div><button type="button" disabled={busy||inspectionPending} onClick={()=>void refresh()}>Refresh overdue reviews</button></div>
   {busy&&<p role="status">Checking overdue reviews…</p>}{error&&<p role="alert">{error}</p>}
-  {needsRefresh&&<p role="status">The follow-up changed. Refresh to see the current queue.</p>}
+  {needsRefresh&&<p role="status">The inspection review changed. Refresh to see the current queue.</p>}
   {queue&&<>
    <p>As of {queue.asOf} UTC.</p>
    {!queue.items.length?<p>No current overdue reviews to act on.</p>:<ul style={{display:'grid',gap:12,paddingInlineStart:20}}>
@@ -124,13 +174,13 @@ function QueueDesk({tenantId}:{tenantId:string}){
      <div>Original inspection due {item.dueOn} UTC.</div>
      <div>{item.reviewDue?'Internal follow-up due '+item.reviewDue+' UTC.':'No internal follow-up set.'}</div>
      <button type="button" aria-label={'Open review for '+item.assetLabel+', '+item.unitLabel} aria-expanded={selection?.planId===item.planId}
-       onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
+       disabled={inspectionPending} onClick={()=>setSelection({...item,asOf:queue.asOf})}>Open exact review</button>
     </li>)}
    </ul>}
    {queue.hasMore&&<p>Showing the first 50 actionable rows in date order. Refresh after acting to see the remaining rows.</p>}
   </>}
   {selection&&<PropertyPreventiveExceptions tenantId={tenantId} planId={selection.planId}
     expected={{unitId:selection.unitId,dueOn:selection.dueOn,asOf:selection.asOf,reviewDue:selection.reviewDue}}
-    onRecorded={()=>{setQueue(null);setNeedsRefresh(true);}}/>}
+    onInspectionPending={setInspectionPending} onRecorded={()=>{setQueue(null);setNeedsRefresh(true);}}/>}
  </section>;
 }

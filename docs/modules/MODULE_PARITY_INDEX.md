@@ -4,7 +4,7 @@ The Pet visit agenda uses the existing scoped worker links to filter appointment
 
 ## 2026-12-14 - HOA checks native work-order preventive origin
 
-HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. HOA-05 remains partial.
+HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. An opted-in manager can also record an actual inspection from a still-current overdue review. The original follow-up is preserved; an exact same-observation retry recovers one native receipt and does not create a work order. HOA-05 remains partial.
 
 ## 2026-12-14 - Permit scoped deadline windows
 
@@ -17,6 +17,10 @@ Internal Church newcomer intake verifies one known active team owner before reco
 ## 2026-12-14 - Food Truck verifies one recent pickup at the till
 
 The selected-workspace pickup pilot supports a fresh read of one anonymous code at its exact station. The four-hour eligibility bound and existing cashier/manager access remain server-authoritative. The result expires or clears offline and never drives a collection or removal. FT-14 remains partial; no public channel, messaging, or hosted acceptance.
+
+## 2026-12-14 - Food Truck blind close rechecks held tickets
+
+A close rejected for unfinished tickets refreshes the complete held-ticket list for that exact drawer. A cashier can explicitly refresh without reloading the register. Unverified results stay blocked, and a fresh empty list still requires a separate submitted count. FT-08 has no new cash, void, settlement or hosted authority.
 
 ## 2026-12-14 - Food Truck exact safe-drop handoff from audit
 

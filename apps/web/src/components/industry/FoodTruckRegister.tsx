@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
 import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
@@ -405,7 +405,8 @@ function loadCash(tenant:string,drawer:string):Recovery {
 
 function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplayAvailable}:{tenant:string;stationId:string;drawer:FoodRegisterDrawer;menu:FoodRegisterMenu|null;refreshMenu:()=>void;canManage:boolean;pickupDisplayAvailable:boolean}) {
   const [orders,setOrders]=useState<FoodRegisterOrder[]>([]);
-  const [pendingLoaded,setPendingLoaded]=useState(false);
+  const [heldRead,setHeldRead]=useState<'loading'|'current'|'unavailable'>('loading');
+  const pendingLoaded=heldRead==='current';
   const [ticket,setTicket]=useState<FoodRegisterOrder|null>(null);
   const [cart,setCart]=useState<{line:FoodRegisterSelection;label:string}[]>([]);
   const [draftMenuId,setDraftMenuId]=useState<string|null>(null);
@@ -434,6 +435,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const resumeRequest=useRef<AbortController|null>(null);
   const resumeFocus=useRef<{controller:AbortController;ticket:FoodRegisterOrder;trigger:HTMLButtonElement}|null>(null);
   const paymentHeading=useRef<HTMLHeadingElement|null>(null);
+  const heldRequest=useRef<AbortController|null>(null);
+  const heldHeading=useRef<HTMLHeadingElement|null>(null);
+  const heldFocus=useRef<{request:AbortController;trigger:Element|null}|null>(null);
   useEffect(()=>{
     const target=resumeFocus.current;
     if(!target||busy)return;
@@ -444,21 +448,47 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     if(document.activeElement===target.trigger||document.activeElement===document.body)paymentHeading.current?.focus();
   },[ticket,busy,closing,closePending,recovery.command,recovery.unreadable]);
   useEffect(()=>()=>{resumeRequest.current?.abort();resumeRequest.current=null;},[tenant,stationId,drawer.id]);
-  useEffect(()=>{
-    const controller=new AbortController();
-    async function load() {
-      const all:FoodRegisterOrder[]=[];
+  const reloadHeldOrders=useCallback(async()=>{
+    heldRequest.current?.abort();
+    const request=new AbortController();
+    heldRequest.current=request;heldFocus.current=null;
+    setOrders([]);setHeldRead('loading');
+    const current=()=>heldRequest.current===request&&!request.signal.aborted;
+    const rows:FoodRegisterOrder[]=[];
+    const seenCursors=new Set<string>(),seenOrders=new Set<string>();
+    try {
       let after:string|undefined;
       do {
-        const result=await api.orders(tenant,drawer.id,after,controller.signal);
-        if(result.nextCursor&&result.nextCursor===after)throw new Error('Could not finish loading held orders.');
-        all.push(...result.orders);after=result.nextCursor??undefined;
+        const page=await api.orders(tenant,drawer.id,after,request.signal);
+        if(!current())return null;
+        for(const order of page.orders){
+          if(!order.id||seenOrders.has(order.id)||!Number.isSafeInteger(order.remainingCents)||
+            order.remainingCents<=0||order.voidedAt||!Array.isArray(order.quote?.lines))throw new Error('Invalid held ticket list');
+          seenOrders.add(order.id);rows.push(order);
+        }
+        if(page.nextCursor!==null&&(typeof page.nextCursor!=='string'||!page.nextCursor))throw new Error('Invalid held ticket cursor');
+        after=page.nextCursor??undefined;
+        if(after&&seenCursors.has(after))throw new Error('Repeated held ticket cursor');
+        if(after)seenCursors.add(after);
       }while(after);
-      if(!controller.signal.aborted){setOrders(all);setPendingLoaded(true);}
+      setOrders(rows);setHeldRead('current');
+      return request;
+    }catch{
+      if(current())setHeldRead('unavailable');
+      return null;
     }
-    void load().catch(e=>{if(!controller.signal.aborted)setFault(message(e));});
-    return()=>controller.abort();
   },[tenant,drawer.id]);
+  useEffect(()=>{
+    void reloadHeldOrders();
+    return()=>{heldRequest.current?.abort();heldRequest.current=null;heldFocus.current=null;};
+  },[reloadHeldOrders]);
+  useEffect(()=>{
+    const target=heldFocus.current;
+    if(!target||busy)return;
+    heldFocus.current=null;
+    if(heldRequest.current!==target.request||target.request.signal.aborted||!pendingLoaded)return;
+    if(document.activeElement===target.trigger||document.activeElement===document.body)heldHeading.current?.focus();
+  },[busy,pendingLoaded]);
 
   async function run(task:()=>Promise<void>) {
     if(operation.current)return;
@@ -621,7 +651,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   }
   async function close(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if(closing||recovery.command||recovery.unreadable||movementRef.current||saveAttempt)return;
+    if(closing||recovery.command||recovery.unreadable||movementRef.current||saveAttempt||
+      (closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0)))return;
+    const trigger=document.activeElement,heldBasis=heldRequest.current;
     const amount=dollar(new FormData(e.currentTarget),'count');
     if(amount===null){setFault('Enter counted cash with up to two decimal places.');return;}
     await run(async()=>{
@@ -630,7 +662,18 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       if(count!==amount)throw new Error('Retry with the original count to recover the closing result.');
       setClosePending(count);
       try{setClosing(await api.close(tenant,drawer.id,count));setTicket(null);setClosePending(null);}
-      catch(error){if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING')setClosePending(null);throw error;}
+      catch(error){
+        if(code(error)==='REGISTER_DRAWER_ORDERS_PENDING'){
+          setClosePending(null);
+          setFault(message(error));
+          if(heldBasis&&heldRequest.current===heldBasis&&!heldBasis.signal.aborted){
+            const request=await reloadHeldOrders();
+            if(request)heldFocus.current={request,trigger};
+          }
+          return;
+        }
+        throw error;
+      }
     });
   }
   async function voidTicket(e:FormEvent<HTMLFormElement>) {
@@ -759,7 +802,9 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       </section>}
     </div>}
     {!closing&&closePending===null&&<section aria-label="Held tickets" style={section}>
-      <h3 style={{margin:0}}>Held tickets</h3>
+      <h3 ref={heldHeading} tabIndex={-1} style={{margin:0}}>Held tickets</h3>
+      {heldRead==='loading'&&<p role="status">Checking this drawer’s held tickets…</p>}
+      {heldRead==='unavailable'&&<p role="alert">Could not verify this drawer’s held tickets.</p>}
       {pendingLoaded&&!orders.length&&<p>No held tickets.</p>}
       {orders.map(order=><button key={order.id} style={button} disabled={busy||!!recovery.command||recovery.unreadable}
         onClick={event=>resumeHeldOrder(order,event.currentTarget)}>
@@ -782,10 +827,12 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <label>Counted cash<input name="count" style={input} inputMode="decimal" required
         value={countedCash} readOnly={closePending!==null} onChange={e=>setCountedCash(e.currentTarget.value)}/></label>
       {closePending!==null&&<p role="status">Closing count unconfirmed. Retry the original amount before taking more orders.</p>}
-      <div><button style={button} disabled={busy||!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt}>
+      <div style={row}><button style={button} disabled={busy||(closePending===null&&(!pendingLoaded||orders.length>0||cart.length>0||!!saveAttempt))}>
         {closePending===null?'Close drawer':'Recover closing count'}
-      </button></div>
-      {orders.length>0&&<p>Finish or void every held ticket before closing.</p>}
+      </button>
+      {closePending===null&&<button type="button" style={button} disabled={busy}
+        onClick={()=>void run(async()=>{await reloadHeldOrders();})}>Refresh held tickets</button>}</div>
+      {orders.length>0&&<p>Finish held tickets or void an unpaid ticket before closing.</p>}
     </form>}
     {closing&&<section aria-label="Drawer reconciliation" style={section}>
       <h3 style={{margin:0}}>Drawer closed</h3>

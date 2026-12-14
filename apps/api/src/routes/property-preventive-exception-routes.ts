@@ -60,6 +60,18 @@ export function registerPropertyPreventiveExceptionRoutes(app:FastifyInstance,en
    return await service.history(actor(request),path.parse(request.params).planId,expected);
   }catch(error){return sendError(reply,request,error);}
  });
+ app.put(base+'/:planId/missed-exceptions/:dueOn/inspection-completion',write,async(request,reply)=>{
+  try{
+   empty.parse(request.query);
+   const {planId,dueOn}=occurrence.parse(request.params);
+   const {observation,unitId,asOf,reviewDue}=z.object({
+    observation:z.string().trim().min(8).max(1500),unitId:uuid,asOf:dateOnly(),reviewDue:dateOnly().nullable(),
+    inspectionPerformed:z.literal(true),
+   }).strict().parse(request.body);
+   const result=await service.completeInspection(actor(request),planId,dueOn,{observation,unitId,asOf,reviewDue});
+   return reply.code(result.created?201:200).send(result);
+  }catch(error){return sendError(reply,request,error);}
+ });
  app.put(base+'/:planId/missed-exceptions/:dueOn',write,async(request,reply)=>{
   try{
    empty.parse(request.query);

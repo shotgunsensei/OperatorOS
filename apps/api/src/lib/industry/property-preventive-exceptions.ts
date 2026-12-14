@@ -1,6 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import {isPropertyPortalOnly} from './property-case-fence.js';
 import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+import {propertyPreventiveService} from './property-preventive.js';
 
 type Query=Pick<PoolClient,'query'>;
 type Receipt={original_due:string;review_due:string;reason:string;recorded_at:Date};
@@ -30,6 +31,7 @@ const absent=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
 const view=(r:Receipt)=>({originalDue:r.original_due,reviewDue:r.review_due,reason:r.reason,recordedAt:r.recorded_at});
 export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
+  const preventive=propertyPreventiveService(pool);
   async function managed<T>(actor:PropertyActor,command:(db:PoolClient)=>Promise<T>){
     if(!actor.manager)throw noManager();
     const db=await pool.connect();
@@ -65,7 +67,7 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
 
  const select='original_due::text,review_due::text,reason,recorded_at';
  async function inspect(db:PoolClient,tenant:string,id:string){
-   const result=await db.query<{unit_id:string|null;next_due:string;today:string}>(`SELECT unit_id,next_due::text,
+   const result=await db.query<{unit_id:string|null;next_due:string;today:string;check_scope:string}>(`SELECT unit_id,next_due::text,check_scope,
     ((now() AT TIME ZONE 'UTC')::date)::text AS today FROM hoa_preventive_plans
     WHERE tenant_id=$1 AND plan_id=$2 FOR UPDATE`,[tenant,id]);
    const row=result.rows[0];
@@ -111,8 +113,14 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
     }
     const records=await db.query<Receipt>(`SELECT ${select} FROM hoa_preventive_exceptions
       WHERE tenant_id=$1 AND plan_id=$2 ORDER BY original_due DESC LIMIT 100`,[actor.tenantId,id]);
-    return {currentDue:plan.next_due,today:plan.today,exceptions:records.rows.map(view)};
+    return {currentDue:plan.next_due,today:plan.today,exceptions:records.rows.map(view),
+      ...(expected?{inspectionInstructions:plan.check_scope}:{})};
    });
+  },
+  completeInspection(actor:PropertyActor,id:string,dueOn:string,
+    input:{unitId:string;asOf:string;reviewDue:string|null;observation:string}){
+   const {observation,...review}=input;
+   return preventive.complete(actor,id,dueOn,observation,review);
   },
   schedule(actor:PropertyActor,id:string,originalDue:string,reviewDue:string,reason:string){
    return managed(actor,async db=>{

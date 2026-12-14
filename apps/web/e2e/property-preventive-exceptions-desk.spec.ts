@@ -125,3 +125,54 @@ test('390px manager refreshes cross-unit overdue reviews and only opens the same
  expect(reads).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager records a performed inspection from the exact overdue review and retries a lost receipt once',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const observation='Observed a loose bracket; inspection performed, repair remains needed.';
+ let puts=0,done=false;
+ await installBundle(context,({path,method,headers,body,query})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path==='/missed-exceptions/queue'){
+   expect(method).toBe('GET');
+   return {status:200,body:{asOf,hasMore:false,items:done?[]:[
+    {planId,unitId,unitLabel:'Synthetic · A-17',assetLabel:'Gate latch',dueOn,reviewDue:asOf},
+   ]}};
+  }
+  if(path===''&&method==='GET'){
+   expect(Object.fromEntries(query)).toEqual({unitId,dueOn,asOf,reviewDue:asOf});
+   return {status:200,body:{currentDue:dueOn,today:asOf,inspectionInstructions:'Inspect all brackets and the latch.',
+    exceptions:[{originalDue:dueOn,reviewDue:asOf,reason:'Retain the original missed-inspection receipt.',recordedAt:asOf+'T05:00:00Z'}]}};
+  }
+  if(path==='/'+dueOn+'/inspection-completion'&&method==='PUT'){
+   puts++;
+   expect(body).toEqual({unitId,asOf,reviewDue:asOf,inspectionPerformed:true,observation});
+   done=true;
+   if(puts===1)return {status:201,abort:true};
+   return {status:200,body:{created:false,check:{dueOn,completedAt:asOf+'T11:00:00Z',observation},plan:{id:planId,unitId,nextDue:'2026-02-24'}}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const refresh=queue.getByRole('button',{name:'Refresh overdue reviews'});
+ await queue.getByRole('button',{name:'Open review for Gate latch, Synthetic · A-17',exact:true}).click();
+ await expect(queue.getByText('Inspect all brackets and the latch.')).toBeVisible();
+ const confirm=queue.getByRole('checkbox',{name:'I performed this exact inspection.'});
+ const save=queue.getByRole('button',{name:'Record performed inspection'});
+ await expect(save).toBeDisabled();
+ await queue.getByLabel('Actual inspection observation').fill(observation);
+ await expect(save).toBeDisabled();
+ expect(puts).toBe(0);
+ await confirm.check();
+ await save.click();
+ await expect(queue.getByRole('alert')).toContainText('Could not confirm whether the inspection was recorded');
+ await expect(refresh).toBeDisabled();
+ await queue.getByRole('button',{name:'Retry the same inspection observation'}).click();
+ await expect(queue.getByText('Inspection for 2026-02-10 recorded. Current next inspection due 2026-02-24 UTC.')).toBeVisible();
+ await expect(queue.getByLabel('Actual inspection observation')).toHaveCount(0);
+ await refresh.click();
+ await expect(queue.getByText('No current overdue reviews to act on.')).toBeVisible();
+ expect(puts).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});

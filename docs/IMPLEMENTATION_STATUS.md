@@ -1,3 +1,7 @@
+## 2026-12-14 - HOA records an inspection directly from the overdue review
+
+An authorized manager can read the current instructions and record an inspection they actually performed without reopening the plan elsewhere. The signed write checks the exact due occurrence, unit, follow-up and UTC review date, preserves the original follow-up and advances cadence only once. If a response is lost, an explicit retry of the same observation recovers the original receipt. Signed disposable PostgreSQL and three 390px browser cases passed; no order, assignment, notice or live change.
+
 ## 2026-12-14 - Read and verify exact next work before opening
 
 Food compares the next reviewable pickup stop against the current exact plan revision and window, then focuses the existing approval form without confirming it. Permit refreshes the exact verified correction and current manager ability before focusing its linked recorded passing visit; revoked manager ability and stale corrections do not open it. HOA refreshes the exact order and active unit before opening current work awaiting acceptance, without displaying the assignee on the agenda or accepting anything. The six isolated phone cases passed, and the signed disposable Permit desk regression confirmed manager/worker capability distinction and foreign-workspace denial. No actual menu publication, work acceptance, inspection submission or scheduling.
@@ -21,6 +25,10 @@ A manager can find an original UTC due date outside the 100 most recent work rec
 ## 2026-12-14 - Food Truck checks one exact pickup without changing it
 
 The selected-tenant staff pilot can read the present prep or recorded disposition of one anonymous pickup code at the selected station. The signed GET returns only one state and cannot authorize a collection. Missing, expired, refunded or out-of-scope open pickups are unavailable. The phone clears the read on disconnect or when a new code is entered and expires it after 12 seconds; reconnect does not reuse it. Local Chromium 149 ran `node apps/web/node_modules/@playwright/test/cli.js test -c apps/web/playwright.pickup-pilot.config.ts` with 5 passed, 0 skips, including two new 390px cases. On a new loopback PostgreSQL database marked disposable, `node --import ./apps/api/node_modules/tsx/dist/loader.mjs --test apps/api/test/food-register-station-api.test.ts` passed 1, 0 skips; this checks current scope, recall, collection, expiry, refund, and removal. No payment, write authority, public display contract, schema, hosting or production change.
+
+## 2026-12-14 - Food Truck checks held tickets after a refused blind close
+
+When the close server refuses unfinished tickets, the register reloads the pending tickets page by page for the same exact drawer and focuses the results without paying, voiding, or closing. Staff can manually refresh after another till resolves a blocker; failed or incomplete reads do not present an empty drawer or enable close. A new attempt is explicit; an uncertain prior count still uses its separate original-count recovery. A routed Chromium 149 case at 390px failed on the original UI and passed after the fix, covering pagination, unavailable read, manual recovery, and two explicit close attempts with no unrequested writes. The real server close and payment rules are unchanged; no hosted release was assessed.
 
 ## 2026-12-14 - Food Truck held ticket opens at the verified balance
 

@@ -15,7 +15,7 @@ const slug='hoa-property-management';
 const base='/v1/modules/'+slug+'/preventive-maintenance';
 type FixtureUser=Awaited<ReturnType<typeof createTestUser>>;
 
-test('signed cross-unit overdue review keeps original cadence and excludes fenced or foreign actors', async ()=>{
+test('signed actual inspection from an exact overdue review records once, preserves follow-up and advances original cadence', async ()=>{
   const dbTarget=new URL(databasePool.options.connectionString ?? '');
   assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE,'1');
   assert.ok(['127.0.0.1','localhost','[::1]'].includes(dbTarget.hostname));
@@ -145,6 +145,11 @@ test('signed cross-unit overdue review keeps original cadence and excludes fence
     assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items.map((row:{planId:string})=>row.planId),[alreadyDue]);
     assert.equal((await call('PUT',path,manager,{...payload,reviewDue:days(4)})).statusCode,409);
     assert.equal((await call('GET','/'+id+'/missed-exceptions',manager)).json().currentDue,days(-2));
+    // A new future hold blocks the now-stale queue basis, but the unchanged original inspection desk still works.
+    const inspectFromReview=(planId:string,dueOn:string)=>'/'+planId+'/missed-exceptions/'+dueOn+'/inspection-completion';
+    const observation='Observed a loose light cover during the inspection. Repair is still needed.';
+    const actual={unitId:otherUnit.id,asOf:days(0),reviewDue:days(0),inspectionPerformed:true,observation};
+    assert.equal((await call('PUT',inspectFromReview(id,days(-2)),manager,{...actual,unitId:unit.id,reviewDue:null})).statusCode,409);
     const completed=await call('PUT','/'+id+'/completions/'+days(-2),manager,{observation:'Observed clean operation and no loose latch hardware.'});
     assert.equal(completed.statusCode,201,completed.body);
     assert.equal(completed.json().plan.nextDue,days(12));
@@ -152,6 +157,43 @@ test('signed cross-unit overdue review keeps original cadence and excludes fence
     assert.deepEqual(history.exceptions,[results[0].json()]);
     assert.equal(history.currentDue,days(12));
     assert.equal((await call('PUT','/'+id+'/missed-exceptions/'+days(-1),manager,payload)).statusCode,409);
+    const exactInspection=inspectFromReview(alreadyDue,days(-8));
+    assert.equal((await call('PUT',exactInspection,manager,{...actual,inspectionPerformed:false})).statusCode,400);
+    assert.equal((await call('PUT',exactInspection,vendor,actual)).statusCode,403);
+    assert.equal((await call('PUT',exactInspection,resident,actual)).statusCode,403);
+    assert.equal((await call('PUT',exactInspection,outsider,actual,outsider.currentTenantId)).statusCode,404);
+    assert.equal((await call('PUT',exactInspection,manager,{...actual,unitId:unit.id})).statusCode,409);
+    assert.equal((await call('PUT',exactInspection,manager,{...actual,asOf:days(-1)})).statusCode,409);
+    assert.equal((await call('PUT',exactInspection,manager,{...actual,reviewDue:null})).statusCode,409);
+    assert.equal((await call('PUT',inspectFromReview(retired,days(-30)),manager,{...actual,unitId:retiredUnit.id,reviewDue:null})).statusCode,404);
+    assert.equal((await call('PUT',inspectFromReview(held,days(-7)),manager,{...actual,reviewDue:days(2)})).statusCode,409);
+    const existing=await call('GET','/'+alreadyDue+'/missed-exceptions'+query(otherUnit.id,days(-8),days(0)),manager);
+    assert.equal(existing.json().inspectionInstructions,'Synthetic check scope for this plan');
+    const exactReceipts=await Promise.all([call('PUT',exactInspection,manager,actual),call('PUT',exactInspection,manager,actual)]);
+    assert.deepEqual(exactReceipts.map(r=>r.statusCode).sort(),[200,201],exactReceipts.map(r=>r.body).join('\n'));
+    const originalDone=exactReceipts.find(r=>r.statusCode===201)!.json(),replayed=exactReceipts.find(r=>r.statusCode===200)!.json();
+    assert.deepEqual(replayed,{...originalDone,created:false});
+    assert.equal(originalDone.created,true);
+    assert.deepEqual(originalDone.check,{dueOn:days(-8),completedAt:originalDone.check.completedAt,observation});
+    assert.equal(originalDone.plan.nextDue,days(6));
+    const completionHistory=(await call('GET','/'+alreadyDue+'/completions',manager)).json();
+    assert.deepEqual(completionHistory.checks,[originalDone.check]);
+    const exactHistory=(await call('GET','/'+alreadyDue+'/missed-exceptions',manager)).json();
+    assert.deepEqual(exactHistory.exceptions,existing.json().exceptions);
+    assert.equal(exactHistory.currentDue,days(6));
+    assert.equal((await call('PUT',exactInspection,manager,{...actual,observation:observation+' Different retry.'})).statusCode,409);
+    await databasePool.query("UPDATE tenant_user_module_access SET access_level='manager' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",
+      [tenant,reviewer.id,module.id]);
+    assert.equal((await call('GET','/missed-exceptions/queue',reviewer)).statusCode,200);
+    assert.equal((await call('PUT',exactInspection,reviewer,actual)).statusCode,409);
+    const noReview=randomUUID(),noReviewDue=days(-4);
+    assert.equal((await call('PUT','/'+noReview,manager,{...seed,firstDue:noReviewDue})).statusCode,201);
+    assert.equal((await call('PUT',inspectFromReview(noReview,noReviewDue),manager,{...actual,unitId:unit.id,reviewDue:null})).statusCode,201);
+    assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items,[]);
+    const work=await databasePool.query<{total:number}>(`SELECT count(*)::int AS total FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:maintenance'`,[tenant,slug]);
+    assert.equal(work.rows[0]?.total,0);
+
   } finally {
     await app?.close();
     if(tenants.length){

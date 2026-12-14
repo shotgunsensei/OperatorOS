@@ -5,6 +5,7 @@ import {PropertyCaseError,type PropertyActor} from './property-cases.js';
 type Query=Pick<PoolClient,'query'>;
 type Schedule={plan_id:string;unit_id:string|null;asset_label:string;check_scope:string;interval_days:number;first_due:string;next_due:string};
 type Result={due_on:string;completed_at:Date;observation:string};
+type ReviewedOccurrence={unitId:string;asOf:string;reviewDue:string|null};
 type Create={unitId:string;assetLabel:string;checkScope:string;intervalDays:number;firstDue:string};
 const absent=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
 const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
@@ -158,18 +159,34 @@ export function propertyPreventiveService(pool:Pick<Pool,'connect'>){
         return {checks:result.rows.map(resultView)};
       });
     },
-    complete(actor:PropertyActor,id:string,dueOn:string,observation:string){
+    complete(actor:PropertyActor,id:string,dueOn:string,observation:string,review?:ReviewedOccurrence){
       return managed(actor,async db=>{
         const row=await plan(db,actor.tenantId,id,true);
-        const prior=await db.query<Result>(`
-          SELECT due_on::text,completed_at,observation FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date
+        const prior=await db.query<Result&{completed_by:string|null;completed_on:string}>(`
+          SELECT due_on::text,completed_at,observation,completed_by,((completed_at AT TIME ZONE 'UTC')::date)::text AS completed_on
+          FROM hoa_preventive_completions WHERE tenant_id=$1 AND plan_id=$2 AND due_on=$3::date
         `,[actor.tenantId,id,dueOn]);
-        if(prior.rows[0]){
-          if(prior.rows[0].observation!==observation)throw conflict();
-          return {created:false,check:resultView(prior.rows[0]),plan:planView(row)};
+        const previous=prior.rows[0];
+        if(review){
+          if(row.unit_id!==review.unitId||dueOn>=review.asOf)throw conflict();
+          await activeUnit(db,actor.tenantId,review.unitId);
+          // The same native plan lock protects this source and serializes competing completion or follow-up writes.
+          const source=await db.query<{today:string;review_due:string|null}>(`
+            SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today,
+              (SELECT review_due::text FROM hoa_preventive_exceptions WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date) AS review_due
+          `,[actor.tenantId,id,dueOn]);
+          const basis=source.rows[0];
+          if(!basis||basis.review_due!==review.reviewDue||(basis.review_due&&basis.review_due>review.asOf))throw conflict();
+          if(previous){
+            if(previous.completed_by!==actor.userId||previous.completed_on!==review.asOf)throw conflict();
+          }else if(basis.today!==review.asOf||row.next_due!==dueOn)throw conflict();
+        }
+        if(previous){
+          if(previous.observation!==observation)throw conflict();
+          return {created:false,check:resultView(previous),plan:planView(row)};
         }
         if(!row.unit_id||row.next_due!==dueOn)throw conflict();
-        await activeUnit(db,actor.tenantId,row.unit_id);
+        if(!review)await activeUnit(db,actor.tenantId,row.unit_id);
         const wrote=await db.query<Result>(`
           INSERT INTO hoa_preventive_completions(tenant_id,plan_id,due_on,completed_by,observation)
           SELECT $1,$2,$3::date,$4,$5 WHERE $3::date<=(now() AT TIME ZONE 'UTC')::date
