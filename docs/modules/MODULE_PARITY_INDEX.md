@@ -1,3 +1,79 @@
+## 2026-12-14 - Pet agenda separates same-name assignments
+
+The Pet visit agenda uses the existing scoped worker links to filter appointments and find the next booked day. Workers with the same name stay separate, renewals for the same linked account remain together, and historical name-only entries are labeled separately. PET-02 remains partial; no appointment, qualification or access changes.
+
+## 2026-12-14 - HOA checks native work-order preventive origin
+
+HOA preventive work orders support a manager-only origin check from an exact native work revision, even after the original preventive cadence advances. An unavailable active unit or stale work revision withholds the result. HOA-05 remains partial.
+
+## 2026-12-14 - Permit scoped deadline windows
+
+Permit exception triage supports the three deadline windows with scoped stable paging. Signed workers still see only assigned corrections and can open the original job. PW-18 remains partial; this is internal triage, not an authority deadline or reminder.
+
+## 2026-12-14 - Church verifies internal newcomer task owners
+
+Internal Church newcomer intake verifies one known active team owner before recording the opaque reference and due date. No newcomer email, outreach, module grant or portal. CH-14 remains partial.
+
+## 2026-12-14 - Food Truck verifies one recent pickup at the till
+
+The selected-workspace pickup pilot supports a fresh read of one anonymous code at its exact station. The four-hour eligibility bound and existing cashier/manager access remain server-authoritative. The result expires or clears offline and never drives a collection or removal. FT-14 remains partial; no public channel, messaging, or hosted acceptance.
+
+## 2026-12-14 - Food Truck exact safe-drop handoff from audit
+
+The existing Food Truck drawer handoff now supports one exact safe drop selected from the sealed audit. No change to physical custody, cashier blind count or bank deposit evidence.
+
+## 2026-12-14 - Consignment validates retained drawer recounts
+
+The signed Consignment drawer workflow now withholds an inconsistent retained recount on read or retry. Valid independent recounts still compare the immutable original and expected counts. CS-05 remains partial; no adjustment or finance clearance.
+
+## 2026-12-14 - HOA redacted internal preparation receipt
+
+HOA internal records can produce a redacted closure receipt from the already authorized workflow. This is not a signed document, document upload, or release to a resident or outside party. HOA-16 remains partial.
+
+## 2026-12-14 - Pet exact staff safety request handoff
+
+Pet staff safety request intake can jump to the exact existing appointment eligibility review. The navigation does not alter requests, holds, bookings or billing, and cannot imply household access or approval. PET-05 remains partial.
+
+## 2026-12-12 - Food Truck offline drawer isolation
+
+The v81 candidate adds disposable-only internal enrollment and a durable drawer guard. This is not offline cashier acceptance, payment support, production deployment or hosted parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#offline-drawer-isolation-checkpoint).
+
+## 2026-12-12 - Food Truck station availability
+
+Station-level sold-out/restock is implemented in the pilot register. It gates new orders only and does not imply inventory tracking, online ordering, offline checkout or hosted parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#register-item-availability-checkpoint).
+
+## 2026-12-12 - Food Truck kitchen ready and recall
+
+Additive v79 enables assigned kitchen staff to mark paid tickets ready or recall them to prep. Verified conditional actions and immutable retry receipts on synthetic data. No release to production or offline cashier acceptance. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-ready-and-recall-checkpoint).
+
+## 2026-12-12 - Food Truck staff kitchen display
+
+Additive v78 adds station/lane assignments and a read-only paid prep display using current workspace access. Role isolation and revocation were verified on synthetic data. Ready/recall, offline checkout, physical tablet and production acceptance remain open. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-lane-access-checkpoint).
+
+## 2026-12-12 - Food Truck paid prep routing
+
+Additive v77 writes scoped Hot and Cold prep tickets atomically after final cash settlement. The signed-in synthetic API proves original menu routing, retry safety, and rollback. This is queue persistence, not a released kitchen-display workflow or parity promotion. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#paid-kitchen-routing-checkpoint).
+
+## 2026-12-11 - Food Truck manager station and menu setup
+
+Manager station/cashier setup and menu revision now operate through existing scoped APIs. Database-backed phone browser fixture passed with preserved old-order price. No deployment or module parity promotion. [Evidence](../FOOD_TRUCK_REGISTER_PHASE1.md#manager-station-and-menu-checkpoint).
+
+## 2026-12-11 - Food Truck mobile cash register
+
+Mobile cashier desk is connected to authorized PostgreSQL-backed register APIs; includes held orders, cash, immutable receipts and blind close. Signed-in synthetic browser passed in a local component shell, not the production host. Manager setup, complete phase acceptance and publication remain pending. [Evidence](../FOOD_TRUCK_REGISTER_PHASE1.md#mobile-register-checkpoint).
+
+## 2026-12-11 - Food Truck register cash movements
+
+Cash movement and blind close API behavior verified together on disposable PostgreSQL. No UI, production release or parity promotion. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#cash-movements-checkpoint).
+
+## 2026-12-11 - Food Truck untouched ticket void
+
+OperatorOS register APIs support audited void for an unpaid order, with void and payment mutually exclusive in disposable PostgreSQL tests. No change to the manual event workflow or to deployment parity. [Scope](../FOOD_TRUCK_REGISTER_PHASE1.md#untouched-ticket-void-checkpoint).
+
+## 2026-12-10 - Food Truck register stations, menus, recoverable orders, receipts and blind drawer close
+
+Additive release 70 integrates the new cash order, posting and receipt schemas. Disposable PostgreSQL validates replay, scoped deletion, read-only release verification and apply/reapply. The manual event workflow is unchanged; signed-in station opening, menu, order recovery, cash, receipt and drawer close APIs are tested on disposable PostgreSQL, but no Register UI, target deployment or parity promotion. [Evidence and remaining work](../FOOD_TRUCK_REGISTER_PHASE1.md#ordered-release-and-lifecycle-checkpoint).
+
 ## 2026-12-06 - PulseDesk saved request queue handoff
 
 Saved views loaded from the existing personal/team endpoint can now be applied to the desktop or mobile request list. Unsupported filters are excluded as whole views, so operators don't unknowingly broaden the results. Fixture exercise only; no full-product parity change. See [implementation evidence](../IMPLEMENTATION_STATUS.md#2026-12-06---pulsedesk-saved-request-queue-recall).

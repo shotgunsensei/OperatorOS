@@ -1,0 +1,96 @@
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess} from '../lib/tenant-auth.js';
+import {assignWarrantyService,handbackReasons,listWarrantyService,resolveWarrantyFromVisit,reviewWarrantyHandbackHold,updateWarrantyService,WarrantyServiceError} from '../lib/industry/construction-warranty-assigned-service.js';
+
+const slug='permit-warranty';
+const base='/v1/modules/'+slug+'/projects/:projectId/warranty/:claimId/service-dispatch';
+const uuid=z.string().uuid().transform(s=>s.toLowerCase());
+const claim=z.object({projectId:uuid,claimId:uuid}).strict();
+const visit=claim.extend({id:uuid});
+const query=z.object({}).strict();
+const instant=z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/).refine(s=>{
+  const d=new Date(s);return Number.isFinite(d.getTime())&&d.toISOString()===s;
+});
+const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const d=new Date(s+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;
+});
+const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const note=z.string().trim().min(1).max(750);
+const reference=z.string().trim().min(2).max(240);
+const dispatch=z.object({requestId:uuid,assigneeId:uuid,startsAt:instant,endsAt:instant,workNote:z.string().trim().max(750)}).strict();
+const reopen=dispatch.extend({expectedVersion:version,reason:note});
+const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('hand_back'),expectedVersion:version,reasonCode:z.enum(handbackReasons),detail:z.string().trim().min(6).max(300)}).strict(),
+  z.object({action:z.literal('arrive'),expectedVersion:version}).strict(),
+  z.object({action:z.literal('submit_proof'),expectedVersion:version,repairSummary:note,proofReference:reference}).strict(),
+  z.object({action:z.literal('accept'),expectedVersion:version,ackReference:reference,ackDate:day}).strict(),
+]);
+const holdFields=z.object({requestId:uuid,expectedVisitVersion:version,expectedClaimVersion:version,previousReviewId:uuid.nullable(),reason:z.string().trim().min(6).max(400)}).strict();
+const holdDate=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{
+  const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;
+});
+const holdCommand=z.discriminatedUnion('action',[holdFields.extend({action:z.literal('hold'),reviewOn:holdDate}),
+  holdFields.extend({action:z.literal('release')})]);
+const noStore=async (_r:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','private, no-store');};
+const invalid=(reply:FastifyReply)=>reply.code(400).send({code:'PERMIT_WARRANTY_SERVICE_INVALID',error:'Check the service visit request.'});
+function failure(reply:FastifyReply,error:unknown){
+  if(!(error instanceof WarrantyServiceError))throw error;
+  return reply.code(error.status).send({code:'PERMIT_WARRANTY_SERVICE_REJECTED',error:error.message});
+}
+export function registerConstructionWarrantyAssignedServiceRoutes(app:FastifyInstance,manager:(r:unknown)=>boolean){
+  const read=[requireTenantMember,requireTenantModuleAccess(slug)],write=[...read,requireTenantModuleWriteAccess];
+  const scope=(r:FastifyRequest,p:z.output<typeof claim>)=>{
+    const actor=r as unknown as {user:{id:string};tenantContext:{tenantId:string}};
+    return {...p,tenantId:actor.tenantContext.tenantId,actorId:actor.user.id,manager:manager(r)};
+  };
+  app.get(base,{onRequest:noStore,preHandler:read},async(r,reply)=>{
+    const p=claim.safeParse(r.params);if(!p.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{return reply.send({visits:await listWarrantyService(scope(r,p.data))});}catch(e){return failure(reply,e);}
+  });
+  app.post(base,{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=claim.safeParse(r.params),c=dispatch.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const result=await assignWarrantyService(scope(r,p.data),c.data);return reply.code(result.replayed?200:201).send(result);}
+    catch(e){return failure(reply,e);}
+  });
+  app.patch(base+'/:id',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=command.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{const {id,...parent}=p.data;return reply.send({visit:await updateWarrantyService(scope(r,parent),id,c.data)});}
+    catch(e){return failure(reply,e);}
+  });
+  app.post(base+'/:id/resolve-callback',{onRequest:noStore,preHandler:write,bodyLimit:1024},async(r,reply)=>{
+    const p=visit.safeParse(r.params);
+    const c=z.object({requestId:uuid,expectedClaimVersion:version,expectedVisitVersion:version}).strict().safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data;
+      const result=await resolveWarrantyFromVisit(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof WarrantyServiceError)return failure(reply,e);
+      return reply.code(500).send({code:'PERMIT_WARRANTY_RESOLUTION_UNAVAILABLE',error:'The exact callback resolution could not be recorded.'});
+    }
+  });
+  app.post(base+'/:id/handback-review',{onRequest:noStore,preHandler:write,bodyLimit:2048},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=holdCommand.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data,result=await reviewWarrantyHandbackHold(scope(r,parent),id,c.data);
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){
+      if(e instanceof WarrantyServiceError)return failure(reply,e);
+      return reply.code(500).send({code:'PERMIT_WARRANTY_HOLD_UNAVAILABLE',error:'The internal handback review could not be confirmed.'});
+    }
+  });
+  app.post(base+'/:id/reopen',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{
+    const p=visit.safeParse(r.params),c=reopen.safeParse(r.body);
+    if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
+    try{
+      const {id,...parent}=p.data,{expectedVersion,reason,...dispatch}=c.data;
+      const result=await assignWarrantyService(scope(r,parent),dispatch,{id,expectedVersion,reason});
+      return reply.code(result.replayed?200:201).send(result);
+    }catch(e){return failure(reply,e);}
+  });
+}

@@ -10,7 +10,7 @@ import ChurchOperations from './ChurchOperations';
 import ConstructionOperations from './ConstructionOperations';
 import ConsignmentOperations from './ConsignmentOperations';
 import FoodTruckOperations from './FoodTruckOperations';
-import PropertyOperations from './PropertyOperations';
+import { PropertyWorkspaceEntry } from './PropertyPrivateCases';
 import PetServiceOperations from './PetServiceOperations';
 import styles from './industry-experience.module.css';
 
@@ -25,7 +25,7 @@ const identities = {
 
 const workspaces = {
   'church-ops': ChurchOperations, consignment: ConsignmentOperations, 'permit-warranty': ConstructionOperations,
-  'food-truck-ops': FoodTruckOperations, 'hoa-property-management': PropertyOperations, 'pet-service-manager': PetServiceOperations,
+  'food-truck-ops': FoodTruckOperations, 'hoa-property-management': PropertyWorkspaceEntry, 'pet-service-manager': PetServiceOperations,
 };
 
 export function isIndustryOperationsSlug(slug: string): slug is IndustrySlug {
@@ -67,11 +67,18 @@ function Experience({ slug, Legacy, tenantId, canWrite, baseUrl, routePath }: {
       <a className={styles.skip} href="#industry-desk">Skip to the work area</a>
     </header>
     {!canWrite && <p className={styles.readOnly} role="status">You have view-only access to this workspace.</p>}
-    <div id="industry-desk" className={styles.desk} tabIndex={-1}><Workspace tenantId={tenantId} canWrite={canWrite}/></div>
-    <details className={styles.history} onToggle={event => { if (event.currentTarget.open) setShowEarlierRecords(true); }}>
+    <div id="industry-desk" className={styles.desk} tabIndex={-1}>{slug==='hoa-property-management'
+      ? <PropertyWorkspaceEntry tenantId={tenantId} canWrite={canWrite} renderLegacy={()=><details className={styles.history}
+          onToggle={event=>{if(event.currentTarget.open)setShowEarlierRecords(true);}}>
+          <summary>Earlier v2 records</summary>
+          <p>Records created in the original board are kept here. They are not automatically moved into the new workspace.</p>
+          {showEarlierRecords&&<Legacy baseUrl={baseUrl} routePath={routePath}/>}
+        </details>} />
+      : <Workspace tenantId={tenantId} canWrite={canWrite}/>}</div>
+    {slug!=='hoa-property-management'&&<details className={styles.history} onToggle={event => { if (event.currentTarget.open) setShowEarlierRecords(true); }}>
       <summary>Earlier v2 records</summary>
       <p>Records created in the original board are kept here. They are not automatically moved into the new workspace.</p>
       {showEarlierRecords && <Legacy baseUrl={baseUrl} routePath={routePath}/>}
-    </details>
+    </details>}
   </main>;
 }

@@ -1,6 +1,17 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { db } from '../../db.js';
 import { moduleWorkflowItems as rows } from '../../schema.js';
+import { enforcePetGroupClass } from './pet-group-class.js';
+import { enforcePetVisitDispatch } from './pet-visit-dispatch.js';
+import { enforcePetReminderReview } from './pet-reminder-review.js';
+import { enforcePetVisitInvoice } from './pet-visit-invoice.js';
+import { enforcePetTrainingProgress } from './pet-training-progress.js';
+import { enforcePetRoomCapacity } from './pet-room-capacity.js';
+import { enforcePetHomeworkHandoff } from './pet-homework-handoff.js';
+import { enforcePetPrivateSeries } from './pet-private-series.js';
+import { enforcePetPackage } from './pet-package.js';
+import { enforcePetIntake } from './pet-intake.js';
+import { enforcePetEligibility } from './pet-eligibility.js';
 
 type Data = Record<string, string | number | boolean | null>;
 type Item = typeof rows.$inferSelect;
@@ -19,7 +30,7 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
     if (!row) throw notFound();
     return row;
   };
-  const child = (field: 'eventId' | 'briefId' | 'packageId', value: string) => sql`${rows.data} ->> ${field}::text = ${value}`;
+  const child = (field: 'eventId' | 'briefId', value: string) => sql`${rows.data} ->> ${field}::text = ${value}`;
   if (slug === 'food-truck-ops' && ['crew_brief', 'crew_ack', 'event_actuals'].includes(kind)) {
     const brief = kind === 'crew_ack' ? await one('crew_brief', next.data.briefId) : null;
     const event = await one('service_event', brief?.data.eventId ?? next.data.eventId);
@@ -41,16 +52,21 @@ export async function enforceFoodPetIntegrity({tx, tenantId, slug, kind, next, c
       if (prior) throw badState('Your acknowledgement has already been recorded for this edition.');
     }
   }
-  if (slug === 'pet-service-manager' && kind === 'service_booking' && next.data.packageId) {
-    const pack = await one('visit_package', next.data.packageId);
-    if (pack.data.petId !== next.data.petId) throw badState('This package does not belong to the selected pet.');
-    // An existing booking cannot change package; reschedules keep the same claim.
-    // Settling attendance changes that claim's state rather than posting a second debit.
-    if (!current) {
-      const [used] = await tx.select({n:sql<number>`count(*)::int`}).from(rows).where(and(scope('service_booking'),
-        child('packageId', pack.id), sql`(${rows.status} in ('booked', 'arrived', 'completed') or
-          (${rows.status} = 'no_show' and ${pack.data.noShowPolicy === 'consume'}::boolean))`));
-      if (used.n >= Number(pack.data.credits)) throw badState('No available visits remain on this package. Choose another package or book without one.');
+  if (slug === 'pet-service-manager') {
+    if(kind==='private_visit_series'){
+      await enforcePetPrivateSeries({tx,tenantId,next,current,actorId,badState,notFound,
+        checkVisit:(booked,slotError)=>enforceFoodPetIntegrity({tx,tenantId,slug,kind:'service_booking',next:booked,actorId,badState:slotError,notFound})});
+      return;
     }
+    await enforcePetIntake({tx,tenantId,kind,next,current,actorId,badState,notFound});
+    await enforcePetPackage({tx,tenantId,kind,next,current,actorId,badState,notFound});
+    await enforcePetEligibility({tx, tenantId, kind, next, current, badState});
+    await enforcePetVisitDispatch({tx,tenantId,kind,next,current,actorId,badState,notFound});
+    await enforcePetReminderReview({tx,tenantId,kind,next,current,badState,notFound});
+    if(kind==='homework_handoff')await enforcePetHomeworkHandoff({tx,tenantId,next,current,actorId,badState,notFound});
+    if(kind==='visit_invoice')await enforcePetVisitInvoice({tx,tenantId,next,current,actorId,badState,notFound});
+    await enforcePetTrainingProgress({tx,tenantId,kind,next,current,badState,notFound});
+    await enforcePetGroupClass({tx, tenantId, kind, next, current, actorId, badState, notFound});
+    await enforcePetRoomCapacity({tx, tenantId, kind, next, current, badState, notFound});
   }
 }

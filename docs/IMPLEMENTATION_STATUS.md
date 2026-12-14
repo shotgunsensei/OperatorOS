@@ -1,3 +1,123 @@
+## 2026-12-14 - Read and verify exact next work before opening
+
+Food compares the next reviewable pickup stop against the current exact plan revision and window, then focuses the existing approval form without confirming it. Permit refreshes the exact verified correction and current manager ability before focusing its linked recorded passing visit; revoked manager ability and stale corrections do not open it. HOA refreshes the exact order and active unit before opening current work awaiting acceptance, without displaying the assignee on the agenda or accepting anything. The six isolated phone cases passed, and the signed disposable Permit desk regression confirmed manager/worker capability distinction and foreign-workspace denial. No actual menu publication, work acceptance, inspection submission or scheduling.
+
+## 2026-12-14 - Open a named elapsed Pet Services offer inside its own class
+
+The class card opens and focuses the selected pet's exact offered row only when its canonical UTC deadline has elapsed. It verifies active organization, current manager capability, class and offer versions, and shows no shortcut for a live or invalid deadline. The 390px synthetic workflow covered two distinct elapsed names, switching workspaces, a different class and zero writes. The existing explicit expiry record and authoritative seat checks remain unchanged; no reservation, notification, or release.
+
+## 2026-12-14 - Exact declined roles and sealed count items are easier to reopen
+
+The Church schedule can open a replacement shortlist for an exact current signed decline, with zero writes and no assignment; manager revocation, obsolete or duplicate receipts, and generic releases do not qualify. Consignment managers can scan an original exact missing tag inside a sealed count; duplicate current stock tags, changed stock versions, and malformed sealed rows fail closed. Recount submission remains a separate action, and reopening does not change stock, original count or prior receipt. Three synthetic 390px browser cases passed. No public contact, staffing, bookkeeping or production change.
+
+## 2026-12-14 - Catering managers can focus one prep lane
+
+Hot prep, Cold prep and Packing each show the frozen approved lines, with separate counts for ready, shortage, and needs review. The next-shortage shortcut rereads the current report and focuses the first valid shortage in the selected lane, not an earlier line in another lane. A synthetic 390px regression confirms the GET-only workflow, exact focus, and no false readiness for an unreviewed line. No changes to kitchen dispatch, quotes, payments or manager authority.
+
+## 2026-12-14 - HOA opens older preventive orders by exact date
+
+A manager can find an original UTC due date outside the 100 most recent work receipts. The existing guarded read verifies the selected date and current native record; a revoked, unavailable or mismatched record does not open. Changing the date cancels the pending lookup, and the current-occurrence write cannot compete with it. Two isolated 390px browser cases passed, including the original create/open and new archive use. Signed disposable PostgreSQL confirmed the original receipt survives cadence advance, rejects vendor and foreign-tenant reads, and creates no extra activity. No custody, schedule, renewal, dispatch or notice change; no production acceptance.
+
+## 2026-12-14 - Food Truck checks one exact pickup without changing it
+
+The selected-tenant staff pilot can read the present prep or recorded disposition of one anonymous pickup code at the selected station. The signed GET returns only one state and cannot authorize a collection. Missing, expired, refunded or out-of-scope open pickups are unavailable. The phone clears the read on disconnect or when a new code is entered and expires it after 12 seconds; reconnect does not reuse it. Local Chromium 149 ran `node apps/web/node_modules/@playwright/test/cli.js test -c apps/web/playwright.pickup-pilot.config.ts` with 5 passed, 0 skips, including two new 390px cases. On a new loopback PostgreSQL database marked disposable, `node --import ./apps/api/node_modules/tsx/dist/loader.mjs --test apps/api/test/food-register-station-api.test.ts` passed 1, 0 skips; this checks current scope, recall, collection, expiry, refund, and removal. No payment, write authority, public display contract, schema, hosting or production change.
+
+## 2026-12-14 - Food Truck held ticket opens at the verified balance
+
+The phone register puts keyboard focus on the balance heading after rechecking an unchanged payable ticket. The next Tab reaches the cash input, without forcing the mobile keyboard open. A stale read leaves cash input closed, and an updated balance does not jump focus. Routed 390px coverage retains the exact held-ticket request and original cash recovery assertions. No price, drawer, tender, authorization or deployment change.
+
+## 2026-12-14 - Permit exceptions and lead intake refresh as separate desks
+
+A 390px routed browser regression reproduced duplicate job-exception actions when manager lead intake opened. Separate tenant-scoped component keys preserve one current exceptions desk after access is reduced and leave no stale manager intake or jurisdiction controls. The worker sees only the assigned fixture correction; restoring manager access brings each manager tool back once. No write, notification, authority filing, or server permission change occurs. The regression is registered in the ordinary browser release suite.
+
+## 2026-12-14 - Church roster clears revoked manager panels on refresh
+
+Distinct tenant-scoped keys prevent old manager controls from surviving the roster permission refresh. A synthetic 390px Chromium test verifies one recorded event-capacity receipt, all manager panels and the private capacity receipt hidden while access is unavailable, and one fresh panel per action with the receipt visible after access is restored. The test is registered in the ordinary browser release suite. There is no change to backend authorization or notifications; no production acceptance.
+
+## 2026-12-14 - Pet agenda separates same-name assignments
+
+At the front desk, selecting an assigned account filters visits and the next booked day without confusing namesakes, even after a qualification renewal. Name-only or unverifiable assignments stay separate. In an isolated Node 24 and Chromium 149 fixture, two unit and four 390px component cases passed with zero skips, including a same-name/next-day scenario that made no write requests. Web typecheck and scoped ESLint passed. A separate 390px test caught duplicate staff-review and contact sections after a booking refresh. Distinct tenant-scoped component keys now leave one of each section and show the immutable timing move receipt. The three focused regressions (credit reservation, renewal, exact timing receipt) passed without changing appointment or package authority. No changes to scheduling conflicts, qualifications, clearance, or access; no hosted or production acceptance.
+
+## 2026-12-14 - HOA checks native work-order preventive origin
+
+A manager can verify which original due occurrence created a current native property work order. The opted-in signed read binds the exact work order version, plan, receipt and active unit. It withholds unavailable or stale sources and returns no private asset notes. Signed disposable API and 390px component cases passed; no scheduling, dispatch, notice or inspection completion.
+
+## 2026-12-14 - Permit scoped deadline windows
+
+Permit staff can focus overdue, due-today, or upcoming job exceptions in the signed cross-job queue. The server filters before stable paging; the UI clears earlier rows if access changes or a read cannot be confirmed. Signed disposable API and 390px component cases passed. No deadlines changed, notices sent or authority decisions inferred.
+
+## 2026-12-14 - Church verifies internal newcomer task owners
+
+Church managers can check a known staff account and assign the confirmed name instead of typing a UUID. The exact lookup is tenant-scoped, nonenumerating for unknown or ineligible accounts, no-store and does not include email in its response. Intake saves only the confirmed account ID and rechecks the account is active at write. Team assignment does not grant Church Ops access or record consent. Two signed disposable API/contract checks passed.
+
+## 2026-12-14 - Food Truck exact safe-drop handoff from audit
+
+A manager can open a selected sealed safe drop directly from a native cash movement audit row. The authenticated read keeps tenant, station and drawer scope, and the phone UI verifies exact movement ID, amount and timestamp before showing the original handoff status. The existing explicitly reviewed independent receipt is unchanged; opening the selected drop does not accept it or move cash.
+
+## 2026-12-14 - Consignment validates retained drawer recounts
+
+Existing Consignment recounts are revalidated when read or retried against the exact close version/digest, initial reviewer, independent manager and recomputed cash comparisons. A rejected refresh does not leave the old receipt or an entry form visible. Two signed disposable API/pure checks and two 390px component checks passed. No existing close, cash balance, settlement, payout, or finance adjustment changes.
+
+## 2026-12-14 - HOA redacted internal preparation receipt
+
+The assigned officer or requester can download a redacted JSON receipt only for the exact version of a closed internal preparation request. The API rechecks current role, exact source digest and original closure actor. The signed disposable HTTP regression and both 390px component cases passed. No document bytes, actual reference, delivery, legal record or new permission.
+
+## 2026-12-14 - Pet exact staff safety request handoff
+
+A manager can open the existing private eligibility desk from one still-pending pre-visit safety request. The active tenant, request revision, booked visit revision and date/time, household and pet relation must all still match. Focus moves to the selected evidence; competing or stale results are withheld. Four 390px component workflow checks passed with synthetic fixtures. This is not household sign-in, auto-clearance, or release evidence.
+
+## 2026-12-12 - Food Truck offline drawer isolation
+
+Additive v81 tests an internal signed grant on isolated PostgreSQL 16.16. It keeps online admissions, counts and cash movements out of a drawer while offline cash is unresolved, without affecting accepted replays. Nothing is exposed to cashiers. Signed settlement and a controlled browser restart/reconnect remain separate gates. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#offline-drawer-isolation-checkpoint).
+
+## 2026-12-12 - Food Truck station availability
+
+Additive v80 lets managers mark individual items sold out or restocked without editing a menu revision. Existing held tickets and accepted prices stay unchanged. Checks use isolated PostgreSQL 16.16 and the exact-host synthetic signed-in mobile journey, never live tenants or processor accounts. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#register-item-availability-checkpoint).
+
+## 2026-12-12 - Food Truck ready and recall
+
+Paid prep tickets can move between Active and Ready without changing the original order, drawer or payment. Station/lane authority is rechecked before an action or replay. The isolated PostgreSQL suite verified original-command retries, blocked stale commands, two recorded actions, and unchanged routing and cash. Menu availability, offline cashier and production rollout remain open. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-ready-and-recall-checkpoint).
+
+## 2026-12-12 - Food Truck kitchen display and staff assignment
+
+The cashier and kitchen now have separate work areas. Managers assign an eligible staff member to each prep lane; an assigned employee sees only that lane's paid ticket details. Revisions guard against stale/competing assignments, and member removal does not restore an old grant if the same user rejoins. Lane scope was verified in Fastify and isolated PostgreSQL. Ready/recall actions and production rollout remain separate. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#kitchen-lane-access-checkpoint).
+
+## 2026-12-12 - Recovered Food Truck register and restored paid prep routing
+
+The recovered register checkpoint continues with additive v77 prep routing. The manager assigns items to Hot prep, Cold prep, or no prep; each held ticket keeps its original menu assignment. Final cash atomically writes the payment, original receipt, and at most one ticket per prep lane. Partial or voided tickets never enter the queue. The signed-in API on isolated PostgreSQL 16.16 proved both lanes, exact retries, pinned routing across menu revisions, and rollback when a prep write fails. Root apply/reapply and read-only v77/77 verification passed. The published site is unchanged; staff queue screens, physical devices, and offline cashier acceptance are not covered by this checkpoint. [Scope](FOOD_TRUCK_REGISTER_PHASE1.md#paid-kitchen-routing-checkpoint).
+
+## 2026-12-11 - Food Truck manager station and menu setup
+
+Managers can create a station, assign an eligible cashier, publish immutable menu revisions and order favorite tiles. Verified in the signed-in local browser with actual disposable PostgreSQL: old held price preserved through new menu, reload, payment recovery and close. 36 focused server and five browser tests passed, no failures/skips. Exact-host, build and rollout are not yet verified. [Scope and tests](FOOD_TRUCK_REGISTER_PHASE1.md#manager-station-and-menu-checkpoint).
+
+## 2026-12-11 - Food Truck mobile cash register
+
+The workspace mounts the assigned-cashier register. At 390px, real local module cookie/Fastify/PostgreSQL exercise verified hold/reload, split cash, a dropped settled response recovered with the original reference, receipt retrieval, safe drop and blind close replay. Four component tests and 36 focused API checks passed, no failures/skips. Full host/runtime and manager setup remain open. [Evidence and limits](FOOD_TRUCK_REGISTER_PHASE1.md#mobile-register-checkpoint).
+
+## 2026-12-11 - Food Truck register cash movements
+
+Release 76 adds an append-only journal and reconciles it with the blind drawer count. Real disposable PostgreSQL evidence: 36 passes, no fails/skips, including duplicate and competing commands, correction-free net accounting, and scoped deletion. Apply/reapply/verify, typecheck and scoped lint passed. No rollout or mobile browser acceptance. [Evidence and rollback](FOOD_TRUCK_REGISTER_PHASE1.md#cash-movements-checkpoint).
+
+## 2026-12-11 - Food Truck untouched ticket void
+
+Release 75 adds guarded, replay-safe void of untouched tickets. Signed-in API and real disposable PostgreSQL evidence: 36 passes, zero fail/skip, including void vs cash, no receipt for a void, and continued blind-close reconciliation. Release apply/reapply/read-only verification, API types and scoped lint passed. No rollout or mobile browser acceptance. [Evidence and rollback](FOOD_TRUCK_REGISTER_PHASE1.md#untouched-ticket-void-checkpoint).
+
+## 2026-12-10 - Food Truck register persistence integration
+
+The Food Truck cash ledger is registered as additive database release 70. On two disposable PostgreSQL 16.16 databases, the root release CLI applied on a clean database, applied and reapplied on an existing fixture, and verified both with `--verify-current`. The focused Node 24 test invocation using the installed tsx loader covered money, settlement, isolated PostgreSQL, release contract, build identity/verifier, and platform tenant hard-delete: 34 passed, zero failed or skipped. `corepack pnpm --dir apps/api typecheck` passed. No mounted register route, web build, production migration, push or deployment. [Exact scope and rollback behavior](FOOD_TRUCK_REGISTER_PHASE1.md#ordered-release-and-lifecycle-checkpoint).
+
+The follow-up mounts the authenticated cash settlement POST in the normal module shell. Two signed-in API tests passed on disposable PostgreSQL (new cash route and existing Food Truck/Pet workflow), as did API typecheck and scoped ESLint. The new test uses the real module cookie, guards and persistence, and covers partial cash, duplicate final retry, input and entitlement failures. Drawer/order creation and full signed-in browser acceptance remain unverified. [API scope](FOOD_TRUCK_REGISTER_PHASE1.md#authenticated-cash-api-checkpoint).
+
+Release 71 adds tenant-owned register stations and idempotent opening float. The manager assigns the station; only the assigned cashier can open its drawer. Actual disposable PostgreSQL verified apply/reapply, same-key and competing opening races, reload, and scoped tenant deletion. The focused API and release suite passed 29 tests with no skips. [Station scope and rollback](FOOD_TRUCK_REGISTER_PHASE1.md#station-and-opening-drawer-checkpoint).
+
+Release 72 adds immutable register menu revisions per station, including scheduled activation, variants, modifier bounds, tax rates and ordered favorites. The new and incumbent signed-in register tests, scoped deletion and root release checks passed (32 tests, no skips) on disposable PostgreSQL. [Menu scope and remaining register work](FOOD_TRUCK_REGISTER_PHASE1.md#versioned-register-menu-checkpoint).
+
+Release 73 binds recoverable tickets to the assigned drawer and the authoritative menu. The signed-in disposable workflow produced one $5.67 order, retained its original quote across a menu revision, then settled $7 cash with $1.33 change. The focused 32-test suite and root migration checks passed. [Ticket and acceptance scope](FOOD_TRUCK_REGISTER_PHASE1.md#recoverable-order-and-server-quote-checkpoint).
+
+Original receipt reads now resolve the immutable quote and ordered cash tenders. The disposable signed-in API proved partial-payment suppression, exact amounts, proper scoping and the same receipt for cashier and manager. Eight focused tests passed with zero skips. [Receipt scope](FOOD_TRUCK_REGISTER_PHASE1.md#original-receipt-retrieval-checkpoint).
+
+Release 74 adds blind drawer close and reconciliation. The signed-in fixture recorded one $55.67 expected / $55.50 counted close, blocked unsettled tickets and new cash after close, and opened the next shift. The focused 35-test suite and root apply/reapply/read-only verification passed on disposable PostgreSQL. [Close scope](FOOD_TRUCK_REGISTER_PHASE1.md#blind-drawer-reconciliation-checkpoint).
+
 ## 2026-12-07 - PR #146 release follow-through
 
 The frozen review head `1432aeb` installed successfully on GitHub, but its release run was cancelled after four API and multiple browser failures. The corrective work keeps the native catalog disabled by default and uses live-status disposable fixtures for Consignment and Food Truck authorization and persistence tests. TechDeck still gates the entire ticket editor and server writes; the check now recognizes the actual disclosure. Exact-host rewrites still preserve deep paths, and already-prefixed local module routes pass through.

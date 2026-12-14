@@ -1,0 +1,202 @@
+import {createHash} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {isPropertyPortalOnly} from './property-case-fence.js';
+import {PropertyCaseError,type PropertyActor} from './property-cases.js';
+
+type Query=Pick<PoolClient,'query'>;
+type BoardItem={id:string;topic:string;decision:string;action:{ownerId:string;description:string;dueOn:string}|null};
+type Signed={meeting_id:string;title:string;meeting_on:string;revision:number;signed_at:Date;items:BoardItem[]};
+type Origin={meetingId:string;meetingTitle:string;revision:number;itemId:string;topic:string;decision:string;sourceOwnerId:string;sourceDueOn:string;sourceAction:string;
+  signedAt:Date;sourceDigest:string};
+type Row={follow_id:string;meeting_id:string;source_revision:number;item_id:string;source_digest:string;officer_id:string|null;due_on:string;
+  directive:string;assigned_by:string|null;created_at:Date;ack:string|null;ack_at:Date|null};
+type New={meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string};
+const fields='follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,due_on::text,directive,assigned_by,created_at,ack,ack_at';
+const missing=()=>new PropertyCaseError('HOA_CASE_NOT_FOUND');
+const conflict=()=>new PropertyCaseError('HOA_CASE_CONFLICT');
+const noManager=()=>new PropertyCaseError('HOA_MANAGER_REQUIRED');
+const hash=(v:unknown[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const origin=(r:Signed,i:BoardItem):Origin|null=>{
+  if(!i.action)return null;
+  const snapshot=[r.meeting_id,r.revision,r.signed_at.toISOString(),i.id,i.topic,i.decision,i.action.ownerId,i.action.description,i.action.dueOn];
+  return {meetingId:r.meeting_id,meetingTitle:r.title,revision:r.revision,itemId:i.id,topic:i.topic,decision:i.decision,
+    sourceOwnerId:i.action.ownerId,sourceDueOn:i.action.dueOn,sourceAction:i.action.description,
+    signedAt:r.signed_at,sourceDigest:hash(snapshot)};
+};
+const view=(r:Row)=>({id:r.follow_id,meetingId:r.meeting_id,revision:r.source_revision,itemId:r.item_id,sourceDigest:r.source_digest,
+  officerId:r.officer_id,dueOn:r.due_on,directive:r.directive,assignedAt:r.created_at,acknowledgment:r.ack,acknowledgedAt:r.ack_at});
+export async function applyPropertyBoardFollowthroughSchema(db:Query){
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS hoa_board_followthrough(
+      tenant_id varchar(36) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      follow_id uuid NOT NULL,
+      meeting_id uuid NOT NULL,
+      source_revision integer NOT NULL,
+      item_id uuid NOT NULL,
+      source_digest varchar(64) NOT NULL,
+      officer_id varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      assigned_by varchar(36) REFERENCES users(id) ON DELETE SET NULL,
+      due_on date NOT NULL,
+      directive text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      ack text,
+      ack_at timestamptz,
+      PRIMARY KEY(tenant_id,follow_id),
+      CONSTRAINT hoa_board_followthrough_origin_key UNIQUE(tenant_id,meeting_id,source_revision,item_id),
+      CONSTRAINT hoa_board_followthrough_origin_fk FOREIGN KEY(tenant_id,meeting_id,source_revision)
+        REFERENCES hoa_board_minute_revisions(tenant_id,meeting_id,revision) ON DELETE CASCADE,
+      CONSTRAINT hoa_board_followthrough_digest CHECK(source_digest ~ '^[a-f0-9]{64}$'),
+      CONSTRAINT hoa_board_followthrough_directive CHECK(char_length(directive) BETWEEN 5 AND 600),
+      CONSTRAINT hoa_board_followthrough_ack CHECK((ack IS NULL AND ack_at IS NULL) OR
+        (ack IS NOT NULL AND char_length(ack) BETWEEN 5 AND 600 AND ack_at IS NOT NULL))
+    );
+  `);
+}
+export async function verifyPropertyBoardFollowthroughSchema(db:Query){
+  const result=await db.query<{ready:boolean}>(`
+    SELECT NOT EXISTS(
+      SELECT 1 FROM (VALUES ('hoa_board_followthrough_pkey','p',NULL),('hoa_board_followthrough_origin_key','u',NULL),
+        ('hoa_board_followthrough_origin_fk','f','c'),('hoa_board_followthrough_tenant_id_fkey','f','c'),
+        ('hoa_board_followthrough_officer_id_fkey','f','n'),('hoa_board_followthrough_assigned_by_fkey','f','n'),
+        ('hoa_board_followthrough_digest','c',NULL),('hoa_board_followthrough_directive','c',NULL),('hoa_board_followthrough_ack','c',NULL)
+      ) AS required(name,kind,del) LEFT JOIN pg_constraint c ON c.conrelid=to_regclass('hoa_board_followthrough') AND c.convalidated
+        AND c.conname=required.name AND c.contype::text=required.kind AND (required.del IS NULL OR c.confdeltype::text=required.del)
+      WHERE c.oid IS NULL
+    ) AS ready
+  `);
+  if(!result.rows[0]?.ready)throw new Error('Database release verification failed: HOA board follow-through schema is incomplete');
+}
+export function propertyBoardFollowthroughService(pool:Pick<Pool,'connect'>){
+  async function managed<T>(actor:PropertyActor,op:(db:PoolClient)=>Promise<T>){
+    if(!actor.manager)throw noManager();
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const result=await db.query<{role:string}>(`
+        SELECT m.role FROM tenant_users m JOIN users u ON u.id=m.user_id
+        WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF m,u
+      `,[actor.tenantId,actor.userId]);
+      if(result.rows.length!==1||result.rows[0].role==='viewer'||await isPropertyPortalOnly(db,actor.tenantId,actor.userId))throw noManager();
+      if(!['owner','admin'].includes(result.rows[0].role)){
+        const activeGrant=await db.query(`
+          SELECT a.id FROM tenant_user_module_access a JOIN modules mod ON mod.id=a.module_id
+          WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.access_level IN ('manager','module_admin')
+            AND mod.slug='hoa-property-management' AND mod.archived_at IS NULL
+          FOR SHARE OF a
+        `,[actor.tenantId,actor.userId]);
+        if(!activeGrant.rows.length)throw noManager();
+      }
+      const output=await op(db);await db.query('COMMIT');return output;
+    }catch(error){await db.query('ROLLBACK');throw error;}
+    finally{db.release();}
+  }
+  async function officer(db:Query,tenant:string,id:string){
+    const found=await db.query(`
+      SELECT 1 FROM tenant_users m JOIN users u ON u.id=m.user_id
+      WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+        AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=$1 AND p.user_id=$2) FOR SHARE OF m,u
+    `,[tenant,id]);
+    return found.rows.length===1;
+  }
+  async function latest(db:Query,tenant:string,id:string){
+    // The minutes writer locks this same meeting row FOR UPDATE before independent sign-off.
+    const m=await db.query(`
+      SELECT 1 FROM hoa_board_meetings WHERE tenant_id=$1 AND meeting_id=$2 FOR SHARE
+    `,[tenant,id]);
+    if(m.rows.length!==1)throw missing();
+    const result=await db.query<Signed>(`
+      SELECT m.meeting_id,m.title,m.meeting_on::text,r.revision,r.signed_at,r.items
+      FROM hoa_board_meetings m JOIN hoa_board_minute_revisions r ON r.tenant_id=m.tenant_id AND r.meeting_id=m.meeting_id
+      WHERE m.tenant_id=$1 AND m.meeting_id=$2 AND r.signed_at IS NOT NULL ORDER BY r.revision DESC LIMIT 1
+    `,[tenant,id]);
+    return result.rows[0]??null;
+  }
+  async function row(db:Query,tenant:string,id:string,write=false){
+    const found=await db.query<Row>(`
+      SELECT ${fields} FROM hoa_board_followthrough WHERE tenant_id=$1 AND follow_id=$2 ${write?'FOR UPDATE':''}
+    `,[tenant,id]);
+    return found.rows[0]??null;
+  }
+  return{
+    queue(actor:PropertyActor){
+      return managed(actor,async db=>{
+        const clock=await db.query<{today:string}>(`SELECT ((now() AT TIME ZONE 'UTC')::date)::text AS today`);
+        const today=clock.rows[0].today;
+        const latestSigned=await db.query<Signed>(`
+          SELECT m.meeting_id,m.title,m.meeting_on::text,r.revision,r.signed_at,r.items
+          FROM hoa_board_meetings m JOIN LATERAL (
+            SELECT revision,signed_at,items FROM hoa_board_minute_revisions
+            WHERE tenant_id=m.tenant_id AND meeting_id=m.meeting_id AND signed_at IS NOT NULL ORDER BY revision DESC LIMIT 1
+          )r ON true WHERE m.tenant_id=$1 ORDER BY m.meeting_on DESC,m.meeting_id LIMIT 100
+        `,[actor.tenantId]);
+        const revisions=latestSigned.rows.map(s=>s.revision);
+        const meetings=latestSigned.rows.map(s=>s.meeting_id);
+        const unique=await db.query<Row>(`
+          SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1
+            AND (f.meeting_id,f.source_revision) IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
+        `,[actor.tenantId,meetings,revisions]);
+        const current=latestSigned.rows.flatMap(s=>s.items.flatMap(i=>{
+          const source=origin(s,i);if(!source)return [];
+          const row=unique.rows.find(r=>r.meeting_id===s.meeting_id&&r.source_revision===s.revision&&r.item_id===i.id);
+          const due=row?.due_on??source.sourceDueOn;
+          const dueTiming=due<today?'overdue':due===today?'due':'upcoming';
+          return [{...source,followthrough:row?view(row):null,canAcknowledge:Boolean(row&&row.officer_id===actor.userId&&!row.ack_at),
+            dueTiming,timing:row?.ack_at?'acknowledged':dueTiming}];
+        })).sort((a,b)=>((a.followthrough?.dueOn??a.sourceDueOn).localeCompare(b.followthrough?.dueOn??b.sourceDueOn)));
+        const history=await db.query<Row>(`
+          SELECT ${fields} FROM hoa_board_followthrough f WHERE f.tenant_id=$1 AND f.meeting_id=ANY($2::uuid[])
+            AND (f.meeting_id,f.source_revision) NOT IN (SELECT * FROM unnest($2::uuid[],$3::integer[]))
+          ORDER BY f.created_at DESC LIMIT 100
+        `,[actor.tenantId,meetings,revisions]);
+        const superseded=history.rows.map(view);
+        const owners=await db.query<{id:string;name:string}>(`
+          SELECT u.id,u.name FROM tenant_users m JOIN users u ON u.id=m.user_id
+          WHERE m.tenant_id=$1 AND m.role IN ('owner','admin') AND u.deleted_at IS NULL AND u.status='active'
+            AND NOT EXISTS(SELECT 1 FROM hoa_case_portal_principals p WHERE p.tenant_id=m.tenant_id AND p.user_id=u.id)
+          ORDER BY u.name,u.id LIMIT 100
+        `,[actor.tenantId]);
+        return {current:current.slice(0,150).map(row=>({...row,canAcknowledge:row.canAcknowledge&&owners.rows.some(o=>o.id===actor.userId)})),superseded,officers:owners.rows};
+      });
+    },
+    assign(actor:PropertyActor,id:string,input:New){
+      return managed(actor,async db=>{
+        const matches=(r:Row)=>r.meeting_id===input.meetingId&&r.source_revision===input.revision&&r.item_id===input.itemId
+          &&r.source_digest===input.sourceDigest&&r.officer_id===input.officerId&&r.due_on===input.dueOn&&r.directive===input.directive;
+        const saved=await row(db,actor.tenantId,id);
+        if(saved){if(!matches(saved))throw conflict();return {created:false,entry:view(saved)};}
+        const current=await latest(db,actor.tenantId,input.meetingId);
+        const selected=current?.items.find(i=>i.id===input.itemId);
+        const source=current&&selected?origin(current,selected):null;
+        if(!source||source.revision!==input.revision||source.sourceDigest!==input.sourceDigest||input.dueOn<current!.meeting_on)throw conflict();
+        if(!await officer(db,actor.tenantId,input.officerId))throw conflict();
+        const added=await db.query<Row>(`
+          INSERT INTO hoa_board_followthrough(tenant_id,follow_id,meeting_id,source_revision,item_id,source_digest,officer_id,assigned_by,due_on,directive)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT DO NOTHING RETURNING ${fields}
+        `,[actor.tenantId,id,input.meetingId,input.revision,input.itemId,input.sourceDigest,input.officerId,actor.userId,input.dueOn,input.directive]);
+        if(added.rows[0])return {created:true,entry:view(added.rows[0])};
+        const winner=await row(db,actor.tenantId,id);
+        if(!winner||!matches(winner))throw conflict();
+        return {created:false,entry:view(winner)};
+      });
+    },
+    acknowledge(actor:PropertyActor,id:string,sourceDigest:string,notes:string){
+      return managed(actor,async db=>{
+        const r=await row(db,actor.tenantId,id,true);
+        if(!r||r.officer_id!==actor.userId)throw missing();
+        if(r.source_digest!==sourceDigest)throw conflict();
+        if(r.ack_at){
+          if(r.ack!==notes)throw conflict();
+          return view(r);
+        }
+        const current=await latest(db,actor.tenantId,r.meeting_id);
+        const selected=current?.items.find(i=>i.id===r.item_id);
+        const source=current&&selected?origin(current,selected):null;
+        if(!source||r.source_revision!==source.revision||source.sourceDigest!==r.source_digest||!await officer(db,actor.tenantId,actor.userId))throw conflict();
+        const recorded=await db.query<Row>(`
+          UPDATE hoa_board_followthrough SET ack=$3,ack_at=now() WHERE tenant_id=$1 AND follow_id=$2 RETURNING ${fields}
+        `,[actor.tenantId,id,notes]);
+        return view(recorded.rows[0]);
+      });
+    },
+  };
+}

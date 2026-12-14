@@ -26,7 +26,7 @@ async function start(page:Page,path:string,rows:Row[]){
  await page.goto('https://desk.invalid/'+path);await page.addStyleTag({content:css});await page.addScriptTag({content:js});
 }
 async function reload(page:Page){await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});}
-test('POS review matches a real-format file, isolates an unresolved row, and retains only a summary after reload',async({page},info)=>{
+test('POS review persists the standard mapping and reopens unresolved evidence after reload',async({page},info)=>{
  await page.setViewportSize({width:390,height:844});
  const rows=[row('stock','stock_item','Ceramic vase','on_floor',{sku:'VASE-01',askingPriceCents:10001,consignorShareBps:6000})];
  await start(page,'pos',rows);await page.getByRole('button',{name:'POS review',exact:true}).click();
@@ -44,6 +44,16 @@ test('POS review matches a real-format file, isolates an unresolved row, and ret
  await page.screenshot({path:info.outputPath('pos-register-mobile.png'),fullPage:true});
  await reload(page);await page.getByRole('button',{name:'POS review',exact:true}).click();
  await expect(page.getByText(/2\/3 matched/)).toBeVisible();await expect(page.getByRole('heading',{name:'Review results'})).toHaveCount(0);
+ await page.getByText(/2\/3 matched/).click();
+ await expect(page.getByText('Reviewed mapping: Normalized POS CSV v1',{exact:false})).toBeVisible();
+ const savedRows=page.getByRole('list',{name:'Saved POS evidence rows'});
+ await expect(savedRows.getByText('Row 4 · unresolved',{exact:true})).toBeVisible();
+ await expect(savedRows.getByText('SKU not found in this workspace.',{exact:true})).toBeVisible();
+ await page.getByRole('combobox',{name:'Saved row filter'}).selectOption('reviewed');
+ await expect(savedRows.getByText('Row 2 · reviewed',{exact:true})).toBeVisible();
+ await expect(savedRows.getByText('Reviewed basis $100.01',{exact:true})).toBeVisible();
+ await expect(savedRows).not.toContainText('VASE-01');
+ expect(rows[1].kind).toBe('pos_evidence_review');
 });
 test('property handoff records a board reference and keeps linked approved direction after reload',async({page},info)=>{
  await page.setViewportSize({width:1200,height:900});
