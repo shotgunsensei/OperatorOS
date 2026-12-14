@@ -138,6 +138,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   lastMonth.setUTCMonth(lastMonth.getUTCMonth()-1);
   const latestClosedMonth=lastMonth.toISOString().slice(0,7);
   const exactScan=matchConsignmentTag(stock,scannedSku);
+  const ambiguousScan=Boolean(scannedSku)&&exactScan.length>1;
   // An edited scan is not a match. Hide old item actions while the next tag is being entered.
   const scanPending=scan.trim()!==scannedSku;
   const visibleStock=scanPending ? [] : scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
@@ -315,7 +316,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           }}>Clear tag lookup</button>}
         </form>
         {scanPending?<p role="status">{scan.trim()?'Press Enter or choose Find exact tag to look up this tag.':'Enter another tag or clear the lookup.'}</p>:
-          scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. Verify the item before recording a change.'}</p>}
+          scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
         <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
         {!scanPending && !scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
@@ -330,7 +331,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
             {['withdrawn','picked_up','donated'].includes(record.status)&&<small>{String(record.data.custodyCause).replaceAll('_',' ')} · {record.status==='withdrawn'?(String(record.data.pickupDueOn)<shopDate?'Pickup overdue: ':'Pickup due: ')+String(record.data.pickupDueOn):'Handoff recorded '+String(record.data.handoffOn)}.</small>}
             {record.status==='sale_returned'&&<small>{record.data.returnDisposition==='quarantine'?'Held out of stock for inspection':'Returned to consignor'}</small>}
             {record.status==='held'&&<small>{record.data.heldByMe===true?'Held by you':'Held by another staff account'} · expires {typeof record.data.holdUntil==='string'?new Date(record.data.holdUntil).toLocaleTimeString():''}. No payment recorded.</small>}
-            {canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
+            {!ambiguousScan && canWrite && (['received','on_floor','held','withdrawn'].includes(record.status)||(ops.canManage&&['picked_up','donated'].includes(record.status))) && <div style={row}>
               {record.status==='received' && <button type="button" style={buttonStyles.secondary} disabled={!canEdit} onClick={()=>void move(record,'on_floor')}>Put on floor</button>}
               {(record.status==='on_floor'||(record.status==='held'&&record.data.heldByMe===true&&!holdExpired(record)))&&<button type="button"
                 style={buttonStyles.secondary} disabled={!canEdit||basketIds.length>=8||basketIds.includes(record.id)}
@@ -349,7 +350,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         </ul>
       </section>
       <div style={{display:'grid',gap:space.md,alignContent:'start'}}>
-        {canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
+        {!ambiguousScan && canWrite && selectedItem && (['on_floor','received','held','withdrawn'].includes(selectedItem.status)||(ops.canManage&&['picked_up','donated'].includes(selectedItem.status))) && <section style={panel} aria-label="Selected stock item" id="consignment-stock-review" tabIndex={-1}>
           <h2 style={{margin:0}}>{selectedItem.title}</h2>
           {ops.canManage&&<FrozenCustodyTerms item={selectedItem}/>}
           {typeof selectedItem.data.intakeSplitExceptionId==='string'&&<p>One-item reviewed split: {(Number(selectedItem.data.consignorShareBps)/100).toFixed(2)}% frozen at intake.</p>}

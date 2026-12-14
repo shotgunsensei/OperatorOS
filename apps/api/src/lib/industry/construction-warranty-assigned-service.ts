@@ -35,8 +35,10 @@ function missedWindow(status:string,data:Record<string,unknown>,now:number){
  const noArrival=data.arrivedAt==null&&data.arrivedBy==null;
  return status==='assigned'&&noArrival&&start<end&&end<=now;
 }
-function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistory:ReturnType<typeof holdView>[]=[]){
+function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistory:ReturnType<typeof holdView>[]=[],holdActor?:string){
   const {requestId:_,commandDigest:__,...data}=row.data;
+  const canReviewHold=row.status==='handed_back'&&s.manager&&row.data.assigneeId!==s.actorId;
+  const held=holdReview?.action==='hold';
   return {id:row.id,title:row.title,status:row.status,version:row.version,data,
     canArrive:row.status==='assigned'&&row.data.assigneeId===s.actorId,
     canReportMissedWindow:row.data.assigneeId===s.actorId&&missedWindow(row.status,row.data,Date.now()),
@@ -44,7 +46,8 @@ function view(row:Row,s:Scope,holdReview?:ReturnType<typeof holdView>,holdHistor
     canSubmit:row.status==='arrived'&&row.data.assigneeId===s.actorId,
     canResolve:row.status==='accepted'&&s.manager&&row.data.assigneeId!==s.actorId,
     canAccept:row.status==='proof_submitted'&&s.manager&&row.data.assigneeId!==s.actorId,
-    holdReview:holdReview??null,holdHistory,canReviewHold:row.status==='handed_back'&&s.manager&&row.data.assigneeId!==s.actorId,
+    holdReview:holdReview??null,holdHistory,canReviewHold,canAmendHold:canReviewHold&&(!held||holdActor===s.actorId),
+    canReleaseHold:canReviewHold&&held&&!!holdActor&&holdActor!==s.actorId,
     canReopen:['proof_submitted','accepted','handed_back'].includes(row.status)&&s.manager&&row.data.assigneeId!==s.actorId&&holdReview?.action!=='hold'};
 }
 async function claim(tx:Tx,s:Scope){
@@ -70,7 +73,10 @@ export async function listWarrantyService(s:Scope){
       .orderBy(sql`${items.createdAt} DESC`,items.id).limit(51);
     if(rows.length>50)throw blocked('This warranty claim has reached the service review limit.');
     const controls=s.manager?await holds(tx,s):[];
-    return rows.map(r=>view(r,s,r.status==='handed_back'?currentHold(controls,r):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView)));
+    return rows.map(r=>{
+      const active=r.status==='handed_back'?currentHoldRow(controls,r):undefined;
+      return view(r,s,active?holdView(active):undefined,controls.filter(h=>h.data.visitId===r.id).map(holdView),active?.createdByUserId);
+    });
   });
 }
 export async function assignWarrantyService(s:Scope,c:Dispatch,reopen?:Reopen){
@@ -250,8 +256,11 @@ function holdView(r:Row){
     throw blocked('The internal hold review could not be verified.');
   return {id:r.id,createdAt:r.createdAt.toISOString(),action:f.action as 'hold'|'release',reviewOn:f.reviewOn as string|null,reason:f.reason as string};
 }
+function currentHoldRow(rows:Row[],visit:Row){
+  return rows.find(r=>r.data.visitId===visit.id&&r.data.visitVersion===visit.version);
+}
 function currentHold(rows:Row[],visit:Row){
-  const current=rows.find(r=>r.data.visitId===visit.id&&r.data.visitVersion===visit.version);
+  const current=currentHoldRow(rows,visit);
   return current?holdView(current):undefined;
 }
 export async function reviewWarrantyHandbackHold(s:Scope,visitId:string,c:HoldCommand){
@@ -278,7 +287,13 @@ export async function reviewWarrantyHandbackHold(s:Scope,visitId:string,c:HoldCo
     if(c.action==='hold'&&previous?.action==='hold'&&previous.reviewOn===c.reviewOn&&previous.reason===c.reason)
       throw blocked('This exact hold is already recorded.');
     if(c.action==='release'&&previous?.action!=='hold')throw blocked('No current manager hold can be released.');
-    const prior=records.find(r=>r.id===previous?.id),reviewOn=c.action==='hold'?c.reviewOn:null;
+    const prior=currentHoldRow(records,v);
+    if(previous?.action==='hold'&&prior){
+      const sameReviewer=prior.createdByUserId===s.actorId;
+      if(c.action==='release'&&sameReviewer)throw new WarrantyServiceError(403,'A different current manager must release this hold.');
+      if(c.action==='hold'&&!sameReviewer)throw new WarrantyServiceError(403,'Only the manager who placed this hold can revise its review date.');
+    }
+    const reviewOn=c.action==='hold'?c.reviewOn:null;
     const payload=JSON.stringify({projectId:s.projectId,claimId:s.claimId,claimVersion:source.version,visitId:v.id,visitVersion:v.version,
       managerId:s.actorId,action:c.action,reviewOn,reason:c.reason,previousId:previous?.id??null,previousSha256:prior?.data.sha256??null,
       coverageChanged:false,noticeSent:false});

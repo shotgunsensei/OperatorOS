@@ -148,14 +148,14 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
     try{
       manager(request);
       const actor=auth(request),{eventId}=params.parse(request.params),input=command.parse(request.body);
-      return await db.transaction(async tx=>{
+      const result=await db.transaction(async tx=>{
         await lock(tx,actor.tenantId);
         const [prior]=await tx.select().from(items).where(and(...scope(actor,receiptKind),eq(items.createdByUserId,actor.userId),
           eq(field('requestId'),input.requestId))).limit(1);
         if(prior) {
           if(prior.data.eventId!==eventId||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
             throw conflict('This attendance request reference was already used.');
-          return {receipt:project(prior)};
+          return {created:false,receipt:project(prior)};
         }
         const existing=await event(tx,actor,eventId);
         if(existing.status!=='closed')throw conflict('Close registration before recording adult attendance outcomes.');
@@ -177,8 +177,9 @@ export async function registerChurchFreeEventAttendanceRoutes(app:FastifyInstanc
           itemType:'industry_v1:'+receiptKind,title:'Internal adult free-event attendance receipt',status:'recorded',
           data:{...input,eventId,eventDate:date}}).returning();
         // No seat, waitlist, event or shared activity write. The outcome is attendance evidence only.
-        return reply.code(201).send({receipt:project(saved)});
+        return {created:true,receipt:project(saved)};
       });
+      return reply.code(result.created?201:200).send({receipt:result.receipt});
     }catch(e){return fail(reply,e);}
   });
   app.post(base+'/:eventId/corrections',opts,async(request,reply)=>{

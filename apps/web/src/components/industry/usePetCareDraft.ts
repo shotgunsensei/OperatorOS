@@ -165,8 +165,15 @@ export function usePetCareDraft(tenantId:string,canWrite:boolean){
     }catch(err){
       if(!own())return;
       if(err instanceof ScopeRejected){
-        await discardPetCareRestart().catch(()=>{});
-        if(own()){setRestored(null);setMessage('The current assignment or session changed. Saved choices were discarded.');}
+        const saved=savedRestart.current;
+        if(saved?.visitId===row.id){
+          savedRestart.current=null;
+          await discardPetCareRestart(saved.id).catch(()=>{});
+        }
+        if(own()){
+          setRestored(value=>value?.visitId===row.id?null:value);
+          setMessage('The current assignment or session could not be verified. Nothing was recovered.');
+        }
       }else setMessage('Could not verify or open restart storage. Keep the choices in this tab and try again.');
     }finally{restartBusy.current=false;if(own())setChecking(false);}
   }

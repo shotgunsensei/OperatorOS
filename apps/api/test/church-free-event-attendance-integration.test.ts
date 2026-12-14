@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -30,6 +30,11 @@ test('Manager observes an exact confirmed linked adult seat without affecting ca
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
     await app.register((await import('@fastify/cookie')).default);
+    let attendance201Sent=false;
+    app.addHook('onSend',async(request,reply)=>{
+      if(request.method==='POST'&&request.url.startsWith(base+'/free-event-attendance/')&&reply.statusCode===201)
+        attendance201Sent=true;
+    });
     await registerIndustryOperationsRoutes(app);
     await app.ready();
     const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
@@ -75,7 +80,51 @@ test('Manager observes an exact confirmed linked adult seat without affecting ca
     const standby=before.find((row:{status:string})=>row.status==='waitlisted');
     check(await api(owner,attend,{...input,registrationId:standby.id,rosterId:rosterB.id}),404);
     const competing=[input,{...input,outcome:'attended',requestId:randomUUID()}];
-    const results=await Promise.all(competing.map(command=>api(owner,attend,command)));
+    const originalTransaction=db.transaction;
+    type Transaction=Parameters<Parameters<typeof originalTransaction>[0]>[0];
+    let notifyHeld!:()=>void,release!:()=>void;
+    const held=new Promise<void>(resolve=>{notifyHeld=resolve;});
+    const proceed=new Promise<void>(resolve=>{release=resolve;});
+    let gateClaimed=false, settled=0;
+    db.transaction=function<T>(this:typeof db,work:(tx:Transaction)=>Promise<T>,
+      options?:Parameters<typeof originalTransaction>[1]):Promise<T>{
+      return originalTransaction.call(this,async tx=>{
+        const value=await work(tx); // the rejected competitor never takes the gate
+        if(!gateClaimed){
+          gateClaimed=true;notifyHeld();
+          await proceed; // real Drizzle wrapper has not issued COMMIT
+        }
+        return value;
+      },options) as Promise<T>;
+    };
+    const requests=competing.map(async command=>{
+      const response=await api(owner,attend,command);
+      if(response.statusCode===201){
+        settled++;
+        const receipt=response.json().receipt;
+        const [committed]=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,receipt.id)).limit(1);
+        assert.ok(committed,'HTTP 201 cannot precede durable attendance evidence.');
+        assert.equal(committed.data.requestId,command.requestId);
+        assert.equal(committed.data.eventVersion,command.eventVersion);
+        assert.equal(committed.data.registrationId,command.registrationId);
+        assert.equal(committed.data.outcome,command.outcome);
+      }
+      return response;
+    });
+    const completion=Promise.allSettled(requests);
+    let limit:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await Promise.race([held,new Promise<never>((_,reject)=>{
+        limit=setTimeout(()=>reject(new Error('Attendance transaction did not reach the held-commit seam.')),5000);
+      })]);
+      assert.equal(attendance201Sent,false,'Fastify sent HTTP 201 while the real attendance COMMIT was held.');
+      assert.equal(settled,0,'HTTP 201 resolved while the real attendance COMMIT was held.');
+    }finally{
+      clearTimeout(limit);release();
+      await completion;
+      db.transaction=originalTransaction;
+    }
+    const results=await Promise.all(requests);
     assert.deepEqual(results.map(r=>r.statusCode).sort(),[201,409]);
     const acceptedIndex=results.findIndex(r=>r.statusCode===201);
     const saved=results[acceptedIndex].json().receipt;

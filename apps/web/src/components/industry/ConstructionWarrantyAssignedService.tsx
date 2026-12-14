@@ -6,7 +6,7 @@ import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
 type Fields=Record<string,string|number|boolean|null>;
 type Hold={id:string;createdAt:string;action:'hold'|'release';reviewOn:string|null;reason:string};
-type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
+type Visit={id:string;status:string;version:number;data:Fields;canArrive:boolean;canHandBack?:boolean;canReportMissedWindow?:boolean;canSubmit:boolean;canAccept:boolean;canResolve?:boolean;canReviewHold?:boolean;canAmendHold?:boolean;canReleaseHold?:boolean;holdReview?:Hold|null;holdHistory?:Hold[];canReopen:boolean};
 type Team={id:string;name:string};
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -198,12 +198,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         {canWrite&&canManage&&visit.canReviewHold&&visit.id===visits[0]?.id&&claimVersion!==undefined&&
           ['reported','scheduled'].includes(claimStatus??'')&&<details><summary>Review handed-back visit</summary>
             <p>Keep this visit on hold while you resolve the recorded blocker. The review date does not schedule a visit, notify anyone, or change coverage.</p>
-            <form style={formStyle} onSubmit={e=>hold(e,visit,'hold')}>
+            {visit.canAmendHold&&<form style={formStyle} onSubmit={e=>hold(e,visit,'hold')}>
               <label>Internal review date <input name="reviewOn" type="date" min={new Date().toISOString().slice(0,10)} required/></label>
               <label>Hold reason <textarea name="holdReason" minLength={6} maxLength={400} required/></label>
               <button type="submit" style={buttonStyles.secondary} disabled={working}>Record internal hold</button>
-            </form>
-            {visit.holdReview?.action==='hold'&&<form style={formStyle} onSubmit={e=>hold(e,visit,'release')}>
+            </form>}
+            {visit.holdReview?.action==='hold'&&!visit.canReleaseHold&&<p>A different current manager must release this hold.</p>}
+            {visit.holdReview?.action==='hold'&&visit.canReleaseHold&&<form style={formStyle} onSubmit={e=>hold(e,visit,'release')}>
               <label>Release reason <textarea name="holdReason" minLength={6} maxLength={400} required/></label>
               <button type="submit" style={buttonStyles.secondary} disabled={working}>Release internal hold</button>
             </form>}

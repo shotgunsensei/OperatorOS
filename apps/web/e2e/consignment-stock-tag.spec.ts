@@ -1442,6 +1442,8 @@ test('stock tag identifies the exact SKU, exports a printable label, and flags a
 
  await lookup.fill('dUp');await lookup.press('Enter');
  await expect(page.getByRole('status')).toContainText('Multiple items share this tag');
+  const ambiguous=page.getByRole('region',{name:'Stock queue'});
+  await expect(ambiguous.getByRole('button',{name:/Hold and add|Log sale|Put on floor|Review item|Download printable tag/})).toHaveCount(0);
  await expect(page.getByText('Old orange vase',{exact:true})).toBeVisible();
  await expect(page.getByText('Second orange vase',{exact:true})).toBeVisible();
  await lookup.fill('UNKNOWN');await lookup.press('Enter');

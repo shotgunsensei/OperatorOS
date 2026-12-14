@@ -31,17 +31,19 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
   try{
     const owner=await createTestUser();actors.push(owner);
     const other=await createTestUser();actors.push(other);
+    const reviewerAccount=await createTestUser();actors.push(reviewerAccount);
+    const reviewer={...reviewerAccount,currentTenantId:owner.currentTenantId};
     const staffAccount=await createTestUser();actors.push(staffAccount);
     const staff={...staffAccount,currentTenantId:owner.currentTenantId};
     const unrelatedAccount=await createTestUser();actors.push(unrelatedAccount);
     const unassigned={...unrelatedAccount,currentTenantId:owner.currentTenantId};
-    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id});
+    memberships.push({tenantId:owner.currentTenantId,userId:staff.id},{tenantId:owner.currentTenantId,userId:unassigned.id},{tenantId:owner.currentTenantId,userId:reviewer.id});
     fixtureModule=await createTestModule('permit-warranty');
     await db.insert(tenantModules).values([owner,other].map(u=>({
       tenantId:u.currentTenantId,moduleId:fixtureModule!.id,status:'enabled' as const,source:'admin' as const,allowAllMembers:true,
     })));
     await db.insert(tenantUsers).values(memberships.map(m=>({...m,role:'member' as const})));
-    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:'user' as const})));
+    await db.insert(tenantUserModuleAccess).values(memberships.map(m=>({...m,moduleId:fixtureModule!.id,accessLevel:m.userId===reviewer.id?'manager' as const:'user' as const})));
     await app.register(cookie);
     await registerIndustryOperationsRoutes(app);
     // The root registration passes its existing effective manager resolver.
@@ -189,7 +191,18 @@ test('signed named warranty service preserves arrival, repair and acknowledgment
     const {reviewOn,...releaseFields}=hold;
     const release={...releaseFields,requestId:randomUUID(),action:'release',previousReviewId:recorded.id,reason:'The exact replacement component was confirmed.'};
     expectStatus(await call(owner,'POST',holdPath,{...release,previousReviewId:null}),409);
-    const released=expectStatus(await call(owner,'POST',holdPath,release),201).review;
+    expectStatus(await call(owner,'POST',holdPath,release),403);
+    expectStatus(await call(owner,'POST',followPath+'/reopen',handoff),409);
+    const reviewerHeld=expectStatus(await call(reviewer,'GET',scope),200).visits.find((r:{id:string})=>r.id===handedBack.id);
+    assert.equal(reviewerHeld.canReleaseHold,true);
+    assert.equal(held.canReleaseHold,false);
+    assert.equal(reviewerHeld.canAmendHold,false);
+    expectStatus(await call(reviewer,'POST',holdPath,{...hold,requestId:randomUUID(),previousReviewId:recorded.id,
+      reason:'A second manager cannot take over this hold.'}),403);
+    const releaseRace=await Promise.all([call(reviewer,'POST',holdPath,release),call(reviewer,'POST',holdPath,release)]);
+    assert.deepEqual(releaseRace.map(r=>r.statusCode).sort(),[200,201]);
+    const released=releaseRace[0].json().review;
+    assert.equal(released.id,releaseRace[1].json().review.id);
     assert.equal(released.action,'release');
     const successor=expectStatus(await call(owner,'POST',followPath+'/reopen',handoff),201).visit;
     assert.equal(successor.data.reopensVisitId,handedBack.id);

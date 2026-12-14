@@ -60,7 +60,16 @@ export async function openPetCareRestart(scope:string){
     if(typeof saved.id!=='string'||!Number.isSafeInteger(saved.created)||saved.expires-saved.created!==TTL||
       Date.now()<saved.created||Date.now()>=saved.expires||saved.key.extractable||saved.key.algorithm.name!=='AES-GCM')
       throw new Error('Scope expired');
-    const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:saved.iv,additionalData:keyBinding(scope,saved.created,saved.expires)},saved.key,saved.cipher);
+    let bytes:ArrayBuffer;
+    try{
+      bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:saved.iv,additionalData:keyBinding(scope,saved.created,saved.expires)},saved.key,saved.cipher);
+    }catch(err){
+      // An exact scope for a different visit also fails authentication. That
+      // doesn't invalidate this browser's sealed slot; keep it until its TTL.
+      // Do not reveal whether the slot is bound to another visit or is damaged.
+      if(err instanceof DOMException&&err.name==='OperationError'&&Date.now()<saved.expires)return null;
+      throw err;
+    }
     const raw:unknown=JSON.parse(new TextDecoder().decode(bytes));
     if(!Array.isArray(raw)||raw.length!==3)throw new Error('Malformed sealed choices');
     const choices={careWater:raw[0],careActivity:raw[1],careCondition:raw[2]};
