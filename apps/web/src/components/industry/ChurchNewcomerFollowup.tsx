@@ -16,34 +16,56 @@ async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not verify this action.');
   return result as T;
 }
-export function ChurchNewcomerCoordinator({records,disabled,create,update,run}:{
-  records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
+export function ChurchNewcomerCoordinator({tenantId,records,disabled,create,update,run}:{
+  tenantId:string;records:IndustryRecord[];disabled:boolean;create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 }){
   const [confirm,setConfirm]=useState('');
+  const [email,setEmail]=useState('');
+  const [owner,setOwner]=useState<{id:string;name:string}|null>(null);
+  const [checking,setChecking]=useState(false),[ownerError,setOwnerError]=useState('');
+  const resolving=useRef(false);
+  async function checkOwner(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(disabled||resolving.current)return;
+    resolving.current=true;setChecking(true);setOwner(null);setOwnerError('');
+    try{
+      const verified=await api<{id:string;name:string}>(tenantId,'/owner-lookup',{email:email.trim()});
+      if(typeof verified.id!=='string'||!verified.id||typeof verified.name!=='string'||!verified.name)
+        throw new Error('The staff account could not be verified.');
+      setOwner(verified);
+    }catch(error){setOwnerError(error instanceof Error?error.message:'The staff account could not be verified.');}
+    finally{resolving.current=false;setChecking(false);}
+  }
+
   const rows=records.filter(row=>row.kind==='church_newcomer_intake');
   function intake(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(disabled)return;
+    event.preventDefault();if(disabled||!owner||resolving.current||getActiveTenantId()!==tenantId)return;
     const form=event.currentTarget,f=new FormData(form);
     void run(()=>create({kind:'church_newcomer_intake',status:'assigned',title:'Newcomer internal intake',data:{
       reference:String(f.get('reference')),alias:String(f.get('alias')),visitDate:String(f.get('visitDate')),
-      ownerUserId:String(f.get('owner')).trim(),due:String(f.get('due')),contact:String(f.get('contact')),
-    }}),()=>form.reset());
+      ownerUserId:owner.id,due:String(f.get('due')),contact:String(f.get('contact')),
+    }}),()=>{form.reset();setOwner(null);setEmail('');});
   }
   return <details>
     <summary>Newcomer internal intake</summary>
     <p>Adult internal review only. Use a random VC- reference rather than a name, birth date, address, phone number, family details or contact information. No outreach permission or messages are created.</p>
     <Link href="/church-newcomer-followups">My newcomer follow-ups</Link>
+    <form aria-label="Verify internal follow-up owner" onSubmit={event=>void checkOwner(event)} style={{display:'grid',gap:8}}>
+      <label>Known staff account email <input type="email" value={email} autoComplete="off" required maxLength={254}
+        disabled={disabled||checking} onChange={event=>{setEmail(event.target.value);setOwner(null);setOwnerError('');}}/></label>
+      <button type="submit" disabled={disabled||checking}>Check staff account</button>
+      {ownerError&&<p role="alert">{ownerError}</p>}
+    </form>
     <form aria-label="Record newcomer intake" onSubmit={intake}>
       <label>Opaque intake reference <input name="reference" required maxLength={23} placeholder="VC-8D3PKQ"/></label>
       <label>Optional first-name alias <input name="alias" maxLength={40}/></label>
       <label>Intake date <input name="visitDate" type="date" required/></label>
-      <label>Verified internal owner account ID <input name="owner" required maxLength={36}/></label>
+      <p role="status">{owner?'Assign to '+owner.name+'. Email stays out of intake.':'Verify the internal owner before recording intake.'}</p>
       <label>Internal review due date <input name="due" type="date" required/></label>
       <label>Contact preference <select name="contact">
         <option value="not-recorded">Not recorded; do not contact</option>
         <option value="opted-out">Explicit opt-out</option>
       </select></label>
-      <button type="submit" disabled={disabled}>Record private intake</button>
+      <button type="submit" disabled={disabled||!owner||checking}>Record private intake</button>
     </form>
     {rows.map(row=><article key={row.id} aria-label={String(row.data.reference)}>
       <h4>{String(row.data.reference)}</h4>

@@ -1,3 +1,7 @@
+## 2026-12-14 - Church verifies internal newcomer task owners
+
+Internal Church newcomer intake verifies one known active team owner before recording the opaque reference and due date. No newcomer email, outreach, module grant or portal. CH-14 remains partial.
+
 ## 2026-12-14 - Food Truck exact safe-drop handoff from audit
 
 The existing Food Truck drawer handoff now supports one exact safe drop selected from the sealed audit. No change to physical custody, cashier blind count or bank deposit evidence.

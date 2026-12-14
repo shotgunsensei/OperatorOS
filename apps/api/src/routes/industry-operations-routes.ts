@@ -292,7 +292,7 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
   await registerChurchResourceReplacementRoutes(app,hasManagerAccess);
   await registerChurchCoverageReviewRoutes(app,hasManagerAccess);
   await registerChurchStaffingCloseoutRoutes(app,hasManagerAccess);
-  await registerChurchNewcomerFollowupRoutes(app);
+  await registerChurchNewcomerFollowupRoutes(app,hasManagerAccess);
   await registerChurchCampusScheduleRoutes(app,hasManagerAccess);
   await registerChurchProducerRoutes(app,hasManagerAccess);
   for (const [slug, kinds] of Object.entries(contracts)) {

@@ -161,7 +161,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
         {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
-        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} records={records} disabled={disabled||!!error}
+        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
           create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
         {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}

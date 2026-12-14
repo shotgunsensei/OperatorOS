@@ -1,3 +1,7 @@
+## 2026-12-14 - Church verifies internal newcomer task owners
+
+Church managers can check a known staff account and assign the confirmed name instead of typing a UUID. The exact lookup is tenant-scoped, nonenumerating for unknown or ineligible accounts, no-store and does not include email in its response. Intake saves only the confirmed account ID and rechecks the account is active at write. Team assignment does not grant Church Ops access or record consent. Two signed disposable API/contract checks passed.
+
 ## 2026-12-14 - Food Truck exact safe-drop handoff from audit
 
 A manager can open a selected sealed safe drop directly from a native cash movement audit row. The authenticated read keeps tenant, station and drawer scope, and the phone UI verifies exact movement ID, amount and timestamp before showing the original handoff status. The existing explicitly reviewed independent receipt is unchanged; opening the selected drop does not accept it or move cash.

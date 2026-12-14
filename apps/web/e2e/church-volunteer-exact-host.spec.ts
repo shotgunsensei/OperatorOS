@@ -173,9 +173,29 @@ test('Exact-host volunteer signs in via PKCE and only sees or accepts their link
     await expect(volunteer.getByRole('region',{name:'My group requests'})).toContainText('Status: approved');
     expect(await requestJson(volunteer,tenant,operational)).toMatchObject({status:403});
 
-    const newcomer=await record('church_newcomer_intake','Newcomer internal intake',{
-      reference:'VC-N4BX2D',alias:'Synthetic alias to hide',visitDate:date,ownerUserId:member.id,due:date,contact:'not-recorded',
-    });
+    await page.goto(app+'/app/apps/'+slug);
+    await page.getByRole('button',{name:/^Volunteer roster/}).click();
+    await page.getByText('Newcomer internal intake',{exact:true}).click();
+    const intake=page.getByRole('form',{name:'Record newcomer intake',exact:true});
+    const account=page.getByRole('form',{name:'Verify internal follow-up owner',exact:true});
+    await expect(intake.getByRole('button',{name:'Record private intake'})).toBeDisabled();
+    await account.getByLabel('Known staff account email').fill(memberEmail);
+    const [lookup]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===operational+'/newcomer-followups/owner-lookup'&&
+      r.request().method()==='POST'),account.getByRole('button',{name:'Check staff account'}).click()]);
+    expect(lookup.status()).toBe(200);
+    expect(lookup.headers()['cache-control']).toContain('no-store');
+    expect(await lookup.json()).toEqual({id:member.id,name:'Synthetic Volunteer'});
+    await expect(intake.getByRole('status')).toContainText('Assign to Synthetic Volunteer');
+    await intake.getByLabel('Opaque intake reference').fill('VC-N4BX2D');
+    await intake.getByLabel('Optional first-name alias').fill('Synthetic alias to hide');
+    await intake.getByLabel('Intake date').fill(date);
+    await intake.getByLabel('Internal review due date').fill(date);
+    const [createdIntake]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===operational&&r.request().method()==='POST'),
+      intake.getByRole('button',{name:'Record private intake'}).click()]);
+    expect(createdIntake.status()).toBe(201);
+    expect(createdIntake.request().postDataJSON()).toMatchObject({data:{ownerUserId:member.id,reference:'VC-N4BX2D'}});
+    expect(createdIntake.request().postData()).not.toContain(memberEmail);
+    const newcomer=await createdIntake.json() as {id:string;version:number};
     const optOut=await requestJson(page,tenant,operational+'/'+newcomer.id,'PATCH',
       {status:'assigned',expectedVersion:newcomer.version,data:{contact:'opted-out'}});
     expect(optOut.status,JSON.stringify(optOut.body)).toBe(200);

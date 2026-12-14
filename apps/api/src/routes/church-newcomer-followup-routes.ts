@@ -1,11 +1,11 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
-import { and,desc,eq,inArray,sql } from 'drizzle-orm';
+import { and,desc,eq,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { activityFeed,moduleWorkflowItems as items,tenantUsers } from '../schema.js';
-import { requireTenantMember } from '../lib/tenant-auth.js';
+import { activityFeed,moduleWorkflowItems as items } from '../schema.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
-import { newcomerScope } from '../lib/industry/church-newcomer-intake.js';
+import { activeChurchNewcomerOwner,newcomerScope } from '../lib/industry/church-newcomer-intake.js';
 
 const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/newcomer-followups';
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -27,9 +27,7 @@ function fail(reply:FastifyReply,e:unknown) {
   throw e;
 }
 async function member(tx:Tx,actor:Actor) {
-  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
-    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
-  if(!row)throw missing();
+  if(!await activeChurchNewcomerOwner(tx,actor.tenantId,{id:actor.userId}))throw missing();
 }
 const scope=(actor:Actor)=>[...newcomerScope(actor.tenantId),
   sql`(${items.data} ->> 'ownerUserId') = ${actor.userId}`];
@@ -37,7 +35,7 @@ function task(row:typeof items.$inferSelect) {
   return {id:row.id,reference:row.data.reference,alias:row.data.contact==='opted-out'?null:row.data.alias,status:row.status,version:row.version,visitDate:row.data.visitDate,due:row.data.due,contact:row.data.contact,
     acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
 }
-export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance) {
+export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
   const access=async(request:unknown,reply:FastifyReply)=>{
     const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
     if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
@@ -47,6 +45,22 @@ export async function registerChurchNewcomerFollowupRoutes(app:FastifyInstance) 
   };
   const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
     preHandler:[requireTenantMember,access],bodyLimit:4096};
+
+  app.post(base+'/owner-lookup',{...opts,bodyLimit:1024,
+    preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]},async(request,reply)=>{
+    try{
+      const context=(request as {tenantContext?:{viaPlatformRole?:boolean}}).tenantContext;
+      if(!context||context.viaPlatformRole||!hasManagerAccess(request))throw new Refusal(403,'A Church Ops manager must verify the internal owner.');
+      const {email}=z.object({email:z.string().trim().max(254).email().transform(value=>value.toLowerCase())}).strict().parse(request.body);
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await member(tx,actor);
+        const found=await activeChurchNewcomerOwner(tx,actor.tenantId,{email});
+        if(!found)throw new Refusal(404,'No exact active internal account was found for this organization.');
+        return {id:found.id,name:found.name.includes('@')?'Verified organization member':found.name};
+      });
+    }catch(e){return fail(reply,e);}
+  });
 
   app.get(base,opts,async(request,reply)=>{
     try {

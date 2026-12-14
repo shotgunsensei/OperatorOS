@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../src/db.js';
-import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
+import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers, users } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 type Actor=Awaited<ReturnType<typeof createTestUser>>;
@@ -17,10 +17,10 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
   try {
-    const owner=await actor(),assignee=await actor(),other=await actor(),outsider=await actor();
+    const owner=await actor(),assignee=await actor(),other=await actor(),outsider=await actor(),inactive=await actor();
     const tenant=owner.currentTenantId;
     const module=fixture=await createTestModule(slug);
-    await db.insert(tenantUsers).values([assignee,other].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
+    await db.insert(tenantUsers).values([assignee,other,inactive].map(user=>({tenantId:tenant,userId:user.id,role:'member' as const})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
       tenantId,moduleId:module.id,source:'admin' as const,allowAllMembers:false,status:'enabled' as const,
     })));
@@ -42,10 +42,22 @@ test('Newcomer consent and exact reference intake isolate an internal owner and 
     const self=base+'/newcomer-followups';
     const api=(user:Actor,path='',payload?:Record<string,unknown>)=>app.inject({
       method:payload?'POST':'GET',url:self+path,headers:headers(user),...(payload?{payload}:{})});
+    await db.update(users).set({status:'suspended'}).where(eq(users.id,inactive.id));
+    const lookup=(user:Actor,email:string)=>api(user,'/owner-lookup',{email});
+    const exact=await lookup(owner,' '+assignee.email.toUpperCase()+' ');
+    const picked=check(exact,200);
+    assert.equal(exact.headers['cache-control'],'no-store');
+    assert.deepEqual(picked,{id:assignee.id,name:assignee.name});
+    assert.ok(!exact.body.includes(assignee.email));
+    check(await lookup(owner,'not-an-email'),400);
+    check(await lookup(owner,inactive.email),404);
+    check(await lookup(owner,outsider.email),404);
+    check(await lookup(assignee,other.email),403);
     const details={reference:'VC-A1B2C3',alias:'Synthetic',visitDate:'2027-12-05',ownerUserId:assignee.id,due:'2027-12-06',contact:'not-recorded'};
     const intake=(data:Record<string,unknown>=details,user=owner)=>post('church_newcomer_intake','Newcomer internal intake',data,user);
     check(await intake(details,assignee),403);
     check(await intake({...details,ownerUserId:outsider.id}),404);
+    check(await intake({...details,ownerUserId:inactive.id}),404);
     check(await intake({...details,contact:'allowed'}),400);
     check(await intake({...details,phone:'not accepted'}),400);
     const race=await Promise.all([intake(),intake({...details,reference:' vc-a1b2c3 '})]);
