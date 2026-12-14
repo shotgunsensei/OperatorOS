@@ -81,6 +81,7 @@ test('390px two distinct manager views record and review a same-unit period pack
  await expect(page.getByRole('status')).toHaveText('Evidence packet recorded. An independent manager must review it.');
  await expect(page.getByRole('button',{name:'Review exact evidence packet'})).toHaveCount(0);
  await expect(page.getByRole('combobox',{name:'Open existing packet'})).toContainText('Your draft: another manager must review');
+ await expect(page.getByRole('region',{name:'Local journal draft worksheet'})).toHaveCount(0);
  reviewer=true;await page.reload();
  await page.getByRole('button',{name:'Find verified sources for this unit'}).click();
  const queue=page.getByRole('combobox',{name:'Open existing packet'});
@@ -94,10 +95,30 @@ test('390px two distinct manager views record and review a same-unit period pack
  await page.getByRole('button',{name:'Review exact evidence packet'}).click();
  await expect(page.getByRole('status')).toHaveText('Independent evidence review recorded. No period was closed.');
  await expect(queue).toContainText('Independently reviewed');
+ const journal=page.getByRole('region',{name:'Local journal draft worksheet'});
+ await expect(journal).toBeVisible();
+ for(const side of ['Debit','Credit']){
+  await journal.getByLabel(side+' fund').selectOption('operating');
+  await journal.getByLabel(side+' account label').fill(side==='Debit'?'Expense':'Bank');
+  await journal.getByLabel(side+' amount (USD)').fill('20.01');
+ }
+ await journal.getByLabel('Credit fund').selectOption('reserve');
+ await journal.getByRole('button',{name:'Check draft balance'}).click();
+ await expect(journal.getByRole('alert')).toContainText('same operating or reserve fund');
+ await journal.getByLabel('Credit fund').selectOption('operating');
+ await journal.getByLabel('Credit amount (USD)').fill('20.00');
+ await journal.getByRole('button',{name:'Check draft balance'}).click();
+ await expect(journal.getByRole('alert')).toContainText('differ by 1 cents');
+ await journal.getByLabel('Credit amount (USD)').fill('20.01');
+ await journal.getByRole('button',{name:'Check draft balance'}).click();
+ await expect(journal.getByRole('status')).toContainText('2001 cents on each side');
+ await journal.getByRole('button',{name:'Clear local worksheet'}).click();
+ await expect(journal.getByRole('status')).toHaveCount(0);
  stale=true;
  await page.getByRole('button',{name:'Open exact vendor evidence'}).click();
  await expect(page.getByRole('alert')).toContainText('Nothing was opened.');
  await expect(original).toHaveCount(0);
+ await expect(journal).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Open exact vendor evidence'})).toHaveCount(0);
  await page.getByRole('button',{name:'Find verified sources for this unit'}).click();
  await expect(queue).toContainText('Historical only: exact evidence changed');

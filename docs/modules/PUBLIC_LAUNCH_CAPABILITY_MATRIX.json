@@ -46535,7 +46535,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 116,
+      "line": 139,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46543,7 +46543,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 119,
+      "line": 142,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46551,7 +46551,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 124,
+      "line": 147,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46559,7 +46559,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 130,
+      "line": 153,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46567,7 +46567,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 134,
+      "line": 157,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46575,7 +46575,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 143,
+      "line": 166,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -46583,7 +46583,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyPeriodEvidenceDesk.tsx",
-      "line": 152,
+      "line": 177,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
