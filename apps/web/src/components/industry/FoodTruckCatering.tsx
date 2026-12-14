@@ -130,7 +130,7 @@ export default function FoodTruckCatering({tenant}:{tenant:string}){
         <p>Prep due {time(selected.prepBrief.dueAt)}</p>
         <ul>{selected.prepBrief.lines.map((line,i)=><li key={i}>{laneName[line.lane]}: {line.quantity} × {line.item}</li>)}</ul>
         <p>Planning only. These items were not added to a station kitchen queue.</p>
-        {selected.quote&&<FoodTruckCateringReadiness key={selected.quote.requestId} tenant={tenant}
+        {selected.quote&&<FoodTruckCateringReadiness key={JSON.stringify([tenant,selected.inquiry.id,selected.quote.requestId])} tenant={tenant}
           inquiry={selected.inquiry.id} quote={selected.quote.requestId}/>}
       </section>}
     </article>}
