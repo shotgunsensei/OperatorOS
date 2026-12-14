@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState,type CSSProperties,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,semantic} from '@/lib/design-tokens';
+import {getActiveTenantId} from '@/lib/auth';
 import {PetClassStaffing} from './PetClassStaffing';
 import {PetClassReadiness} from './PetClassReadiness';
 import type {useIndustryRecords} from './useIndustryRecords';
@@ -24,7 +25,7 @@ const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended'
 export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
-  const [elapsedTarget,setElapsedTarget]=useState<{tenantId:string;classId:string;id:string;version:number;deadline:string}|null>(null);
+  const [elapsedTarget,setElapsedTarget]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number;deadline:string}|null>(null);
   const elapsedFocus=useRef<HTMLDivElement>(null);
   const [review,setReview]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number}|null>(null);
   const [now,setNow]=useState(Date.now);
@@ -36,6 +37,8 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
     .sort((a,b)=>(String(a.data.date)+String(a.data.startTime)).localeCompare(String(b.data.date)+String(b.data.startTime)));
   const seats=store.records.filter(row=>row.kind==='class_enrollment');
   const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
+  const petForOffer=(row:Row)=>pets.find(pet=>pet.tenantId===row.tenantId&&pet.id===row.data.petId)?.title;
+  const mayLookUp=Boolean(tenantId&&getActiveTenantId()===tenantId&&store.canManage&&canWrite&&!store.error);
   function verifiedElapsed(row:Row) {
     const deadline=row.data.offerExpiresAt;
     if(typeof deadline!=='string'||row.status!=='offered')return false;
@@ -44,10 +47,10 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
   }
   useEffect(()=>{
     if(!elapsedTarget)return;
-    if(ready&&!store.refreshRequired&&store.canManage&&canWrite&&tenantId===elapsedTarget.tenantId&&selected===elapsedTarget.classId)
+    if(ready&&!store.refreshRequired&&mayLookUp&&getActiveTenantId()===tenantId&&tenantId===elapsedTarget.tenantId&&selected===elapsedTarget.classId)
       elapsedFocus.current?.focus();
     setElapsedTarget(null);
-  },[elapsedTarget,ready,store.refreshRequired,store.canManage,canWrite,tenantId,selected]);
+  },[elapsedTarget,ready,store.refreshRequired,mayLookUp,tenantId,selected]);
   async function publish(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const f=new FormData(event.currentTarget),classLabel=text(f,'label');
@@ -111,7 +114,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
       const used=roster.filter(row=>row.status!=='cancelled').length;
       const waiting=waitlist.filter(row=>row.data.classId===session.id)
         .sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition));
-      const elapsedOffers=store.canManage&&canWrite&&tenantId&&session.tenantId===tenantId&&session.status==='open'?
+      const elapsedOffers=mayLookUp&&session.tenantId===tenantId&&session.status==='open'?
         waiting.filter(row=>row.tenantId===tenantId&&waiting.filter(match=>match.id===row.id).length===1&&verifiedElapsed(row)):[];
       const queued=waiting.filter(row=>row.status==='queued');
       const holds=waiting.filter(row=>liveOffer(row,now));
@@ -133,12 +136,17 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
         {session.data.prerequisiteId&&<p style={css.help}>Required attendance: {prerequisite?.data.classLabel??'Earlier class'}{prerequisite?.data.date?' · '+prerequisite.data.date:''}.</p>}
         <div><button type="button" style={buttonStyles.secondary} aria-expanded={selected===session.id}
           onClick={()=>{setReview(null);setSelected(selected===session.id?'':session.id);}}>{selected===session.id?'Hide class roster':'Show class roster'}</button></div>
-        {elapsedOffers.map((offer,index)=><button type="button" key={offer.id} disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
-          onClick={()=>{
-            if(!tenantId||!verifiedElapsed(offer))return;
-            setReview(null);setSelected(session.id);
-            setElapsedTarget({tenantId,classId:session.id,id:offer.id,version:offer.version,deadline:String(offer.data.offerExpiresAt)});
-          }}>Review elapsed offer{elapsedOffers.length>1?' '+(index+1):''}</button>)}
+        {elapsedOffers.map((offer,index)=>{
+          const petName=petForOffer(offer);
+          const sameName=elapsedOffers.filter(candidate=>petForOffer(candidate)?.toLowerCase()===petName?.toLowerCase()).length>1;
+          const at=String(offer.data.offerExpiresAt).slice(0,16).replace('T',' ')+' UTC';
+          return <button type="button" key={offer.id} disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
+            onClick={()=>{
+              if(!tenantId||getActiveTenantId()!==tenantId||!mayLookUp||!ready||store.refreshRequired||!verifiedElapsed(offer))return;
+              setReview(null);setSelected(session.id);
+              setElapsedTarget({tenantId,classId:session.id,classVersion:session.version,id:offer.id,version:offer.version,deadline:String(offer.data.offerExpiresAt)});
+            }}>{petName?'Review elapsed offer for '+petName:'Review elapsed offer due '+at}{sameName?' (offer '+(index+1)+')':''}</button>;
+        })}
         {selected===session.id&&<>
           {store.canManage&&canWrite&&tenantId&&session.status==='open'&&<PetClassStaffing key={tenantId+':'+session.id+':'+session.version}
             tenantId={tenantId} session={session} qualified={qualified} ready={ready&&!store.refreshRequired}/>}
@@ -184,7 +192,7 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
               const live=liveOffer(row,now);
               const expiry=typeof row.data.offerExpiresAt==='string'?Date.parse(row.data.offerExpiresAt):NaN;
               const elapsed=row.status==='offered'&&Number.isFinite(expiry)&&expiry<=now;
-              const focus=elapsedTarget?.classId===session.id&&elapsedTarget.id===row.id&&elapsedTarget.version===row.version&&
+              const focus=elapsedTarget?.classId===session.id&&elapsedTarget.classVersion===session.version&&elapsedTarget.id===row.id&&elapsedTarget.version===row.version&&
                 elapsedTarget.deadline===row.data.offerExpiresAt&&elapsedOffers.some(offer=>offer.id===row.id);
               const petName=pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable';
               return <div key={row.id} style={css.row} role="group" aria-label={'Waitlist offer for '+petName}

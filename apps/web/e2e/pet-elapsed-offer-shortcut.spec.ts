@@ -14,10 +14,11 @@ test('Phone manager focuses the exact elapsed offer in its class without recordi
     data:{classId,petId:'pet-'+id,offerExpiresAt,queuePosition:1}});
   const records=[c('Selected class'),c('Other class'),
     w('elapsed','Selected class','2000-12-05T10:00:00.000Z'),
+    w('elapsed-two','Selected class','2000-12-05T10:15:00.000Z'),
     w('malformed','Selected class','2000-12-05'),
     w('live','Selected class','2099-12-05T10:00:00.000Z'),
     w('other','Other class','2000-12-05T10:00:00.000Z'),
-    ...['elapsed','malformed','live','other'].map(id=>({...base,id:'pet-'+id,title:'Synthetic '+id,kind:'pet_profile',status:'active',data:{species:'Dog'}})),
+    ...['elapsed','elapsed-two','malformed','live','other'].map(id=>({...base,id:'pet-'+id,title:'Synthetic '+id,kind:'pet_profile',status:'active',data:{species:'Dog'}})),
   ];
   let manager=true,writes=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -40,9 +41,17 @@ test('Phone manager focuses the exact elapsed offer in its class without recordi
   await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
   const card=page.getByRole('article',{name:'Selected class',exact:true});
   const other=page.getByRole('article',{name:'Other class',exact:true});
-  await expect(card.getByRole('button',{name:/Review elapsed offer/})).toHaveCount(1);
-  await card.getByRole('button',{name:/Review elapsed offer/}).click();
-  const target=card.getByRole('group',{name:'Waitlist offer for Synthetic elapsed'});
+  await expect(card.getByRole('button',{name:/Review elapsed offer/})).toHaveCount(2);
+  const exact=card.getByRole('button',{name:'Review elapsed offer for Synthetic elapsed',exact:true});
+  await expect(exact).toBeVisible();
+  await expect(card.getByRole('button',{name:'Review elapsed offer for Synthetic elapsed-two',exact:true})).toBeVisible();
+  await page.evaluate(()=>localStorage.setItem('activeTenantId','no-longer-active'));
+  await exact.click();
+  await expect(card.getByRole('group',{name:'Waitlist offer for Synthetic elapsed',exact:true})).toHaveCount(0);
+  await page.evaluate(value=>localStorage.setItem('activeTenantId',value),tenant);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await exact.click();
+  const target=card.getByRole('group',{name:'Waitlist offer for Synthetic elapsed',exact:true});
   await expect(target).toBeFocused();
   await expect(target).toContainText('Offer elapsed · not booked');
   await expect(other.getByRole('region',{name:'Class waitlist'})).toHaveCount(0);
