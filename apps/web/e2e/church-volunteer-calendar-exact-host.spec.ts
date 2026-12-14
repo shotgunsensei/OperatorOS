@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { churchCivilInstants } from '@operatoros/sdk/church-campus-civil';
@@ -13,17 +14,6 @@ const slug='church-ops';
 const app='https://app.operatoros.net';
 const operational='/api/modules/'+slug+'/industry-operations';
 const privateRoute=operational+'/volunteer-self';
-
-async function login(page:Page,root:string,email:string,password:string) {
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
 
 async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
   return page.evaluate(async ({tenant,path,method,body})=>{
@@ -78,7 +68,7 @@ test('Compiled phone linked volunteer downloads only their exact accepted dated 
     const memberGrant=await pg.query('SELECT id FROM tenant_user_module_access WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3',[tenant,member.id,moduleId]);
     expect(memberGrant.rows).toHaveLength(0);
 
-    await login(page,rootUrl,managerEmail,password);
+    await signInToExactAppRoot(page,rootUrl,managerEmail,password);
     async function record(kind:string,title:string,data:Record<string,unknown>){
       const response=await requestJson(page,tenant,operational,'POST',{kind,title,data});
       expect(response.status,JSON.stringify(response.body)).toBe(201);
@@ -113,7 +103,7 @@ test('Compiled phone linked volunteer downloads only their exact accepted dated 
     expect(link).toMatchObject({status:200,body:{linked:true}});
 
     const volunteer=await volunteerContext.newPage();
-    await login(volunteer,rootUrl,memberEmail,password);
+    await signInToExactAppRoot(volunteer,rootUrl,memberEmail,password);
     // Select exactly the established disposable member organization; all API actions still use the real signed session.
     await volunteer.goto(app+'/church-volunteer');
     await expect(volunteer).toHaveURL(app+'/church-volunteer');

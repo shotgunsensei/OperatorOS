@@ -1,4 +1,5 @@
 import {expect,test,type Page} from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
@@ -28,19 +29,6 @@ async function sameOrigin(page:Page,tenant:string,path:string,method='GET',paylo
     return {status:response.status,cache:response.headers.get('cache-control'),body:await response.json()};
   },{tenant,path,method,payload});
 }
-async function login(page:Page,root:string,email:string,password:string){
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>
-    cookie.name==='operatoros_session'&&cookie.domain==='app.operatoros.net'&&cookie.secure&&cookie.httpOnly&&cookie.sameSite==='Lax')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
-
 test('Pet care exact-host reloads only three sealed choices and completes only after fresh signed confirmation',async({page:initialPage,context,browser,request})=>{
   let page=initialPage;
   test.setTimeout(100_000);
@@ -85,7 +73,7 @@ test('Pet care exact-host reloads only three sealed choices and completes only a
 
     const pageErrors:string[]=[];
     page.on('pageerror',error=>pageErrors.push(error.message));
-    await login(page,rootUrl,firstEmail,password);
+    await signInToExactAppRoot(page,rootUrl,firstEmail,password);
     const post=async(kind:string,title:string,data:object)=>{
       const created=await sameOrigin(page,tenant,operations,'POST',{kind,title,data});
       expect(created.status,JSON.stringify(created.body)).toBe(201);
@@ -106,7 +94,7 @@ test('Pet care exact-host reloads only three sealed choices and completes only a
     // Independently signed member can access the Pet module but cannot obtain
     // the assigned worker's scope or see its assigned booking.
     const second=await memberContext.newPage();
-    await login(second,rootUrl,otherEmail,password);
+    await signInToExactAppRoot(second,rootUrl,otherEmail,password);
     const memberOps=await sameOrigin(second,tenant,operations);
     expect(memberOps.status).toBe(200);
     expect(memberOps.body.records.some((row:Row)=>row.id===arrived.id)).toBe(false);

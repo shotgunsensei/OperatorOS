@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
@@ -7,17 +8,6 @@ const slug='church-ops';
 const app='https://app.operatoros.net';
 const operational='/api/modules/'+slug+'/industry-operations';
 const privateRoute=operational+'/producer-control';
-
-async function login(page:Page,root:string,email:string,password:string) {
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
 
 async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
   return page.evaluate(async ({tenant,path,method,body})=>{
@@ -72,7 +62,7 @@ test('Church exact-host named producer controls only the current assigned run sh
     const memberGrant=await pg.query('SELECT id FROM tenant_user_module_access WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3',[tenant,member.id,moduleId]);
     expect(memberGrant.rows).toHaveLength(0);
 
-    await login(page,rootUrl,managerEmail,password);
+    await signInToExactAppRoot(page,rootUrl,managerEmail,password);
     async function record(kind:string,title:string,data:Record<string,unknown>){
       const response=await requestJson(page,tenant,operational,'POST',{kind,title,data});
       expect(response.status,JSON.stringify(response.body)).toBe(201);
@@ -86,7 +76,7 @@ test('Church exact-host named producer controls only the current assigned run sh
     const offered=await requestJson(page,tenant,label,'POST',{action:'assign',operatorUserId:member.id,expectedVersion:null});
     expect(offered).toMatchObject({status:200,body:{control:{status:'offered'}}});
     const producer=await volunteerContext.newPage();
-    await login(producer,rootUrl,memberEmail,password);
+    await signInToExactAppRoot(producer,rootUrl,memberEmail,password);
     await producer.goto(app+'/church-producer');
     await expect(producer).toHaveURL(app+'/church-producer');
     await producer.evaluate(tenant=>localStorage.setItem('activeTenantId',tenant),tenant);

@@ -1,4 +1,5 @@
 import { expect,test,type Page } from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
@@ -13,16 +14,6 @@ const slug='church-ops',ops='/api/modules/'+slug+'/industry-operations',self=ops
 const managerRoute=app+'/app/apps/'+slug;
 type Row={id:string;kind:string;status:string;version:number;data:Record<string,unknown>};
 
-async function login(page:Page,root:string,email:string,password:string){
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
 async function json(page:Page,tenant:string,path:string,method='GET',body?:unknown){
   return page.evaluate(async input=>{
     const res=await fetch(input.path,{method:input.method,credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -80,7 +71,7 @@ test('Exact-host Church manager fills reviewed coverage; only the assigned adult
     const ordinary=await pg.query("SELECT id FROM tenant_user_module_access WHERE tenant_id=$1 AND module_id=$2 AND user_id IN ($3,$4)",
       [tenant,moduleId,assignee.id,unrelated.id]);
     expect(ordinary.rows).toHaveLength(0);
-    await login(page,rootUrl,addresses[0],password);
+    await signInToExactAppRoot(page,rootUrl,addresses[0],password);
     await page.evaluate(id=>localStorage.setItem('activeTenantId',id),tenant);
     async function record(kind:string,title:string,data:Record<string,unknown>):Promise<Row>{
       const res=await json(page,tenant,ops,'POST',{kind,title,data});
@@ -156,7 +147,7 @@ test('Exact-host Church manager fills reviewed coverage; only the assigned adult
     await expect.poll(()=>article.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
 
     const unrelatedPage=await otherContext.newPage();
-    await login(unrelatedPage,rootUrl,addresses[2],password);
+    await signInToExactAppRoot(unrelatedPage,rootUrl,addresses[2],password);
     await unrelatedPage.goto(app+'/church-volunteer');
     await unrelatedPage.evaluate(id=>localStorage.setItem('activeTenantId',id),tenant);
     await unrelatedPage.getByRole('button',{name:'Load my assignments',exact:true}).click();
@@ -171,7 +162,7 @@ test('Exact-host Church manager fills reviewed coverage; only the assigned adult
     expect(await json(unrelatedPage,tenant,ops)).toMatchObject({status:403});
 
     const volunteer=await ownContext.newPage();
-    await login(volunteer,rootUrl,addresses[1],password);
+    await signInToExactAppRoot(volunteer,rootUrl,addresses[1],password);
     await volunteer.goto(app+'/church-volunteer');
     await volunteer.evaluate(id=>localStorage.setItem('activeTenantId',id),tenant);
     await volunteer.getByRole('button',{name:'Load my assignments',exact:true}).click();

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
@@ -7,17 +8,6 @@ const slug='hoa-property-management';
 const app='https://app.operatoros.net';
 const privateRoute='/api/modules/'+slug+'/private-cases';
 const operational='/api/modules/'+slug+'/industry-operations';
-
-async function login(page:Page,root:string,email:string,password:string) {
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
 
 async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
   return page.evaluate(async ({tenant,path,method,body})=>{
@@ -68,7 +58,7 @@ test('HOA exact-host resident uses private receipts without opening the general 
     await pg.query('UPDATE users SET current_tenant_id=$1 WHERE id=$2',[tenant,resident.id]);
 
     await page.setViewportSize({width:390,height:844});
-    await login(page,rootUrl,managerEmail,password);
+    await signInToExactAppRoot(page,rootUrl,managerEmail,password);
     const unit=await requestJson(page,tenant,operational,'POST',{
       kind:'unit',status:'active',title:'Synthetic unit',data:{propertyName:'Synthetic Pines',unitCode:'TEST-1'},
     });
@@ -97,7 +87,7 @@ test('HOA exact-host resident uses private receipts without opening the general 
       expect((await requestJson(page,tenant,unitClock+'/access')).status).toBe(404);
     }
     const residentPage=await residentContext.newPage();
-    await login(residentPage,rootUrl,residentEmail,password);
+    await signInToExactAppRoot(residentPage,rootUrl,residentEmail,password);
     await residentPage.goto(app+'/app/apps/'+slug);
     await expect(residentPage.getByRole('heading',{name:'Private concerns'})).toBeVisible();
     await expect(residentPage.getByText('Earlier v2 records')).toHaveCount(0);

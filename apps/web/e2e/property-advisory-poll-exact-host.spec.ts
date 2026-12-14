@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { signInToExactAppRoot } from './exact-host-sso';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const {Client}=createRequire(import.meta.url)('pg') as {Client:new(options:{connectionString:string})=>{
@@ -11,17 +12,6 @@ const app='https://app.operatoros.net';
 const privateRoute='/api/modules/'+slug+'/private-cases';
 const polls='/api/modules/'+slug+'/advisory-polls';
 const operational='/api/modules/'+slug+'/industry-operations';
-
-async function login(page:Page,root:string,email:string,password:string) {
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(email);
-  await page.getByTestId('input-password').fill(password);
-  await page.getByTestId('button-login').click();
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await page.context().cookies(app)).some(cookie=>cookie.name==='operatoros_session')).toBe(true);
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-}
 
 async function requestJson(page:Page,tenant:string,path:string,method='GET',body?:unknown) {
   return page.evaluate(async ({tenant,path,method,body})=>{
@@ -77,7 +67,7 @@ test('HOA exact host exposes advisory polls only to unfenced officers and retain
     }
 
     await page.setViewportSize({width:390,height:844});
-    await login(page,rootUrl,emails[0],password);
+    await signInToExactAppRoot(page,rootUrl,emails[0],password);
     const unit=await requestJson(page,tenant,operational,'POST',{kind:'unit',status:'active',title:'Synthetic advisor test unit',
       data:{propertyName:'Synthetic Pines',unitCode:'P-1'}});
     expect(unit.status,JSON.stringify(unit.body)).toBe(201);
@@ -108,8 +98,8 @@ test('HOA exact host exposes advisory polls only to unfenced officers and retain
     const pollId=managerIndex.body.polls.find((row:{question:string})=>row.question===question).id;
 
     const residentPage=await residentContext.newPage(),vendorPage=await vendorContext.newPage();
-    await login(residentPage,rootUrl,emails[5],password);
-    await login(vendorPage,rootUrl,emails[6],password);
+    await signInToExactAppRoot(residentPage,rootUrl,emails[5],password);
+    await signInToExactAppRoot(vendorPage,rootUrl,emails[6],password);
     // A retained session and later tenant-role change cannot restore generic or officer access.
     await pg.query("UPDATE tenant_users SET role='admin' WHERE tenant_id=$1 AND user_id=$2",[tenant,actors[6].id]);
     for(const other of [residentPage,vendorPage]){
