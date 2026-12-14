@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import { foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
+import { getActiveTenantId, foodRegisterApi as api, type FoodRegisterCashCommand, type FoodRegisterClose, type FoodRegisterDrawer, type FoodRegisterItem,
   type FoodRegisterMenu, type FoodRegisterMovementAudit, type FoodRegisterMovementInput, type FoodRegisterOrder, type FoodRegisterOrderInput, type FoodRegisterReceipt,
   type FoodRegisterReceiptSummary, type FoodRegisterDrawerReceiptSummary, type FoodRegisterSelection, type FoodRegisterShift, type FoodRegisterStation, type FoodRegisterDiscountAudit, type FoodStationReceiptLookup } from '@/lib/auth';
 
@@ -181,6 +181,21 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
       throw new Error('Could not verify the original receipts for this closed drawer.');
     setShiftReceipts(prior=>({drawer,rows:after&&prior?.drawer===drawer?[...prior.rows,...page.receipts]:page.receipts,nextCursor:page.nextCursor}));
   });
+  function findShiftSuffix(event:FormEvent<HTMLFormElement>,drawer:string){
+    event.preventDefault();
+    if(historyRequest.current||shiftReceipts?.drawer!==drawer||getActiveTenantId()!==tenant)return;
+    const value=String(new FormData(event.currentTarget).get('suffix')??'').trim().toLowerCase();
+    if(!/^[a-f0-9]{6}$/.test(value))return;
+    const epoch=++lookupEpoch.current;
+    setFound(null);setClosedReceipt(false);setRefundRead('current');
+    void run(async()=>{
+      const receipt=await api.receipt(tenant,drawer,'sealed-'+value);
+      if(lookupEpoch.current!==epoch||getActiveTenantId()!==tenant)return;
+      if(receipt.drawerId!==drawer||receipt.stationId!==station||!receipt.id.toLowerCase().endsWith(value))
+        throw new Error('Could not verify one original receipt for this closed drawer.');
+      setClosedReceipt(true);setFound({receipt,cashRefund:null});
+    });
+  }
   function openShiftReceipt(drawer:string,entry:FoodRegisterDrawerReceiptSummary){
     if(historyRequest.current||entry.drawerId!==drawer||entry.stationId!==station)return;
     const epoch=++lookupEpoch.current;
@@ -265,6 +280,11 @@ function RegisterHistory({tenant,station,canManage}:{tenant:string;station:strin
         </button>
         {shiftReceipts?.drawer===shift.drawerId&&<section aria-label="Original receipts for this closed shift" style={{overflowWrap:'anywhere'}}>
           <h4>Original receipts for this closed shift</h4>
+          <form aria-label="Find receipt by suffix in this closed shift" onSubmit={event=>findShiftSuffix(event,shift.drawerId)}>
+            <label>Last six receipt characters <input name="suffix" required minLength={6} maxLength={6}
+              pattern="[0-9a-fA-F]{6}" autoComplete="off" autoCapitalize="characters" spellCheck={false} disabled={busy}/></label>{' '}
+            <button style={button} disabled={busy}>Find one sealed receipt</button>
+          </form>
           {shiftReceipts.rows.length===0&&<p>No original receipts were recorded for this shift.</p>}
           <ul>{shiftReceipts.rows.map(entry=><li key={entry.id}><button type="button" style={button} disabled={busy}
             onClick={()=>openShiftReceipt(shift.drawerId,entry)}>Receipt {entry.id.slice(-6).toUpperCase()} · {usd(entry.totalCents)} ·{' '}

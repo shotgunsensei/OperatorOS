@@ -33,6 +33,13 @@ export async function readRegisterReceipt(s: Scope, receiptId: string) {
   return (await findOriginalReceipt(scopeDrawer(s), sql`p.receipt_id=${receiptId}`,false)).receipt;
 }
 
+export async function readSealedRegisterReceiptSuffix(s:Scope,suffix:string){
+  if(!/^[a-f0-9]{6}$/.test(suffix))throw new RegisterReceiptNotFound();
+  return (await findOriginalReceipt(sql`${scopeDrawer(s)} AND d.closed_at IS NOT NULL AND EXISTS (
+    SELECT 1 FROM food_register_closes c WHERE c.tenant_id=d.tenant_id AND c.drawer_id=d.id
+  )`,sql`right(p.receipt_id::text,6)=${suffix}`,false)).receipt;
+}
+
 export async function findStationReceipt(s: Omit<Scope,'drawer'>, station: string, query: { receiptId?: string; orderId?: string; cashRefund?: '1' }) {
   const includeCashStatus = query.cashRefund === '1';
   const found = await findOriginalReceipt(sql`d.tenant_id=${s.tenant} AND d.station_id=${station}
