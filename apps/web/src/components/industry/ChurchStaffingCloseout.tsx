@@ -58,12 +58,18 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     e.preventDefault();
     if(!sealed||!draft||!verified)return;
     const fields=new FormData(e.currentTarget),line=draft;
+    const ownerUserId=String(fields.get('owner')).trim(),due=String(fields.get('due'));
     void run(async()=>{
+      setMessage('');
       const {followup}=await request<{followup:Handoff}>('/follow-up',{
         closeoutId:sealed.id,closeoutDigest:sealed.digest,roleId:line.roleId,roleVersion:line.roleVersion,
-        ownerUserId:String(fields.get('owner')).trim(),due:String(fields.get('due')),adultStaffVerified:true,confirmed:true,
+        ownerUserId,due,adultStaffVerified:true,confirmed:true,
       });
-      if(followup.roleId!==line.roleId||followup.roleVersion!==line.roleVersion)throw new Error('This handoff does not match the reviewed role.');
+      if(!followup?.id||followup.roleId!==line.roleId||followup.roleVersion!==line.roleVersion||
+        followup.ownerUserId!==ownerUserId||followup.due!==due){
+        setSealed(null);setHandoffs([]);setDraft(null);setVerified(false);
+        throw new Error('Could not confirm the reviewed role, owner and due date. Load staff closeout evidence again before assigning.');
+      }
       setHandoffs(existing=>[...existing.filter(row=>row.id!==followup.id),followup]);
       setMessage('Private staffing follow-up recorded · '+followup.id);
       setDraft(null);setVerified(false);

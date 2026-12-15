@@ -6,7 +6,8 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone manager turns one sealed staffing exception into a private tracked follow-up',async({page})=>{
+for(const mismatch of ['none','owner','due'] as const){
+test('390px staffing closeout checks private follow-up receipt: '+mismatch,async({page})=>{
   const origin='http://127.0.0.1:41967',tenant='church-staffing-closeout-synthetic';
   const path='/api/modules/church-ops/industry-operations';
   const service={id:'held',tenantId:tenant,kind:'service',status:'completed',version:4,title:'Sunday closeout',
@@ -45,7 +46,9 @@ test('Phone manager turns one sealed staffing exception into a private tracked f
       expect(route.request().postDataJSON()).toEqual({closeoutId:'sealed-staffing',closeoutDigest:digest,roleId:'room',roleVersion:3,
         ownerUserId:handoff.ownerUserId,due:handoff.due,adultStaffVerified:true,confirmed:true});
       saved=true;commits++;
-      return route.fulfill({status:201,json:{followup:handoff}});
+      const followup=mismatch==='owner'?{...handoff,ownerUserId:'00000000-0000-4000-a000-000000000099'}:
+        mismatch==='due'?{...handoff,due:'2027-12-08'}:handoff;
+      return route.fulfill({status:201,json:{followup}});
     }
     if(route.request().method()!=='GET')throw new Error('No source record should be altered.');
     return route.abort();
@@ -73,6 +76,16 @@ test('Phone manager turns one sealed staffing exception into a private tracked f
   await form.getByLabel('Recorded follow-up date').fill(handoff.due);
   await form.getByRole('checkbox').check();
   await submit.click();
+  if(mismatch!=='none'){
+    await expect(page.getByRole('alert')).toContainText('Load staff closeout evidence again',{timeout:2500});
+    await expect(page.getByText(/Private staffing follow-up recorded/)).toHaveCount(0);
+    await expect(form).toHaveCount(0);
+    await expect(page.getByText('00000000-0000-4000-a000-000000000099',{exact:false})).toHaveCount(0);
+    await page.getByRole('button',{name:'Load staff closeout evidence',exact:true}).click();
+    await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
+    expect(commits).toBe(1);
+    return;
+  }
   await expect(page.getByText('Private staffing follow-up recorded · private-followup',{exact:true})).toBeVisible();
   await expect(desk).toContainText('Private follow-up assigned · Due 2027-12-06');
   await page.reload();await show();
@@ -80,7 +93,7 @@ test('Phone manager turns one sealed staffing exception into a private tracked f
   await expect(desk.getByRole('button',{name:'Review follow-up for Stage manager',exact:true})).toHaveCount(0);
   expect(commits).toBe(1);
 });
-
+}
 
 test('390px manager retries an exact staffing reassignment without displaying the previous owner after confirmation',async({page})=>{
   const origin='http://127.0.0.1:41968',tenant='church-followup-reassign-synthetic';
