@@ -15,7 +15,11 @@ type Summary={serviceId:string;serviceVersion:number;title:string;date:string;ti
   rows:Array<{roleId:string;roleVersion:number;role:string;state:keyof typeof states;arrivalId:string|null}>;orphanedReceiptCount:number};
 type Preview={summary:Summary;digest:string};
 type Sealed={id:string;summary:Summary;digest:string;sealedAt:string};
-type Handoff={id:string;roleId:string;roleVersion:number;ownerUserId:string;due:string;status:'assigned'|'acknowledged'|'completed';version:number};
+type OwnerChoice={linkId:string;linkVersion:number;rosterVersion:number};
+type OwnerOption=OwnerChoice&{name:string;team:string};
+type Handoff={ownerChoice?:OwnerChoice;id:string;roleId:string;roleVersion:number;ownerUserId:string;due:string;status:'assigned'|'acknowledged'|'completed';version:number};
+const sameChoice=(a:OwnerChoice|undefined,b:OwnerChoice)=>a?.linkId===b.linkId&&a.linkVersion===b.linkVersion&&a.rosterVersion===b.rosterVersion;
+const ownerPin=({linkId,linkVersion,rosterVersion}:OwnerOption):OwnerChoice=>({linkId,linkVersion,rosterVersion});
 const base='/api/modules/church-ops/industry-operations/staffing-closeout';
 export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
   const [review,setReview]=useState<Preview|null>(null),[sealed,setSealed]=useState<Sealed|null>(null);
@@ -23,13 +27,16 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
   const [handoffs,setHandoffs]=useState<Handoff[]>([]);
   const [draft,setDraft]=useState<Summary['rows'][number]|null>(null);
   const [verified,setVerified]=useState(false),[message,setMessage]=useState('');
+  const [options,setOptions]=useState<OwnerOption[]|null>(null),[linkedOwner,setLinkedOwner]=useState('');
+  const selected=options?.find(row=>row.linkId===linkedOwner);
   const inFlight=useRef(false);
+  function clearOwnerLookup(){setOptions(null);setLinkedOwner('');setVerified(false);}
   async function request<T>(suffix:string,payload?:unknown){
     if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before reviewing.');
     const response=await fetch(base+'/'+service.id+suffix,{method:payload?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{'X-Tenant-Id':tenantId,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
-    if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check the service again.');
     const body=await response.json();
+    if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check the service again.');
     if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify the closeout.');
     return body as T;
   }
@@ -44,7 +51,7 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     if(summary.serviceId!==service.id||summary.serviceVersion!==service.version)throw new Error('The result does not match this service version.');
   }
   async function load(){
-    setReview(null);setSealed(null);setCheck(false);setDraft(null);setVerified(false);setMessage('');setHandoffs([]);
+    setReview(null);setSealed(null);setCheck(false);setDraft(null);clearOwnerLookup();setMessage('');setHandoffs([]);
     const body=await request<{review?:Preview;receipt?:Sealed;followups?:Handoff[]}>('?serviceVersion='+service.version);
     if(body.receipt){validate(body.receipt.summary);setSealed(body.receipt);setHandoffs(body.followups??[]);}
     else if(body.review){validate(body.review.summary);setReview(body.review);}
@@ -54,25 +61,46 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     const {receipt}=await request<{receipt:Sealed}>('/seal',{serviceVersion:service.version,digest:review.digest,confirmed:true});
     validate(receipt.summary);setSealed(receipt);setReview(null);setCheck(false);
   }
+  function scope(receipt:Sealed,line:Summary['rows'][number]){
+    return {closeoutId:receipt.id,closeoutDigest:receipt.digest,roleId:line.roleId,roleVersion:line.roleVersion};
+  }
+  function lookupOwners(){
+    if(!sealed||!draft)return;
+    const basis=scope(sealed,draft);
+    void run(async()=>{
+      setLinkedOwner('');setVerified(false);setOptions([]);
+      const params=new URLSearchParams({...basis,roleVersion:String(basis.roleVersion)});
+      const result=await request<typeof basis&{candidates:OwnerOption[]}>('/follow-up-owners?'+params);
+      if(result.closeoutId!==basis.closeoutId||result.closeoutDigest!==basis.closeoutDigest||
+        result.roleId!==basis.roleId||result.roleVersion!==basis.roleVersion||!Array.isArray(result.candidates)||
+        result.candidates.length>250||new Set(result.candidates.map(row=>row?.linkId)).size!==result.candidates.length||
+        !result.candidates.every(row=>typeof row?.name==='string'&&typeof row.team==='string'&&typeof row.linkId==='string'&&
+          Number.isSafeInteger(row.linkVersion)&&row.linkVersion>0&&Number.isSafeInteger(row.rosterVersion)&&row.rosterVersion>0)){
+        throw new Error('Could not verify owner choices for this staffing gap. Refresh before selecting.');
+      }
+      setOptions(result.candidates);
+    });
+  }
   function assign(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!sealed||!draft||!verified)return;
-    const fields=new FormData(e.currentTarget),line=draft;
-    const ownerUserId=String(fields.get('owner')).trim(),due=String(fields.get('due'));
+    if(!sealed||!draft||!verified||(options!==null&&!selected))return;
+    const fields=new FormData(e.currentTarget),line=draft,basis=scope(sealed,line);
+    const ownerUserId=String(fields.get('owner')??'').trim(),due=String(fields.get('due'));
+    const choice=selected?ownerPin(selected):null;
+    if(!choice&&!ownerUserId)return;
     void run(async()=>{
-      setMessage('');
+      setMessage('');setVerified(false);
       const {followup}=await request<{followup:Handoff}>('/follow-up',{
-        closeoutId:sealed.id,closeoutDigest:sealed.digest,roleId:line.roleId,roleVersion:line.roleVersion,
-        ownerUserId,due,adultStaffVerified:true,confirmed:true,
+        ...basis,...(choice?{ownerChoice:choice}:{ownerUserId}),due,adultStaffVerified:true,confirmed:true,
       });
       if(!followup?.id||followup.roleId!==line.roleId||followup.roleVersion!==line.roleVersion||
-        followup.ownerUserId!==ownerUserId||followup.due!==due){
-        setSealed(null);setHandoffs([]);setDraft(null);setVerified(false);
+        (choice?!sameChoice(followup.ownerChoice,choice):followup.ownerUserId!==ownerUserId||!!followup.ownerChoice)||followup.due!==due){
+        setSealed(null);setHandoffs([]);setDraft(null);clearOwnerLookup();
         throw new Error('Could not confirm the reviewed role, owner and due date. Load staff closeout evidence again before assigning.');
       }
       setHandoffs(existing=>[...existing.filter(row=>row.id!==followup.id),followup]);
       setMessage('Private staffing follow-up recorded · '+followup.id);
-      setDraft(null);setVerified(false);
+      setDraft(null);clearOwnerLookup();
     });
   }
   const asked=sealed?.summary??review?.summary;
@@ -94,17 +122,27 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
           {row.arrivalId?' · Receipt '+row.arrivalId:''}
           {sealed&&row.state!=='matched-arrival'&&(handoff?<p>Private follow-up {handoff.status} · Due {handoff.due} · Task v{handoff.version}
             {' · Owner account '+handoff.ownerUserId+' · Receipt '+handoff.id}</p>:
-            <p><button type="button" disabled={disabled||busy||!!draft} onClick={()=>{setDraft(row);setVerified(false);}}>
+            <p><button type="button" disabled={disabled||busy||!!draft} onClick={()=>{setDraft(row);clearOwnerLookup();}}>
               Review follow-up for {row.role}</button></p>)}
         </li>;
       })}</ul>}
       {draft&&sealed&&<form aria-label="Assign archived staffing follow-up" onSubmit={assign}>
         <p>{draft.role} · {states[draft.state]} · Sealed receipt {sealed.id}. This is a private operational task, not a no-show decision or a message.</p>
-        <label>Verified adult staff owner account ID <input name="owner" required minLength={36} maxLength={36}/></label>
+        <p>Choose someone from the linked roster or use an exact staff account. A roster link does not verify adult eligibility.</p>
+        <button type="button" disabled={disabled||busy} onClick={lookupOwners}>{options===null?'Find linked roster owners':'Refresh linked roster owners'}</button>
+        {options!==null&&<button type="button" disabled={disabled||busy} onClick={clearOwnerLookup}>Enter verified account ID instead</button>}
+        {options===null?<label>Verified adult staff owner account ID <input name="owner" required minLength={36} maxLength={36}
+          disabled={busy||disabled} autoComplete="off" onChange={()=>setVerified(false)}/></label>:
+          options.length>0?<label>Linked roster owner <select required value={linkedOwner} disabled={busy||disabled} onChange={event=>{
+            setLinkedOwner(event.currentTarget.value);setVerified(false);
+          }}>
+            <option value="">Choose an exact linked roster owner</option>
+            {options.map(row=><option key={row.linkId} value={row.linkId}>{row.name}{row.team?' · '+row.team:''}</option>)}
+          </select></label>:!busy&&<p>No unambiguous linked roster owners are available. An exact verified account can still be entered.</p>}
         <label>Recorded follow-up date <input name="due" type="date" min={asked.date} required/></label>
         <label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> I verified this is the exact adult staff account and reviewed the archived gap.</label>
-        <button type="submit" disabled={disabled||busy||!verified}>Assign private staffing follow-up</button>
-        <button type="button" disabled={busy} onClick={()=>{setDraft(null);setVerified(false);}}>Do not assign</button>
+        <button type="submit" disabled={disabled||busy||!verified||(options!==null&&!selected)}>Assign private staffing follow-up</button>
+        <button type="button" disabled={busy} onClick={()=>{setDraft(null);clearOwnerLookup();}}>Do not assign</button>
       </form>}
       {review&&<>
         <label><input type="checkbox" checked={check} onChange={e=>setCheck(e.target.checked)}/> I reviewed this exact staffing and arrival evidence.</label>

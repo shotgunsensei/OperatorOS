@@ -17,7 +17,10 @@ test('Phone manager seals service staffing evidence without treating missing arr
       {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
     ]};
   const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest,sealedAt:'2027-12-05T15:01:00Z'};
-  let saved=false,commits=0;
+  let saved=false,commits=0,ownerReads=0;
+  const writes:unknown[]=[];
+  const owner={linkId:'active-roster-link',linkVersion:2,rosterVersion:3,name:'Synthetic AV lead',team:'Audio'};
+  const basis={closeoutId:final.id,closeoutDigest:digest,roleId:'room',roleVersion:3};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -44,6 +47,17 @@ test('Phone manager seals service staffing evidence without treating missing arr
       saved=true;commits++;
       return route.fulfill({status:201,json:{receipt:final}});
     }
+    if(url.pathname===path+'/staffing-closeout/held/follow-up-owners'){
+      expect(route.request().method()).toBe('GET');
+      expect(Object.fromEntries(url.searchParams)).toEqual({...basis,roleVersion:'3'});
+      ownerReads++;
+      return route.fulfill({json:{...basis,roleId:ownerReads===1?'av':basis.roleId,candidates:[owner]}});
+    }
+    if(url.pathname===path+'/staffing-closeout/held/follow-up'){
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({status:201,json:{followup:{id:'saved-gap',roleId:basis.roleId,roleVersion:basis.roleVersion,
+        ownerUserId:'persisted-verified-adult-account',due:'2027-12-07',ownerChoice:{linkId:owner.linkId,linkVersion:owner.linkVersion,rosterVersion:owner.rosterVersion}}}});
+    }
     if(route.request().method()!=='GET')throw new Error('No source record should be altered.');
     return route.abort();
   });
@@ -69,5 +83,26 @@ test('Phone manager seals service staffing evidence without treating missing arr
   await page.reload();await show();
   await expect(desk).toContainText('Confirmed, no arrival recorded');
   await expect(desk.getByRole('button',{name:'Seal staffing closeout',exact:true})).toHaveCount(0);
+  await desk.getByRole('button',{name:'Review follow-up for Stage manager'}).click();
+  const assign=desk.getByRole('form',{name:'Assign archived staffing follow-up'});
+  expect(writes).toEqual([]);
+  await assign.getByRole('button',{name:'Find linked roster owners'}).click();
+  await expect(page.getByRole('alert')).toContainText('for this staffing gap');
+  await expect(assign.getByLabel('Linked roster owner')).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await assign.getByRole('button',{name:'Refresh linked roster owners'}).click();
+  await assign.getByLabel('Linked roster owner').selectOption(owner.linkId);
+  await assign.getByLabel('Recorded follow-up date').fill('2027-12-07');
+  const verified=assign.getByRole('checkbox');
+  await verified.check();
+  await assign.getByLabel('Linked roster owner').selectOption('');
+  await assign.getByLabel('Linked roster owner').selectOption(owner.linkId);
+  await expect(verified).not.toBeChecked();
+  expect(writes).toEqual([]);
+  await verified.check();
+  await assign.getByRole('button',{name:'Assign private staffing follow-up'}).click();
+  await expect(page.getByText('Private staffing follow-up recorded · saved-gap',{exact:true})).toBeVisible();
+  expect(writes).toEqual([{...basis,ownerChoice:{linkId:owner.linkId,linkVersion:2,rosterVersion:3},due:'2027-12-07',
+    adultStaffVerified:true,confirmed:true}]);
   expect(commits).toBe(1);
 });

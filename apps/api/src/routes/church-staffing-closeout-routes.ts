@@ -1,9 +1,9 @@
 import type { FastifyInstance,FastifyReply } from 'fastify';
 import { createHash } from 'node:crypto';
-import { and,asc,eq,sql } from 'drizzle-orm';
+import { and,asc,eq,inArray,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db.js';
-import { moduleWorkflowItems as items } from '../schema.js';
+import { moduleWorkflowItems as items,tenantUsers,users } from '../schema.js';
 import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
 import { churchContract } from '../lib/industry/church.js';
 import { churchScope,enforceChurchFollowupCreate } from '../lib/industry/church-service-handoff.js';
@@ -18,8 +18,13 @@ const dueDate=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>{
   const parsed=new Date(value+'T00:00:00Z');
   return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
 });
-const followup=z.object({closeoutId:uuid,closeoutDigest:z.string().regex(/^[a-f0-9]{64}$/),roleId:uuid,roleVersion:version,
-  ownerUserId:uuid,due:dueDate,adultStaffVerified:z.literal(true),confirmed:z.literal(true)}).strict();
+const gapShape={closeoutId:uuid,closeoutDigest:z.string().regex(/^[a-f0-9]{64}$/),roleId:uuid};
+const gapQuery=z.object({...gapShape,roleVersion:query.shape.serviceVersion}).strict();
+const ownerChoice=z.object({linkId:uuid,linkVersion:version,rosterVersion:version}).strict();
+type OwnerChoice=z.infer<typeof ownerChoice>;
+const followup=z.object({...gapShape,roleVersion:version,ownerUserId:uuid.optional(),ownerChoice:ownerChoice.optional(),
+  due:dueDate,adultStaffVerified:z.literal(true),confirmed:z.literal(true)}).strict()
+  .refine(input=>Boolean(input.ownerUserId)!==Boolean(input.ownerChoice));
 const followupKind='church_service_followup';
 const closeoutField=sql<string>`${items.data} ->> 'staffingCloseoutId'`;
 const roleField=sql<string>`${items.data} ->> 'staffingRoleId'`;
@@ -48,9 +53,36 @@ function archived(row:Row){
   if(typeof payload!=='string'||hash(payload)!==row.data.snapshotDigest)throw conflict('The sealed evidence could not be verified.');
   return {id:row.id,digest:row.data.snapshotDigest,sealedAt:row.createdAt,summary:JSON.parse(payload) as Summary};
 }
+function recordedChoice(row:Row){
+  return row.data.staffingOwnerLinkId?{linkId:row.data.staffingOwnerLinkId,linkVersion:row.data.staffingOwnerLinkVersion,
+    rosterVersion:row.data.staffingOwnerRosterVersion}:undefined;
+}
 function followupView(row:Row){
+  const choice=recordedChoice(row);
   return {id:row.id,status:row.status,version:row.version,roleId:row.data.staffingRoleId,roleVersion:row.data.staffingRoleVersion,
-    ownerUserId:row.data.ownerUserId,due:row.data.due,acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null};
+    ownerUserId:row.data.ownerUserId,due:row.data.due,acknowledgedAt:row.data.acknowledgedAt||null,completedAt:row.data.completedAt||null,
+    ...(choice?{ownerChoice:choice}:{})};
+}
+async function rosterOwners(tx:Tx,who:Actor,pin?:OwnerChoice){
+  const links=await tx.select({id:items.id,version:items.version,userId:sql<string>`${items.data}->>'userId'`,
+    rosterId:sql<string>`${items.data}->>'volunteerId'`}).from(items).where(and(
+      ...churchScope(who.tenantId,'volunteer_identity_link'),eq(items.status,'active'))).limit(rowLimit+1);
+  if(links.length>rowLimit)throw conflict('The linked roster exceeds this lookup. Use the exact verified staff account instead.');
+  const unique=links.filter(link=>uuid.safeParse(link.userId).success&&uuid.safeParse(link.rosterId).success&&
+    links.filter(other=>other.userId===link.userId||other.rosterId===link.rosterId).length===1&&
+    (!pin||(pin.linkId===link.id&&pin.linkVersion===link.version)));
+  if(!unique.length)return [];
+  const allowedQuery=tx.select({id:tenantUsers.userId}).from(tenantUsers).innerJoin(users,eq(users.id,tenantUsers.userId)).where(and(
+    eq(tenantUsers.tenantId,who.tenantId),inArray(tenantUsers.userId,unique.map(link=>link.userId)),
+    inArray(tenantUsers.role,['owner','admin','member']),eq(users.status,'active'),eq(users.platformRole,'user'),isNull(users.deletedAt)));
+  const active=new Set((await (pin?allowedQuery.for('share'):allowedQuery)).map(row=>row.id));
+  const roster=await tx.select({id:items.id,name:items.title,version:items.version,team:sql<string>`${items.data}->>'team'`}).from(items)
+    .where(and(...churchScope(who.tenantId,'volunteer'),eq(items.status,'active'),inArray(items.id,unique.map(link=>link.rosterId))));
+  return unique.flatMap(link=>{
+    const person=roster.find(row=>row.id===link.rosterId&&(!pin||row.version===pin.rosterVersion));
+    return person&&active.has(link.userId)?[{linkId:link.id,linkVersion:link.version,rosterVersion:person.version,
+      name:person.name,team:person.team??'',userId:link.userId}]:[];
+  }).sort((a,b)=>a.name.localeCompare(b.name)||a.linkId.localeCompare(b.linkId));
 }
 async function followups(tx:Tx,who:Actor,closedId:string){
   const history=await tx.select().from(items).where(and(...churchScope(who.tenantId,followupKind),eq(closeoutField,closedId)))
@@ -64,6 +96,21 @@ const gapAction:Partial<Record<State,string>>={
   'no-arrival-record':'Review the missing arrival record. It does not establish that anyone failed to attend.',
   'unmatched-arrival':'Review the earlier or unmatched arrival evidence without changing the original record.',
 };
+async function exactGap(tx:Tx,who:Actor,id:string,input:z.infer<typeof gapQuery>){
+  const closing=await stored(tx,who,id);
+  if(!closing||closing.id!==input.closeoutId)throw missing();
+  const frozen=archived(closing);
+  if(frozen.digest!==input.closeoutDigest||frozen.summary.serviceId!==id)
+    throw conflict('The sealed staffing closeout changed. Reload its exact evidence.');
+  const line=frozen.summary.rows.find(row=>row.roleId===input.roleId&&row.roleVersion===input.roleVersion);
+  const instruction=line?gapAction[line.state]:undefined;
+  if(!line||!instruction)throw conflict('Choose an exact unresolved staffing line, not a verified arrival.');
+  const anchors=await tx.select({id:items.id}).from(items).where(and(...churchScope(who.tenantId,'church_service_archive'),
+    eq(items.id,frozen.summary.archiveId),eq(serviceField,id),eq(items.status,'recorded'),
+    sql`(${items.data} ->> 'serviceVersion')=${String(frozen.summary.serviceVersion)}`)).limit(1);
+  if(anchors.length!==1)throw conflict('The original archived service could not be verified.');
+  return {closing,frozen,line,instruction};
+}
 async function reconstruct(tx:Tx,who:Actor,serviceId:string,serviceVersion:number):Promise<Summary>{
   const [service]=await tx.select().from(items).where(and(...churchScope(who.tenantId,'service'),eq(items.id,serviceId))).limit(1);
   if(!service)throw missing();
@@ -155,32 +202,37 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
       return reply.code(result.status).send(result.body);
     }catch(e){return fail(reply,e);}
   });
+  app.get(base+'/:id/follow-up-owners',options,async(request,reply)=>{
+    try{
+      const who=actor(request),{id}=key.parse(request.params),input=gapQuery.parse(request.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        await exactGap(tx,who,id,input);
+        const choices=await rosterOwners(tx,who);
+        const label=(choice:{name:string;team:string})=>JSON.stringify([choice.name.trim().toLowerCase(),choice.team.trim().toLowerCase()]);
+        const unambiguous=choices.filter(choice=>choices.filter(other=>label(other)===label(choice)).length===1);
+        return {...input,candidates:unambiguous.map(({linkId,linkVersion,rosterVersion,name,team})=>({linkId,linkVersion,rosterVersion,name,team}))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
   app.post(base+'/:id/follow-up',options,async(request,reply)=>{
     try{
       const who=actor(request),{id}=key.parse(request.params),input=followup.parse(request.body);
       const result=await db.transaction(async tx=>{
         await lock(tx,who.tenantId);
-        const closing=await stored(tx,who,id);
-        if(!closing||closing.id!==input.closeoutId)throw missing();
-        const frozen=archived(closing);
-        if(frozen.digest!==input.closeoutDigest||frozen.summary.serviceId!==id)
-          throw conflict('The sealed staffing closeout changed. Reload its exact evidence.');
-        const line=frozen.summary.rows.find(row=>row.roleId===input.roleId&&row.roleVersion===input.roleVersion);
-        const instruction=line?gapAction[line.state]:undefined;
-        if(!line||!instruction)throw conflict('Choose an exact unresolved staffing line, not a verified arrival.');
+        const {closing,frozen,line,instruction}=await exactGap(tx,who,id,input);
         if(input.due<frozen.summary.date)throw conflict('The handoff due date cannot precede the archived service date.');
-        const anchors=await tx.select({id:items.id}).from(items).where(and(...churchScope(who.tenantId,'church_service_archive'),
-          eq(items.id,frozen.summary.archiveId),eq(serviceField,id),eq(items.status,'recorded'),
-          sql`(${items.data} ->> 'serviceVersion')=${String(frozen.summary.serviceVersion)}`)).limit(1);
-        if(anchors.length!==1)throw conflict('The original archived service could not be verified.');
+        const selected=input.ownerChoice?(await rosterOwners(tx,who,input.ownerChoice))[0]:null;
+        if(input.ownerChoice&&!selected)throw conflict('The roster owner changed. Refresh and review the intended adult again.');
+        const ownerUserId=selected?.userId??input.ownerUserId;
         const [prior]=await tx.select().from(items).where(and(...churchScope(who.tenantId,followupKind),eq(closeoutField,closing.id),
           eq(roleField,line.roleId))).limit(1);
         if(prior){
-          if(prior.createdByUserId===who.userId&&prior.data.ownerUserId===input.ownerUserId&&prior.data.due===input.due&&
-            prior.data.staffingRoleVersion===line.roleVersion)return {status:200,body:{followup:followupView(prior)}} as const;
+          if(prior.createdByUserId===who.userId&&prior.data.ownerUserId===ownerUserId&&prior.data.due===input.due&&
+            prior.data.staffingRoleVersion===line.roleVersion&&hash(recordedChoice(prior)??null)===hash(input.ownerChoice??null))return {status:200,body:{followup:followupView(prior)}} as const;
           throw conflict('This exact staffing line already has a private follow-up.');
         }
-        const data=churchContract.church_service_followup.parse({serviceId:id,ownerUserId:input.ownerUserId,due:input.due,
+        const data=churchContract.church_service_followup.parse({serviceId:id,ownerUserId,due:input.due,
           team:'Service operations',task:line.role+': '+instruction});
         await enforceChurchFollowupCreate({tx,tenantId:who.tenantId,slug,kind:followupKind,
           next:{status:'assigned',data},badState:conflict,notFound:missing});
@@ -188,7 +240,8 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
           itemType:'industry_v1:'+followupKind,title:'Review archived staffing gap',status:'assigned',
           data:{...data,staffingCloseoutId:closing.id,staffingCloseoutDigest:frozen.digest,
             staffingRoleId:line.roleId,staffingRoleVersion:line.roleVersion,staffingArchiveId:frozen.summary.archiveId,
-            staffingServiceVersion:frozen.summary.serviceVersion,adultStaffOwnerVerified:true},
+            staffingServiceVersion:frozen.summary.serviceVersion,adultStaffOwnerVerified:true,
+            ...(selected?{staffingOwnerLinkId:selected.linkId,staffingOwnerLinkVersion:selected.linkVersion,staffingOwnerRosterVersion:selected.rosterVersion}:{})},
         }).returning();
         return {status:201,body:{followup:followupView(saved)}} as const;
       });
