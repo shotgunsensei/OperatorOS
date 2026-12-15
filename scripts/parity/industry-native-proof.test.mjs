@@ -5,13 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the sixteen declared native browser cases point to exact tracked fixture titles', () => {
+test('the seventeen declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 16);
+  assert.equal(industryNativeProofCases.length, 17);
   const ids = new Set(industryNativeProofCases.map(({id}) => id));
-  assert.equal(ids.size, 16);
+  assert.equal(ids.size, 17);
   for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
-    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'permit-project-site-search', 'consignment-current-holds']) assert.ok(ids.has(id), id);
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'permit-project-site-search', 'consignment-current-holds', 'church-saved-location-schedule']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
