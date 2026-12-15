@@ -10,6 +10,7 @@ import { moduleWorkflowItems as items, tenantModules, tenantUsers, tenantUserMod
 import { processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { setAttachmentScannerForTests } from '../src/lib/shared-attachments.js';
 import { createClamAvScanner } from '../src/lib/clamav-scanner.js';
+import { inspectFixturePermitRetention } from './fixtures/permit-retention-inventory.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 test('Assigned Permit worker uploads once; only current scoped reviewers can download clean exact bytes', async () => {
@@ -115,6 +116,29 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     assert.notEqual((await call(manager,'GET',workerStatus)).statusCode,200);
     const read=base+'/'+info.id+'?version='+correction.version;
     assert.equal((await call(manager,'GET',read)).statusCode,409); // pending
+    const emptyInventory={state:'counted',attachments:0,attachmentsWithoutExactReceipt:0,noRetentionDeadline:0,
+      expiredPrimaryBlobs:0,expiredPrimaryBytes:0,expiredOutsideSharedPurge:0,expiredWithOutstandingScan:0};
+    await assert.rejects(inspectFixturePermitRetention('invalid-fixture-tenant',module.id),/verified disposable loopback fixture/);
+    assert.deepEqual(await inspectFixturePermitRetention(outsider.currentTenantId,module.id),emptyInventory);
+    assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),{...emptyInventory,attachments:1});
+    const [firstRetention]=(await db.execute<{retention:string}>(sql`SELECT retention_until::text AS retention
+      FROM shared_attachments WHERE tenant_id=${tenant} AND object_id=${info.id}`)).rows;
+    assert.match(firstRetention?.retention??'',/^\d{4}-\d{2}-\d{2} /);
+    // Age the synthetic pending file without touching its bytes or starting a job.
+    await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-INTERVAL '1 minute'
+      WHERE tenant_id=${tenant} AND object_id=${info.id}`);
+    try{
+      const withPending={...emptyInventory,attachments:1,expiredPrimaryBlobs:1,expiredPrimaryBytes:bytes.length,
+        expiredOutsideSharedPurge:1,expiredWithOutstandingScan:1};
+      assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending);
+      assert.equal((await call(worker,'GET',workerStatus)).statusCode,409);
+      assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending,
+        'inventory and expiry denial must not purge the blob or cancel the pending job');
+    }finally{
+      await db.execute(sql`UPDATE shared_attachments SET retention_until=${firstRetention.retention}::timestamp
+        WHERE tenant_id=${tenant} AND object_id=${info.id}`);
+    }
+    assert.equal((await call(worker,'GET',workerStatus)).json().status,'pending');
     await processSharedJobBatch({workerId:'synthetic-permit-worker'});
     assert.equal((await call(manager,'GET',read)).statusCode,409); // scanner unavailable
     assert.equal((await call(worker,'GET',workerStatus)).json().status,realScanner?'pending':'withheld');
@@ -243,6 +267,12 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-INTERVAL '1 minute'
       WHERE tenant_id=${tenant} AND object_id=${secondUpload.json().id}`);
     assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
+    const withCleanExpired={...emptyInventory,attachments:chromiumPath?3:2,expiredPrimaryBlobs:1,
+      expiredPrimaryBytes:bytes.length,expiredOutsideSharedPurge:1,expiredWithOutstandingScan:0};
+    assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired,
+      'previously clean download denied does not demonstrate primary storage purge');
+    assert.equal((await call(worker,'GET',secondRead)).statusCode,409);
+    assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired);
     const returned=await commandConstructionCorrection({tenantId:tenant,actorId:manager.id,projectId:project.id,manager:true},
       otherCorrection.id,{action:'return',requestId:randomUUID(),expectedVersion:submitted.version,expectedEvidenceId:secondProof.id,
         expectedEvidenceVersion:secondProof.version,reason:'Repeat the physical inspection and record new evidence.'});
