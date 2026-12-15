@@ -27,10 +27,14 @@ export function ConstructionWarrantySameAsset({tenantId,projectId,claimId,claimV
     if(!response.ok)throw new Error(typeof reply?.error==='string'?reply.error:'The exact callback comparison could not be confirmed.');
     return reply;
   }
-  async function load(signal:AbortSignal){
+  async function readDesk(signal:AbortSignal){
     const data=await ask<Desk>(signal);
-    if(data.current&&(data.current.id!==claimId||data.current.version!==claimVersion||data.current.reviewId!==reviewId))
+    if(data.current?(data.current.id!==claimId||data.current.version!==claimVersion||data.current.reviewId!==reviewId):data.candidates.length>0)
       throw new Error('The callback evidence changed. Reload the main evidence review.');
+    return data;
+  }
+  async function load(signal:AbortSignal){
+    const data=await readDesk(signal);
     if(!signal.aborted)setReport(data);
   }
   async function run(action:(signal:AbortSignal)=>Promise<void>){
@@ -51,10 +55,15 @@ export function ConstructionWarrantySameAsset({tenantId,projectId,claimId,claimV
     const command={...choice,requestId:retry.current.id};
     void run(async signal=>{
       const saved=await ask<{receipt:Review}>(signal,command);
-      if(!saved.receipt?.id||saved.receipt.decision!==decision)throw new Error('The exact coordination receipt could not be verified.');
+      const notVerified='The exact coordination receipt could not be verified. Check current same-asset callbacks again before trying another action.';
+      if(!saved.receipt?.id||saved.receipt.decision!==decision)throw new Error(notVerified);
       if(signal.aborted)return;
-      retry.current=undefined;setNotice('Internal coordination recorded. Both callbacks and dispatch are unchanged.');
-      await load(signal);
+      const fresh=await readDesk(signal);
+      const pair=fresh.candidates.filter(candidate=>candidate.id===row.id&&candidate.version===row.version&&candidate.reviewId===row.reviewId);
+      if(pair.length!==1||pair[0]?.coordination?.id!==saved.receipt.id||pair[0]?.coordination?.decision!==decision)
+        throw new Error(notVerified);
+      if(signal.aborted)return;
+      retry.current=undefined;setReport(fresh);setNotice('Internal coordination recorded. Both callbacks and dispatch are unchanged.');
     });
   }
   return <details style={layout}>
