@@ -5,13 +5,28 @@ import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../src/db.js';
+import { db, databasePool } from '../src/db.js';
 import { moduleWorkflowItems as items, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { setAttachmentScannerForTests } from '../src/lib/shared-attachments.js';
+import { createClamAvScanner } from '../src/lib/clamav-scanner.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
 test('Assigned Permit worker uploads once; only current scoped reviewers can download clean exact bytes', async () => {
+  const realScanner = process.env.PERMIT_REHEARSAL_REAL_CLAMD === '1';
+  if (realScanner) {
+    assert.equal(process.env.NODE_ENV, 'test');
+    assert.equal(process.env.PARITY_DATABASE_IS_DISPOSABLE, '1');
+    assert.equal(process.env.PERMIT_REHEARSAL_CHROMIUM, undefined,
+      'Real adapter proof has no MIME-accepted infected fixture. Run the synthetic phone test separately.');
+    const url = new URL(databasePool.options.connectionString ?? '');
+    assert.equal(url.hostname, '127.0.0.1');
+    assert.match(url.pathname, /^\/operatoros_permit_custody_test_[a-z0-9_]+$/);
+    assert.equal(url.search + url.hash, '');
+    const actual = await databasePool.query<{safe:boolean}>(`SELECT current_database()=$1
+      AND inet_server_addr()='127.0.0.1'::inet AS safe`, [url.pathname.slice(1)]);
+    assert.equal(actual.rows[0]?.safe, true);
+  }
   await ensureSchemaReady();
   const { mountPermitCorrectionFilePilot }=await import('../src/routes/permit-correction-file-pilot.js');
   const {commandConstructionCorrection}=await import('../src/lib/industry/construction-correction-store.js');
@@ -25,7 +40,18 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
   const tenant=manager.currentTenantId;
   type Actor=typeof manager;
   let finishScan:'clean'|'unavailable'|'infected'='unavailable';
-  setAttachmentScannerForTests({name:'disposable-permit-fixture',configured:true,async scan(){return finishScan;}});
+  const fixtureDaemon = createClamAvScanner({host:'127.0.0.1',port:57542,timeoutMs:15_000});
+  const unavailableDaemon = createClamAvScanner({host:'127.0.0.1',port:57543,timeoutMs:1_000});
+  let scannedBytes = 0;
+  setAttachmentScannerForTests({name:'disposable-permit-fixture',configured:true,async scan(input){
+    if (!realScanner) return finishScan;
+    assert.equal(finishScan==='clean'||finishScan==='unavailable',true);
+    assert.equal(createHash('sha256').update(input.content).digest('hex'),input.sha256);
+    if (finishScan === 'unavailable') return unavailableDaemon.scan(input);
+    const verdict = await fixtureDaemon.scan(input);
+    scannedBytes += input.content.length;
+    return verdict;
+  }});
   try {
     await db.insert(tenantUsers).values([worker,inTenant].map(a=>({tenantId:tenant,userId:a.id,role:'member'})));
     await db.insert(tenantModules).values([tenant,outsider.currentTenantId].map(tenantId=>({
@@ -91,7 +117,18 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     assert.equal((await call(manager,'GET',read)).statusCode,409); // pending
     await processSharedJobBatch({workerId:'synthetic-permit-worker'});
     assert.equal((await call(manager,'GET',read)).statusCode,409); // scanner unavailable
-    assert.equal((await call(worker,'GET',workerStatus)).json().status,'withheld');
+    assert.equal((await call(worker,'GET',workerStatus)).json().status,realScanner?'pending':'withheld');
+    let heldRetryId: string | undefined;
+    if (realScanner) {
+      const retry=await db.execute<{id:string}>(sql`SELECT id FROM shared_jobs WHERE tenant_id=${tenant}
+        AND status='retry' AND last_error_code='ATTACHMENT_SCANNER_UNAVAILABLE'`);
+      assert.equal(retry.rows.length,1,'a real unavailable scanner queues a retry and no read access');
+      heldRetryId=retry.rows[0].id;
+      // Control timing only in this disposable fixture. Keep the unavailable
+      // job outside the next batch so it cannot hide the separate clean path.
+      await db.execute(sql`UPDATE shared_jobs SET run_at=NOW()+INTERVAL '1 hour'
+        WHERE tenant_id=${tenant} AND id=${heldRetryId} AND status='retry'`);
+    }
     assert.equal((await call(worker,'GET',read)).statusCode,409);
     // A phone drives the same signed Fastify/PG routes. Browser traffic is
     // intercepted locally; no browser request can leave the synthetic origin.
@@ -172,6 +209,19 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       assert.equal(download.headers['x-content-type-options'],'nosniff');
       assert.match(String(download.headers['content-disposition']),/^attachment;/);
       assert.deepEqual(download.rawPayload,bytes);
+    }
+    if (heldRetryId) {
+      assert.equal(scannedBytes,bytes.length,'the real daemon scanned the separate clean original exactly once');
+      assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
+        {id:info.id,mime:'image/png',size:bytes.length,status:'pending'});
+      await db.execute(sql`UPDATE shared_jobs SET run_at=NOW()
+        WHERE tenant_id=${tenant} AND id=${heldRetryId} AND status='retry'`);
+      await processSharedJobBatch({workerId:'synthetic-permit-worker'});
+      assert.equal(scannedBytes,bytes.length*2,'the real daemon accepted the original retry once');
+      assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
+        {id:info.id,mime:'image/png',size:bytes.length,status:'clean'});
+      assert.equal((await call(manager,'GET',read)).statusCode,409,
+        'clean does not bypass the required submission version');
     }
     await db.update(items).set({version:secondProof.version+1}).where(and(eq(items.tenantId,tenant),eq(items.id,secondProof.id)));
     assert.equal((await call(manager,'GET',secondRead)).statusCode,404);
