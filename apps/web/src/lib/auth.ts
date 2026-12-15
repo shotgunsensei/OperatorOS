@@ -3447,6 +3447,8 @@ export type FoodKitchenCursor = {drawerId:string;orderId:string};
 export type FoodKitchenAssignment = {staffId:string|null;revision:number};
 export type FoodKitchenState = 'active'|'ready'|'offline-review';
 export type FoodKitchenCommand = {action:'ready'|'recall'|'send-offline-to-prep'|'mark-offline-fulfilled';revision:number;commandId:string};
+type FoodKitchenActionReceipt = FoodKitchenCursor & Pick<FoodKitchenTicket,'revision'|'readyAt'>
+  & Pick<FoodKitchenCommand,'action'|'commandId'> & {stationId:string;lane:FoodRegisterPrepLane};
 export type FoodKitchenExpediteAction='request'|'approve'|'withdraw';
 export type FoodKitchenExpediteInput={action:FoodKitchenExpediteAction;ticketRevision:number;revision:number;commandId:string;reason:string};
 export type FoodKitchenExpediteEvent={revision:number;ticketRevision:number;action:FoodKitchenExpediteAction;actorId:string|null;reason:string;actedAt:string};
@@ -3527,7 +3529,7 @@ export const foodRegisterApi = {
     foodRegisterFetch<{tickets:FoodKitchenTicket[];next:FoodKitchenCursor|null}>(tenant,kitchenPath(station,lane)+
       '?'+new URLSearchParams({state,...after}),'GET',undefined,signal),
   actOnKitchenTicket:(tenant:string,station:string,lane:FoodRegisterPrepLane,ticket:FoodKitchenCursor,command:FoodKitchenCommand)=>
-    foodRegisterFetch<Pick<FoodKitchenTicket,'revision'|'readyAt'>>(tenant,kitchenPath(station,lane)+'/tickets/'+
+    foodRegisterFetch<FoodKitchenActionReceipt>(tenant,kitchenPath(station,lane)+'/tickets/'+
       encodeURIComponent(ticket.drawerId)+'/'+encodeURIComponent(ticket.orderId)+'/action','PUT',command),
   kitchenAssignment:(tenant:string,station:string,lane:FoodRegisterPrepLane,signal?:AbortSignal)=>
     foodRegisterFetch<FoodKitchenAssignment>(tenant,kitchenPath(station,lane)+'/assignment','GET',undefined,signal),
