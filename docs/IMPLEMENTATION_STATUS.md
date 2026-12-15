@@ -7601,3 +7601,7 @@ Food Truck can check a lost hold response without posting the ticket again. Cons
 ## 2026-12-14 - Food Truck keeps an unfinished item choice out of ticket holds
 
 The register cannot hold a short ticket or start another item while an option or allergy prompt is open. A changed menu leaves the unsaved choice visible as unavailable until the cashier explicitly discards it. The 390px routed browser regression was red for an enabled Hold and passed after the fix; it also checks the held payload after selection and no silent add when the menu changes. No cash, storage, or production change.
+
+## 2026-12-14 - Pet dispatch reports keep the selected booking revision
+
+The general dispatch desk now pins the visit revision the manager selected and sends it to the existing server guard. A changed or unavailable selection clears the visit choice so a manager can review the current appointment before reporting. Six routed phone dispatch cases passed, including the original missing-version regression and a changed time with no write before reselection. No booking change, messaging, charging, or live rollout.

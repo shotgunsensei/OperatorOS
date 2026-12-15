@@ -16,6 +16,7 @@ const css={
   quiet:{color:semantic.textMuted,margin:0,overflowWrap:'anywhere'},
 } satisfies Record<string,CSSProperties>;
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
+const visitChoice=(row:Row)=>JSON.stringify([row.tenantId,row.id,row.version,row.data.workerQualificationId]);
 
 function DispatchDecision({incident,workers,store,ready,onUnconfirmed}:{incident:Row;workers:Row[];store:Store;ready:boolean;onUnconfirmed:(row:Row)=>void}){
   const [selectedDecision,setDecision]=useState('reassigned');
@@ -96,7 +97,7 @@ export function PetDispatchFromVisit({row,store,ready}:{row:Row;store:Store;read
 }
 
 export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
-  const [adding,setAdding]=useState(false);
+  const [adding,setAdding]=useState(false),[selection,setSelection]=useState('');
   const [expanded,setExpanded]=useState(false);
   const [recovery,setRecovery]=useState<{id:string;version:number;checking:boolean}|null>(null);
   // A failed response is not evidence of a failed write. Keep only the exact record key
@@ -105,17 +106,23 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
   const incidents=store.records.filter(row=>row.kind==='visit_dispatch');
   const exact=recovery?.checking&&!store.loading&&!store.error&&!store.refreshRequired
     ?incidents.find(row=>row.id===recovery.id):undefined;
-  const bookings=store.records.filter(row=>row.kind==='service_booking'&&row.status==='booked'&&row.data.workerQualificationId
-    &&!incidents.some(incident=>incident.status==='open'&&incident.data.visitId===row.id));
+  const bookings=store.records.filter(row=>row.kind==='service_booking'&&row.status==='booked'&&
+    typeof row.data.workerQualificationId==='string'&&row.data.workerQualificationId&&Number.isSafeInteger(row.version)&&row.version>0&&
+    !incidents.some(incident=>incident.status==='open'&&incident.tenantId===row.tenantId&&incident.data.visitId===row.id));
+  const matches=selection?bookings.filter(visit=>visitChoice(visit)===selection):[];
+  const selected=matches.length===1?matches[0]:undefined;
+  const canReport=canWrite&&store.canManage&&ready&&!store.refreshRequired&&!store.error;
   const workers=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
   async function report(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const f=new FormData(event.currentTarget);
+    if(!canReport||!selected||getActiveTenantId()!==selected.tenantId)return;
+    const f=new FormData(event.currentTarget),incident=text(f,'incident'),note=text(f,'note');
+    if(!['late','missed'].includes(incident)||!note||note.length>300)return;
     try {
       await store.create({kind:'visit_dispatch',title:'Visit dispatch incident',status:'open',
-        data:{visitId:text(f,'visit'),incident:text(f,'incident'),incidentNote:text(f,'note')}});
-      setAdding(false);
-    } catch { /* Keep an unconfirmed report. */ }
+        data:{visitId:selected.id,expectedVisitVersion:selected.version,incident,incidentNote:note}});
+      setSelection('');setAdding(false);
+    } catch { /* Keep the workspace error visible; do not replay. */ }
   }
   return <>
     {recovery&&<section aria-label="Dispatch decision recovery" style={css.panel}>
@@ -136,17 +143,19 @@ export function PetVisitDispatch({store,canWrite,ready}:{store:Store;canWrite:bo
     {store.canManage&&<details style={css.panel} open={expanded} onToggle={event=>setExpanded(event.currentTarget.open)}>
     <summary>Visit dispatch</summary>
     <p style={css.quiet}>Review coverage gaps, late visits, or missed visits before check-in. Reassignment keeps the same visit and records the previous worker. No notification is sent.</p>
-    {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready||!bookings.length} aria-expanded={adding}
-      onClick={()=>setAdding(!adding)}>Report coverage issue</button></div>}
+    {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!canReport||(!adding&&!bookings.length)} aria-expanded={adding}
+      onClick={()=>{setSelection('');setAdding(!adding);}}>Report coverage issue</button></div>}
     {!bookings.length&&<p style={css.quiet}>No assigned booked visits are available for a new incident.</p>}
     {canWrite&&adding&&<form aria-label="Report visit dispatch incident" style={css.fields} onSubmit={event=>void report(event)}>
-      <label style={css.field}>Affected visit<select name="visit" required defaultValue="" style={css.input}>
+      <label style={css.field}>Affected visit<select name="visit" required value={selected?selection:''} style={css.input} disabled={!canReport}
+        onChange={event=>setSelection(event.target.value)}>
         <option value="" disabled>Choose an assigned visit</option>
-        {bookings.map(booking=><option key={booking.id} value={booking.id}>{booking.data.date} {booking.data.startTime} · {booking.title} · {booking.data.staff}</option>)}
+        {bookings.map(booking=><option key={booking.id} value={visitChoice(booking)}>{booking.data.date} {booking.data.startTime} · {booking.title} · {booking.data.staff}</option>)}
       </select></label>
+      {selection&&!selected&&canReport&&<p role="status" style={css.quiet}>The selected appointment changed or is no longer available. Choose the current visit before reporting.</p>}
       <label style={css.field}>Coverage issue<select name="incident" style={css.input}><option value="late">Late</option><option value="missed">Missed</option></select></label>
       <label style={css.field}>Private incident note<textarea name="note" required maxLength={300} style={css.input}/></label>
-      <div><button style={buttonStyles.primary} disabled={!ready}>Open dispatch incident</button></div>
+      <div><button style={buttonStyles.primary} disabled={!canReport||!selected}>Open dispatch incident</button></div>
     </form>}
     {!incidents.length&&<p style={css.quiet}>No dispatch incidents recorded.</p>}
     {incidents.map(incident=><article key={incident.id} aria-label={String(incident.data.visitDate)+' dispatch'} style={css.panel}>
