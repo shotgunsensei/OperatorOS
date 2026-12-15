@@ -106,6 +106,14 @@ test('Pet exact-host manager issues one dated successor without rolling over cre
     await desk.getByText('Review next package cycle',{exact:true}).click();
     await receipt.getByRole('button',{name:'Check exact successor receipt'}).click();
     await expect(receipt.getByRole('status')).toContainText('Successor verified · 2 originally issued credits');
+    const balanceResponse=page.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return url.pathname===operations+'/renewal-receipt'&&url.searchParams.get('includeCurrent')==='1'&&response.request().method()==='GET';
+    });
+    await receipt.getByRole('button',{name:'Check successor credit balance'}).click();
+    expect((await balanceResponse).status()).toBe(200);
+    await expect(receipt.getByRole('status')).toContainText('2 originally issued · 2 unallocated · 0 reserved · 0 consumed');
+    await expect(receipt.getByRole('status')).toContainText('Not a booking or payment approval.');
     await expect(receipt.getByRole('button',{name:'Approve and issue successor'})).toHaveCount(0);
     const retained=await current();
     expect(retained.find(r=>r.id===original.id)).toMatchObject({version:original.version,data:{credits:3,validThrough:date(29)}});

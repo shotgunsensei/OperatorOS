@@ -1437,7 +1437,36 @@ test('pet manager explicitly issues one next package cycle with no credit rollov
   await expect(wallet.getByRole('article').getByText('July cycle',{exact:true})).toBeVisible();
   expect(records.filter(item=>item.kind==='visit_package').map(item=>[item.title,item.data.credits]))
     .toEqual([['July cycle',3],['August cycle',2]]);
-  expect(records.find(item=>item.kind==='package_renewal')?.status).toBe('approved');
+  const approved=records.find(item=>item.kind==='package_renewal')!;
+  const successor=records.find(item=>item.kind==='visit_package'&&item.title==='August cycle')!;
+  expect(approved.status).toBe('approved');
+  const checkedFrom=structuredClone(records);
+  let attempts=0;
+  await page.route('**/industry-operations/renewal-receipt?*',async route=>{
+    const request=route.request(),query=new URL(request.url()).searchParams;
+    expect(request.method()).toBe('GET');
+    expect(request.headers()['x-tenant-id']).toBe('tenant-sample');
+    expect(Object.fromEntries(query)).toEqual({packageId:'package',renewalId:approved.id,
+      expectedVersion:String(approved.version),expectedStatus:'approved',includeCurrent:'1'});
+    attempts++;
+    const creditBalance=attempts===2?{state:'unverified',packageId:successor.id,packageVersion:1}:
+      {state:'verified',packageId:attempts===1?'same-version-wrong-package':successor.id,packageVersion:1,
+        asOf:'2027-07-13',unallocated:1,reserved:1,consumed:0};
+    return route.fulfill({json:{state:'issued',packageId:'package',renewalId:approved.id,renewalVersion:approved.version,
+      successorPackageId:successor.id,credits:2,validFrom:'2027-08-01',validThrough:'2027-08-31',creditBalance}});
+  });
+  await desk.getByText('Review next package cycle',{exact:true}).click();
+  const balance=summary.getByRole('button',{name:'Check successor credit balance'});
+  await balance.click();
+  await expect(summary.getByRole('status')).toContainText('exact successor balance could not be verified');
+  await expect(summary.getByText(/unallocated/)).toHaveCount(0);
+  await balance.click();
+  await expect(summary.getByRole('status')).toContainText('Current balance unavailable');
+  await expect(summary.getByText(/unallocated/)).toHaveCount(0);
+  await balance.click();
+  await expect(summary.getByRole('status')).toContainText('2 originally issued · 1 unallocated · 1 reserved · 0 consumed');
+  expect(attempts).toBe(3);
+  expect(records).toEqual(checkedFrom);
 });
 
 test('pet private weekly series previews dates then edits only one confirmed occurrence',async({page})=>{
