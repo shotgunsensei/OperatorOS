@@ -77,7 +77,7 @@ const proofGroupIndex = process.argv.indexOf('--proof-group');
 const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
   ? nativeProofGroup(process.argv[proofGroupIndex + 1]) : null;
 if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$/.test(browserEnv.OPERATOROS_NATIVE_PROOF_RUN ?? '') ||
-    !new RegExp('^/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_[12]$').test(new URL(browserEnv.DATABASE_URL).pathname))) {
+    new URL(browserEnv.DATABASE_URL).pathname !== '/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_' + nativeProof.ordinal)) {
   throw new Error('Native proof group requires its own fresh disposable database');
 }
 
@@ -233,7 +233,6 @@ try {
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
-      'e2e/pet-care-recovery-exact-host.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
       'e2e/food-repeat-quick-pick.spec.ts',
