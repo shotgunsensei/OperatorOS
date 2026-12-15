@@ -14,18 +14,37 @@ export function PetBookedHandoff({tenantId,id,version,ready}:{tenantId:string;id
     if(!ready||pending.current||getActiveTenantId()!==tenantId||(write&&!view?.canAcknowledge))return;
     const controller=new AbortController();pending.current=controller;
     setBusy(true);setError(false);setView(null);
-    try{
+    let uncertain=write;
+    const read=async(mutate:boolean)=>{
       const query=new URLSearchParams({visitId:id,expectedVersion:String(version)});
-      const reply=await fetch(endpoint+(write?'':'?'+query),{method:write?'POST':'GET',cache:'no-store',credentials:'same-origin',
-        headers:{'X-Tenant-Id':tenantId,...(write?{'Content-Type':'application/json'}:{})},signal:controller.signal,
-        ...(write?{body:JSON.stringify({visitId:id,expectedVersion:version,reviewed:true})}:{})});
-      if(!reply.ok)throw new Error();
+      const reply=await fetch(endpoint+(mutate?'':'?'+query),{method:mutate?'POST':'GET',cache:'no-store',credentials:'same-origin',
+        headers:{'X-Tenant-Id':tenantId,...(mutate?{'Content-Type':'application/json'}:{})},signal:controller.signal,
+        ...(mutate?{body:JSON.stringify({visitId:id,expectedVersion:version,reviewed:true})}:{})});
+      if(!reply.ok){
+        if(mutate&&reply.status>=400&&reply.status<500&&reply.status!==408)uncertain=false;
+        throw new Error();
+      }
       const next=await reply.json() as View;
       if(next.visitId!==id||next.version!==version||typeof next.canAcknowledge!=='boolean'||(next.state==='acknowledged'?
         (typeof next.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(next.acknowledgedAt))||next.canAcknowledge):
-        next.state!=='not_acknowledged'||next.acknowledgedAt!==null||write))throw new Error();
-      if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setView(next);
-    }catch{if(!controller.signal.aborted)setError(true);}
+        next.state!=='not_acknowledged'||next.acknowledgedAt!==null||mutate))throw new Error();
+      return next;
+    };
+    const stillCurrent=()=>!controller.signal.aborted&&getActiveTenantId()===tenantId;
+    try{
+      const next=await read(write);
+      if(stillCurrent())setView(next);
+    }catch{
+      if(!stillCurrent())return;
+      if(uncertain){
+        try{
+          const next=await read(false);
+          if(!stillCurrent())return;
+          if(next.state==='acknowledged'){setView(next);return;}
+        }catch{/* A failed read cannot confirm the acknowledgement. */}
+      }
+      if(stillCurrent()){setView(null);setError(true);}
+    }
     finally{if(!controller.signal.aborted){pending.current=null;setBusy(false);}}
   }
   function acknowledge(event:FormEvent<HTMLFormElement>){

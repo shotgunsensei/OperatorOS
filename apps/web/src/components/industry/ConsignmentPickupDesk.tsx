@@ -1,5 +1,6 @@
 'use client';
 import {useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import ConsignmentPhysicalHandback from './ConsignmentPhysicalHandback';
 import {findHandoffTag} from './consignment-handoff-tag';
@@ -19,13 +20,18 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
 }){
   const [error,setError]=useState(''),[success,setSuccess]=useState('');
   const latest=reviews[0];
+  const evidenceKey=JSON.stringify([tenantId,item.id,item.version,item.status,item.data.noticeSentOn,item.data.noticeReference,
+    item.data.pickupDueOn,latest?.id??null,latest?.version??null,latest?.data.nextCheckOn??null]);
   const due=date(item.data.pickupDueOn),notice=date(item.data.noticeSentOn);
   const complete=item.status==='picked_up'||item.status==='donated';
   const valid=!!due&&!!notice&&notice<=today&&due>=notice&&Boolean(item.data.noticeReference);
   const label=complete?(item.status==='picked_up'?'Pickup recorded':'Approved handoff recorded'):
     (!valid||!due)?'Deadline evidence needs review':due<today?'Overdue':due===today?'Due today':'Upcoming';
   async function save(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setError('');setSuccess('');
+    event.preventDefault();
+    if(!canEdit||ops.working||ops.loading||!!ops.error||ops.refreshRequired||item.tenantId!==tenantId||getActiveTenantId()!==tenantId||
+      complete||!valid||event.currentTarget.dataset.evidenceKey!==evidenceKey)return;
+    setError('');setSuccess('');
     const form=event.currentTarget,data=new FormData(form);
     try{
       await ops.create({kind:'pickup_queue_review',title:'Internal pickup follow-up',data:{
@@ -44,7 +50,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
     {['picked_up','donated'].includes(item.status)&&<ConsignmentPhysicalHandback key={tenantId+':'+item.id+':'+item.version} tenantId={tenantId} stockId={item.id} canEdit={canEdit} donation={item.status==='donated'}/>}
     {latest&&!complete&&<p>Next internal check: {String(latest.data.nextCheckOn)} UTC · {outcome[String(latest.data.outcome)]}</p>}
     <button type="button" style={buttonStyles.secondary} onClick={()=>onOpen(item.id)}>Open original custody record</button>
-    {!complete&&valid&&<form aria-label={'Review pickup '+String(item.data.sku)} style={panel} onSubmit={save}>
+    {!complete&&valid&&<form key={evidenceKey} data-evidence-key={evidenceKey} aria-label={'Review pickup '+String(item.data.sku)} style={panel} onSubmit={save}>
       <label>Next internal check (UTC) <input name="next" type="date" min={today} max={maxDate} required/></label>
       <label>Internal outcome <select name="outcome" defaultValue="" required><option value="">Choose review outcome</option>
         {Object.entries(outcome).map(([key,label])=><option key={key} value={key}>{label}</option>)}
@@ -52,7 +58,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
       <label>Internal review reference <input name="reference" minLength={3} maxLength={80} required/></label>
       <label>Review reason <textarea name="reason" minLength={8} maxLength={240} required/></label>
       <label><input name="reviewed" type="checkbox" required/> I reviewed the original deadline. This is an internal follow-up only.</label>
-      <button style={buttonStyles.primary} disabled={!canEdit}>Record internal follow-up</button>
+      <button style={buttonStyles.primary} disabled={!canEdit||ops.working||ops.loading||!!ops.error||ops.refreshRequired}>Record internal follow-up</button>
     </form>}
     {error&&<p role="alert">{error}</p>}
     {success&&<p role="status">{success}</p>}

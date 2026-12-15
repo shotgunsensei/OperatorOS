@@ -48,6 +48,26 @@ async function openFixture(page:Page) {
   expect(errors,'Preventive fixture runtime errors').toEqual([]);
 }
 
+test('390px maintenance queue refuses to open a mismatched handoff receipt',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const wanted={id:randomUUID(),title:'Requested synthetic handoff',dueOn:'2026-12-01',state:'routed'};
+  const other={...wanted,id:randomUUID(),title:'Wrong synthetic handoff',snapshotDigest:'b'.repeat(64)};
+  let writes=0;
+  await installBundle(context,({path,method})=>{
+    if(method==='PUT')writes++;
+    if(method==='GET'&&path==='')return {status:200,body:{sources:[],queue:[wanted],officers:[]}};
+    if(method==='GET'&&path==='/'+wanted.id)return {status:200,body:{handoff:other,sourceCurrent:true,
+      canRecord:true,canAccept:true,canSupersede:true,canReplace:false}};
+    return {status:404};
+  });
+  await openFixture(page);
+  await page.getByRole('combobox',{name:'Open my handoff',exact:true}).selectOption(wanted.id);
+  await expect(page.getByRole('alert')).toContainText('Reload before continuing.');
+  await expect(page.getByRole('region',{name:'Handoff evidence timeline'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Record immutable work evidence',exact:true})).toHaveCount(0);
+  expect(writes).toBe(0);
+});
+
 test('390px maintenance handoff separates confirmed source, officer evidence and manager acceptance',async({page,context})=>{
   await page.setViewportSize({width:390,height:844});
   const source={id:randomUUID(),unitId:randomUUID(),unitName:'Synthetic Pines · A-4',status:'under_review',version:3,digest:'a'.repeat(64)};

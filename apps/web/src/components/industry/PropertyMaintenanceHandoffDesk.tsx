@@ -69,7 +69,9 @@ function Desk({tenantId}:{tenantId:string}){
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
     const data=await request<Detail>(tenantId,ref(id),signal);
-    if(!signal.aborted)setDetail(data);
+    if(signal.aborted)return;
+    if(data?.handoff?.id!==id){setDetail(null);throw new HandoffError(409);}
+    setDetail(data);
   }
   function choose(id:string){setDetail(null);setReplacing(null);if(id)void run(signal=>read(id,signal));}
   function save(draft:Pending){
