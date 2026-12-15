@@ -16,6 +16,8 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
   Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
   Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
+  Object.freeze({ id: 'pet-first-visit', file: 'pet-service-workflows.spec.ts', title: 'Pet phone guides an empty shop from household to pet to the first visit without an automatic booking' }),
+  Object.freeze({ id: 'pet-first-visit-household-choice', file: 'pet-service-workflows.spec.ts', title: 'Pet first-visit setup requires choosing among existing households and never auto-saves' }),
   Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
 ]);
 
@@ -45,7 +47,7 @@ export const industryNativeProofGroups = Object.freeze([
     'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'church-saved-location-schedule', 'consignment-clerk-return', 'consignment-current-holds', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
-    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation',
+    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-first-visit', 'pet-first-visit-household-choice',
   ]) }),
 ]);
 

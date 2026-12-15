@@ -242,6 +242,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [householdId, setHouseholdId] = useState('');
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
+  type FirstVisitStep='household'|'choose-household'|'pet';
+  const [firstVisit,setFirstVisit]=useState<{tenantId:string;step:FirstVisitStep;householdId?:string}|null>(null);
+  const [firstVisitError,setFirstVisitError]=useState('');
+  const [firstVisitFocus,setFirstVisitFocus]=useState<FirstVisitStep|'visit'|null>(null);
+  const householdNameInput=useRef<HTMLInputElement>(null),petNameInput=useRef<HTMLInputElement>(null);
+  const guidedHouseholdSelect=useRef<HTMLSelectElement>(null),bookingServiceInput=useRef<HTMLInputElement>(null);
+  const setupButton=useRef<HTMLButtonElement>(null);
+  const guide=firstVisit?.tenantId===tenantId?firstVisit:null;
   const [editingProfile, setEditingProfile] = useState<'household' | 'pet' | null>(null);
   const [eligibilityTarget,setEligibilityTarget]=useState<(PetEligibilityTarget&{tenantId:string})|null>(null);
   const selectedEligibility=eligibilityTarget?.tenantId===tenantId?eligibilityTarget:undefined;
@@ -261,7 +269,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const packageFreezes=store.records.filter(row=>row.kind==='package_freeze');
   const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
-  const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
+  const bookingPet = bookingPetId ? profiles.find(p => p.id === bookingPetId) : pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
   const { keyFor: staffKey, options: staffOptions, labels: agendaStaffLabels } = buildPetAgendaStaff(
@@ -325,19 +333,66 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     setInspecting(null);
   },[inspecting,day,showRecorded,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
 
+  const setupReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
+  const activeHouseholds=households.filter(row=>row.tenantId===tenantId&&row.status==='active');
+  const pinnedHouseholdMissing=guide?.step==='pet'&&!activeHouseholds.some(row=>row.id===guide.householdId);
+  useEffect(()=>{
+    if(!ready||!firstVisitFocus||getActiveTenantId()!==tenantId)return;
+    const target=firstVisitFocus==='household'?householdNameInput.current:firstVisitFocus==='choose-household'?guidedHouseholdSelect.current:
+      firstVisitFocus==='pet'?petNameInput.current:bookingServiceInput.current;
+    if(target){target.focus();setFirstVisitFocus(null);}
+  },[firstVisitFocus,ready,tenantId]);
+  function prepareBooking(id:string){
+    setBookingPetId(id);setBookingDate(day);setBookingService('');setBookingWorker('');setBookingRoom('');setAdding('visit');
+  }
+  function beginFirstPet(id:string){
+    if(!setupReady||getActiveTenantId()!==tenantId||!activeHouseholds.some(row=>row.id===id))return;
+    setHouseholdId(id);setPetId('');setEditingProfile(null);
+    setFirstVisit({tenantId,step:'pet',householdId:id});setAdding('pet');setFirstVisitFocus('pet');
+  }
+  function startFirstVisit(){
+    if(!setupReady||guide||profiles.length||getActiveTenantId()!==tenantId)return;
+    setFirstVisitError('');setEditingProfile(null);
+    if(activeHouseholds.length===1){beginFirstPet(activeHouseholds[0].id);return;}
+    if(activeHouseholds.length>1){
+      setFirstVisit({tenantId,step:'choose-household'});setAdding(null);setFirstVisitFocus('choose-household');return;
+    }
+    setFirstVisit({tenantId,step:'household'});setAdding('household');setFirstVisitFocus('household');
+  }
+  function clearGuide(){
+    setFirstVisit(null);setFirstVisitError('');setFirstVisitFocus(null);
+  }
+  function cancelGuide(){
+    clearGuide();setAdding(null);
+    requestAnimationFrame(()=>setupButton.current?.focus());
+  }
+
   async function addHousehold(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
     try {
       const saved = await store.create({ kind: 'household', title: get(f, 'name'), status: 'active', data: { handoff: get(f, 'handoff') } });
-      setHouseholdId(saved.id); setPetId(''); setAdding(null);
+      if(guide?.step==='household'){
+        if(getActiveTenantId()!==tenantId||saved.kind!=='household'||saved.status!=='active'||saved.title!==get(f,'name')){
+          clearGuide();setAdding(null);setFirstVisitError('Could not confirm the first household. Refresh before adding a pet.');return;
+        }
+        setFirstVisit({tenantId,step:'pet',householdId:saved.id});setAdding('pet');setFirstVisitFocus('pet');
+      }else setAdding(null);
+      setHouseholdId(saved.id);setPetId('');
     } catch { /* Do not erase an unconfirmed save. */ }
   }
   async function addPet(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
-    if (!household) return;
+    if(!household||(guide?.step==='pet'&&(pinnedHouseholdMissing||household.id!==guide.householdId)))return;
     try {
       const saved = await store.create({ kind: 'pet_profile', title: get(f, 'name'), status: 'active', data: { householdId: household.id, species: get(f, 'species'), handling: get(f, 'handling') } });
-      setPetId(saved.id); setAdding(null);
+      if(guide?.step==='pet'){
+        if(getActiveTenantId()!==tenantId||saved.kind!=='pet_profile'||saved.status!=='active'||
+          saved.title!==get(f,'name')||saved.data.householdId!==guide.householdId){
+          clearGuide();setAdding(null);setFirstVisitError('Could not confirm this pet in the intended household. Refresh before booking.');return;
+        }
+        clearGuide();prepareBooking(saved.id);setFirstVisitFocus('visit');
+      }else setAdding(null);
+      setPetId(saved.id);
     } catch { /* Keep the draft. */ }
   }
   async function saveHousehold(event: FormEvent<HTMLFormElement>) {
@@ -398,10 +453,24 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <div style={css.row}>
-      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??'');setBookingDate(day);setBookingService('');setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
-      <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
-      {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Add a household and pet to schedule the first visit.</p>}
+      {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready} aria-expanded={adding === 'visit'}
+        onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(pet?.id??'');}}>Book service</button>:
+        <button ref={setupButton} style={{...buttonStyles.primary,minHeight:44}} type="button" disabled={!setupReady||!!guide}
+          onClick={startFirstVisit}>Set up first visit</button>)}
+      <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={()=>{if(guide)cancelGuide();store.reload();}}>Refresh</button>
+      {canWrite&&guide&&<button style={buttonStyles.secondary} type="button" disabled={store.working} onClick={cancelGuide}>Cancel first-visit setup</button>}
+      {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Start with a household and its pet. No appointment is booked until you save it.</p>}
     </div>
+    {canWrite&&guide?.step==='choose-household'&&<section style={css.panel} aria-label="Choose a household for first-visit setup">
+      <Field label="Household for first pet"><select ref={guidedHouseholdSelect} value="" style={css.input} disabled={!setupReady}
+        onChange={event=>beginFirstPet(event.currentTarget.value)}>
+        <option value="" disabled>Choose the exact household</option>
+        {activeHouseholds.map(row=><option key={row.id} value={row.id}>{row.title}
+          {activeHouseholds.filter(other=>other.title===row.title).length>1?' · '+row.id.slice(-6):''}</option>)}
+      </select></Field>
+    </section>}
+    {firstVisitError&&<p role="alert">{firstVisitError}</p>}
+    {pinnedHouseholdMissing&&<p role="alert">The selected household is no longer available. Cancel first-visit setup and refresh before adding a pet.</p>}
     {(store.error || store.mutationError) && <p role="alert">{store.error || store.mutationError}</p>}{store.loading && <p role="status">Loading the service agenda…</p>}
 
     {canWrite && adding === 'visit' && <form style={css.panel} onSubmit={book} aria-label="Book service">
@@ -413,7 +482,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
         <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes}
           date={bookingDate} service={bookingService} manager={store.canManage}/>
-        <Field label="Service"><input name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
+        <Field label="Service"><input ref={bookingServiceInput} name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
         <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>setBookingDate(event.target.value)} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
         <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
@@ -553,15 +622,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
       <section style={css.panel} aria-label="Households and pets">
         <header style={css.row}><h2 style={{ margin: 0, flex: 1 }}>Households &amp; pets</h2>
-          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'household'} onClick={() => setAdding(adding === 'household' ? null : 'household')}>Add household</button>}
+          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'household'} onClick={()=>{clearGuide();setAdding(adding==='household'?null:'household');}}>Add household</button>}
         </header>
         {canWrite && adding === 'household' && <form style={css.day} onSubmit={addHousehold} aria-label="Add household">
-          <Field label="Household name"><input name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
+          <Field label="Household name"><input ref={householdNameInput} name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
           <Field label="Scheduling handoff (optional)"><textarea name="handoff" maxLength={400} style={css.input} /></Field>
           <div><button disabled={!ready} style={buttonStyles.primary}>Save household</button></div>
         </form>}
         {household ? <>
-          <Field label="Household"><select style={css.input} value={household.id} onChange={event => { setHouseholdId(event.target.value); setPetId(''); setEditingProfile(null); if (adding === 'pet') setAdding(null); }}>
+          <Field label="Household"><select style={css.input} value={household.id} onChange={event => { clearGuide(); setHouseholdId(event.target.value); setPetId(''); setEditingProfile(null); if (adding === 'pet') setAdding(null); }}>
             {households.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
           </select></Field>
           {household.data.handoff && <p style={css.quiet}>{s(household, 'handoff')}</p>}
@@ -571,9 +640,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <Field label="Scheduling handoff (optional)"><textarea name="handoff" maxLength={400} defaultValue={s(household, 'handoff')} style={css.input} /></Field>
             <div><button disabled={!ready} style={buttonStyles.primary}>Save household changes</button></div>
           </form>}
-          {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'pet'} onClick={() => setAdding(adding === 'pet' ? null : 'pet')}>Add pet to household</button></div>}
-          {canWrite && adding === 'pet' && <form key={household.id} style={css.day} onSubmit={addPet} aria-label="Add pet">
-            <Field label="Pet name"><input name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
+          {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'pet'} onClick={()=>{clearGuide();setAdding(adding==='pet'?null:'pet');}}>Add pet to household</button></div>}
+          {canWrite && adding === 'pet' && !pinnedHouseholdMissing && <form key={household.id} style={css.day} onSubmit={addPet} aria-label="Add pet">
+            <Field label="Pet name"><input ref={petNameInput} name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
             <Field label="Species"><select name="species" style={css.input}><option>Dog</option><option>Cat</option><option>Other</option></select></Field>
             <Field label="Handling handoff (optional)"><textarea name="handling" maxLength={500} style={css.input} placeholder="Use side gate, allow a quiet entry" /></Field>
             <div><button disabled={!ready} style={buttonStyles.primary}>Save pet</button></div>

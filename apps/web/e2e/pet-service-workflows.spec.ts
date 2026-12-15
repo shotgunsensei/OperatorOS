@@ -92,7 +92,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
-     const status:Record<string,string>={crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',visit_invoice_evidence:'recorded',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
+     const status:Record<string,string>={household:'active',pet_profile:'active',crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',visit_invoice_evidence:'recorded',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_dispatch'&&typeof body.data.expectedVisitVersion==='number'){
        const visit=rows.find(row=>row.kind==='service_booking'&&row.id===body.data.visitId);
@@ -444,6 +444,60 @@ test('pet manager opens a room and the front desk reserves its capacity by room 
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
+
+test('Pet phone guides an empty shop from household to pet to the first visit without an automatic booking',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records:Row[]=[];
+  await openFixture(page,'pet',records);
+  const start=page.getByRole('button',{name:'Set up first visit',exact:true});
+  await expect(start).toBeInViewport();
+  await start.focus();
+  await page.keyboard.press('Enter');
+  const household=page.getByRole('form',{name:'Add household',exact:true});
+  await expect(household.getByLabel('Household name')).toBeFocused();
+  expect(records).toEqual([]);
+  await household.getByLabel('Household name').fill('Exact first household');
+  await household.getByRole('button',{name:'Save household',exact:true}).click();
+  const pet=page.getByRole('form',{name:'Add pet',exact:true});
+  await expect(pet.getByLabel('Pet name')).toBeFocused();
+  expect(records.map(row=>row.kind)).toEqual(['household']);
+  await pet.getByLabel('Pet name').fill('Synthetic first dog');
+  await pet.getByRole('button',{name:'Save pet',exact:true}).click();
+  const visit=page.getByRole('form',{name:'Book service',exact:true});
+  await expect(visit.getByLabel('Service',{exact:true})).toBeFocused();
+  expect(records.map(row=>row.kind)).toEqual(['household','pet_profile']);
+  const newPet=records[1];
+  expect(newPet.data.householdId).toBe(records[0].id);
+  await expect(visit.getByLabel('Pet and household')).toHaveValue(newPet.id);
+  await visit.getByLabel('Service',{exact:true}).fill('Introductory care');
+  await visit.getByLabel('Visit date').fill('2027-07-08');
+  await visit.getByLabel('Local start time').fill('14:00');
+  await visit.getByLabel('Assigned staff member').fill('Synthetic worker');
+  await visit.getByLabel('Service location').fill('Synthetic studio');
+  await visit.getByRole('button',{name:'Save appointment',exact:true}).click();
+  await expect(page.getByRole('article',{name:'Introductory care',exact:true})).toContainText('Booked');
+  expect(records.filter(row=>row.kind==='service_booking').map(row=>row.data.petId)).toEqual([newPet.id]);
+});
+
+test('Pet first-visit setup requires choosing among existing households and never auto-saves',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('house-a','household','Synthetic North household','active',{}),
+    row('house-b','household','Synthetic South household','active',{})];
+  await openFixture(page,'pet',records);
+  await page.getByRole('button',{name:'Set up first visit',exact:true}).click();
+  const choice=page.getByRole('combobox',{name:'Household for first pet',exact:true});
+  await expect(choice).toBeFocused();
+  await expect(choice).toHaveValue('');
+  await expect(page.getByRole('form',{name:'Add pet',exact:true})).toHaveCount(0);
+  await choice.selectOption('house-b');
+  const pet=page.getByRole('form',{name:'Add pet',exact:true});
+  await expect(pet.getByLabel('Pet name')).toBeFocused();
+  await pet.getByLabel('Pet name').fill('Synthetic Southern dog');
+  await pet.getByRole('button',{name:'Save pet',exact:true}).click();
+  await expect(page.getByRole('form',{name:'Book service',exact:true})).toBeVisible();
+  expect(records.map(row=>row.kind)).toEqual(['household','household','pet_profile']);
+  expect(records.find(row=>row.kind==='pet_profile')?.data.householdId).toBe('house-b');
+});
 
 test('Pet phone opens on daily work before administration and keeps the existing booking flow',async({page})=>{
   await page.setViewportSize({width:390,height:844});
@@ -1396,7 +1450,7 @@ test('pet signed manager previews local migration rows without network or record
 test('pet authenticated staff without manager capability cannot open the migration desk',async({page})=>{
   await openFixture(page,'pet',[row('existing','household','Existing synthetic household','active',{})],
     {userId:'synthetic-worker',manager:false});
-  await expect(page.getByRole('button',{name:'Book service',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Set up first visit',exact:true})).toBeVisible();
   await expect(page.getByLabel('Private Pet migration preview')).toHaveCount(0);
 });
 
