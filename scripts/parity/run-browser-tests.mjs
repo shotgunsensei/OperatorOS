@@ -68,6 +68,10 @@ const browserEnv = {
   OUTCALL_URL: 'https://outcall.operatoros.net',
 };
 assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
+// Ignore caller-supplied quick-pick proof and tenant switches. Only the
+// fresh selected tenant created in the guarded suite below can write badges.
+delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
+delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
 if (suite === 'industry-native-ops') process.exit(await runNativeProofs(browserEnv));
 const proofGroupIndex = process.argv.indexOf('--proof-group');
 const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
@@ -81,7 +85,10 @@ if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$
 // the guarded local exact-host proxy. Test identities create this tenant;
 // never arm an inherited tenant from a developer shell or hosted deploy.
 if (suite === 'all' || suite === 'e2e') {
-  browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = randomUUID();
+  const pilotTenant = randomUUID();
+  browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = pilotTenant;
+  browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID = pilotTenant;
+  browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF = '1';
 }
 if (suite === 'industry-offline-cash-proof') {
   browserEnv.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID = randomUUID();
