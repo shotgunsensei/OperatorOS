@@ -71,6 +71,7 @@ test('Exact sealed staffing gap creates one native private follow-up that its ad
       return {person,slot:confirmed?check(await patch(assigned,'confirmed'),200):assigned};
     };
     const first=await claim('Sound desk','Synthetic named operator');
+    const sameLabel=check(await post('volunteer',first.person.title,{team:'AV',roleNotes:'Separate synthetic person'}),201);
     const missing=await claim('Stage manager','Synthetic missing volunteer');
     const notConfirmed=await claim('Lighting','Synthetic offered worker',false);
     const stale=await claim('Projection','Synthetic prior worker');
@@ -109,21 +110,56 @@ test('Exact sealed staffing gap creates one native private follow-up that its ad
     assert.deepEqual(sealed.summary,prepared.summary);
     assert.deepEqual(check(await list(),200).records,prior);
     assert.ok(prior.some((row:{id:string})=>row.id===earlier.id));
-    const command={closeoutId:sealed.id,closeoutDigest:sealed.digest,roleId:missing.slot.id,roleVersion:missing.slot.version,
-      ownerUserId:staff.id,due:'2027-12-06',adultStaffVerified:true,confirmed:true};
+    const link=(action:'link'|'revoke')=>app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),
+      payload:{action,userId:staff.id,volunteerId:first.person.id}});
+    check(await link('link'),200);
+    const basis={closeoutId:sealed.id,closeoutDigest:sealed.digest,roleId:missing.slot.id,roleVersion:missing.slot.version};
+    const ownerOptions=(source=basis,user=owner)=>app.inject({method:'GET',url:route+'/follow-up-owners?'+
+      new URLSearchParams({...source,roleVersion:String(source.roleVersion)}),headers:headers(user)});
+    const duplicateLink=(action:'link'|'revoke')=>app.inject({method:'POST',url:base+'/volunteer-self/link',headers:headers(owner),
+      payload:{action,userId:owner.id,volunteerId:sameLabel.id}});
+    check(await duplicateLink('link'),200);
+    assert.deepEqual(check(await ownerOptions(),200).candidates,[]);
+    check(await duplicateLink('revoke'),200);
+    const optionResponse=await ownerOptions();
+    assert.equal(optionResponse.headers['cache-control'],'private, no-store');
+    const options=check(optionResponse,200);
+    assert.deepEqual(Object.keys(options).sort(),[...Object.keys(basis),'candidates'].sort());
+    assert.equal(options.candidates.length,1);
+    const [candidate]=options.candidates;
+    assert.deepEqual(candidate,{linkId:candidate.linkId,linkVersion:1,rosterVersion:first.person.version,
+      name:first.person.title,team:'AV'});
+    assert.ok(!optionResponse.body.includes(staff.email));
+    assert.ok(!optionResponse.body.includes(staff.id));
+    assert.doesNotMatch(optionResponse.body,/No roster detail in closeout/);
+    check(await ownerOptions(basis,staff),404);
+    check(await ownerOptions(basis,outsider),404);
+    check(await ownerOptions({...basis,roleVersion:basis.roleVersion+1}),409);
+    check(await ownerOptions({...basis,roleId:first.slot.id,roleVersion:first.slot.version}),409);
+    const command={...basis,ownerChoice:{linkId:candidate.linkId,linkVersion:candidate.linkVersion,rosterVersion:candidate.rosterVersion},
+      due:'2027-12-06',adultStaffVerified:true,confirmed:true};
     const follow=(payload:Record<string,unknown>,user=owner)=>app.inject({method:'POST',url:route+'/follow-up',headers:headers(user),payload});
     check(await follow(command,staff),404);
     check(await follow(command,outsider),404);
     check(await follow({...command,roleId:first.slot.id,roleVersion:first.slot.version}),409);
     check(await follow({...command,closeoutDigest:'0'.repeat(64)}),409);
     check(await follow({...command,roleVersion:command.roleVersion+1}),409);
-    check(await follow({...command,ownerUserId:outsider.id}),404);
+    check(await follow({...command,ownerChoice:undefined,ownerUserId:outsider.id}),404);
+    check(await follow({...command,ownerUserId:staff.id}),400);
+    check(await follow({...command,ownerChoice:{...command.ownerChoice,rosterVersion:candidate.rosterVersion+1}}),409);
+    check(await follow({...command,ownerChoice:{...command.ownerChoice,linkVersion:candidate.linkVersion+1}}),409);
     check(await follow({...command,due:'2027-12-04'}),409);
     check(await follow({...command,adultStaffVerified:false}),400);
     const attempts=await Promise.all([follow(command),follow(command)]);
     assert.deepEqual(attempts.map(row=>row.statusCode).sort(),[200,201]);
     const linked=attempts[0].json().followup;
     assert.deepEqual(attempts[1].json().followup,linked);
+    assert.equal(linked.ownerUserId,staff.id);
+    assert.deepEqual(linked.ownerChoice,command.ownerChoice);
+    check(await link('revoke'),200);
+    check(await follow({...command,roleId:empty.id,roleVersion:empty.version}),409);
+    const afterRevocation=check(await ownerOptions({...basis,roleId:empty.id,roleVersion:empty.version}),200);
+    assert.deepEqual(afterRevocation.candidates,[]);
     check(await follow({...command,due:'2027-12-07'}),409);
     const tasks=base+'/service-followups';
     const native=(path:string,user=staff,payload?:Record<string,unknown>)=>app.inject({method:payload?'POST':'GET',
