@@ -50,8 +50,11 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
   async function load(){
     setLatest(null);setPreview(null);setChecked(false);setReserveDraft(null);setReserveChecked(false);
     const result=await api<{receipt:Latest|null;current:boolean;reason?:string;replacementReceipt?:ReserveReceipt|null}>('/latest');
-    if(result.receipt)setLatest({...result,receipt:result.receipt});
-    else setError('There is no recorded readiness decision for this event.');
+    if(!result.receipt){setError('There is no recorded readiness decision for this event.');return;}
+    const {checks}=result.receipt;
+    if(checks?.eventId!==event.id||!Number.isSafeInteger(checks.eventVersion)||checks.eventVersion<1||checks.eventVersion>event.version)
+      throw new Error('The readiness receipt did not match this event. Refresh the event before reviewing.');
+    setLatest({...result,receipt:result.receipt,current:result.current===true&&checks.eventVersion===event.version});
   }
   function propose(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -82,7 +85,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
   const reserves=records.filter(row=>row.kind==='volunteer'&&row.status==='active'&&row.id!==currentDuty?.data.volunteerId);
   function proposeReserve(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    if(!latest||latest.replacementReceipt||!currentDuty)return;
+    if(!latest?.current||latest.replacementReceipt||!currentDuty)return;
     const data=new FormData(e.currentTarget);
     const candidate=reserves.find(row=>row.id===data.get('candidate'));
     if(!candidate||!data.has('reported')||!data.has('adult'))return;
@@ -97,7 +100,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
     });
   }
   async function confirmReserve(){
-    if(!latest||!reserveDraft||!reserveChecked)return;
+    if(!latest?.current||!reserveDraft||!reserveChecked)return;
     const {receipt}=await api<{receipt:ReserveReceipt}>('/reserve/confirm',{...reserveDraft.plan,expectedDigest:reserveDraft.review.digest,confirmed:true});
     setLatest({...latest,current:false,reason:'A reserve is assigned but not confirmed. Confirm the role and review readiness again.',
       replacementReceipt:receipt});setReserveDraft(null);setReserveChecked(false);
@@ -116,7 +119,7 @@ export default function ChurchFreeEventReadiness({tenantId,event,records,disable
       {evidence(latest.receipt.checks)}{latest.reason&&<p>{latest.reason}</p>}
       {latest.replacementReceipt?<p>Reserve assignment recorded · Receipt {latest.replacementReceipt.id} · Role v{latest.replacementReceipt.newCoverageVersion}.
         This did not confirm the role or notify anyone.</p>:
-        currentDuty&&!!currentDuty.data.qualificationCode&&reserves.length>0&&<form aria-label="Review adult opening reserve" onSubmit={proposeReserve}>
+        latest.current&&currentDuty&&!!currentDuty.data.qualificationCode&&reserves.length>0&&<form aria-label="Review adult opening reserve" onSubmit={proposeReserve}>
           <p>Use this only for a reported callout before the event starts. The reserve must qualify for the full window. The original release is kept.</p>
           <label>Adult reserve roster entry <select name="candidate" required defaultValue=""><option value="">Choose roster entry</option>
             {reserves.map(row=><option key={row.id} value={row.id}>{row.title} · Roster v{row.version}</option>)}
