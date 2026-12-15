@@ -1,8 +1,37 @@
 'use client';
 
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import {PetContactManager,PetVisitContactReveal} from './PetVisitContacts';
+import {PetWorkerCoverage} from './PetWorkerCoverage';
+import {PetCareCorrection} from './PetCareCorrection';
+import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
+import {PetBookedHandoff} from './PetBookedHandoff';
+import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
+import {getActiveTenantId} from '@/lib/auth';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { lookupPetWorker } from './pet-worker-lookup';
+import { buildPetAgendaStaff } from './pet-agenda-staff';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
-import { PetPackageWallet, VisitPackagePicker, creditState } from './PetPackageWallet';
+import {PetEligibilityDesk,petRequestEligibilityTarget,type PetEligibilityTarget} from './PetEligibilityDesk';
+import {PetStaffRequestIntake} from './PetStaffRequestIntake';
+import { PetDispatchFromVisit, PetVisitDispatch } from './PetVisitDispatch';
+import { PetTrainingGoals } from './PetTrainingGoals';
+import { PetPrivateVisitSeries } from './PetPrivateVisitSeries';
+import { PetClassSeries } from './PetClassSeries';
+import { PetHouseholdIntake } from './PetHouseholdIntake';
+import { usePetCareDraft } from './usePetCareDraft';
+import { PetCareChecklist,careChecklistSubmission,careChecklistText,type CareObservations } from './PetCareChecklist';
+import { PetMigrationPreview } from './PetMigrationPreview';
+import { PetReminderReview } from './PetReminderReview';
+import { PetRoomUsageReport } from './PetRoomUsageReport';
+import { PetVisitTimeReview } from './PetVisitTimeReview';
+import { PetVisitInvoiceDesk } from './PetVisitInvoiceDesk';
+import { PetWorkerTimeOff } from './PetWorkerTimeOff';
+import { PetHomeworkHandoff } from './PetHomeworkHandoff';
+import { PetHomeworkLibrary,currentPetHomework } from './PetHomeworkLibrary';
+import { PetClassGraduationDesk } from './PetClassGraduationDesk';
+import { PetClassMakeupDesk } from './PetClassMakeupDesk';
+import { PetGroupClasses } from './PetGroupClasses';
+import { PetPackageWallet, VisitPackagePicker, creditState,petVisitServices } from './PetPackageWallet';
 import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
@@ -21,6 +50,8 @@ const css = {
   badge: { fontSize: 12, border: '1px solid ' + semantic.border, borderRadius: 16, padding: '4px 8px' },
 } satisfies Record<string, CSSProperties>;
 
+const outcomes: ReadonlyArray<readonly [string,string]> = [['as_planned','Completed as planned'],['adapted','Completed with adjustments'],['ended_early','Ended early']];
+const outcomeLabel = (value: string) => outcomes.find(([key]) => key === value)?.[1];
 const visitState: Record<string, string> = { booked: 'Booked', arrived: 'Checked in', completed: 'Completed', cancelled: 'Cancelled', no_show: 'No-show' };
 const s = (row: Row, key: string) => String(row.data[key] ?? '');
 const get = (data: FormData, key: string) => String(data.get(key) ?? '').trim();
@@ -36,29 +67,193 @@ function localDate() {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
 
-function downloadHomework(petName: string, visitDate: string, instructions: string) {
-  const url = URL.createObjectURL(new Blob(
-    ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'],
-    { type: 'text/plain;charset=utf-8' },
-  ));
+function downloadText(filename: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'pet-practice-' + visitDate + '.txt';
+  link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function downloadHomework(petName: string, visitDate: string, instructions: string) {
+  downloadText('pet-practice-' + visitDate + '.txt', ['At-home practice for ', petName, '\nVisit date: ', visitDate, '\n\n', instructions, '\n'].join(''));
+}
+
+function VisitReportFields({goals,materials,assigned,recovered}:{goals:Row[];materials:Row[];assigned:boolean;recovered?:{values:CareObservations;receipt:number}|null}) {
+  const [enabled, setEnabled] = useState(false);
+  const [goalId,setGoalId]=useState('');
+  return <fieldset style={{ ...css.day, border: 0, padding: 0, margin: 0 }}>
+    <legend>Visit report</legend>
+    {goals.length>0&&<Field label="Record progress on a training goal"><select name="trainingGoalId" value={goalId} style={css.input} onChange={event=>setGoalId(event.target.value)}>
+      <option value="">No measurement this visit</option>{goals.map(goal=><option key={goal.id} value={goal.id}>{s(goal,'goalLabel')}</option>)}
+    </select></Field>}
+    {goalId&&<div style={css.fields}>
+      <Field label="Observed attempts"><input name="observedAttempts" type="number" min={1} max={100} step={1} required style={css.input}/></Field>
+      <Field label="Successful attempts"><input name="observedSuccesses" type="number" min={0} max={100} step={1} required style={css.input}/></Field>
+    </div>}
+    <label style={css.row}><input type="checkbox" name="includeReport" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Add an owner-facing visit report</label>
+    {assigned&&<PetCareChecklist key={recovered?.receipt??'new'} canShare={enabled} inputStyle={css.input} recovered={recovered?.values}/>}
+    {enabled && <>
+      <Field label="Visit outcome"><select name="careOutcome" required defaultValue="" style={css.input}><option value="" disabled>Choose an outcome</option>{outcomes.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+      {goalId&&<label style={css.row}><input type="checkbox" name="shareProgress"/> Include this goal name and measurement on the owner report</label>}
+      {materials.length>0&&<Field label="Include approved practice"><select name="homeworkEditionId" style={css.input}>
+        <option value="">No approved practice on this report</option>{materials.map(item=><option key={item.id} value={item.id}>
+          {item.data.label} · edition {item.data.revision}</option>)}</select></Field>}
+      <Field label="Summary to share with owner"><textarea name="ownerSummary" required maxLength={1000} style={css.input} placeholder="What you worked on and how the pet responded" /></Field>
+    </>}
+  </fieldset>;
+}
+
+function PetEligibilityReview({ pet, store, ready, canWrite }: {
+  pet: Row; store: ReturnType<typeof useIndustryRecords>; ready: boolean; canWrite: boolean;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [decision, setDecision] = useState('cleared');
+  const reviews = store.records.filter(row => row.kind === 'eligibility_review' && row.data.petId === pet.id)
+    .sort((a,b) => s(b,'effectiveFrom').localeCompare(s(a,'effectiveFrom')));
+  if (!store.canManage) return null;
+  async function save(event: FormEvent<HTMLFormElement>) {
+    const f = fields(event);
+    try {
+      await store.create({kind:'eligibility_review',title:'Eligibility review',status:'recorded',data:{
+        petId:pet.id,decision,effectiveFrom:get(f,'effectiveFrom'),validThrough:decision==='cleared'?get(f,'validThrough'):null,
+        reviewNote:get(f,'reviewNote'),
+      }});
+      setAdding(false);
+    } catch { /* Keep the review draft for correction. */ }
+  }
+  return <details>
+    <summary>Private eligibility reviews</summary>
+    <div style={css.day}>
+      <p style={css.quiet}>The first review requires clearance for the booked date. A hold wins over a clearance on the same date and stays in effect until a later-dated review replaces it. Save only the decision and a short reference, not documents or medical details.</p>
+      {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding} onClick={()=>setAdding(!adding)}>Add eligibility review</button></div>}
+      {canWrite && adding && <form style={css.day} aria-label="Record eligibility review" onSubmit={event=>void save(event)}>
+        <div style={css.fields}>
+          <Field label="Eligibility decision"><select name="decision" style={css.input} value={decision} onChange={event=>setDecision(event.target.value)}><option value="cleared">Clear for visits</option><option value="hold">Place on hold</option></select></Field>
+          <Field label="Effective date"><input type="date" name="effectiveFrom" style={css.input} required /></Field>
+          {decision==='cleared' && <Field label="Clear through (inclusive)"><input type="date" name="validThrough" style={css.input} required /></Field>}
+        </div>
+        <Field label="Private review note"><textarea name="reviewNote" maxLength={500} style={css.input} required /></Field>
+        <div><button style={buttonStyles.primary} disabled={!ready}>Save eligibility review</button></div>
+      </form>}
+      {reviews.length===0 && <p style={css.quiet}>No reviews recorded yet.</p>}
+      {reviews.map(review=><article key={review.id} style={css.appointment}>
+        <strong>{s(review,'decision')==='cleared'?'Cleared':'On hold'} from {s(review,'effectiveFrom')}{review.data.validThrough?' through '+s(review,'validThrough'):''}</strong>
+        <p style={css.quiet}>{s(review,'reviewNote')}</p>
+      </article>)}
+    </div>
+  </details>;
+}
+
+function PetWorkerRoster({tenantId, store, ready, canWrite}: {
+  tenantId:string; store:ReturnType<typeof useIndustryRecords>; ready:boolean; canWrite:boolean;
+}) {
+  const [saving,setSaving]=useState(false);
+  const [notice,setNotice]=useState('');
+  if(!store.canManage)return null;
+  const qualifications=store.records.filter(row=>row.kind==='worker_qualification');
+  async function add(event:FormEvent<HTMLFormElement>){
+    const form=event.currentTarget, f=fields(event);
+    setNotice('');setSaving(true);
+    try {
+      const worker=await lookupPetWorker(tenantId,get(f,'email'));
+      if(!worker.name?.trim())throw new Error('Set the worker’s account name before qualifying them.');
+      await store.create({kind:'worker_qualification',title:worker.name.trim(),status:'qualified',data:{
+        workerId:worker.id,effectiveFrom:get(f,'effectiveFrom'),validThrough:get(f,'validThrough'),
+      }});
+      form.reset();
+    } catch(error){setNotice(error instanceof Error?error.message:'Could not confirm worker qualification.');}
+    finally{setSaving(false);}
+  }
+  return <details style={css.panel}>
+    <summary>Qualified worker roster</summary>
+    <p style={css.quiet}>Choose active workspace accounts by work email. Qualifications are dated, with no expansion of account access.</p>
+    {canWrite && <form aria-label="Qualify worker" style={css.day} onSubmit={event=>void add(event)}>
+      <div style={css.fields}>
+        <Field label="Worker work email"><input type="email" name="email" required style={css.input}/></Field>
+        <Field label="Qualifies from"><input type="date" name="effectiveFrom" required style={css.input}/></Field>
+        <Field label="Qualifies through"><input type="date" name="validThrough" required style={css.input}/></Field>
+      </div>
+      <div><button disabled={!ready||saving} style={buttonStyles.primary}>Qualify worker</button></div>
+    </form>}
+    {notice&&<p role="alert">{notice}</p>}
+    {!qualifications.length&&<p style={css.quiet}>No worker qualifications recorded.</p>}
+    {qualifications.map(row=><article key={row.id} style={css.appointment}>
+      <strong>{row.title} · {row.status==='qualified'?'Qualified':'Revoked'}</strong>
+      <span>{s(row,'effectiveFrom')} through {s(row,'validThrough')}</span>
+      {canWrite&&row.status==='qualified'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
+        onClick={()=>{if(window.confirm('Revoke this worker’s qualification? Their assigned visits will need review.'))void store.update(row,{status:'revoked'}).catch(()=>{});}}>Revoke qualification</button></div>}
+    </article>)}
+  </details>;
+}
+
+function PetRoomSetup({ store, ready, canWrite }: {
+  store: ReturnType<typeof useIndustryRecords>; ready: boolean; canWrite: boolean;
+}) {
+  const [adding,setAdding]=useState(false);
+  if(!store.canManage)return null;
+  const rooms=store.records.filter(row=>row.kind==='pet_room');
+  async function save(event: FormEvent<HTMLFormElement>) {
+    const f=fields(event), roomLabel=get(f,'roomLabel');
+    try {
+      await store.create({kind:'pet_room',title:roomLabel,status:'available',data:{
+        roomLabel,capacity:Number(get(f,'capacity')),turnaroundMinutes:Number(get(f,'turnaroundMinutes')),
+      }});
+      setAdding(false);
+    } catch { /* Keep the draft. */ }
+  }
+  return <details style={css.panel}>
+    <summary>Room capacity &amp; turnaround</summary>
+    <p style={css.quiet}>Choose a room on the booking form to reserve space. The turnaround applies after each visit. External locations don’t reserve a room.</p>
+    {canWrite&&<div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding} onClick={()=>setAdding(!adding)}>Add room</button></div>}
+    {canWrite&&adding&&<form aria-label="Set up a room" onSubmit={event=>void save(event)} style={css.day}>
+      <div style={css.fields}>
+        <Field label="Room name"><input name="roomLabel" minLength={2} maxLength={100} required style={css.input}/></Field>
+        <Field label="Simultaneous visits"><input type="number" min={1} max={20} step={1} defaultValue={1} name="capacity" required style={css.input}/></Field>
+        <Field label="Turnaround minutes"><input type="number" min={0} max={60} step={1} defaultValue={10} name="turnaroundMinutes" required style={css.input}/></Field>
+      </div>
+      <div><button style={buttonStyles.primary} disabled={!ready}>Save room</button></div>
+    </form>}
+    {!rooms.length&&<p style={css.quiet}>No rooms configured.</p>}
+    {rooms.map(room=><article key={room.id} style={css.appointment}>
+      <strong>{s(room,'roomLabel')} · {room.status==='available'?'Available':'Retired'}</strong>
+      <span>{s(room,'capacity')} simultaneous visit(s) · {s(room,'turnaroundMinutes')} minute turnaround</span>
+      {canWrite&&room.status==='available'&&<div><button type="button" disabled={!ready} style={buttonStyles.secondary}
+        onClick={()=>{if(window.confirm('Retire this room for future bookings?'))void store.update(room,{status:'retired'}).catch(()=>{});}}>Retire room</button></div>}
+    </article>)}
+  </details>;
+}
+
 export default function PetServiceOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const store = useIndustryRecords(slug, tenantId, canWrite);
+  const careDraft=usePetCareDraft(tenantId,canWrite);
   const [bookingPetId, setBookingPetId] = useState('');
+  const [bookingService,setBookingService]=useState('');
+  const [bookingDate,setBookingDate]=useState(localDate);
+  const [bookingWorker,setBookingWorker]=useState('');
+  const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
+  const agendaDateInput=useRef<HTMLInputElement>(null);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
+  const [agendaPet, setAgendaPet] = useState('');
   const [householdId, setHouseholdId] = useState('');
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
+  type FirstVisitStep='household'|'choose-household'|'pet';
+  const [firstVisit,setFirstVisit]=useState<{tenantId:string;step:FirstVisitStep;householdId?:string}|null>(null);
+  const [firstVisitError,setFirstVisitError]=useState('');
+  const [firstVisitFocus,setFirstVisitFocus]=useState<FirstVisitStep|'visit'|null>(null);
+  const householdNameInput=useRef<HTMLInputElement>(null),petNameInput=useRef<HTMLInputElement>(null);
+  const guidedHouseholdSelect=useRef<HTMLSelectElement>(null),bookingServiceInput=useRef<HTMLInputElement>(null);
+  const setupButton=useRef<HTMLButtonElement>(null);
+  const guide=firstVisit?.tenantId===tenantId?firstVisit:null;
   const [editingProfile, setEditingProfile] = useState<'household' | 'pet' | null>(null);
+  const [eligibilityTarget,setEligibilityTarget]=useState<(PetEligibilityTarget&{tenantId:string})|null>(null);
+  const selectedEligibility=eligibilityTarget?.tenantId===tenantId?eligibilityTarget:undefined;
+  const [inspecting,setInspecting]=useState<{id:string;version:number;roomId:string;date:string}|null>(null);
   const [editing, setEditing] = useState<{ id: string; kind: 'move' | 'complete' } | null>(null);
   const ready = !store.loading && !store.working;
   const households = store.records.filter(row => row.kind === 'household').sort((a, b) => a.title.localeCompare(b.title));
@@ -66,35 +261,138 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const household = households.find(row => row.id === householdId) ?? households[0];
   const householdPets = profiles.filter(row => row.data.householdId === household?.id);
   const pet = householdPets.find(row => row.id === petId) ?? householdPets[0];
+  const roomChoices=store.records.filter(row=>row.kind==='pet_room'&&row.status==='available');
+  const selectedRoom=roomChoices.find(row=>row.id===bookingRoom);
+  const workerChoices=store.records.filter(row=>row.kind==='worker_qualification'&&row.status==='qualified');
+  const selectedWorker=workerChoices.find(row=>row.id===bookingWorker);
   const bookings = store.records.filter(row => row.kind === 'service_booking');
+  const packageFreezes=store.records.filter(row=>row.kind==='package_freeze');
+  const packageAdjustments=store.records.filter(row=>row.kind==='package_adjustment');
   const packages = store.records.filter(row => row.kind === 'visit_package');
-  const bookingPet = profiles.find(p => p.id === bookingPetId) ?? pet;
+  const bookingPet = bookingPetId ? profiles.find(p => p.id === bookingPetId) : pet;
   const petHistory = bookings.filter(row => row.data.petId === pet?.id && ['completed', 'cancelled', 'no_show'].includes(row.status))
     .sort((a, b) => (s(b, 'date') + s(b, 'startTime')).localeCompare(s(a, 'date') + s(a, 'startTime')));
-  const staffKey = (row: Row) => s(row, 'staff').trim().replace(/\s+/g, ' ').toLowerCase();
-  const staffOptions = [...new Map(bookings.filter(row => staffKey(row)).map(row => [staffKey(row), s(row, 'staff')])).entries()]
-    .sort((a, b) => a[1].localeCompare(b[1]));
-  const selectedStaff = staffOptions.some(([key]) => key === agendaStaff) ? agendaStaff : '';
-  const activeVisits = bookings.filter(row => ['booked', 'arrived'].includes(row.status));
-  const nextVisit = activeVisits.filter(row => s(row, 'date') > day && (!selectedStaff || staffKey(row) === selectedStaff))
-    .sort((a, b) => s(a, 'date').localeCompare(s(b, 'date')))[0];
-  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (!selectedStaff || staffKey(row) === selectedStaff) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
+  const { keyFor: staffKey, options: staffOptions, labels: agendaStaffLabels } = buildPetAgendaStaff(
+    bookings, store.records.filter(row => row.kind === 'worker_qualification'),
+  );
+  const selectedStaff = agendaStaff;
+  const staffFilterUnavailable = Boolean(selectedStaff && !agendaStaffLabels.has(selectedStaff));
+  const bookingPetIds = new Set(bookings.map(row => s(row,'petId')));
+  const householdNames = new Map(households.map(row => [row.id,row.title]));
+  const petChoices = profiles.filter(row => bookingPetIds.has(row.id)).map(row => {
+    const householdName = householdNames.get(s(row,'householdId'));
+    return {id:row.id,label:householdName ? row.title + ' · ' + householdName : row.title};
+  }).sort((a,b)=>a.label.localeCompare(b.label)||a.id.localeCompare(b.id));
+  const petLabelCounts = new Map<string,number>();
+  for (const {label} of petChoices) petLabelCounts.set(label,(petLabelCounts.get(label)??0)+1);
+  const petLabelOrdinals = new Map<string,number>();
+  const agendaPetOptions = petChoices.map(({id,label})=>{
+    const ordinal = (petLabelOrdinals.get(label)??0)+1;
+    petLabelOrdinals.set(label,ordinal);
+    return {id,label:(petLabelCounts.get(label)??0)>1 ? label + ' (' + ordinal + ')' : label};
+  });
+  const petFilterUnavailable = Boolean(agendaPet && !petChoices.some(option=>option.id===agendaPet));
+  const matchesAgendaFilters = (row:Row) => (!selectedStaff || staffKey(row)===selectedStaff) &&
+    (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet));
+  const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
+    matchesAgendaFilters(row)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
+  const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
+  const nextBookedDay=bookedDays.find(value=>value>day);
+  function jumpAgendaDate(date:string){
+    setDay(date);setShowAllDays(false);
+    agendaDateInput.current?.focus();
+  }
+  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
+
+  function inspectEligibility(target:PetEligibilityTarget){
+    if(!canWrite||!store.canManage||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
+    if(target.request){
+      const current=petRequestEligibilityTarget(store.records,tenantId,target.request);
+      if(!current||current.id!==target.id||current.version!==target.version||current.date!==target.date)return;
+    }
+    setEligibilityTarget({tenantId,...target});
+    requestAnimationFrame(()=>{if(getActiveTenantId()===tenantId)document.getElementById('pet-eligibility-queue')?.focus();});
+  }
+
+  function inspectRoomBooking(id:string,version:number,roomId:string,date:string){
+    const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
+      row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
+    if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
+    setEditing(null);setDay(date);setShowAllDays(false);setShowRecorded(true);setAgendaStaff('');setAgendaPet('');
+    setInspecting({id,version,roomId,date});
+  }
+  useEffect(()=>{
+    if(!inspecting||!store.canManage||store.loading||store.working||store.refreshRequired)return;
+    const row=agenda.find(row=>row.id===inspecting.id&&row.version===inspecting.version&&
+      row.data.date===inspecting.date&&row.data.roomId===inspecting.roomId);
+    if(!row)return;
+    const target=document.getElementById('pet-agenda-booking-'+row.id);
+    target?.focus();
+    setInspecting(null);
+  },[inspecting,day,showRecorded,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
+
+  const setupReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
+  const activeHouseholds=households.filter(row=>row.tenantId===tenantId&&row.status==='active');
+  const pinnedHouseholdMissing=guide?.step==='pet'&&!activeHouseholds.some(row=>row.id===guide.householdId);
+  useEffect(()=>{
+    if(!ready||!firstVisitFocus||getActiveTenantId()!==tenantId)return;
+    const target=firstVisitFocus==='household'?householdNameInput.current:firstVisitFocus==='choose-household'?guidedHouseholdSelect.current:
+      firstVisitFocus==='pet'?petNameInput.current:bookingServiceInput.current;
+    if(target){target.focus();setFirstVisitFocus(null);}
+  },[firstVisitFocus,ready,tenantId]);
+  function prepareBooking(id:string){
+    setBookingPetId(id);setBookingDate(day);setBookingService('');setBookingWorker('');setBookingRoom('');setAdding('visit');
+  }
+  function beginFirstPet(id:string){
+    if(!setupReady||getActiveTenantId()!==tenantId||!activeHouseholds.some(row=>row.id===id))return;
+    setHouseholdId(id);setPetId('');setEditingProfile(null);
+    setFirstVisit({tenantId,step:'pet',householdId:id});setAdding('pet');setFirstVisitFocus('pet');
+  }
+  function startFirstVisit(){
+    if(!setupReady||guide||profiles.length||getActiveTenantId()!==tenantId)return;
+    setFirstVisitError('');setEditingProfile(null);
+    if(activeHouseholds.length===1){beginFirstPet(activeHouseholds[0].id);return;}
+    if(activeHouseholds.length>1){
+      setFirstVisit({tenantId,step:'choose-household'});setAdding(null);setFirstVisitFocus('choose-household');return;
+    }
+    setFirstVisit({tenantId,step:'household'});setAdding('household');setFirstVisitFocus('household');
+  }
+  function clearGuide(){
+    setFirstVisit(null);setFirstVisitError('');setFirstVisitFocus(null);
+  }
+  function cancelGuide(){
+    clearGuide();setAdding(null);
+    requestAnimationFrame(()=>setupButton.current?.focus());
+  }
 
   async function addHousehold(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
     try {
       const saved = await store.create({ kind: 'household', title: get(f, 'name'), status: 'active', data: { handoff: get(f, 'handoff') } });
-      setHouseholdId(saved.id); setPetId(''); setAdding(null);
+      if(guide?.step==='household'){
+        if(getActiveTenantId()!==tenantId||saved.kind!=='household'||saved.status!=='active'||saved.title!==get(f,'name')){
+          clearGuide();setAdding(null);setFirstVisitError('Could not confirm the first household. Refresh before adding a pet.');return;
+        }
+        setFirstVisit({tenantId,step:'pet',householdId:saved.id});setAdding('pet');setFirstVisitFocus('pet');
+      }else setAdding(null);
+      setHouseholdId(saved.id);setPetId('');
     } catch { /* Do not erase an unconfirmed save. */ }
   }
   async function addPet(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
-    if (!household) return;
+    if(!household||(guide?.step==='pet'&&(pinnedHouseholdMissing||household.id!==guide.householdId)))return;
     try {
       const saved = await store.create({ kind: 'pet_profile', title: get(f, 'name'), status: 'active', data: { householdId: household.id, species: get(f, 'species'), handling: get(f, 'handling') } });
-      setPetId(saved.id); setAdding(null);
+      if(guide?.step==='pet'){
+        if(getActiveTenantId()!==tenantId||saved.kind!=='pet_profile'||saved.status!=='active'||
+          saved.title!==get(f,'name')||saved.data.householdId!==guide.householdId){
+          clearGuide();setAdding(null);setFirstVisitError('Could not confirm this pet in the intended household. Refresh before booking.');return;
+        }
+        clearGuide();prepareBooking(saved.id);setFirstVisitFocus('visit');
+      }else setAdding(null);
+      setPetId(saved.id);
     } catch { /* Keep the draft. */ }
   }
   async function saveHousehold(event: FormEvent<HTMLFormElement>) {
@@ -119,10 +417,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     if (!profiles.some(person => person.id === chosen)) return;
     try {
       await store.create({ kind: 'service_booking', title: get(f, 'service'), status: 'booked', data: {
-        petId: chosen, packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
-        staff: get(f, 'staff'), location: get(f, 'location'), instruction: get(f, 'instruction'), followUp: '',
+        petId: chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}), packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
+        staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setAdding(null);
+      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -135,24 +433,44 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   async function moveVisit(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
     try {
-      await store.update(row, { data: { ...row.data, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
+      const replacement=workerChoices.find(worker=>worker.id===get(f,'workerReplacement'));
+      const room=roomChoices.find(room=>room.id===get(f,'roomReplacement'));
+      await store.update(row, { data: { ...row.data, ...(replacement?{staff:replacement.title,workerQualificationId:replacement.id}:{}), ...(room?{location:s(room,'roomLabel'),roomId:room.id}:{}), date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')) } });
       setDay(get(f, 'date')); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
   async function complete(event: FormEvent<HTMLFormElement>, row: Row) {
     const f = fields(event);
+    if(!await careDraft.checkBeforeSubmit(row))return;
     try {
-      await store.update(row, { status: 'completed', data: { ...row.data, followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework') } });
+      await store.update(row, { status: 'completed', data: { ...row.data, ...careChecklistSubmission(f), followUp: get(f, 'followUp'), ownerHomework: get(f, 'ownerHomework'), ...(f.has('includeReport') ? { careOutcome: get(f, 'careOutcome'), ownerSummary: get(f, 'ownerSummary'), ...(get(f,'homeworkEditionId')?{homeworkEditionId:get(f,'homeworkEditionId')}: {}) } : {}), ...(get(f,'trainingGoalId')?{trainingGoalId:get(f,'trainingGoalId'),
+        observedAttempts:Number(get(f,'observedAttempts')),observedSuccesses:Number(get(f,'observedSuccesses')),
+        shareProgress:f.has('includeReport')&&f.has('shareProgress')}: {}) } });
+      careDraft.clearAfterCompletion(row);
       setShowRecorded(true); setEditing(null);
     } catch { /* Keep the draft. */ }
   }
 
   return <section aria-label="Pet Service Operations" style={css.shell}>
     <div style={css.row}>
-      {canWrite && <button style={buttonStyles.primary} type="button" disabled={!ready || profiles.length === 0} aria-expanded={adding === 'visit'} onClick={() => {setBookingPetId(pet?.id??''); setAdding(adding === 'visit' ? null : 'visit');}}>Book service</button>}
-      <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={store.reload}>Refresh</button>
-      {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Add a household and pet to schedule the first visit.</p>}
+      {canWrite && (profiles.length>0?<button style={buttonStyles.primary} type="button" disabled={!ready} aria-expanded={adding === 'visit'}
+        onClick={()=>{clearGuide();if(adding==='visit')setAdding(null);else prepareBooking(pet?.id??'');}}>Book service</button>:
+        <button ref={setupButton} style={{...buttonStyles.primary,minHeight:44}} type="button" disabled={!setupReady||!!guide}
+          onClick={startFirstVisit}>Set up first visit</button>)}
+      <button style={buttonStyles.secondary} disabled={!ready} type="button" onClick={()=>{if(guide)cancelGuide();store.reload();}}>Refresh</button>
+      {canWrite&&guide&&<button style={buttonStyles.secondary} type="button" disabled={store.working} onClick={cancelGuide}>Cancel first-visit setup</button>}
+      {canWrite && profiles.length === 0 && !store.loading && <p style={css.quiet}>Start with a household and its pet. No appointment is booked until you save it.</p>}
     </div>
+    {canWrite&&guide?.step==='choose-household'&&<section style={css.panel} aria-label="Choose a household for first-visit setup">
+      <Field label="Household for first pet"><select ref={guidedHouseholdSelect} value="" style={css.input} disabled={!setupReady}
+        onChange={event=>beginFirstPet(event.currentTarget.value)}>
+        <option value="" disabled>Choose the exact household</option>
+        {activeHouseholds.map(row=><option key={row.id} value={row.id}>{row.title}
+          {activeHouseholds.filter(other=>other.title===row.title).length>1?' · '+row.id.slice(-6):''}</option>)}
+      </select></Field>
+    </section>}
+    {firstVisitError&&<p role="alert">{firstVisitError}</p>}
+    {pinnedHouseholdMissing&&<p role="alert">The selected household is no longer available. Cancel first-visit setup and refresh before adding a pet.</p>}
     {(store.error || store.mutationError) && <p role="alert">{store.error || store.mutationError}</p>}{store.loading && <p role="status">Loading the service agenda…</p>}
 
     {canWrite && adding === 'visit' && <form style={css.panel} onSubmit={book} aria-label="Book service">
@@ -160,13 +478,24 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <div style={css.fields}>
         <Field label="Pet and household"><select name="pet" value={bookingPet?.id ?? ''} onChange={e=>setBookingPetId(e.target.value)} required style={css.input}><option value="" disabled>Pick a pet</option>{profiles.map(row =>
           <option value={row.id} key={row.id}>{row.title} · {households.find(h => h.id === row.data.householdId)?.title ?? 'Household unavailable'}</option>)}</select></Field>
-        <VisitPackagePicker key={bookingPet?.id} petId={bookingPet?.id??''} packages={packages} bookings={bookings}/>
-        <Field label="Service"><input name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
-        <Field label="Visit date"><input name="date" type="date" defaultValue={day} required style={css.input} /></Field>
+        <Field label="Visit service category"><select name="serviceType" value={bookingService} style={css.input} onChange={event=>setBookingService(event.target.value)}>
+          <option value="">Other or unclassified</option>{Object.entries(petVisitServices).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></Field>
+        <VisitPackagePicker petId={bookingPet?.id??''} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes}
+          date={bookingDate} service={bookingService} manager={store.canManage}/>
+        <Field label="Service"><input ref={bookingServiceInput} name="service" required minLength={2} maxLength={160} style={css.input} placeholder="Private training lesson" /></Field>
+        <Field label="Visit date"><input name="date" type="date" value={bookingDate} onChange={event=>setBookingDate(event.target.value)} required style={css.input} /></Field>
         <Field label="Local start time"><input name="start" type="time" required style={css.input} /></Field>
         <Field label="Duration in minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={45} required style={css.input} /></Field>
-        <Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>
-        <Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>
+        {store.canManage&&workerChoices.length>0&&<Field label="Qualified account"><select value={bookingWorker} onChange={event=>setBookingWorker(event.target.value)} style={css.input}>
+          <option value="">Use a legacy named worker</option>
+          {workerChoices.map(worker=><option key={worker.id} value={worker.id}>{worker.title} · through {s(worker,'validThrough')}</option>)}
+        </select></Field>}
+        {!selectedWorker&&<Field label="Assigned staff member"><input name="staff" required maxLength={100} style={css.input} /></Field>}
+        {roomChoices.length>0&&<Field label="Reserve room"><select value={bookingRoom} style={css.input} onChange={event=>setBookingRoom(event.target.value)}>
+          <option value="">Use an external location</option>
+          {roomChoices.map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
+        </select></Field>}
+        {!selectedRoom&&<Field label="Service location"><input name="location" required maxLength={140} style={css.input} /></Field>}
       </div>
       <Field label="Service handoff (optional)"><textarea name="instruction" maxLength={600} style={css.input} /></Field>
       <p style={css.quiet}>The agenda checks saved visits for conflicts with the same pet or named staff member. Confirm staff availability separately. If you select a package, booking reserves one credit and completion uses it. No notification is sent.</p>
@@ -177,44 +506,113 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
-          <Field label="Agenda date"><input style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
-          {staffOptions.length > 0 && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
-            <option value="">All staff</option>{staffOptions.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
+          {(staffOptions.length > 0 || staffFilterUnavailable) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
+            <option value="">All staff</option>
+            {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
+            {staffOptions.map(({key,label}) => <option key={key} value={key}>{label}</option>)}
+          </select></Field>}
+          {(agendaPetOptions.length > 0 || petFilterUnavailable) && <Field label="Pet filter"><select style={{...css.input,minHeight:44}} value={agendaPet} onChange={event => setAgendaPet(event.target.value)}>
+            <option value="">All pets</option>
+            {petFilterUnavailable && <option value={agendaPet} disabled>Previously selected pet (no visits)</option>}
+            {agendaPetOptions.map(({id,label}) => <option key={id} value={id}>{label}</option>)}
           </select></Field>}
         </div>
         <div style={css.row}>
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setShowAllDays(value => !value)}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
-          {!showAllDays && nextVisit && <button type="button" style={buttonStyles.secondary} onClick={() => setDay(s(nextVisit, 'date'))}>Next booked day: {s(nextVisit, 'date')}</button>}
+          <button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
+          {!showAllDays&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous booked day: {previousBookedDay}</button>}
+          {!showAllDays&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
-        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match this date and staff filter.</p>}
+        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);
             const parent = households.find(h => h.id === profile?.data.householdId);
-            return <article key={row.id} style={css.appointment} aria-label={row.title}>
+            return <article key={row.id} id={'pet-agenda-booking-'+row.id} tabIndex={-1} style={css.appointment} aria-label={row.title}>
               <div style={css.row}><strong>{s(row, 'startTime')} · {row.title}</strong><span style={css.badge}>{visitState[row.status]}</span></div>
               <p style={css.quiet}>{profile?.title ?? 'Pet unavailable'}{parent ? ' · ' + parent.title : ''} · {s(row, 'duration')} min</p>
-              <p style={css.quiet}>{s(row, 'staff')} · {s(row, 'location')}</p>
+              <p style={css.quiet}>{agendaStaffLabels.get(staffKey(row)) ?? 'Unassigned staff'} · {s(row, 'location')}</p>
               {row.data.packageId&&packages.filter(p=>p.id===row.data.packageId).map(p=><span key={p.id} style={css.badge}>{p.title} · Credit {creditState(p,row)}</span>)}
+              {row.data.visitSeriesId&&<p style={css.quiet}>Weekly series occurrence · originally {row.data.seriesOriginalDate}</p>}
+              {row.data.workerQualificationId && <p style={css.quiet}>Only the qualified assigned account can check in and complete this visit.</p>}
+              {canWrite&&store.canManage&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
+                <PetDispatchFromVisit key={tenantId+':'+row.id+':'+row.version} row={row} store={store} ready={ready}/>}
               {row.data.instruction && <p style={css.quiet}>Service handoff: {s(row, 'instruction')}</p>}
+              {canWrite&&row.status==='booked'&&typeof row.data.workerQualificationId==='string'&&
+                typeof row.data.instruction==='string'&&row.data.instruction.trim()&&
+                <PetBookedHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} id={row.id}
+                  version={row.version} ready={ready&&!store.refreshRequired}/>}
               {profile?.data.handling && <p style={css.quiet}>Handling: {s(profile, 'handling')}</p>}
               {row.data.followUp && <p style={css.quiet}>Staff follow-up: {s(row, 'followUp')}</p>}
+              {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
+                <PetCareCorrection key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                  ready={ready&&!store.refreshRequired}/>}
+              {canWrite&&row.status==='completed'&&row.data.careRecordedAt&&row.data.workerQualificationId&&
+                (row.data.careWater==='needs_followup'||row.data.careCondition==='needs_followup')&&
+                <PetCompletedCareHandoff key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version} ready={ready}/>}
               {canWrite && row.status === 'booked' && <div style={css.row}>
                 <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => void changeVisit(row, 'arrived')}>Check in</button>
+                {store.canManage&&<button type="button" disabled={!ready||store.refreshRequired} style={buttonStyles.secondary}
+                  onClick={()=>inspectEligibility({id:row.id,version:row.version,date:s(row,'date')})}>Review this visit’s eligibility</button>}
+                {(!row.data.workerQualificationId||store.canManage)&&<>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => setEditing({ id: row.id, kind: 'move' })}>Reschedule</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Record this visit as a no-show?' + (row.data.packageId ? (packages.find(p=>p.id===row.data.packageId)?.data.noShowPolicy==='consume'?' This uses one package credit.':' This releases the reserved credit.') : ''))) void changeVisit(row, 'no_show'); }}>No-show</button>
                 <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={() => { if (window.confirm('Cancel this visit? It will stay in the visit history.')) void changeVisit(row, 'cancelled'); }}>Cancel visit</button>
+                </>}
               </div>}
-              {canWrite && row.status === 'arrived' && <div><button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button></div>}
+              {canWrite&&row.status==='arrived'&&row.data.workerQualificationId&&row.data.actualArrivedAt&&
+                <PetVisitContactReveal key={tenantId+':'+row.id+':'+row.version} tenantId={tenantId} visitId={row.id} version={row.version}
+                  ready={ready&&!store.refreshRequired}/>}
+              {canWrite && row.status === 'arrived' && <div style={css.row}>
+                <button type="button" disabled={!ready} style={buttonStyles.primary} onClick={() => setEditing({ id: row.id, kind: 'complete' })}>Record completion</button>
+                {careDraft.trusted(row)&&!(editing?.id===row.id&&editing.kind==='complete')&&
+                  <button type="button" disabled={!ready||store.refreshRequired||careDraft.checking} style={buttonStyles.secondary}
+                    onClick={()=>{setEditing({id:row.id,kind:'complete'});void careDraft.restart(row);}}>Check for a saved checklist</button>}
+              </div>}
               {canWrite && row.status === 'booked' && editing?.id === row.id && editing.kind === 'move' && <form key={row.version} style={css.day} aria-label="Reschedule visit" onSubmit={event => void moveVisit(event, row)}>
                 <div style={css.fields}><Field label="New visit date"><input name="date" type="date" defaultValue={s(row, 'date')} required style={css.input} /></Field><Field label="New local time"><input name="start" type="time" defaultValue={s(row, 'startTime')} required style={css.input} /></Field><Field label="Minutes"><input name="duration" type="number" min={5} max={480} step={1} defaultValue={s(row, 'duration')} required style={css.input} /></Field></div>
+                {roomChoices.length>0&&<Field label="Move visit to room"><select name="roomReplacement" style={css.input}>
+                  <option value="">Keep current location</option>
+                  {roomChoices.filter(room=>room.id!==row.data.roomId).map(room=><option key={room.id} value={room.id}>{s(room,'roomLabel')}</option>)}
+                </select></Field>}
+                {store.canManage&&roomChoices.length>0&&<PetRescheduleRoomCheck key={tenantId+':'+row.id+':'+row.version}
+                  tenantId={tenantId} id={row.id} version={row.version} currentRoom={typeof row.data.roomId==='string'?row.data.roomId:undefined}
+                  ready={ready&&!store.refreshRequired}/>}
+                {store.canManage&&workerChoices.length>0&&<Field label="Replace with qualified worker"><select name="workerReplacement" style={css.input}>
+                  <option value="">Keep current assignment</option>
+                  {workerChoices.filter(worker=>worker.id!==row.data.workerQualificationId).map(worker=><option value={worker.id} key={worker.id}>{worker.title}</option>)}
+                </select></Field>}
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Save new time</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
               {canWrite && row.status === 'arrived' && editing?.id === row.id && editing.kind === 'complete' && <form style={css.day} aria-label="Complete visit" onSubmit={event => void complete(event, row)}>
                 <Field label="Follow-up for staff"><textarea name="followUp" required maxLength={600} style={css.input} placeholder="Practice to review next visit, or None needed" /></Field>
                 <Field label="At-home practice for the pet owner (optional)"><textarea name="ownerHomework" maxLength={1200} style={css.input} placeholder="What to practice, how often, and when to stop" /></Field>
-                <p style={css.quiet}>Only this optional practice note, the pet name, and the visit date go into the downloadable handout. Nothing is sent automatically.</p>
+                <VisitReportFields assigned={Boolean(row.data.workerQualificationId)} recovered={careDraft.forVisit(row)} materials={currentPetHomework(store.records).filter(item=>item.status==='approved')} goals={store.records.filter(goal=>goal.kind==='training_goal'&&goal.status==='working'&&goal.data.petId===row.data.petId)}/>
+                {careDraft.trusted(row)&&<section aria-label="Interrupted checklist recovery" style={css.day}>
+                  <p style={css.quiet}>Only the three checklist choices can be kept. Keep them in this tab, or secure them on this browser for up to 20 minutes with a verified session. Notes and sharing choices are not kept.</p>
+                  <div style={css.row}>
+                    <button type="button" style={buttonStyles.secondary} onClick={event=>{
+                      const form=event.currentTarget.form;
+                      if(form)careDraft.save(row,new FormData(form));
+                    }}>Keep checklist in this tab</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary} onClick={event=>{
+                      if(event.currentTarget.form)void careDraft.restart(row,new FormData(event.currentTarget.form));
+                    }}>Secure choices for restart</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                      onClick={()=>void careDraft.restart(row)}>Recover saved checklist</button>
+                    <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                      onClick={()=>void careDraft.discardRestart()}>Discard browser copy</button>
+                    {careDraft.matching(row)&&<>
+                      <button type="button" disabled={careDraft.checking} style={buttonStyles.secondary}
+                        onClick={()=>void careDraft.restore(row)}>Recover checklist</button>
+                      <button type="button" style={buttonStyles.secondary} onClick={()=>careDraft.discard(row)}>Discard kept choices</button>
+                    </>}
+                  </div>
+                  {careDraft.message&&<p role="status">{careDraft.message}</p>}
+                </section>}
+                <p style={css.quiet}>The practice handout is separate. The owner report includes the pet name, date, outcome, shared summary, and any selected goal measurement. Nothing is sent automatically.</p>
                 <div style={css.row}><button disabled={!ready} style={buttonStyles.primary}>Complete visit</button><button style={buttonStyles.secondary} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
               </form>}
             </article>;
@@ -224,15 +622,15 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
 
       <section style={css.panel} aria-label="Households and pets">
         <header style={css.row}><h2 style={{ margin: 0, flex: 1 }}>Households &amp; pets</h2>
-          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'household'} onClick={() => setAdding(adding === 'household' ? null : 'household')}>Add household</button>}
+          {canWrite && <button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'household'} onClick={()=>{clearGuide();setAdding(adding==='household'?null:'household');}}>Add household</button>}
         </header>
         {canWrite && adding === 'household' && <form style={css.day} onSubmit={addHousehold} aria-label="Add household">
-          <Field label="Household name"><input name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
+          <Field label="Household name"><input ref={householdNameInput} name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
           <Field label="Scheduling handoff (optional)"><textarea name="handoff" maxLength={400} style={css.input} /></Field>
           <div><button disabled={!ready} style={buttonStyles.primary}>Save household</button></div>
         </form>}
         {household ? <>
-          <Field label="Household"><select style={css.input} value={household.id} onChange={event => { setHouseholdId(event.target.value); setPetId(''); setEditingProfile(null); if (adding === 'pet') setAdding(null); }}>
+          <Field label="Household"><select style={css.input} value={household.id} onChange={event => { clearGuide(); setHouseholdId(event.target.value); setPetId(''); setEditingProfile(null); if (adding === 'pet') setAdding(null); }}>
             {households.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
           </select></Field>
           {household.data.handoff && <p style={css.quiet}>{s(household, 'handoff')}</p>}
@@ -242,9 +640,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             <Field label="Scheduling handoff (optional)"><textarea name="handoff" maxLength={400} defaultValue={s(household, 'handoff')} style={css.input} /></Field>
             <div><button disabled={!ready} style={buttonStyles.primary}>Save household changes</button></div>
           </form>}
-          {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'pet'} onClick={() => setAdding(adding === 'pet' ? null : 'pet')}>Add pet to household</button></div>}
-          {canWrite && adding === 'pet' && <form key={household.id} style={css.day} onSubmit={addPet} aria-label="Add pet">
-            <Field label="Pet name"><input name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
+          {canWrite && <div><button type="button" style={buttonStyles.secondary} disabled={!ready} aria-expanded={adding === 'pet'} onClick={()=>{clearGuide();setAdding(adding==='pet'?null:'pet');}}>Add pet to household</button></div>}
+          {canWrite && adding === 'pet' && !pinnedHouseholdMissing && <form key={household.id} style={css.day} onSubmit={addPet} aria-label="Add pet">
+            <Field label="Pet name"><input ref={petNameInput} name="name" minLength={2} maxLength={160} required style={css.input} /></Field>
             <Field label="Species"><select name="species" style={css.input}><option>Dog</option><option>Cat</option><option>Other</option></select></Field>
             <Field label="Handling handoff (optional)"><textarea name="handling" maxLength={500} style={css.input} placeholder="Use side gate, allow a quiet entry" /></Field>
             <div><button disabled={!ready} style={buttonStyles.primary}>Save pet</button></div>
@@ -252,7 +650,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {householdPets.length > 0 && <div style={css.row}>{householdPets.map(row => <button key={row.id} type="button" style={buttonStyles.secondary} aria-pressed={pet?.id === row.id} onClick={() => { setPetId(row.id); setEditingProfile(null); }}>{row.title}</button>)}</div>}
           {pet ? <div style={css.appointment}><strong>{pet.title} · {s(pet, 'species')}</strong><p style={css.quiet}>{s(pet, 'handling') || 'No handling handoff recorded.'}</p>
             <p style={css.quiet}>{petHistory.filter(row => row.status === 'completed').length} completed visits</p>
-            <PetPackageWallet key={pet.id} pet={pet} packages={packages} bookings={bookings} store={store} canWrite={canWrite}/>
+            <PetTrainingGoals key={'goal-'+pet.id} store={store} pet={pet} canWrite={canWrite} ready={ready}/>
+            <PetEligibilityReview key={pet.id} pet={pet} store={store} ready={ready} canWrite={canWrite}/>
+            <PetPackageWallet key={pet.id} tenantId={tenantId} pet={pet} packages={packages} bookings={bookings} adjustments={packageAdjustments} freezes={packageFreezes} store={store} canWrite={canWrite}/>
             {petHistory.some(row => row.status === 'completed' && row.data.ownerHomework) && <details>
               <summary>At-home practice handouts</summary>
               <p style={css.quiet}>Review a saved note before downloading it to share. Staff follow-up is not included.</p>
@@ -262,6 +662,39 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
                 <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadHomework(pet.title, s(row, 'date'), s(row, 'ownerHomework'))}>Download practice note</button></div>
               </article>)}
             </details>}
+            {petHistory.some(row => row.status === 'completed' && row.data.ownerSummary && outcomeLabel(s(row, 'careOutcome'))) && <details>
+              <summary>Owner visit reports</summary>
+              <p style={css.quiet}>Review the summary before sharing. Staff notes and handling instructions are not included.</p>
+              {petHistory.filter(row => row.status === 'completed' && row.data.ownerSummary && outcomeLabel(s(row, 'careOutcome'))).map(row => {
+                const visitDate = s(row, 'date');
+                const outcome = outcomeLabel(s(row, 'careOutcome'));
+                const summary = s(row, 'ownerSummary');
+                const measurement=row.data.shareProgress===true&&row.data.goalLabelSnapshot?
+                  ['Training progress: ',s(row,'goalLabelSnapshot'),' · ',s(row,'observedSuccesses'),' of ',s(row,'observedAttempts'),' successful attempts'].join(''):'';
+
+                const care=row.data.shareCareChecklist===true?careChecklistText(row.data):'';
+                const practice=row.data.homeworkLabelSnapshot?[
+                  'At-home practice: '+s(row,'homeworkLabelSnapshot')+' (edition '+s(row,'homeworkRevisionSnapshot')+')',
+                  s(row,'homeworkInstructionsSnapshot'),
+                  ...(s(row,'homeworkVideoSnapshot')?['Public video reference: '+s(row,'homeworkVideoSnapshot')]:[])
+                ].join('\n'):'';
+                return <article key={row.id} style={css.day} aria-label={'Visit report from ' + visitDate}>
+                  <strong>{visitDate} · {outcome}</strong>
+                  <p style={{ ...css.quiet, whiteSpace: 'pre-wrap' }}>{summary}</p>
+                  {measurement&&<p style={css.quiet}>{measurement}</p>}
+                  {care&&<p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{care}</p>}
+                  {practice&&<p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{practice}</p>}
+                  <div><button type="button" style={buttonStyles.secondary} onClick={() => downloadText('pet-visit-' + visitDate + '.txt',
+                    ['Visit report for ', pet.title, '\nVisit date: ', visitDate, '\nOutcome: ', outcome, '\n\n', summary, '\n', measurement?'\n'+measurement+'\n':'',practice?'\n'+practice+'\n':'',care?'\n'+care+'\n':''].join(''))}>Download owner report</button></div>
+                </article>;
+              })}
+            </details>}
+            {petHistory.some(row=>row.status==='completed'&&row.data.careRecordedAt)&&<details><summary>Internal care checklist history</summary>
+              {petHistory.filter(row=>row.status==='completed'&&row.data.careRecordedAt).map(row=><article key={row.id} aria-label={'Care checklist from '+s(row,'date')} style={css.day}>
+                <strong>{s(row,'date')} · {row.title} · {s(row,'staff')}</strong>
+                <p style={{...css.quiet,whiteSpace:'pre-wrap'}}>{careChecklistText(row.data)}</p>
+                <p style={css.quiet}>{row.data.shareCareChecklist===true?'Included in owner report':'Internal checklist only'}</p>
+              </article>)}</details>}
             {petHistory.length > 0 && <details><summary>Recent visit history</summary><ul>
               {petHistory.slice(0, 5).map(row => <li key={row.id}>{s(row, 'date')} · {row.title} · {visitState[row.status]}{row.data.followUp ? ' · ' + s(row, 'followUp') : ''}</li>)}
             </ul></details>}
@@ -276,5 +709,31 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         </> : <p style={css.quiet}>No households recorded.</p>}
       </section>
     </div>
+    <section aria-label="Additional service tools" style={css.shell}>
+      <h2 style={{margin:0}}>Additional service tools</h2>
+      <PetHomeworkHandoff key={'homework-handoff:' + tenantId} tenantId={tenantId} store={store} ready={ready} canWrite={canWrite}/>
+      <PetHomeworkLibrary store={store} canWrite={canWrite} ready={ready}/>
+      {store.canManage&&canWrite&&<PetContactManager key={'contact-manager:' + tenantId} tenantId={tenantId} households={households} pets={profiles} ready={ready&&!store.refreshRequired}/>}
+      <PetHouseholdIntake store={store} households={households} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetEligibilityDesk key={'eligibility:'+tenantId+':'+(selectedEligibility?selectedEligibility.id+':'+selectedEligibility.version+':'+(selectedEligibility.request?.id??'agenda')+':'+(selectedEligibility.request?.version??0):'range')}
+        store={store} tenantId={tenantId} defaultDay={day} canWrite={canWrite} ready={ready&&!store.refreshRequired}
+        target={selectedEligibility} onClearTarget={()=>setEligibilityTarget(null)}/>
+      <PetStaffRequestIntake key={'staff-request-intake:' + tenantId} tenantId={tenantId} store={store} canWrite={canWrite} onCheckEligibility={inspectEligibility}/>
+      <PetWorkerCoverage key={'worker-coverage:' + tenantId} tenantId={tenantId} defaultDay={day} store={store} canWrite={canWrite}/>
+      <PetVisitDispatch key={`dispatch-${tenantId}`} store={store} ready={ready} canWrite={canWrite}/>
+      <PetPrivateVisitSeries store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassSeries store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassGraduationDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetClassMakeupDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetGroupClasses tenantId={tenantId} store={store} pets={profiles} canWrite={canWrite} ready={ready}/>
+      <PetRoomSetup store={store} canWrite={canWrite} ready={ready}/>
+      <PetMigrationPreview tenantId={tenantId} canManage={store.canManage}/>
+      <PetReminderReview store={store} canWrite={canWrite} ready={ready}/>
+      <PetRoomUsageReport store={store} defaultDay={day} onInspect={inspectRoomBooking}/>
+      <PetVisitTimeReview store={store} defaultDay={day} canWrite={canWrite}/>
+      <PetVisitInvoiceDesk store={store} ready={ready} canWrite={canWrite}/>
+      <PetWorkerTimeOff store={store} ready={ready} canWrite={canWrite}/>
+      <PetWorkerRoster tenantId={tenantId} store={store} canWrite={canWrite} ready={ready}/>
+    </section>
   </section>;
 }
