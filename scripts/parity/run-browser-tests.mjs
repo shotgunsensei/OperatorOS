@@ -203,6 +203,8 @@ try {
       'e2e/church-staffing-closeout-followup.spec.ts',
       'e2e/church-volunteer-role-brief.spec.ts',
       'e2e/church-free-event-capacity-exact-host.spec.ts',
+      'e2e/church-free-event-readiness.spec.ts',
+      'e2e/church-free-event-opening-reserve.spec.ts',
       'e2e/church-roster-capability-refresh.spec.ts',
       'e2e/church-declined-role-shortcut.spec.ts',
       'e2e/permit-capability-refresh.spec.ts',

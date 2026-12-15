@@ -24,7 +24,7 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
     openingDuty:'Opening duty',coverageId:'duty',coverageVersion:3,deskPlan:'alternate-desk-verified'};
   const digest='b'.repeat(64),receipt={id:'internal-release',checks,recordedAt:'2027-12-05T14:00:00Z'};
   const replacementReceipt={id:'reserve-receipt',newCoverageVersion:4,coverageReceiptId:'coverage-history'};
-  let releases=0;
+  let releases=0, latestMode:'wrong-event'|'older-revision'|'current'='wrong-event';
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -51,7 +51,10 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
     }
     if(url.pathname===target+'/latest'){
       expect(method).toBe('GET');
-      return route.fulfill({json:{receipt,current:!releases,...(releases?{reason:'The opening duty changed.',replacementReceipt}:{} )}});
+      const known=latestMode==='wrong-event'?{...checks,eventId:'another-event',room:'Unrelated room'}:
+        latestMode==='older-revision'?{...checks,eventVersion:1}:checks;
+      return route.fulfill({json:{receipt:{...receipt,checks:known},current:!releases,
+        ...(releases?{reason:'The opening duty changed.',replacementReceipt}:{})}});
     }
     if(method!=='GET')throw new Error('No other event record should be modified.');
     return route.abort();
@@ -63,8 +66,19 @@ test('Phone event manager explicitly assigns a qualified reserve and reopens the
   await page.getByRole('button',{name:/Volunteer roster/}).click();
   await page.getByText('Free events and waitlists',{exact:true}).click();
   await page.getByText('Internal event readiness and opening handoff',{exact:true}).click();
-  await page.getByRole('button',{name:'Check latest internal release',exact:true}).click();
+  const latest=page.getByRole('button',{name:'Check latest internal release',exact:true});
   const form=page.getByRole('form',{name:'Review adult opening reserve'});
+  await latest.click();
+  await expect(page.getByRole('alert')).toContainText('The readiness receipt did not match this event.');
+  await expect(page.getByText(/Unrelated room/)).toHaveCount(0);
+  await expect(form).toHaveCount(0);
+  latestMode='older-revision';
+  await latest.click();
+  await expect(page.getByText(/Earlier readiness is no longer current.*internal-release/)).toBeVisible();
+  await expect(form).toHaveCount(0);
+  latestMode='current';
+  await latest.click();
+  await expect(form).toBeVisible();
   await form.getByRole('combobox',{name:/^Adult reserve roster entry/}).selectOption('reserve');
   await form.getByRole('checkbox',{name:/current worker reported/i}).check();
   await form.getByRole('checkbox',{name:/verified the exact adult reserve/i}).check();
