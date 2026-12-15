@@ -203,6 +203,7 @@ try {
       'e2e/auth-tenant-lifetimes.spec.ts',
       'e2e/food-register-exact-host.spec.ts',
       'e2e/food-kitchen-reconnect.spec.ts',
+      'e2e/food-stop-register-ledger-component.spec.ts',
       'e2e/consignment-checkout-exact-host.spec.ts',
       'e2e/consignment-return-quarantine.spec.ts',
       'e2e/consignment-drawer-recount.spec.ts',
