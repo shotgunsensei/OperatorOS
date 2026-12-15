@@ -62,6 +62,11 @@ for (const [slug, heading, workArea] of modules) test(slug + ' renders a branded
       contentType: 'text/html',
       body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>',
     });
+    if (slug === 'hoa-property-management' && url.pathname === '/api/modules/hoa-property-management/private-cases/access'
+      && route.request().method() === 'GET') {
+      expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
+      return route.fulfill({ json: { portalOnly: false, canReview: true, canRoute: true, followups: true } });
+    }
     if (url.pathname === '/api/modules/' + slug + '/industry-operations' && route.request().method() === 'GET') {
       expect(route.request().headers()['x-tenant-id']).toBe('fictional-industry-tenant');
       return route.fulfill({ json: { records: [], nextCursor: null } });
@@ -123,6 +128,7 @@ test('church desk opens the next service and filters plans missing confirmed cov
   await expect(planning.getByLabel('Local start')).toHaveValue('09:00');
   await expect(planning.getByLabel('Location')).toHaveValue('Fictional sanctuary');
   await expect(planning.getByLabel('Local date')).toHaveValue('');
+  await expect(planning.getByLabel('Staffing duration in minutes (optional)')).toHaveValue('');
   await expect(planning.getByLabel('Team handoff')).toHaveValue('');
   expect(writes).toHaveLength(0);
   await page.getByRole('button',{name:'Hide service form'}).click();
@@ -136,7 +142,7 @@ test('church desk opens the next service and filters plans missing confirmed cov
   await planning.getByLabel('Local date').fill('2026-12-20');
   await planning.getByRole('button',{name:'Save service plan'}).click();
   await expect(schedule.getByRole('button',{name:/2026-12-20.*Coming week/})).toHaveAttribute('aria-pressed','true');
-  expect(writes).toEqual([{kind:'service',status:'planned',title:'Coming week',data:{date:'2026-12-20',time:'09:00',location:'Fictional sanctuary',handoff:''}}]);
+  expect(writes).toEqual([{kind:'service',status:'planned',title:'Coming week',data:{date:'2026-12-20',time:'09:00',durationMinutes:'',location:'Fictional sanctuary',handoff:''}}]);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
@@ -318,4 +324,87 @@ test('property visit agenda separates scheduled work from deadlines and review',
   const upcoming=agenda.getByRole('region',{name:'Upcoming visits'});
   await expect(upcoming.getByText('Scheduled: 2026-12-09 · Due: 2026-12-08')).toBeVisible();
   await expect(agenda.getByRole('region',{name:'Scheduled today'})).not.toContainText('Valve visit');
+});
+test('390px Permit desk finds an exact project by site without changing the current job',async({page})=>{
+  const slug='permit-warranty',tenantId='fictional-industry-tenant';
+  const job=(id:string,title:string,site:string)=>({id,title,kind:'project',status:'active',tenantId,version:1,
+    updatedAt:'2026-12-06T15:00:00Z',data:{site,owner:'Synthetic lead',targetDate:'2027-02-10'}});
+  const projects=[job('front','Front Lobby','Cedar North'),job('loading','Loading Dock','Cedar South'),job('warranty','Front Lobby','Birch Annex')];
+  const writes:string[]=[];
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      if(route.request().method()!=='GET')writes.push(route.request().method());
+      return route.fulfill({json:{nextCursor:null,records:projects,capabilities:{manager:true}}});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const picker=page.getByRole('combobox',{name:'Current project',exact:true});
+  const search=page.getByRole('searchbox',{name:'Find loaded projects'});
+  const overview=page.getByRole('region',{name:'Project overview'});
+  await expect(picker).toHaveValue('front');
+  await search.fill('bIRCH lobby',{timeout:3500});
+  await expect(picker.getByRole('option',{name:'Loading Dock · Cedar South'})).toHaveCount(0);
+  await expect(picker).toHaveValue('front');
+  await expect(overview).toContainText('Cedar North');
+  await picker.selectOption('warranty');
+  await expect(overview).toContainText('Birch Annex');
+  await search.fill('No such job');
+  await expect(page.getByText('No loaded projects match. Your current project stays open.')).toBeVisible();
+  await expect(picker).toHaveValue('warranty');
+  await page.getByRole('button',{name:'Clear project search',exact:true}).click();
+  await expect(search).toBeFocused();
+  await expect(picker.getByRole('option')).toHaveCount(3);
+  await expect(picker).toHaveValue('warranty');
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px Church coordinator filters same-name services by their saved location and coverage',async({page})=>{
+  const slug='church-ops',tenantId='fictional-industry-tenant';
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const service=(id:string,location:string,handoff:string)=>({...base,id,title:'Sunday service',kind:'service',status:'planned',
+    data:{date:'2026-12-06',time:'09:00',location,handoff}});
+  const writes:string[]=[];
+  const records=[
+    service('north','North Hall','North crew opens the north entrance.'),
+    service('south','South Hall','South crew opens the south entrance.'),
+    {...base,id:'south-role',title:'South greeter',kind:'coverage',status:'confirmed',data:{serviceId:'south',assignment:'Fictional role',handoff:''}},
+  ];
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      if(route.request().method()!=='GET')writes.push(route.request().method());
+      return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  const schedule=page.getByRole('region',{name:'Service schedule'});
+  const details=page.getByRole('region',{name:'Coverage and handoff'});
+  const location=page.getByRole('combobox',{name:'Service location',exact:true});
+  await location.selectOption({label:'South Hall'},{timeout:3500});
+  await expect(schedule.getByRole('button',{name:/Sunday service/})).toHaveCount(1);
+  await expect(details).toContainText('South crew opens the south entrance.');
+  await expect(details).not.toContainText('North crew');
+  await page.getByLabel('Show services').selectOption('attention');
+  await expect(schedule.getByText('No service plans in this view.')).toBeVisible();
+  await expect(details).toHaveCount(0);
+  await location.selectOption({label:'North Hall'});
+  await expect(details).toContainText('North crew opens the north entrance.');
+  await expect(details).not.toContainText('South crew');
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
