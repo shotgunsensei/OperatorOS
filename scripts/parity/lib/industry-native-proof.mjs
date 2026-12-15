@@ -10,6 +10,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'church-volunteer-handoff', file: 'church-coverage-shortlist-exact-host.spec.ts', title: 'Exact-host Church manager fills reviewed coverage; only the assigned adult confirms and manager reload sees both receipts' }),
   Object.freeze({ id: 'consignment-clerk-return', file: 'consignment-return-exact-host.spec.ts', title: 'Consignment exact-host clerk sale, manager quarantine, independent custody and protected history' }),
   Object.freeze({ id: 'consignment-mapped-receipt', file: 'consignment-mapped-pos-exact-host.spec.ts', title: 'Consignment exact-host manager reviews a mapped register file, reloads its redacted receipt and blocks cashier creation' }),
+  Object.freeze({ id: 'permit-project-site-search', file: 'industry-operations-component.spec.ts', title: '390px Permit desk finds an exact project by site without changing the current job' }),
   Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
   Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
   Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
@@ -42,7 +43,7 @@ export const industryNativeProofGroups = Object.freeze([
     'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'consignment-clerk-return', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
-    'permit-warranty', 'pet', 'hoa', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation',
+    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation',
   ]) }),
 ]);
 

@@ -43,6 +43,8 @@ type Tab = 'field' | 'closeout' | 'warranty' | 'estimates' | 'crew';
 export default function ConstructionOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
   const { records, loading, error, working, canManage, reload, create, update } = useIndustryRecords('permit-warranty', tenantId, canWrite);
   const [projectId, setProjectId] = useState('');
+  const [projectSearch,setProjectSearch]=useState('');
+  const projectSearchInput=useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>('field');
   // The workspace reload clears records and rechecks permissions. Restore only
   // the just-confirmed, still exact inspection when those records return.
@@ -95,6 +97,12 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
   useEffect(() => { if(jump) document.getElementById('construction-record-'+jump.id)?.focus(); }, [jump,records]);
   const projects = records.filter(item => item.kind === 'project');
   const selected = projects.find(item => item.id === projectId) ?? projects[0];
+  const projectWords=projectSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const matchedProjects=projectWords.length?projects.filter(item=>{
+    const searchable=(item.title+' '+String(item.data.site??'')).toLocaleLowerCase();
+    return projectWords.every(word=>searchable.includes(word));
+  }):projects;
+  const selectedOutsideSearch=selected&&!matchedProjects.some(item=>item.id===selected.id)?selected:undefined;
   const permits = records.filter(item => item.kind === 'permit' && item.data.projectId === selected?.id);
   const inspections = records.filter(item => item.kind === 'inspection' && permits.some(permit => permit.id === item.data.permitId));
   const checklist = records.filter(item => item.kind === 'closeout' && item.data.projectId === selected?.id);
@@ -149,10 +157,23 @@ export default function ConstructionOperations({ tenantId, canWrite }: { tenantI
     <header style={{ ...panel, borderLeft: '4px solid var(--industry-accent, #f59e0b)' }}>
       <h2>Project Control Desk</h2>
       <p>See what is holding up the job. Track permit approvals, inspection results, turnover sign-offs, and warranty callbacks.</p>
+      {(projects.length>1||projectSearch)&&!loading&&<div style={stack}>
+        <label style={stack}>Find loaded projects<input ref={projectSearchInput} type="search" maxLength={120}
+          value={projectSearch} onChange={e=>setProjectSearch(e.target.value)} placeholder="Project name or site"
+          style={{width:'min(100%, 24rem)',minWidth:0}}/></label>
+        {projectSearch&&<div><button type="button" style={buttonStyles.secondary} onClick={()=>{
+          setProjectSearch('');projectSearchInput.current?.focus();
+        }}>Clear project search</button></div>}
+        {projectWords.length>0&&matchedProjects.length===0&&<p role="status" style={{margin:0}}>
+          No loaded projects match. {selected?'Your current project stays open.':null}
+        </p>}
+      </div>}
       <div style={row}>
-        {projects.length > 0 && <label>Current project <select value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
-          {projects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
-        </select></label>}
+        {projects.length > 0 && <label style={{...stack,maxWidth:'100%',minWidth:0}}>Current project
+          <select style={{maxWidth:'100%',minWidth:0}} value={selected?.id ?? ''} onChange={e => { setProjectId(e.target.value); setSelectedPermit(''); }}>
+            {selectedOutsideSearch&&<option value={selectedOutsideSearch.id}>{selectedOutsideSearch.title} · {String(selectedOutsideSearch.data.site)} (current)</option>}
+            {matchedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {String(project.data.site)}</option>)}
+          </select></label>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showExceptions}
           onClick={()=>setShowExceptions(value=>!value)}>{showExceptions?'Hide job exceptions':'Job exceptions'}</button>
         {canManage&&<button type="button" style={buttonStyles.secondary} aria-expanded={showIntake} onClick={()=>setShowIntake(value=>!value)}>{showIntake?'Hide lead intake':'Lead intake'}</button>}
