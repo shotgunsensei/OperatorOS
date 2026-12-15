@@ -74,7 +74,7 @@ test('390px maintenance handoff separates confirmed source, officer evidence and
   const officer={id:randomUUID(),name:'Synthetic Maintenance Officer'};
   let toOfficer=false;
   let row:Record<string,unknown>|null=null;
-  let accepts=0;
+  let accepts=0,finishAttempts=0;
   const title='Synthetic latch handoff';
   await installBundle(context,({path,method,body})=>{
     if(path===''&&method==='GET')return {status:200,body:{sources:[source],queue:row?[{...row,timing:'overdue'}]:[],officers:[officer]}};
@@ -94,9 +94,10 @@ test('390px maintenance handoff separates confirmed source, officer evidence and
     if(method==='PUT'&&path.endsWith('/finish')&&row){
       expect(toOfficer).toBe(false);
       expect(body).toEqual({snapshotDigest:'c'.repeat(64),outcome:'accepted',reason:'Verified the fictional service log.',internalOnlyConfirmed:true});
-      accepts++;
+      finishAttempts++;
+      if(row.state!=='accepted')accepts++;
       row={...row,state:'accepted',outcomeHash:'d'.repeat(64),outcomeNote:'Verified the fictional service log.'};
-      return {status:200,body:row};
+      return {status:200,body:finishAttempts===1?{...row,id:randomUUID()}:row};
     }
     if(method==='GET'&&row&&path==='/'+row.id)return {status:200,body:{handoff:row,sourceCurrent:true,
       canRecord:toOfficer&&row.state==='routed',canAccept:!toOfficer&&row.state==='evidence_recorded',
@@ -129,7 +130,11 @@ test('390px maintenance handoff separates confirmed source, officer evidence and
   const acceptForm=page.locator('form').filter({has:page.getByRole('button',{name:'Accept exact evidence',exact:true})});
   await acceptForm.getByRole('checkbox',{name:/I verified this exact internal handoff/}).check();
   await acceptForm.getByRole('button',{name:'Accept exact evidence',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await expect(page.getByText('Exact handoff outcome recorded.',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Retry the same handoff operation'}).click();
   await expect(page.getByText(/Outcome receipt: d{64}/)).toBeVisible();
+  expect(finishAttempts).toBe(2);
   expect(accepts).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
@@ -165,7 +170,7 @@ test('390px manager returns exact private evidence, then only the same internal 
   if(path==='/'+next+'/evidence'&&method==='PUT'){
    expect(officer).toBe(true);
    expect(body).toEqual({reference:'PRIVATE-NEW-002',note:'Both directions measured in a fresh check.'});
-   posted=true;return {status:200,body:{...fresh,state:'evidence_recorded'}};
+   posted=true;return {status:200,body:{...fresh,state:'evidence_recorded',evidenceRef:'PRIVATE-NEW-002',evidenceNote:'Both directions measured in a fresh check.'}};
   }
   return {status:404};
  });
