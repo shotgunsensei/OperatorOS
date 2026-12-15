@@ -96,6 +96,19 @@ jobs:
             psql -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test -AtX \
             -c 'SELECT host(inet_server_addr())' | grep -Fx '127.0.0.1'
 
+      - name: Verify private Permit custody against its dedicated disposable database
+        env:
+          NODE_ENV: test
+          APP_ENV: test
+          DATABASE_URL: postgresql://postgres:phase21_disposable_only@127.0.0.1:55439/operatoros_permit_custody_test_ci
+        run: |
+          docker exec --env PGPASSWORD=phase21_disposable_only "$RELEASE_TEST_PG_CONTAINER" \
+            psql -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE operatoros_permit_custody_test_ci'
+          export PERMIT_REHEARSAL_CHROMIUM="$(pnpm --dir apps/web exec node -p 'require("@playwright/test").chromium.executablePath()')"
+          test -x "$PERMIT_REHEARSAL_CHROMIUM"
+          pnpm --dir apps/api exec tsx --test --test-concurrency=1 test/permit-correction-file-pilot.rehearsal.ts
+
       - name: Capture the read-only migration plan
         run: |
           mkdir -p build/parity
