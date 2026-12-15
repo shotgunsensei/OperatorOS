@@ -109,3 +109,45 @@ for(const arrives of [false,true])test('390px manager reviews exact unstarted wa
  expect(writes).toBe(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+for(const variant of ['exact','wrong detail'] as const)test('390px warranty handback checks the original receipt after connection loss: '+variant,async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" canManage={false} canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-lost-handback.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const detail='Synthetic visit ended without access.';
+ const initial={id:'visit-syn',version:2,status:'assigned',canHandBack:true,canReportMissedWindow:true,
+   data:{projectId:'job-a',claimId:'claim-syn',assigneeId:'worker-a',startsAt:'2027-01-01T10:00:00Z',endsAt:'2027-01-01T11:00:00Z'}};
+ let reads=0,writes=0;
+ await page.route('**/*',async route=>{
+  const request=route.request(),url=new URL(request.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<main></main>'});
+  if(url.pathname===api&&request.method()==='GET'){
+   reads++;expect(request.headers()['x-tenant-id']).toBe('lab-org');
+   return route.fulfill({json:{visits:[writes?{...initial,version:3,status:'handed_back',canHandBack:false,
+    data:{...initial.data,handbackBy:'worker-a',handbackFromState:'assigned',handbackFromVersion:2,
+     handbackReasonCode:'scheduled_window_missed',handbackAt:'2027-01-01T12:00:00Z',
+     handbackDetail:variant==='exact'?detail:'Different saved detail.'}}:initial]}});
+  }
+  if(url.pathname===api+'/visit-syn'&&request.method()==='PATCH'){
+   writes++;expect(request.postDataJSON()).toEqual({action:'hand_back',expectedVersion:2,reasonCode:'scheduled_window_missed',detail});
+   return route.abort('connectionreset');
+  }
+  return route.abort();
+ });
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Hand back this visit',{exact:true}).click();
+ await page.getByLabel('Handback reason').selectOption('scheduled_window_missed');
+ await page.getByLabel('Internal detail').fill(detail);
+ await page.getByRole('button',{name:'Send to internal review'}).click();
+ if(variant==='exact'){
+  await expect(page.getByRole('status')).toContainText('Verified your original handback was saved');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+ }else{
+  await expect(page.getByRole('alert')).toContainText('Could not verify this exact handback');
+  await expect(page.getByRole('status')).toHaveCount(0);
+ }
+ await expect(page.getByRole('heading',{name:'Handed back for manager review'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Send to internal review'})).toHaveCount(0);
+ expect(reads).toBe(2);expect(writes).toBe(1);
+});

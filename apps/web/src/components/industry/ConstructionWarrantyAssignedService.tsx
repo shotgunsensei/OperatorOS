@@ -23,6 +23,18 @@ function confirmsSubmittedProof(rows:Visit[],original:Visit,attempt:ServiceUpdat
     typeof row.data.proofSubmittedAt==='string'&&Number.isFinite(Date.parse(row.data.proofSubmittedAt))&&
     row.data.repairSummary===attempt.repairSummary&&row.data.proofReference===attempt.proofReference;
 }
+function confirmsHandback(rows:Visit[],original:Visit,attempt:ServiceUpdate,projectId:string,claimId:string){
+  const matches=rows.filter(row=>row.id===original.id);
+  const row=matches[0];
+  const assignee=original.data.assigneeId;
+  return matches.length===1&&['assigned','arrived'].includes(original.status)&&typeof assignee==='string'&&assignee.length>0&&
+    row.status==='handed_back'&&row.version===original.version+1&&row.data.assigneeId===assignee&&row.data.handbackBy===assignee&&
+    row.data.projectId===projectId&&row.data.claimId===claimId&&row.data.handbackFromState===original.status&&
+    row.data.handbackFromVersion===original.version&&row.data.arrivedAt===original.data.arrivedAt&&
+    row.data.arrivedBy===original.data.arrivedBy&&typeof row.data.handbackAt==='string'&&
+    Number.isFinite(Date.parse(row.data.handbackAt))&&row.data.handbackReasonCode===attempt.reasonCode&&
+    row.data.handbackDetail===attempt.detail;
+}
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const formStyle={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
@@ -85,7 +97,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     return()=>c.abort();
   },[tenantId,base,job,canManage,canWrite]);
   async function save(path:string,method:'POST'|'PATCH',body:()=>ServiceUpdate,success:string,
-    target?:HTMLFormElement,onSaved?:()=>void,originalProofVisit?:Visit){
+    target?:HTMLFormElement,onSaved?:()=>void,recoverableVisit?:Visit){
     if(saving.current||!ctrl.current)return;
     const {signal}=ctrl.current;saving.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{
@@ -96,7 +108,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     const completed=(notice:string)=>{
       request.current=undefined;target?.reset();setMessage(notice);onSaved?.();
     };
-    let proofAttempt:ServiceUpdate|undefined;
+    let recoverableAttempt:ServiceUpdate|undefined;
     try{
       let data=body();
       if(method==='POST'){
@@ -104,10 +116,10 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()};
         data={...data,requestId:request.current.id};
       }
-      if(originalProofVisit&&data.action==='submit_proof')proofAttempt=data;
+      if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'))recoverableAttempt=data;
       await api(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
-      proofAttempt=undefined;
+      recoverableAttempt=undefined;
       completed(success);
       try{await refresh();}catch{
         if(!signal.aborted){setVisits(undefined);setError('Saved. Reload this warranty claim to see the current visit.');}
@@ -115,16 +127,22 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     }catch(e){
       if(!signal.aborted){
         const mayHaveCommitted=!(e instanceof ServiceRejected)||e.status===408||e.status>=500;
-        if(originalProofVisit&&proofAttempt&&mayHaveCommitted){
+        if(recoverableVisit&&recoverableAttempt&&mayHaveCommitted){
+          const handback=recoverableAttempt.action==='hand_back';
           try{
             const scopedRows=await refresh();
             if(signal.aborted)return;
-            if(confirmsSubmittedProof(scopedRows,originalProofVisit,proofAttempt,projectId,claimId)){
-              completed('Verified your original repair proof was saved. No second submission was sent.');
+            const matches=handback?confirmsHandback(scopedRows,recoverableVisit,recoverableAttempt,projectId,claimId):
+              confirmsSubmittedProof(scopedRows,recoverableVisit,recoverableAttempt,projectId,claimId);
+            if(matches){
+              completed(handback?'Verified your original handback was saved. No second submission was sent.':
+                'Verified your original repair proof was saved. No second submission was sent.');
               return;
             }
           }catch{/* A failed read cannot confirm a write. */}
-          if(!signal.aborted)setError('Could not verify this exact repair proof. Check the visit history before submitting again.');
+          if(!signal.aborted)setError(handback?
+            (e instanceof ServiceRejected?e.message+' ':'')+'Could not verify this exact handback. Check the visit history before submitting again.':
+            'Could not verify this exact repair proof. Check the visit history before submitting again.');
         }else{
           setError(e instanceof Error?e.message:'The service update could not be confirmed.');
           try{await refresh();}catch{/* Preserve only last confirmed data. */}
@@ -167,7 +185,7 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
     e.preventDefault();
     const target=e.currentTarget,f=new FormData(target);
     void save('/'+visit.id,'PATCH',()=>({action:'hand_back',expectedVersion:visit.version,
-      reasonCode:text(f,'reasonCode'),detail:text(f,'detail')}),'Visit handed back for manager review. No repair was accepted.',target);
+      reasonCode:text(f,'reasonCode'),detail:text(f,'detail')}),'Visit handed back for manager review. No repair was accepted.',target,undefined,visit);
   }
   function hold(e:FormEvent<HTMLFormElement>,visit:Visit,action:'hold'|'release'){
     e.preventDefault();
