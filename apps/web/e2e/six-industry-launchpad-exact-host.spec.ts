@@ -79,6 +79,11 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
             await expect(details.locator('p')).toBeHidden();
             const bounds=await summary.boundingBox();
             expect(bounds?.height??0).toBeGreaterThanOrEqual(44);
+            const customers=header.getByRole('button',{name:'Shared customers',exact:true});
+            await expect(customers).toHaveAttribute('aria-expanded','false');
+            const customerBounds=await customers.boundingBox();
+            expect(customerBounds?.height??0).toBeGreaterThanOrEqual(44);
+            expect(Math.abs((bounds?.y??0)-(customerBounds?.y??0)),slug+' workspace toolbar uses one context row').toBeLessThan(4);
             if(slug==='food-truck-ops'){
               await summary.focus();
               await page.keyboard.press('Enter');
@@ -87,6 +92,15 @@ test('Exact-host desktop Launchpad opens the six industry desks through one Oper
               await page.keyboard.press('Enter');
               await expect(details.locator('p')).toBeHidden();
               await expect(summary).toBeFocused();
+              await customers.focus();
+              await page.keyboard.press('Enter');
+              await expect(customers).toHaveAttribute('aria-expanded','true');
+              await expect(header.getByRole('region',{name:'Shared customers',exact:true})).toBeVisible();
+              await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+              await page.keyboard.press('Enter');
+              await expect(customers).toHaveAttribute('aria-expanded','false');
+              await expect(header.getByRole('region',{name:'Shared customers',exact:true})).toHaveCount(0);
+              await expect(customers).toBeFocused();
             }
           } else {
             await expect(details).toBeHidden();
