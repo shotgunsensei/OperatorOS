@@ -12,8 +12,8 @@ test('different manager seals received quarantine handoff on phone',async({page}
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let saved=false, unavailable=false, sameManager=true, mode:'lost'|'other'='lost';
- let posts=0,reads=0;
+ let saved=false, unavailable=false, sameManager=true, mode:'lost'|'other'|'no-confirmation'|'not-saved'='lost';
+ let posts=0,reads=0,failReads=0,stockVersion=2;
  const ref='00000000-0000-4000-8000-000000000003',day=new Date().toISOString().slice(0,10);
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!=='https://desk.invalid')return route.abort();
@@ -22,13 +22,15 @@ test('different manager seals received quarantine handoff on phone',async({page}
   expect(route.request().headers()['x-tenant-id']).toBe('shop-fixture');
   if(route.request().method()==='POST'){
     posts++;
-    expect(route.request().postDataJSON()).toMatchObject({reference:ref,returnVersion:1,stockVersion:2,handoffOn:day,reviewed:true});saved=true;
-    sameManager=mode==='lost';
+    expect(route.request().postDataJSON()).toMatchObject({reference:ref,returnVersion:1,stockVersion:2,handoffOn:day,reviewed:true});saved=mode!=='not-saved';
+    sameManager=mode!=='other';
+    if(mode==='no-confirmation'||mode==='not-saved')failReads=1;
     return route.abort();
   }
   reads++;
+  if(failReads>0){failReads--;return route.fulfill({status:503,json:{error:'Temporary receipt read failure'}});}
   if(unavailable)return route.fulfill({status:409,json:{error:'Return evidence changed. Review the current return before retrying.'}});
-  return route.fulfill({json:{returnId:'fixture-return',returnVersion:1,stockVersion:2,returnedOn:day,canRecord:!saved,
+  return route.fulfill({json:{returnId:'fixture-return',returnVersion:1,stockVersion,returnedOn:day,canRecord:!saved,
    handoff:saved?{id:'witnessed-1',reference:ref,handoffOn:day,recordedByCurrentManager:sameManager}:null}});
  });
  async function open(){
@@ -58,5 +60,39 @@ test('different manager seals received quarantine handoff on phone',async({page}
  await expect(page.getByText(/confirmed from the original saved receipt/)).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
  expect(posts).toBe(2);
+ for(const scenario of ['no-confirmation','not-saved'] as const){
+   mode=scenario;saved=false;
+   await open();
+   await page.getByLabel('Actual handoff date (UTC)').fill(day);
+   await page.getByLabel('Opaque custody evidence UUID').fill(ref);
+   await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Seal verified handoff'}).click();
+   const check=page.getByRole('button',{name:'Check original handoff',exact:true});
+   await expect(check).toBeVisible({timeout:3500});
+   await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+   const before=posts;
+   unavailable=true;
+   await check.click();
+   await expect(page.getByRole('alert')).toContainText('Could not confirm this handoff attempt');
+   await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+   unavailable=false;
+   if(scenario==='not-saved'){
+     stockVersion=3;
+     await check.click();
+     await expect(page.getByRole('alert')).toContainText('Could not confirm this handoff attempt');
+     await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+     stockVersion=2;
+   }
+   await check.click();
+   if(scenario==='no-confirmation'){
+     await expect(page.getByText(/confirmed from the original saved receipt/)).toBeVisible();
+     await expect(page.getByRole('button',{name:'Seal verified handoff'})).toHaveCount(0);
+   }else{
+     await expect(page.getByRole('status')).toContainText('No saved handoff receipt is visible for this unchanged return');
+     await expect(page.getByLabel('Opaque custody evidence UUID')).toHaveValue('');
+     await expect(page.getByRole('checkbox')).not.toBeChecked();
+   }
+   expect(posts).toBe(before);
+ }
+ expect(posts).toBe(4);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
