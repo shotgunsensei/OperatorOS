@@ -41,7 +41,7 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   setBusy(true);setError('');return controller;
  }
  function fail(status:unknown){
-  if(expected||status===401||status===403||status===404){setDesk(null);setRecorded(null);}
+  if(expected||status===401||status===403||status===404||status===409){setDesk(null);setRecorded(null);}
   setError(status===409?'The occurrence or follow-up changed. Refresh and review current work.':
    status===401||status===403?'Current HOA manager access is required.':'Could not confirm the follow-up.');
  }
@@ -60,16 +60,29 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
  useEffect(()=>{void refresh();return()=>current.current?.abort();},[tenantId,planId,reviewQuery]);
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();if(!desk||busy)return;
-  const fields=new FormData(event.currentTarget);
+  const fields=new FormData(event.currentTarget),originalDue=desk.currentDue;
+  const reviewDue=String(fields.get('reviewDue')??''),reason=String(fields.get('reason')??'').trim();
   const c=begin();
+  function unconfirmed(){
+   setDesk(null);setRecorded(null);
+   setError('Could not verify this exact follow-up receipt. Refresh this inspection before submitting again.');
+  }
   try{
-   const receipt=await request<Receipt>(tenantId,c.signal,base+'/'+encodeURIComponent(desk.currentDue),{
-    reviewDue:fields.get('reviewDue'),reason:fields.get('reason')});
+   const receipt=await request<Receipt>(tenantId,c.signal,base+'/'+encodeURIComponent(originalDue),{reviewDue,reason});
    if(c.signal.aborted)return;
+   if(receipt?.originalDue!==originalDue||receipt.reviewDue!==reviewDue||receipt.reason!==reason||
+    typeof receipt.recordedAt!=='string'||!Number.isFinite(Date.parse(receipt.recordedAt))){
+    unconfirmed();return;
+   }
    setRecorded(receipt);
-   setDesk({...desk,exceptions:[receipt,...desk.exceptions.filter(item=>item.originalDue!==receipt.originalDue)]});
+   setDesk({...desk,exceptions:[receipt,...desk.exceptions.filter(item=>item.originalDue!==originalDue)]});
    onRecorded?.();
-  }catch(status){if(!c.signal.aborted)fail(status);}
+  }catch(status){
+   if(!c.signal.aborted){
+    if(typeof status!=='number'||status===408||status>=500)unconfirmed();
+    else fail(status);
+   }
+  }
   finally{if(!c.signal.aborted)setBusy(false);}
  }
  async function recordInspection(draft:InspectionDraft){

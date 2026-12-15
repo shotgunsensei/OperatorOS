@@ -176,3 +176,31 @@ test('390px manager records a performed inspection from the exact overdue review
  expect(puts).toBe(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px HOA follow-up refuses an acknowledgement for a different occurrence',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const originalDue='2026-02-10',today='2026-02-12',reviewDue='2026-02-14';
+ const reason='Review the exact delayed courtyard gate inspection.';
+ let reads=0,puts=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(path===''&&method==='GET'){reads++;return {status:200,body:{currentDue:originalDue,today,exceptions:[]}};}
+  if(path==='/'+originalDue&&method==='PUT'){
+   puts++;expect(body).toEqual({reviewDue,reason});
+   return {status:201,body:{originalDue:'2026-02-09',reviewDue,reason,recordedAt:today+'T12:30:00Z'}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ await page.getByLabel('Internal follow-up due date').fill(reviewDue);
+ await page.getByLabel('Reason for missed inspection').fill(reason);
+ await page.getByRole('button',{name:'Record internal follow-up'}).click();
+ await expect(page.getByRole('alert')).toHaveText('Could not verify this exact follow-up receipt. Refresh this inspection before submitting again.');
+ await expect(page.getByRole('status')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Record internal follow-up'})).toHaveCount(0);
+ await expect(page.getByText(/Inspection 2026-02-09;/)).toHaveCount(0);
+ expect([reads,puts]).toEqual([1,1]);
+ await page.getByRole('button',{name:'Refresh review'}).click();
+ await expect(page.getByLabel('Reason for missed inspection')).toHaveValue('');
+ expect([reads,puts]).toEqual([2,1]);
+});
