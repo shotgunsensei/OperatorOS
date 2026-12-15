@@ -1,3 +1,7 @@
+## 2026-12-14 - Food Truck finishes item choices before holding a ticket
+
+FT-01 keeps the approved quick-pick marker formats and FT-03 remains partial. The 390px regression verifies that unfinished options or allergy prompts cannot be skipped by holding the draft, and a menu change requires deliberate discard of the unavailable choice. No production or payment change.
+
 ## 2026-12-14 - Pet agenda separates same-name assignments
 
 The Pet visit agenda uses the existing scoped worker links to filter appointments and find the next booked day. Workers with the same name stay separate, renewals for the same linked account remain together, and historical name-only entries are labeled separately. PET-02 remains partial; no appointment, qualification or access changes.
