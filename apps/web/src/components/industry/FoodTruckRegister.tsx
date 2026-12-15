@@ -973,10 +973,16 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
   const [variant,setVariant]=useState(item.variants[0].id);
   const [selected,setSelected]=useState<string[]>([]);
-  const valid=item.modifierGroups.every(g=>{
-    const count=g.options.filter(o=>selected.includes(o.id)).length;
-    return count>=g.minimum&&count<=g.maximum;
+  const hintId=useId();
+  const restrictions=item.modifierGroups.flatMap(group=>{
+    const count=group.options.filter(option=>selected.includes(option.id)).length;
+    if(count<group.minimum)return [group.name+': choose '+(group.minimum-count)+' more.'];
+    if(count>group.maximum)return [group.name+': remove '+(count-group.maximum)+'.'];
+    return [];
   });
+  const valid=restrictions.length===0;
+  const unavailable=blocked||!valid;
+  const hint=blocked?'This choice cannot be added right now.':restrictions.join(' ');
   return <form style={section} onSubmit={e=>{e.preventDefault();if(valid&&!blocked)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
     <h3 ref={heading} tabIndex={focusHeading?-1:undefined} style={{margin:0}}>{item.name}</h3>
     {item.allergyNotes&&<p>Allergy note: {item.allergyNotes}</p>}
@@ -993,6 +999,9 @@ function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterIte
         });}}/>{option.name} {option.cents>0&&'+'+usd(option.cents)}
       </label>)}
     </fieldset>)}
-    <div style={row}><button style={primary} disabled={!valid||blocked}>Add to ticket</button><button type="button" style={button} onClick={cancel}>Cancel</button></div>
+    {unavailable&&<p id={hintId} role="status" style={{margin:0,overflowWrap:'anywhere'}}>{hint}</p>}
+    <div style={row}><button style={unavailable?{...button,color:semantic.textMuted,cursor:'not-allowed'}:primary}
+      disabled={unavailable} aria-describedby={unavailable?hintId:undefined}>Add to ticket</button>
+      <button type="button" style={button} onClick={cancel}>Cancel</button></div>
   </form>;
 }

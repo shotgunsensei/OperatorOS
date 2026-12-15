@@ -8,7 +8,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   const prefix='/api/modules/food-truck-ops/register/';
   const menuItem=(id:string,name:string,number:number)=>({id,name,quickPickBadge:{kind:'number',value:number},
     variants:[{id:'regular',name:'Regular',priceCents:200}],modifierGroups:[]});
-  const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat'};
+  const tea=menuItem('tea','Sweet tea',7),wrap={...menuItem('wrap','Wrap',8),allergyNotes:'Contains wheat',
+    modifierGroups:[{id:'side',name:'Side',minimum:1,maximum:1,options:[{id:'beans',name:'Beans',cents:0}]}]};
   const cookie={...menuItem('cookie','Cookie',9),quickPickBadge:undefined};
   let menuId='menu-one',soldOut=false,held:unknown;
   const built=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -70,7 +71,15 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeDisabled();
   await expect(repeat).toBeDisabled();
   expect(held).toBeUndefined();
-  await page.getByRole('button',{name:'Add to ticket',exact:true}).click();
+  const add=page.getByRole('button',{name:'Add to ticket',exact:true});
+  await expect(add).toBeDisabled();
+  await expect(add).toHaveAccessibleDescription('Side: choose 1 more.',{timeout:3000});
+  const disabledColor=await add.evaluate(button=>getComputedStyle(button).backgroundColor);
+  await page.getByRole('checkbox',{name:'Beans'}).check();
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveAccessibleDescription('');
+  expect(await add.evaluate(button=>getComputedStyle(button).backgroundColor)).not.toBe(disabledColor);
+  await add.click();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
   soldOut=true;await page.clock.runFor(15_050);
@@ -81,7 +90,7 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await draft.getByRole('button',{name:'Hold ticket',exact:true}).click();
   await expect(page.getByRole('button',{name:'Resume Sweet tea · $6.00'})).toBeVisible();
   expect(held).toEqual({expectedMenuId:menuId,channel:'walk-up',note:'',tipCents:0,lines:['tea','tea','wrap'].map(itemId=>({
-    itemId,variantId:'regular',quantity:1,modifierIds:[],
+    itemId,variantId:'regular',quantity:1,modifierIds:itemId==='wrap'?['beans']:[],
   }))});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 

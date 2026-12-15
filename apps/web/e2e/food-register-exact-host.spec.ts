@@ -240,8 +240,10 @@ test('Food Truck exact-host two-device paid pickup and anonymous handoff',async(
         await expect(counterPage.getByText('Allergy note: Contains wheat',{exact:true})).toBeVisible();
         const add=counterPage.getByRole('button',{name:'Add to ticket',exact:true});
         await expect(add).toBeDisabled();
+        await expect(add).toHaveAccessibleDescription('Choose a side: choose 1 more.');
         await counterPage.getByRole('checkbox',{name:/Synthetic beans/}).check();
         await expect(add).toBeEnabled();
+        await expect(add).toHaveAccessibleDescription('');
         await counterPage.getByRole('button',{name:'Cancel',exact:true}).click();
         await all.click();
         await expect(tiles.getByRole('button',{name:/Synthetic cookie/})).toBeVisible();
