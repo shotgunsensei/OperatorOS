@@ -207,6 +207,7 @@ try {
       'e2e/consignment-return-quarantine.spec.ts',
       'e2e/consignment-markdown-batch.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
+      'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',

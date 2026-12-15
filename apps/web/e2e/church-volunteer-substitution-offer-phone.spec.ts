@@ -14,7 +14,7 @@ type MutableRecord={id:string;version:number;kind:string;status:string;title:str
 
 // Routed browser smoke for the real components. No listener, live sign-in, provider or PostgreSQL is used.
 // From apps/web with installed dependencies: node node_modules/@playwright/test/cli.js test --retries=0 e2e/church-volunteer-substitution-offer-phone.spec.ts
-test('Phone manager retains the original through private responses and assigns only an available exact substitute',async({page,browser})=>{
+test('Phone manager retains the original until ratification, and only the exact substitute confirms the replacement',async({page,browser})=>{
   const serviceName='Synthetic midnight briefing',role='Sound desk',oldName='Existing confirmed volunteer',newName='Named adult substitute';
   const when='2027-12-05',time='23:30',zone='America/New_York';
   const meta={tenantId:tenant,version:1,updatedAt:'2027-12-01T12:00:00.000Z'};
@@ -65,7 +65,7 @@ test('Phone manager retains the original through private responses and assigns o
       if(method==='GET'&&url.pathname===self){
         return route.fulfill({json:{assignments:actor==='candidate'&&applied?[
           {coverageId:coverage.id,coverageVersion:coverage.version,serviceVersion:1,
-            role,service:serviceName,date:when,time,location:'Fixture Hall',status:'assigned'},
+            role,service:serviceName,date:when,time,location:'Fixture Hall',status:coverage.status},
         ]:[]}});
       }
       if(method==='GET'&&url.pathname===api+'/manage/coverage'&&actor==='manager')
@@ -75,6 +75,14 @@ test('Phone manager retains the original through private responses and assigns o
       if(method==='POST'){
         const body=req.postDataJSON() as Record<string,unknown>;
         writes.push({actor,url:url.pathname,body});
+        if(url.pathname===self+'/respond'&&actor==='candidate'&&applied){
+          expect(coverage.status).toBe('assigned');
+          expect(coverage.data.volunteerId).toBe('replacement');
+          expect(body).toEqual({coverageId:'coverage',coverageVersion:2,serviceVersion:1,response:'accept',
+            requestId:expect.stringMatching(/^[0-9a-f-]{36}$/i)});
+          coverage.status='confirmed';coverage.version++;
+          return route.fulfill({status:201,json:{receiptId:'fixture-replacement-confirmation',response:'accept'}});
+        }
         if(url.pathname===api+'/offer'&&actor==='manager'){
           expect(body).toEqual({coverageId:'coverage',coverageVersion:1,serviceVersion:1,candidateId:'replacement',candidateVersion:1,verifiedAdult:true});
           expect(coverage.status).toBe('confirmed');expect(offer).toBeNull();
@@ -177,12 +185,24 @@ test('Phone manager retains the original through private responses and assigns o
     await approve.click();
     await expect(article.getByText('Awaiting confirmation · '+newName,{exact:true})).toBeVisible();
     expect(applied).toBe(1);
+    await other.getByRole('button',{name:'Load my assignments',exact:true}).click();
+    await expect(other.getByText('No current assignments were found for this account.',{exact:true})).toBeVisible();
+    await expect(other.getByRole('button',{name:'Review acceptance',exact:true})).toHaveCount(0);
     await candidate.getByRole('button',{name:'Load my assignments',exact:true}).click();
-    await expect(candidate.getByRole('button',{name:'Review acceptance',exact:true})).toBeVisible();
+    await candidate.getByRole('button',{name:'Review acceptance',exact:true}).click();
+    await expect(candidate.getByRole('button',{name:'Confirm acceptance',exact:true})).toBeVisible();
+    expect(coverage.status).toBe('assigned');
+    await candidate.getByRole('button',{name:'Confirm acceptance',exact:true}).click();
+    await expect(candidate.getByRole('status').filter({hasText:'Assignment accepted. Receipt: fixture-replacement-confirmation'})).toBeVisible();
+    await expect(candidate.getByRole('button',{name:'Download service calendar file',exact:true})).toBeVisible();
+    await page.reload();
+    await page.addScriptTag({content:code.text});
+    await expect(article.getByText('Confirmed · '+newName,{exact:true})).toBeVisible();
+    await expect(oldDuty).toHaveCount(0);
     expect(writes.map(event=>event.actor+' '+event.url)).toEqual([
       'manager '+api+'/offer','candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
       'candidate '+api+'/respond','manager '+api+'/offer','candidate '+api+'/respond',
-      'manager '+api+'/manage','manager '+api+'/manage',
+      'manager '+api+'/manage','manager '+api+'/manage','candidate '+self+'/respond',
     ]);
     expect(unexpected).toEqual([]);
   } finally {
