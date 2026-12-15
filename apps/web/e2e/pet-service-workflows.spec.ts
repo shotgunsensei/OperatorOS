@@ -3105,3 +3105,38 @@ test('Pet manager closes a mixed attendance roster one unresolved reservation at
   await expect(roster.getByRole('group',{name:'Pine reservation'})).toContainText('Attended');
   expect(writes).toEqual(['seat-0','seat-2','class']);
 });
+
+test('Pet agenda shows seven selected calendar days without mixing workers on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.url().includes('/industry-operations')&&request.method()!=='GET')writes.push(request.method());});
+  const visit=(id:string,title:string,date:string,status='booked',staff='Avery')=>
+    row(id,'service_booking',title,status,{staff,date,startTime:'09:00',duration:30,location:'Studio'});
+  await openFixture(page,'pet',[
+    visit('before','Before range','2027-12-28'),
+    visit('start','Start of range','2027-12-29'),
+    visit('middle','Turn of year','2028-01-01','arrived'),
+    visit('end','Final day','2028-01-04'),
+    visit('after','After range','2028-01-05'),
+    visit('finished','Finished visit','2028-01-02','completed'),
+    visit('other','Another worker','2028-01-03','booked','Jordan'),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  await agenda.getByLabel('Agenda date').fill('2027-12-29');
+  await agenda.getByLabel('Assigned staff filter').selectOption({label:'Avery (name only)'});
+  await agenda.getByRole('button',{name:'Show 7 days',exact:true}).click({timeout:3500});
+  await expect(agenda.getByText('Showing 2027-12-29 through 2028-01-04')).toBeVisible();
+  await expect(agenda.getByRole('article')).toHaveCount(3);
+  for(const name of ['Start of range','Turn of year','Final day'])await expect(agenda.getByRole('article',{name})).toBeVisible();
+  for(const name of ['Before range','After range','Finished visit','Another worker'])await expect(agenda.getByRole('article',{name})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
+  await expect(agenda.getByRole('article',{name:'Finished visit'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Show all dates'}).click();
+  await expect(agenda.getByRole('article',{name:'After range'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Show 7 days',exact:true}).click();
+  await agenda.getByLabel('Agenda date').fill('2028-01-05');
+  await expect(agenda.getByRole('article')).toHaveCount(1);
+  await expect(agenda.getByRole('article',{name:'After range'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(writes).toEqual([]);
+});
