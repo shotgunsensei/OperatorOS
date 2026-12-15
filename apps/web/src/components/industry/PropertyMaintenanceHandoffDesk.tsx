@@ -16,7 +16,26 @@ type Detail={handoff:Row;sourceCurrent:boolean;canRecord:boolean;canAccept:boole
   canReturnForCorrection?:boolean;correctionEarliestDue?:string;correctedSuccessor?:{id:string;dueOn:string};
   returnedFrom?:{id:string;reason:string}};
 type Overview={sources:Source[];queue:Row[];officers:Array<{id:string;name:string}>};
-type Pending={id:string;path:string;body:unknown;kind:'open'|'evidence'|'finish'|'correction';expectedUnitId?:string;expectedCaseId?:string};
+type Pending={id:string;path:string;expectedUnitId:string|null;expectedCaseId:string;expectedSourceVersion:number}&(
+  {kind:'open';body:{caseId:string;sourceVersion:number;sourceDigest:string;replacesId:string|null;title:string;scope:string;
+    dueOn:string;assigneeId:string;sourceConfirmed:true}}|
+  {kind:'evidence';body:{reference:string;note:string}}|
+  {kind:'finish';body:{snapshotDigest:string;outcome:'accepted'|'superseded';reason:string;internalOnlyConfirmed:true}}|
+  {kind:'correction';body:{snapshotDigest:string;reason:string;scope:string;dueOn:string;returnConfirmed:true}}
+);
+const exactScope=(row:Row|undefined,draft:Pending):row is Row=>Boolean(row&&row.unitId===draft.expectedUnitId&&
+  row.caseId===draft.expectedCaseId&&row.sourceVersion===draft.expectedSourceVersion);
+function confirmsWrite(row:Row,draft:Pending,detail:boolean){
+  if(draft.kind==='correction')return row.id!==draft.id&&/^[a-f0-9-]{36}$/i.test(row.id)&&row.replacesId===draft.id&&
+    row.dueOn===draft.body.dueOn&&(!detail||row.scope===draft.body.scope);
+  if(row.id!==draft.id)return false;
+  if(draft.kind==='open')return row.replacesId===draft.body.replacesId&&row.title===draft.body.title&&row.dueOn===draft.body.dueOn&&
+    (!detail||(row.scope===draft.body.scope&&row.sourceDigest===draft.body.sourceDigest));
+  if(draft.kind==='evidence')return row.evidenceRef===draft.body.reference&&row.evidenceNote===draft.body.note&&
+    (row.state==='evidence_recorded'||row.state==='accepted'||row.state==='superseded');
+  return row.state===draft.body.outcome&&row.snapshotDigest===draft.body.snapshotDigest&&row.outcomeNote===draft.body.reason&&
+    typeof row.outcomeHash==='string'&&/^[a-f0-9]{64}$/.test(row.outcomeHash);
+}
 const labels={routed:'Assigned internally',evidence_recorded:'Evidence ready for review',accepted:'Accepted evidence',superseded:'Superseded'};
 const timings={overdue:'Overdue',due:'Due today',scheduled:'Scheduled',accepted:'Accepted',superseded:'Superseded'};
 const errors:Record<number,string>={400:'Check the required handoff and evidence fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
@@ -77,28 +96,30 @@ function Desk({tenantId}:{tenantId:string}){
   function save(draft:Pending){
     pending.current=draft;
     void run(async signal=>{
-      let nextId=draft.id;
+      let confirmed:Detail;
+      let writeResponded=false;
       try{
-        const saved=await request<{handoff?:Row}>(tenantId,draft.path,signal,draft.body);
-        if(draft.kind==='correction'){
-          const next=saved.handoff;
-          if(!next||next.id===draft.id||next.replacesId!==draft.id||!(/^[a-f0-9-]{36}$/i.test(next.id))||
-            next.unitId!==draft.expectedUnitId||next.caseId!==draft.expectedCaseId)throw Error('The corrected handoff receipt could not be verified');
-          nextId=next.id;
-        }
+        const saved=await request<Row|{handoff:Row}>(tenantId,draft.path,signal,draft.body);
+        writeResponded=true;
+        const row=draft.kind==='correction'?(saved as {handoff:Row})?.handoff:saved as Row;
+        if(!exactScope(row,draft)||!confirmsWrite(row,draft,false))throw Error('The handoff receipt could not be verified');
+        confirmed=await request<Detail>(tenantId,ref(row.id),signal);
+        const current=confirmed?.handoff;
+        if(!exactScope(current,draft)||current.id!==row.id||!confirmsWrite(current,draft,true))throw Error('The current handoff could not be verified');
       }catch(cause){
         if(!signal.aborted){
-          if(cause instanceof HandoffError&&[400,401,403,404,409].includes(cause.status)){pending.current=null;setRetry(null);}
+          if(cause instanceof HandoffError&&([401,403].includes(cause.status)||
+            (!writeResponded&&[400,404,409].includes(cause.status)))){pending.current=null;setRetry(null);}
           else setRetry(draft);
         }
         throw cause;
       }
       if(signal.aborted)return;
-      pending.current=null;setRetry(null);setDetail(null);
+      pending.current=null;setRetry(null);setDetail(confirmed);
       if(draft.kind==='open'){setReplacing(null);setSourceId('');}
       setNote(({open:'Manager-confirmed internal handoff recorded.',evidence:'Officer evidence recorded for manager review.',
         finish:'Exact handoff outcome recorded.',correction:'Corrected work assigned internally. The original evidence was not changed.'})[draft.kind]);
-      await read(nextId,signal);await load(signal);
+      await load(signal);
     });
   }
   const locked=busy||Boolean(retry),source=overview?.sources.find(item=>item.id===sourceId),current=detail?.handoff;
@@ -108,13 +129,13 @@ function Desk({tenantId}:{tenantId:string}){
     const form=new FormData(event.currentTarget),text=(k:string)=>String(form.get(k)??'').trim();
     if(form.get('sourceConfirmed')!=='on')return;
     const id=crypto.randomUUID();
-    save({id,path:ref(id),kind:'open',body:{caseId:source.id,sourceVersion:source.version,sourceDigest:source.digest,replacesId:replacing,
+    save({id,path:ref(id),kind:'open',expectedUnitId:source.unitId,expectedCaseId:source.id,expectedSourceVersion:source.version,body:{caseId:source.id,sourceVersion:source.version,sourceDigest:source.digest,replacesId:replacing,
       title:text('title'),scope:text('scope'),dueOn:text('due'),assigneeId:text('assignee'),sourceConfirmed:true}});
   }
   function evidence(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!current||!detail?.canRecord||pending.current)return;
     const form=new FormData(event.currentTarget);
-    save({id:current.id,path:ref(current.id)+'/evidence',kind:'evidence',body:{
+    save({id:current.id,path:ref(current.id)+'/evidence',kind:'evidence',expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:current.sourceVersion,body:{
       reference:String(form.get('reference')??'').trim(),note:String(form.get('note')??'').trim(),
     }});
   }
@@ -122,7 +143,7 @@ function Desk({tenantId}:{tenantId:string}){
     event.preventDefault();if(!current?.snapshotDigest||pending.current)return;
     const form=new FormData(event.currentTarget);
     if(form.get('internal')!=='on')return;
-    save({id:current.id,path:ref(current.id)+'/finish',kind:'finish',body:{snapshotDigest:current.snapshotDigest,outcome,
+    save({id:current.id,path:ref(current.id)+'/finish',kind:'finish',expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:current.sourceVersion,body:{snapshotDigest:current.snapshotDigest,outcome,
       reason:String(form.get('reason')??'').trim(),internalOnlyConfirmed:true}});
   }
   const outcomeForm=(action:'accepted'|'superseded',name:string)=><form onSubmit={event=>finish(event,action)} style={field}>
@@ -180,7 +201,7 @@ function Desk({tenantId}:{tenantId:string}){
         <ReturnForm key={current.id+':'+current.snapshotDigest} earliestDue={detail.correctionEarliestDue} disabled={locked}
           onSave={values=>{
             if(!pending.current&&current.unitId&&current.snapshotDigest)save({id:current.id,path:ref(current.id)+'/return-for-correction',
-              kind:'correction',expectedUnitId:current.unitId,expectedCaseId:current.caseId,body:{snapshotDigest:current.snapshotDigest,...values,returnConfirmed:true}});
+              kind:'correction',expectedUnitId:current.unitId,expectedCaseId:current.caseId,expectedSourceVersion:current.sourceVersion,body:{snapshotDigest:current.snapshotDigest,...values,returnConfirmed:true}});
           }}/>}
       {correctedSuccessor&&<div>
         <p>Evidence returned for correction. Corrected internal work due {correctedSuccessor.dueOn} UTC.</p>
