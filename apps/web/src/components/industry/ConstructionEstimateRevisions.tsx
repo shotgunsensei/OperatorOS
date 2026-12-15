@@ -9,6 +9,23 @@ type Fields=Record<string,string|number|boolean|null>;
 type Estimate={id:string;title:string;status:string;version:number;serial:number;relationship:string;
   parentEstimateId:string|null;canCreateSuccessor:boolean;data:Fields};
 type Report={selected:Estimate;versions:Estimate[]};
+type DraftCommand={requestId:string;expectedVersion:number;relationship:string;title:string;scope:string;
+  laborCents:string;materialCents:string;allowanceCents:string;validThrough:string};
+type DraftReceipt={estimate?:Estimate;replayed?:boolean};
+class RevisionResponseError extends Error{
+  constructor(readonly status:number,message:string){super(message);}
+}
+function confirmedDraft(result:DraftReceipt|null,projectId:string,parent:Estimate,command:DraftCommand){
+  const row=result?.estimate;
+  if(typeof result?.replayed!=='boolean'||!row||typeof row.id!=='string'||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id)||row.id===parent.id||
+    !Number.isSafeInteger(row.serial)||row.serial<=parent.serial||row.version!==1||row.status!=='draft'||
+    row.parentEstimateId!==parent.id||row.canCreateSuccessor!==false||row.relationship!==command.relationship||
+    row.title!==command.title||row.data?.projectId!==projectId||row.data?.scope!==command.scope||
+    row.data?.validThrough!==command.validThrough||comparisonKeys.some(key=>row.data?.[key]!==command[key])||
+    ['approvalRef','presentedOn','decidedOn','decisionBy'].some(key=>row.data?.[key]))return undefined;
+  return row;
+}
 const card={...cardStyle,padding:space.md,display:'grid',gap:space.sm,overflowWrap:'anywhere' as const};
 const stack={display:'grid',gap:space.sm,maxWidth:'38rem'};
 const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -45,10 +62,10 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
   const [notice,setNotice]=useState('');
   const [working,setWorking]=useState(false);
   const [confirm,setConfirm]=useState(false);
+  const [pending,setPending]=useState<{base:string;tenantId:string;parent:Estimate;command:DraftCommand}>();
   const [revision,setRevision]=useState(0);
   const request=useRef<AbortController>();
   const busy=useRef(false);
-  const retry=useRef<{key:string;id:string}>();
   const base='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/estimates/'+encodeURIComponent(estimateId)+'/revisions';
   function exact(){
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen estimate versions.');
@@ -58,12 +75,12 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
     const response=await fetch(base,{...init,cache:'no-store',credentials:'include',headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'}});
     const body=await response.json();
     exact();
-    if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not confirm the estimate revision.');
+    if(!response.ok)throw new RevisionResponseError(response.status,typeof body?.error==='string'?body.error:'Could not confirm the estimate revision.');
     return body as T;
   }
   useEffect(()=>{
-    const c=new AbortController();request.current=c;busy.current=false;retry.current=undefined;
-    setReport(undefined);setComparison(undefined);setSaved(undefined);setError('');setNotice('');setWorking(false);setConfirm(false);
+    const c=new AbortController();request.current=c;busy.current=false;
+    setReport(undefined);setComparison(undefined);setSaved(undefined);setError('');setNotice('');setWorking(false);setConfirm(false);setPending(undefined);
     async function load(){
       try{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen estimate versions.');
@@ -95,36 +112,50 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
     }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Could not verify the estimate comparison.');}
     finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
   }
-  function create(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();
-    if(!report?.selected.canCreateSuccessor||!confirm||!canWrite||busy.current||!request.current)return;
+  async function submit(parent:Estimate,command:DraftCommand,recheck:boolean){
+    if(!canWrite||busy.current||!request.current)return;
     const {signal}=request.current;
-    const f=new FormData(event.currentTarget);
-    const parent=report.selected;
-    busy.current=true;setWorking(true);setError('');setNotice('');setComparison(undefined);
-    void (async()=>{
+    busy.current=true;setWorking(true);setError('');setNotice('');setComparison(undefined);setSaved(undefined);
+    try{
+      const result=await api<DraftReceipt|null>({signal,method:'POST',body:JSON.stringify(command)});
+      if(signal.aborted)return;
+      const exactDraft=confirmedDraft(result,projectId,parent,command);
+      if(!exactDraft)throw new Error('Unconfirmed draft receipt');
+      setPending(undefined);setSaved(exactDraft);setConfirm(false);
+      setNotice('Version '+exactDraft.serial+' saved as a separate draft. The source estimate was not changed.');
       try{
-        const data={expectedVersion:parent.version,relationship:field(f,'relationship'),title:field(f,'title'),scope:field(f,'scope'),
-          laborCents:estimateDollarsToCents(field(f,'labor')),materialCents:estimateDollarsToCents(field(f,'material')),
-          allowanceCents:estimateDollarsToCents(field(f,'allowance')),validThrough:field(f,'validThrough')};
-        const key=JSON.stringify(data);
-        if(retry.current?.key!==key)retry.current={key,id:crypto.randomUUID()};
-        const result=await api<{estimate:Estimate}>({signal,method:'POST',body:JSON.stringify({...data,requestId:retry.current.id})});
-        if(signal.aborted)return;
-        retry.current=undefined;
-        setSaved(result.estimate);setConfirm(false);
-        setNotice('Version '+result.estimate.serial+' saved as a separate draft. The source estimate was not changed.');
         const next=await api<Report>({signal});
         if(!signal.aborted)setReport(next);
-      }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Could not confirm the draft revision.');}
-      finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
-    })();
+      }catch{if(!signal.aborted)setError('The draft was saved, but the estimate history could not reload.');}
+    }catch(e){
+      if(signal.aborted)return;
+      if(!recheck&&e instanceof RevisionResponseError&&e.status>=400&&e.status<500&&![408,425,429].includes(e.status)){
+        setPending(undefined);setError(e.message);
+      }else{
+        setPending({base,tenantId,parent,command});
+        setError('The saved draft could not be verified. Check the original submission before trying a new draft.');
+      }
+    }finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
+  }
+  const currentPending=pending?.base===base&&pending.tenantId===tenantId?pending:undefined;
+  function create(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!report?.selected.canCreateSuccessor||!confirm||!canWrite||busy.current||!request.current||currentPending)return;
+    const f=new FormData(event.currentTarget),parent=report.selected;
+    try{
+      const command={requestId:crypto.randomUUID(),expectedVersion:parent.version,relationship:field(f,'relationship'),title:field(f,'title'),scope:field(f,'scope'),
+        laborCents:estimateDollarsToCents(field(f,'labor')),materialCents:estimateDollarsToCents(field(f,'material')),
+        allowanceCents:estimateDollarsToCents(field(f,'allowance')),validThrough:field(f,'validThrough')};
+      void submit(parent,command,false);
+    }catch(e){setError(e instanceof Error?e.message:'Check the draft pricing.');}
   }
   return <section aria-label="Estimate revision history" style={card}>
     <h4>Estimate revisions &amp; alternates</h4>
     <p>Each revision is a new draft. Prior pricing and recorded decisions stay unchanged. No estimate is sent, accepted or signed here.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setRevision(x=>x+1)}>Reload estimate versions</button>
+    <button type="button" style={buttonStyles.secondary} disabled={working||!!currentPending} onClick={()=>setRevision(x=>x+1)}>Reload estimate versions</button>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {canWrite&&currentPending&&<button type="button" style={buttonStyles.secondary} disabled={working}
+      onClick={()=>void submit(currentPending.parent,currentPending.command,true)}>Check original draft submission</button>}
     {saved&&<button type="button" style={buttonStyles.secondary} onClick={()=>open(saved.id)}>Open version {saved.serial} draft</button>}
     {report&&<>
       <ol>{report.versions.map(item=>{
@@ -153,7 +184,8 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
       </section>}
       {canWrite&&report.selected.canCreateSuccessor&&<details>
         <summary>Create a linked draft</summary>
-        <form style={stack} onSubmit={create}>
+        <form onSubmit={create}>
+          <fieldset disabled={working||!!currentPending} style={{...stack,border:0,margin:0,padding:0,minWidth:0}}>
           <label>Draft relationship <select name="relationship"><option value="revision">Revision to the scope</option>
             <option value="alternate">Alternate proposal</option></select></label>
           <label>New estimate title <input name="title" defaultValue={report.selected.title.slice(0,150)+' · revised'} required minLength={2} maxLength={160}/></label>
@@ -164,6 +196,7 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
           <label>Draft valid through <input name="validThrough" type="date" defaultValue={String(report.selected.data.validThrough)} required/></label>
           <label><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)}/> Make a separate draft from this exact version. Do not copy acceptance.</label>
           <button type="submit" style={buttonStyles.secondary} disabled={!confirm||working}>Save linked estimate draft</button>
+          </fieldset>
         </form>
       </details>}
       {canWrite&&!report.selected.canCreateSuccessor&&<p>Edit this draft in the estimate card. Create a successor once an estimate has been presented or decided.</p>}
