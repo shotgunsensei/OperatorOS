@@ -2,7 +2,8 @@ import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 const web=resolve(import.meta.dirname,'..'),req=createRequire(resolve(web,'package.json'));
-test('390px same-asset coordination pins both current internal reviews without implying duplication',async({page})=>{
+for(const wrongReceipt of [false,true]){
+test('390px same-asset coordination checks the exact saved pair'+(wrongReceipt?' with a mismatched receipt':''),async({page})=>{
   const origin='https://same-asset-fixture.invalid',tenant='same-asset-test',endpoint='/api/modules/permit-warranty/projects/job-a/warranty/claim-a/evidence-review/same-asset';
   const bundle=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import {createRoot} from 'react-dom/client';
@@ -26,7 +27,7 @@ test('390px same-asset coordination pins both current internal reviews without i
     if(request.method()==='POST'){
       expect(request.postDataJSON()).toMatchObject({sourceReviewId:'review-a',candidateReviewId:'review-b',candidateId:'claim-b',decision:'review_together',confirmed:true});
       posts++;
-      return route.fulfill({json:{receipt}});
+      return route.fulfill({json:{receipt:wrongReceipt?{...receipt,id:'other-coordination'}:receipt}});
     }
     return route.fulfill({json:stale?{current:null,candidates:[]}:{current,candidates:[{...candidate,coordination:posts?receipt:null}]}});
   });
@@ -39,11 +40,19 @@ test('390px same-asset coordination pins both current internal reviews without i
   await page.getByLabel('Internal coordination').selectOption('review_together');
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Record exact callback coordination'}).click();
+  const confirmed=page.getByText('Internal coordination recorded. Both callbacks and dispatch are unchanged.');
+  if(wrongReceipt){
+    await expect(page.getByRole('alert')).toContainText('Check current same-asset callbacks again',{timeout:2500});
+    await expect(confirmed).toHaveCount(0);
+    await expect(page.getByText(/other-coordination/)).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Record exact callback coordination'})).toHaveCount(0);
+    await load.click();
+  }else await expect(confirmed).toBeVisible();
   await expect(page.getByText('Coordinate internal review · Receipt coordination-1')).toBeVisible();
-  await expect(page.getByText('Internal coordination recorded. Both callbacks and dispatch are unchanged.')).toBeVisible();
   stale=true;await load.click();
   await expect(page.getByText('No other open callback with matching current asset evidence was verified.')).toBeVisible();
   await expect(page.getByText('Coordinate internal review · Receipt coordination-1')).toHaveCount(0);
   expect(posts).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+}
