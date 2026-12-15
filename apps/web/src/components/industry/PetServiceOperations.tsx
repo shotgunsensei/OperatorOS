@@ -67,6 +67,20 @@ function localDate() {
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
 
+// Agenda dates are calendar labels, not instants. Advance in UTC to avoid DST drift.
+function sevenAgendaDates(day: string) {
+  const date = new Date(day + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== day) return [];
+  const dates: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const iso = date.toISOString();
+    if (iso[0] === '+') break;
+    dates.push(iso.slice(0, 10));
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return dates;
+}
+
 function downloadText(filename: string, content: string) {
   const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
   const link = document.createElement('a');
@@ -235,7 +249,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
   const agendaDateInput=useRef<HTMLInputElement>(null);
-  const [showAllDays, setShowAllDays] = useState(false);
+  const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
+  const showAllDays = agendaRange === 'all';
   const [showRecorded, setShowRecorded] = useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
   const [agendaPet, setAgendaPet] = useState('');
@@ -299,10 +314,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
   const nextBookedDay=bookedDays.find(value=>value>day);
   function jumpAgendaDate(date:string){
-    setDay(date);setShowAllDays(false);
+    setDay(date);setAgendaRange('day');
     agendaDateInput.current?.focus();
   }
-  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
+  const weekDates = agendaRange === 'week' ? sevenAgendaDates(day) : [];
+  const agenda = bookings.filter(row => (showAllDays ||
+    (agendaRange === 'week' ? weekDates.includes(s(row, 'date')) : row.data.date === day)) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
 
@@ -320,7 +337,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
     if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
-    setEditing(null);setDay(date);setShowAllDays(false);setShowRecorded(true);setAgendaStaff('');setAgendaPet('');
+    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setAgendaStaff('');setAgendaPet('');
     setInspecting({id,version,roomId,date});
   }
   useEffect(()=>{
@@ -420,7 +437,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         petId: chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}), packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
         staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setShowAllDays(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
+      setDay(get(f, 'date')); setAgendaRange('day'); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -506,7 +523,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
-          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
+          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setAgendaRange('day'); }} /></Field>
           {(staffOptions.length > 0 || staffFilterUnavailable) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
             <option value="">All staff</option>
             {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
@@ -519,12 +536,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           </select></Field>}
         </div>
         <div style={css.row}>
-          <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setShowAllDays(value => !value)}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setAgendaRange(showAllDays ? 'day' : 'all')}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={agendaRange === 'week'} onClick={() => setAgendaRange(agendaRange === 'week' ? 'day' : 'week')}>Show 7 days</button>
           <button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
-          {!showAllDays&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous booked day: {previousBookedDay}</button>}
-          {!showAllDays&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
+          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous booked day: {previousBookedDay}</button>}
+          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
+        {weekDates.length > 0 && <p role="status" style={css.quiet}>Showing {weekDates[0]} through {weekDates.at(-1)}</p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {

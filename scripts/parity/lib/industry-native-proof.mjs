@@ -16,6 +16,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
   Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
   Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
+  Object.freeze({ id: 'pet-agenda-seven-days', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda shows seven selected calendar days without mixing workers on a phone' }),
   Object.freeze({ id: 'pet-first-visit', file: 'pet-service-workflows.spec.ts', title: 'Pet phone guides an empty shop from household to pet to the first visit without an automatic booking' }),
   Object.freeze({ id: 'pet-first-visit-household-choice', file: 'pet-service-workflows.spec.ts', title: 'Pet first-visit setup requires choosing among existing households and never auto-saves' }),
   Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
