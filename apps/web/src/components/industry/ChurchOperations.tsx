@@ -47,6 +47,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [newcomerReceipt,setNewcomerReceipt]=useState<{tenantId:string;id:string}|null>(null);
   const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
+  const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
@@ -73,7 +74,10 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     coverage.set(slot.data.serviceId, count);
   }
   const needsCoverage = (id: string) => !coverage.get(id)?.total || !!coverage.get(id)?.pending;
-  const visibleServices = services.filter(r => mode === 'all' || (r.status === 'planned' && (mode !== 'attention' || needsCoverage(r.id))));
+  const savedLocation=(record:IndustryRecord)=>typeof record.data.location==='string'?record.data.location.trim():'';
+  const serviceLocations=[...new Set(services.map(savedLocation).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const visibleServices = services.filter(r => (!serviceLocation||savedLocation(r)===serviceLocation)&&
+    (mode === 'all' || (r.status === 'planned' && (mode !== 'attention' || needsCoverage(r.id)))));
   const selected = visibleServices.find(r => r.id === serviceId)
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
@@ -240,13 +244,19 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
         </select></label>
+        {(serviceLocations.length>1||serviceLocation)&&<label style={{maxWidth:'100%',minWidth:0}}>Service location <select
+          style={{maxWidth:'100%',minWidth:0}} value={serviceLocation} disabled={disabled} onChange={e=>{setReplacementJump(null);setServiceLocation(e.target.value);}}>
+          <option value="">All saved locations</option>
+          {serviceLocation&&!serviceLocations.includes(serviceLocation)&&<option value={serviceLocation} disabled>Previously selected location</option>}
+          {serviceLocations.map(location=><option key={location} value={location}>{location}</option>)}
+        </select></label>}
         {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setSavedDefaults(null);setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
         <button type="button" style={buttonStyles.secondary} aria-expanded={showTemplates} onClick={() => setShowTemplates(v => !v)}>
           {showTemplates ? 'Hide saved templates' : 'Saved templates'}
         </button>
       </div>
       {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
-        create={create} update={update} run={handle} onCreated={id=>{setServiceId(id);setMode('all');reload();}}/>}
+        create={create} update={update} run={handle} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
       {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
         <h3>Saved service templates</h3>
         <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
@@ -306,7 +316,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
           </form>}
         </>}
       </section>}
-      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults ? planningDefaults.id+':'+planningDefaults.date : 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), durationMinutes: String(f.get('durationMinutes')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
+      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults ? planningDefaults.id+':'+planningDefaults.date : 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), durationMinutes: String(f.get('durationMinutes')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceLocation(''); setServiceId(id); setShowCreate(false); })}>
         <h3>{planningDefaults?'Plan another service':'Plan a service'}</h3>
         {planningDefaults&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
         <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={planningDefaults?.name??''} /></label>
