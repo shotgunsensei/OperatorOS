@@ -45527,7 +45527,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetBookedHandoff.tsx",
-      "line": 22,
+      "line": 25,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45535,7 +45535,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetBookedHandoff.tsx",
-      "line": 26,
+      "line": 30,
       "term": "throw new Error",
       "classification": "fail-closed-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45543,7 +45543,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetBookedHandoff.tsx",
-      "line": 36,
+      "line": 55,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -45551,7 +45551,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PetBookedHandoff.tsx",
-      "line": 42,
+      "line": 61,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49303,22 +49303,6 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 127,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 128,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
       "line": 129,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
@@ -49327,7 +49311,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 135,
+      "line": 130,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49335,7 +49319,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 136,
+      "line": 131,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49343,7 +49327,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 139,
+      "line": 137,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 138,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49359,7 +49351,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 145,
+      "line": 143,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49367,7 +49359,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 146,
+      "line": 147,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49383,15 +49375,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 151,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 152,
+      "line": 150,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49407,6 +49391,14 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 154,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
       "line": 155,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
@@ -49415,7 +49407,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 168,
+      "line": 157,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49423,15 +49415,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 171,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 172,
+      "line": 170,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49447,7 +49431,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 178,
+      "line": 174,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49455,7 +49439,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 185,
+      "line": 175,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49463,7 +49447,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 189,
+      "line": 180,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 187,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -49479,7 +49471,15 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 196,
+      "line": 193,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 198,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -49487,7 +49487,7 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 196,
+      "line": 198,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
@@ -49495,43 +49495,11 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 200,
+      "line": 202,
       "term": "disabled",
       "classification": "reviewed-runtime-language",
       "status": "APPROVED_PRODUCT_BOUNDARY",
       "rationale": "Reviewed occurrence does not advertise unfinished primary functionality."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 208,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 208,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 209,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
-    },
-    {
-      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
-      "line": 209,
-      "term": "disabled",
-      "classification": "fail-closed-or-busy-guard",
-      "status": "ACTIVE_AND_PROVEN",
-      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
@@ -49567,6 +49535,22 @@
     },
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 212,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 212,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
       "line": 213,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
@@ -49576,6 +49560,22 @@
     {
       "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
       "line": 213,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 215,
+      "term": "disabled",
+      "classification": "fail-closed-or-busy-guard",
+      "status": "ACTIVE_AND_PROVEN",
+      "rationale": "Permission, validation, busy-state, or provider fail-closed guard."
+    },
+    {
+      "source": "apps/web/src/components/industry/PropertyMaintenanceHandoffDesk.tsx",
+      "line": 215,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
