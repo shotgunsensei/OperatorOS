@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { CreditCard, Grid2X2, LifeBuoy, UserRound } from 'lucide-react';
 import OperatorOSAccountMenu from '@/components/OperatorOSAccountMenu';
 import { useAuth } from '@/components/AuthProvider';
@@ -33,7 +33,10 @@ export default function OperatorOSEcosystemHeader({
     '--module-art': 'url("' + identity.artwork + '")',
   } as React.CSSProperties : undefined;
   const [loggingOut, setLoggingOut] = useState(false);
-  const [customersOpen, setCustomersOpen] = useState(false);
+  const [customerScopeOpen, setCustomerScopeOpen] = useState<string | null>(null);
+  const customerScope = JSON.stringify([activeTenant?.id, moduleSlug]);
+  const customersOpen = customerScopeOpen === customerScope;
+  const customerPanel = useId();
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   async function globalLogout() {
@@ -69,6 +72,10 @@ export default function OperatorOSEcosystemHeader({
         .operatoros-ecosystem-header__brand { display:inline-flex; color:#f1f5f9; text-decoration:none; }
         .operatoros-ecosystem-header__context { color:#aeb9c7; font-size:12px; overflow-wrap:anywhere; }
         .operatoros-ecosystem-header__compact-context { display:none; }
+        .operatoros-ecosystem-header__workspace-tools { display:grid; gap:4px; min-width:0; }
+        .operatoros-ecosystem-header__customer-trigger { justify-content:flex-start; width:max-content; max-width:100%; }
+        .operatoros-ecosystem-header__customer-panel { grid-column:1/-1; min-width:0; }
+
         .operatoros-ecosystem-header__nav { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
         .operatoros-ecosystem-header__link { display:inline-flex; align-items:center; gap:5px; min-height:40px; padding:8px 10px; color:#dbe4ee; border:1px solid transparent; border-radius:7px; background:transparent; font:inherit; font-size:12px; font-weight:650; text-decoration:none; cursor:pointer; }
         .operatoros-ecosystem-header__link:hover, .operatoros-ecosystem-header__link:focus-visible { color:#fff; background:#202b38; border-color:#435269; }
@@ -80,7 +87,10 @@ export default function OperatorOSEcosystemHeader({
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__context { display:none; }
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__identity,
           .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__row { gap:6px; }
-          .operatoros-ecosystem-header__compact-context { display:block; flex-basis:100%; min-width:0; color:#aeb9c7; font-size:12px; }
+          .operatoros-ecosystem-header[data-compact-workspace-context] .operatoros-ecosystem-header__identity { width:100%; }
+          .operatoros-ecosystem-header__workspace-tools { flex:0 0 100%; grid-template-columns:minmax(0,1fr) auto; align-items:start; }
+          .operatoros-ecosystem-header__customer-trigger { padding-inline:8px; min-width:0; }
+          .operatoros-ecosystem-header__compact-context { display:block; min-width:0; color:#aeb9c7; font-size:12px; }
           .operatoros-ecosystem-header__compact-context summary { min-height:44px; display:flex; align-items:center; gap:5px; cursor:pointer; }
           .operatoros-ecosystem-header__compact-context summary::before { content:'▸'; flex:none; }
           .operatoros-ecosystem-header__compact-context[open] summary::before { content:'▾'; }
@@ -102,10 +112,18 @@ export default function OperatorOSEcosystemHeader({
             <span className="operatoros-ecosystem-header__context">
               Organization: {organization} · Signed in as {signedInAs}
             </span>
-            {compactWorkspaceContext && <details key={activeTenant?.id} className="operatoros-ecosystem-header__compact-context">
-              <summary><span>Organization: {organization}</span></summary>
-              <p>Organization: {organization} · Signed in as {signedInAs}</p>
-            </details>}
+            {compactWorkspaceContext && <div className="operatoros-ecosystem-header__workspace-tools">
+              <details key={activeTenant?.id} className="operatoros-ecosystem-header__compact-context">
+                <summary><span>Organization: {organization}</span></summary>
+                <p>Organization: {organization} · Signed in as {signedInAs}</p>
+              </details>
+              <button type="button" className="operatoros-ecosystem-header__link operatoros-ecosystem-header__customer-trigger"
+                aria-expanded={customersOpen} aria-controls={customerPanel}
+                onClick={() => setCustomerScopeOpen(customersOpen ? null : customerScope)}>Shared customers</button>
+              <div id={customerPanel} className="operatoros-ecosystem-header__customer-panel" hidden={!customersOpen}>
+                {customersOpen && <SharedCustomerPicker moduleSlug={moduleSlug} />}
+              </div>
+            </div>}
           </div>
           <nav className="operatoros-ecosystem-header__nav" aria-label="OperatorOS account">
             <TenantMessenger />
@@ -120,10 +138,11 @@ export default function OperatorOSEcosystemHeader({
             ]} />
           </nav>
         </div>
-        <details key={`${activeTenant?.id ?? ''}:${moduleSlug}`} onToggle={event => setCustomersOpen(event.currentTarget.open)} style={{ maxWidth: 1320, margin: '8px auto 0' }}>
+        {!compactWorkspaceContext && <details key={customerScope}
+          onToggle={event => setCustomerScopeOpen(event.currentTarget.open ? customerScope : null)} style={{ maxWidth: 1320, margin: '8px auto 0' }}>
           <summary style={{ cursor: 'pointer', padding: '8px 0', fontSize: 13 }}>Shared customers</summary>
           {customersOpen && <SharedCustomerPicker moduleSlug={moduleSlug} />}
-        </details>
+        </details>}
         {logoutError && <div className="operatoros-ecosystem-header__error" role="alert">{logoutError}</div>}
       </header>
     </>
