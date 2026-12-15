@@ -238,6 +238,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
+  const [agendaPet, setAgendaPet] = useState('');
   const [householdId, setHouseholdId] = useState('');
   const [petId, setPetId] = useState('');
   const [adding, setAdding] = useState<'household' | 'pet' | 'visit' | null>(null);
@@ -268,15 +269,32 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   );
   const selectedStaff = agendaStaff;
   const staffFilterUnavailable = Boolean(selectedStaff && !agendaStaffLabels.has(selectedStaff));
+  const bookingPetIds = new Set(bookings.map(row => s(row,'petId')));
+  const householdNames = new Map(households.map(row => [row.id,row.title]));
+  const petChoices = profiles.filter(row => bookingPetIds.has(row.id)).map(row => {
+    const householdName = householdNames.get(s(row,'householdId'));
+    return {id:row.id,label:householdName ? row.title + ' · ' + householdName : row.title};
+  }).sort((a,b)=>a.label.localeCompare(b.label)||a.id.localeCompare(b.id));
+  const petLabelCounts = new Map<string,number>();
+  for (const {label} of petChoices) petLabelCounts.set(label,(petLabelCounts.get(label)??0)+1);
+  const petLabelOrdinals = new Map<string,number>();
+  const agendaPetOptions = petChoices.map(({id,label})=>{
+    const ordinal = (petLabelOrdinals.get(label)??0)+1;
+    petLabelOrdinals.set(label,ordinal);
+    return {id,label:(petLabelCounts.get(label)??0)>1 ? label + ' (' + ordinal + ')' : label};
+  });
+  const petFilterUnavailable = Boolean(agendaPet && !petChoices.some(option=>option.id===agendaPet));
+  const matchesAgendaFilters = (row:Row) => (!selectedStaff || staffKey(row)===selectedStaff) &&
+    (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet));
   const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
-    (!selectedStaff||staffKey(row)===selectedStaff)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
+    matchesAgendaFilters(row)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
   const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
   const nextBookedDay=bookedDays.find(value=>value>day);
   function jumpAgendaDate(date:string){
     setDay(date);setShowAllDays(false);
     agendaDateInput.current?.focus();
   }
-  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (!selectedStaff || staffKey(row) === selectedStaff) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
+  const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
 
@@ -294,7 +312,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
     if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
-    setEditing(null);setDay(date);setShowAllDays(false);setShowRecorded(true);setAgendaStaff('');
+    setEditing(null);setDay(date);setShowAllDays(false);setShowRecorded(true);setAgendaStaff('');setAgendaPet('');
     setInspecting({id,version,roomId,date});
   }
   useEffect(()=>{
@@ -305,7 +323,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const target=document.getElementById('pet-agenda-booking-'+row.id);
     target?.focus();
     setInspecting(null);
-  },[inspecting,day,showRecorded,selectedStaff,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
+  },[inspecting,day,showRecorded,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
 
   async function addHousehold(event: FormEvent<HTMLFormElement>) {
     const f = fields(event);
@@ -425,6 +443,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
             {staffOptions.map(({key,label}) => <option key={key} value={key}>{label}</option>)}
           </select></Field>}
+          {(agendaPetOptions.length > 0 || petFilterUnavailable) && <Field label="Pet filter"><select style={{...css.input,minHeight:44}} value={agendaPet} onChange={event => setAgendaPet(event.target.value)}>
+            <option value="">All pets</option>
+            {petFilterUnavailable && <option value={agendaPet} disabled>Previously selected pet (no visits)</option>}
+            {agendaPetOptions.map(({id,label}) => <option key={id} value={id}>{label}</option>)}
+          </select></Field>}
         </div>
         <div style={css.row}>
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setShowAllDays(value => !value)}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
@@ -433,7 +456,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           {!showAllDays&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
-        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match this date and staff filter.</p>}
+        {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {
             const profile = profiles.find(profile => profile.id === row.data.petId);

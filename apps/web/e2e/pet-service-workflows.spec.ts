@@ -1645,15 +1645,16 @@ test('pet manager approves internal graduation only after attendance and measure
 
 test('pet room planning report distinguishes reserved, turnaround and released seat-minutes',async({page})=>{
   await page.setViewportSize({width:390,height:844});
-  const appointment=(id:string,status:string,startTime:string,duration:number,roomId='room')=>row(id,'service_booking','Private fixture booking '+id,status,
-    {petId:'pet',roomId,date:'2027-06-10',startTime,duration,staff:'Private staff identity',
+  const appointment=(id:string,status:string,startTime:string,duration:number,roomId='room',petId='pet')=>row(id,'service_booking','Private fixture booking '+id,status,
+    {petId,roomId,date:'2027-06-10',startTime,duration,staff:'Private staff identity',
       instruction:'Private room report note',location:'Private visit address'});
   const records=[row('house','household','Willow household','active',{}),row('pet','pet_profile','Moss','active',{householdId:'house',species:'Dog'}),
+    row('another-pet','pet_profile','Willow','active',{householdId:'house',species:'Dog'}),
     row('room','pet_room','Managed planning room','available',{roomLabel:'Managed planning room',capacity:2,turnaroundMinutes:10}),
     row('incomplete','pet_room','Room with incomplete evidence','available',{roomLabel:'Room with incomplete evidence',capacity:1,turnaroundMinutes:0}),
     appointment('booked','booked','09:00',30),appointment('arrived','arrived','09:25',20),
     appointment('completed','completed','09:40',30),appointment('cancelled','cancelled','09:15',30),
-    appointment('noshow','no_show','08:50',20),appointment('unknown','booked','unverified',20,'incomplete')];
+    appointment('noshow','no_show','08:50',20),appointment('unknown','booked','unverified',20,'incomplete','another-pet')];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const desk=page.getByLabel('Managed room usage report');
   await desk.getByText('Managed room usage',{exact:true}).click();
@@ -1676,7 +1677,10 @@ test('pet room planning report distinguishes reserved, turnaround and released s
   await expect(evidence.getByText(/Private staff identity|Private room report note|Private visit address/)).toHaveCount(0);
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()!=='GET')writes.push(request.method());});
+  const petFilter=page.getByRole('region',{name:'Visit agenda'}).getByRole('combobox',{name:'Pet filter',exact:true});
+  await petFilter.selectOption('another-pet');
   await block.getByRole('button',{name:'Inspect in visit agenda'}).click();
+  await expect(petFilter).toHaveValue('');
   const target=page.getByRole('region',{name:'Visit agenda'}).getByRole('article',{name:'Private fixture booking booked',exact:true});
   await expect(target).toBeFocused();
   await expect(page.getByRole('form',{name:'Reschedule visit'})).toHaveCount(0);
@@ -2809,8 +2813,8 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   const mutations:string[]=[];
   page.on('request',request=>{if(request.url().includes('/industry-operations')&&request.method()!=='GET')mutations.push(request.method());});
   await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
-  const visit=(id:string,title:string,date:string,qualification?:string)=>row(id,'service_booking',title,'booked',{
-    staff:'Morgan Lee',date,startTime:'09:00',duration:30,location:'Studio',
+  const visit=(id:string,title:string,date:string,qualification?:string,petId?:string)=>row(id,'service_booking',title,'booked',{
+    staff:'Morgan Lee',date,startTime:'09:00',duration:30,location:'Studio',...(petId?{petId}:{}),
     ...(qualification?{workerQualificationId:qualification}:{}),
   });
   const qualified=(id:string,workerId:string)=>row(id,'worker_qualification','Morgan Lee','qualified',{
@@ -2818,10 +2822,15 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   });
   await openFixture(page,'pet',[
     qualified('first','worker-a'),qualified('renewal','worker-a'),qualified('second','worker-b'),
-    visit('first-visit','First worker visit','2027-12-10','first'),
+    row('pines','household','Pines household','active',{}),
+    row('cedars','household','Cedars household','active',{}),
+    row('pines-pet','pet_profile','Moss','active',{householdId:'pines',species:'Dog'}),
+    row('cedars-pet','pet_profile','Moss','active',{householdId:'cedars',species:'Dog'}),
+    visit('first-visit','First worker visit','2027-12-10','first','pines-pet'),
+    visit('similar-pet','Same-name pet visit','2027-12-10','first','cedars-pet'),
     visit('second-visit','Different worker visit','2027-12-10','second'),
     visit('different-next','Different worker early day','2027-12-11','second'),
-    visit('renewed-visit','Renewed worker visit','2027-12-12','renewal'),
+    visit('renewed-visit','Renewed worker visit','2027-12-12','renewal','pines-pet'),
     {...visit('archived','Archived worker visit','2027-12-11','first'),status:'completed'},
     visit('legacy-visit','Legacy visit','2027-12-10'),
   ]);
@@ -2848,6 +2857,16 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   await expect(agenda.getByRole('article',{name:'Legacy visit'})).toBeVisible();
   await expect(agenda.getByRole('article',{name:'First worker visit'})).toHaveCount(0);
   await expect(agenda.getByRole('button',{name:/Next booked day/})).toHaveCount(0);
+  await filter.selectOption('account:worker-a');
+  const petFilter=agenda.getByRole('combobox',{name:'Pet filter',exact:true});
+  await petFilter.selectOption({label:'Moss · Pines household'},{timeout:3500});
+  await expect(agenda.getByRole('article',{name:'Same-name pet visit'})).toHaveCount(0);
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Next booked day: 2027-12-12'}).click();
+  await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toBeVisible();
+  await petFilter.selectOption({label:'Moss · Cedars household'});
+  await expect(agenda.getByRole('article')).toHaveCount(0);
+  await expect(agenda.getByRole('button',{name:'Previous booked day: 2027-12-10'})).toBeVisible();
   expect(mutations).toEqual([]);
 });
 
