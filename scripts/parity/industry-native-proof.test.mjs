@@ -5,13 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the twenty declared native browser cases point to exact tracked fixture titles', () => {
+test('the twenty-one declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 20);
+  assert.equal(industryNativeProofCases.length, 21);
   const ids = new Set(industryNativeProofCases.map(({id}) => id));
-  assert.equal(ids.size, 20);
+  assert.equal(ids.size, 21);
   for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
-    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'permit-project-site-search', 'consignment-current-holds', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice']) assert.ok(ids.has(id), id);
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'permit-project-site-search', 'consignment-current-holds', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-care-sealed-restart']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
@@ -37,11 +37,14 @@ test('missing, duplicate, unexpected, skipped or retried native browser cases ca
 });
 
 test('native acceptance uses a complete, duplicate-free split below the real shared login budget',async()=>{
-  const {industryNativeProofGroups}=await import('./lib/industry-native-proof.mjs');
+  const {industryNativeProofGroups,nativeProofGroup}=await import('./lib/industry-native-proof.mjs');
   const ids=industryNativeProofGroups.flatMap(group=>group.ids);
   assert.equal(ids.length,industryNativeProofCases.length);
   assert.deepEqual([...new Set(ids)].sort(),industryNativeProofCases.map(({id})=>id).sort());
-  assert.equal(industryNativeProofGroups.length,2);
+  assert.equal(industryNativeProofGroups.length,3);
+  assert.equal(nativeProofGroup('sealed-visit-restart').ordinal,3);
+  assert.equal(nativeProofGroup('sealed-visit-restart').authentications,2);
+  assert.deepEqual(nativeProofGroup('sealed-visit-restart').ids,['pet-care-sealed-restart']);
   for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);
   const receiptGroup = industryNativeProofGroups.find(group => group.ids.includes('consignment-mapped-receipt'));
   assert.equal(receiptGroup?.id,'inspection-care-property');
