@@ -15,11 +15,31 @@ const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const decimal=(value:unknown)=>(Number(value)/100).toFixed(2);
 const field=(f:FormData,key:string)=>String(f.get(key)??'').trim();
 const label=(s:string)=>s.charAt(0).toUpperCase()+s.slice(1);
+const comparisonKeys=['laborCents','materialCents','allowanceCents'] as const;
+const comparisonLabels=['Labor','Materials','Allowance','Total'];
+const deltaMoney=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',signDisplay:'exceptZero'});
+function comparisonAmounts(row:Estimate|undefined,projectId:string){
+  if(row?.data?.projectId!==projectId||typeof row.data.scope!=='string')return undefined;
+  const cents=comparisonKeys.map(key=>{
+    const value=row.data[key];
+    return (typeof value==='number'||typeof value==='string')&&/^\d{1,9}$/.test(String(value))?Number(value):NaN;
+  });
+  if(cents.some(value=>!Number.isSafeInteger(value)))return undefined;
+  return [...cents,cents.reduce((total,amount)=>total+amount,0)];
+}
+function sameComparisonRevision(before:Estimate,after:Estimate|undefined){
+  return after?.id===before.id&&after.version===before.version&&after.serial===before.serial&&
+    after.status===before.status&&after.title===before.title&&after.relationship===before.relationship&&
+    after.parentEstimateId===before.parentEstimateId&&after.data?.projectId===before.data.projectId&&after.data?.scope===before.data.scope&&
+    after.data?.validThrough===before.data.validThrough&&comparisonKeys.every(key=>after.data?.[key]===before.data[key]);
+}
+
 
 export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,canWrite,open}:{
   tenantId:string;projectId:string;estimateId:string;canWrite:boolean;open:(estimateId:string)=>void;
 }){
   const [report,setReport]=useState<Report>();
+  const [comparison,setComparison]=useState<{base:string;tenantId:string;target:Estimate;source:Estimate;amounts:number[];sourceAmounts:number[]}>();
   const [saved,setSaved]=useState<Estimate>();
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -43,7 +63,7 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
   }
   useEffect(()=>{
     const c=new AbortController();request.current=c;busy.current=false;retry.current=undefined;
-    setReport(undefined);setSaved(undefined);setError('');setNotice('');setWorking(false);setConfirm(false);
+    setReport(undefined);setComparison(undefined);setSaved(undefined);setError('');setNotice('');setWorking(false);setConfirm(false);
     async function load(){
       try{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen estimate versions.');
@@ -56,13 +76,32 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
     }
     void load();return()=>c.abort();
   },[base,tenantId,revision]);
+  async function compare(target:Estimate){
+    if(!report||!canWrite||busy.current||!request.current)return;
+    const {signal}=request.current,source=report.selected;
+    busy.current=true;setWorking(true);setError('');setComparison(undefined);
+    try{
+      const next=await api<Report>({signal});
+      if(signal.aborted)return;
+      const sourceRows=Array.isArray(next.versions)?next.versions.filter(row=>row?.id===source.id):[];
+      const targetRows=Array.isArray(next.versions)?next.versions.filter(row=>row?.id===target.id):[];
+      const sourceAmounts=comparisonAmounts(next.selected,projectId),amounts=comparisonAmounts(targetRows[0],projectId);
+      if(source.id!==estimateId||source.id===target.id||sourceRows.length!==1||targetRows.length!==1||
+        !sameComparisonRevision(source,next.selected)||!sameComparisonRevision(source,sourceRows[0])||
+        !sameComparisonRevision(target,targetRows[0])||!sourceAmounts||!amounts){
+        throw new Error('The estimate versions changed or could not be verified. Reload estimate versions to compare again.');
+      }
+      setComparison({base,tenantId,target:targetRows[0],source:next.selected,amounts,sourceAmounts});
+    }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Could not verify the estimate comparison.');}
+    finally{if(!signal.aborted){busy.current=false;setWorking(false);}}
+  }
   function create(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!report?.selected.canCreateSuccessor||!confirm||!canWrite||busy.current||!request.current)return;
     const {signal}=request.current;
     const f=new FormData(event.currentTarget);
     const parent=report.selected;
-    busy.current=true;setWorking(true);setError('');setNotice('');
+    busy.current=true;setWorking(true);setError('');setNotice('');setComparison(undefined);
     void (async()=>{
       try{
         const data={expectedVersion:parent.version,relationship:field(f,'relationship'),title:field(f,'title'),scope:field(f,'scope'),
@@ -95,8 +134,23 @@ export function ConstructionEstimateRevisions({tenantId,projectId,estimateId,can
           <p>{label(item.relationship)}{parent?' from v'+parent.serial:''} · {label(item.status)} · {money.format(estimateTotalCents(item.data)/100)}</p>
           {item.data.approvalRef&&<small>Recorded decision reference: {String(item.data.approvalRef)}</small>}
           {item.id!==estimateId&&<p><button type="button" style={buttonStyles.secondary} onClick={()=>open(item.id)}>Open estimate v{item.serial}</button></p>}
+          {canWrite&&item.id!==estimateId&&<p><button type="button" style={buttonStyles.secondary} disabled={working}
+            onClick={()=>void compare(item)}>Review price and scope differences for v{item.serial}</button></p>}
         </li>;
       })}</ol>
+      {canWrite&&comparison?.base===base&&comparison.tenantId===tenantId&&<section aria-label="Estimate price and scope comparison" style={card}>
+        <h5 style={{margin:0}}>Estimate price and scope comparison</h5>
+        <p>Differences are the comparison estimate minus the current estimate. A draft is not an approval.</p>
+        <div><strong>{comparison.source.title} · {label(comparison.source.status)}</strong>
+          <p>{String(comparison.source.data.scope)}</p><small>Valid through {String(comparison.source.data.validThrough)}</small></div>
+        <div><strong>{comparison.target.title} · {label(comparison.target.status)}</strong>
+          <p>{String(comparison.target.data.scope)}</p><small>Valid through {String(comparison.target.data.validThrough)}</small></div>
+        {comparisonLabels.map((bucket,i)=><div key={bucket} style={{display:'flex',flexWrap:'wrap',gap:space.sm}}>
+          <strong>{bucket}</strong><span>Current {money.format(comparison.sourceAmounts[i]/100)}</span>
+          <span>Comparison {money.format(comparison.amounts[i]/100)}</span>
+          <span aria-label={bucket+' difference'}>{deltaMoney.format((comparison.amounts[i]-comparison.sourceAmounts[i])/100)}</span>
+        </div>)}
+      </section>}
       {canWrite&&report.selected.canCreateSuccessor&&<details>
         <summary>Create a linked draft</summary>
         <form style={stack} onSubmit={create}>
