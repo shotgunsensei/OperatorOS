@@ -8,7 +8,7 @@ const endpoint='/api/modules/pet-service-manager/industry-operations/completed-c
 const states={not_opened:'No handoff open',awaiting_worker:'Awaiting assigned worker acknowledgment',acknowledged:'Assigned worker acknowledged'};
 const facts={water:'Water checklist marked for follow-up.',condition:'End-of-visit checklist marked for follow-up.',
   water_and_condition:'Water and end-of-visit checklist marked for follow-up.'};
-type View={visitVersion:number;date:string;observation:keyof typeof facts;state:keyof typeof states;handoffId:string|null;
+type View={visitId:string;visitVersion:number;date:string;observation:keyof typeof facts;state:keyof typeof states;handoffId:string|null;
   acknowledgedAt:string|null;canOpen:boolean;canAcknowledge:boolean};
 type Action='open'|'acknowledge';
 
@@ -25,16 +25,42 @@ export function PetCompletedCareHandoff({tenantId,visitId,version,ready}:{
     setBusy(true);setError('');setView(null);
     const input={visitId,expectedVersion:version};
     const query='?'+new URLSearchParams({visitId,expectedVersion:String(version)});
-    try{
-      const res=await fetch(endpoint+(action?'':query),{method:action?'POST':'GET',credentials:'same-origin',cache:'no-store',
-        signal:controller.signal,headers:{'X-Tenant-Id':tenantId,...(action?{'Content-Type':'application/json'}:{})},
-        ...(action?{body:JSON.stringify({...input,action,...(action==='acknowledge'?{handoffId:view?.handoffId}:{})})}:{})});
-      if(!res.ok)throw new Error('Could not load the current handoff. Refresh before retrying.');
+    const expectedHandoff=view?.handoffId;
+    let uncertain=Boolean(action);
+    const current=()=>!controller.signal.aborted&&getActiveTenantId()===tenantId;
+    const matchesAction=(next:View)=>action==='open'?next.state!=='not_opened':
+      action==='acknowledge'?next.state==='acknowledged'&&next.handoffId===expectedHandoff:true;
+    async function read(mutation?:Action){
+      const res=await fetch(endpoint+(mutation?'':query),{method:mutation?'POST':'GET',credentials:'same-origin',cache:'no-store',
+        signal:controller.signal,headers:{'X-Tenant-Id':tenantId,...(mutation?{'Content-Type':'application/json'}:{})},
+        ...(mutation?{body:JSON.stringify({...input,action:mutation,...(mutation==='acknowledge'?{handoffId:expectedHandoff}:{})})}:{})});
+      if(!res.ok){
+        if(mutation&&res.status>=400&&res.status<500&&res.status!==408)uncertain=false;
+        throw new Error();
+      }
       const next=await res.json() as View;
-      if(next?.visitVersion!==version||!Object.hasOwn(states,next.state)||!Object.hasOwn(facts,next.observation)||
-        typeof next.canOpen!=='boolean'||typeof next.canAcknowledge!=='boolean')throw new Error('Could not verify the handoff response.');
-      if(!controller.signal.aborted&&getActiveTenantId()===tenantId)setView(next);
-    }catch(error){if(!controller.signal.aborted)setError(error instanceof Error?error.message:'Could not load the handoff.');}
+      if(next?.visitId!==visitId||next.visitVersion!==version||!Object.hasOwn(states,next.state)||!Object.hasOwn(facts,next.observation)||
+        typeof next.canOpen!=='boolean'||typeof next.canAcknowledge!=='boolean'||
+        (next.canOpen&&next.state!=='not_opened')||(next.canAcknowledge&&next.state!=='awaiting_worker')||
+        (next.state==='not_opened'?next.handoffId!==null:typeof next.handoffId!=='string'||!next.handoffId)||
+        (next.state==='acknowledged'?typeof next.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(next.acknowledgedAt)):next.acknowledgedAt!==null)||
+        (mutation&&!matchesAction(next)))throw new Error();
+      return next;
+    }
+    try{
+      const next=await read(action);
+      if(current())setView(next);
+    }catch{
+      if(!current())return;
+      if(uncertain){
+        try{
+          const next=await read();
+          if(!current())return;
+          if(matchesAction(next)){setView(next);return;}
+        }catch{/* An unavailable or different receipt cannot confirm the action. */}
+      }
+      if(current())setError('Could not verify the handoff response. Check this visit again before taking another action.');
+    }
     finally{if(!controller.signal.aborted){inFlight.current=null;setBusy(false);}}
   }
   return <section aria-label="Internal completed-care handoff" style={{...cardStyle,padding:12,minWidth:0,overflowWrap:'anywhere'}}>

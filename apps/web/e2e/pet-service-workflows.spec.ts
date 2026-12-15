@@ -2476,6 +2476,7 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   })];
   let lane:'manager'|'worker'='manager',status='not_opened';
   const commands:unknown[]=[];
+  let wrongVisit=true, loseAcknowledgment=true;
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   await page.route('**/industry-operations/completed-care-handoff*',async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -2492,9 +2493,10 @@ test('Pet independent manager opens a completed care handoff and assigned worker
       }else{
         expect(body).toEqual({visitId:'care-visit',expectedVersion:1,action:'acknowledge',handoffId:'immutable-handoff'});
         status='acknowledged';
+        if(loseAcknowledgment){loseAcknowledgment=false;return route.abort();}
       }
     }
-    return route.fulfill({json:{visitVersion:1,date:'2027-06-12',observation:'water_and_condition',state:status,
+    return route.fulfill({json:{visitId:wrongVisit?'other-care-visit':'care-visit',visitVersion:1,date:'2027-06-12',observation:'water_and_condition',state:status,
       handoffId:status==='not_opened'?null:'immutable-handoff',acknowledgedAt:status==='acknowledged'?'2027-06-12T14:31:00.000Z':null,
       canOpen:lane==='manager'&&status==='not_opened',canAcknowledge:lane==='worker'&&status==='awaiting_worker'}});
   });
@@ -2503,6 +2505,11 @@ test('Pet independent manager opens a completed care handoff and assigned worker
   await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
   const visit=agenda.getByRole('article',{name:'Completed care visit'});
   const handoff=visit.getByRole('region',{name:'Internal completed-care handoff'});
+  await handoff.getByRole('button',{name:'Check handoff status'}).click();
+  await expect(handoff.getByRole('alert')).toContainText('Could not verify');
+  await expect(handoff.getByRole('button',{name:'Open staff handoff'})).toHaveCount(0);
+  expect(commands).toHaveLength(0);
+  wrongVisit=false;
   await handoff.getByRole('button',{name:'Check handoff status'}).click();
   await expect(handoff.getByRole('status')).toHaveText('No handoff open');
   expect(commands).toHaveLength(0);
