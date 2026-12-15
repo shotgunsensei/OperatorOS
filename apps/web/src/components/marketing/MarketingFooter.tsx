@@ -15,6 +15,7 @@ const COL_PRODUCT = [
   { href: '/pricing', label: 'Pricing' },
   { href: '/how-it-works', label: 'How it works' },
   { href: '/help', label: 'Help Center' },
+  { href: 'https://newtab.operatoros.net/', label: 'Chrome New Tab Extension', external: true },
 ];
 
 const COL_MODULES = [
