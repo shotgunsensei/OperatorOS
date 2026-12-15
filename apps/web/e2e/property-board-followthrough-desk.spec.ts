@@ -224,3 +224,58 @@ test('390px assigned board review inbox reaches an older exact action and clears
  await expect(page.getByRole('combobox',{name:'Action timing'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px HOA board can find overdue actions by exact next step without marking evidence complete',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic board officer'};
+  const make=(topic:string,dueTiming:string,stage:string)=>{
+    const meetingId=randomUUID(),itemId=randomUUID(),sourceDigest='a'.repeat(64);
+    const followthrough=stage==='unassigned'?null:{id:randomUUID(),meetingId,itemId,sourceDigest,revision:1,officerId:officer.id,
+      dueOn:'2027-01-15',directive:'Synthetic follow-through',acknowledgment:stage==='unacknowledged'?null:'Acknowledged',
+      acknowledgedAt:stage==='unacknowledged'?null:'2027-01-16T00:00:00Z'};
+    const status=stage==='pending'?'submitted':stage==='reviewed'?'internally-reviewed':stage==='missing'?'unavailable':'none';
+    return {meetingId,itemId,revision:1,topic,meetingTitle:'Synthetic action meeting',decision:'recorded',sourceOwnerId:officer.id,
+      sourceDueOn:'2027-01-14',sourceAction:'Synthetic board task.',signedAt:'2027-01-01T00:00:00Z',sourceDigest,
+      followthrough,canAcknowledge:false,dueTiming,timing:dueTiming,completion:{status,canSubmit:false,canVerify:stage==='pending',evidenceDigest:'b'.repeat(64)}};
+  };
+  const tasks=[
+    make('Find an owner','overdue','unassigned'),make('Confirm handoff','overdue','unacknowledged'),
+    make('Record gate repair','overdue','evidence'),make('Check pool evidence','overdue','pending'),
+    make('Already reviewed','overdue','reviewed'),make('Unverified evidence','overdue','missing'),
+    make('Future review','upcoming','pending'),
+  ];
+  let forbidden=false;
+  const writes:string[]=[];
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method!=='GET'){writes.push(method);return {status:400};}
+    if(path!==''||forbidden)return {status:403};
+    return {status:200,body:{current:tasks,officers:[officer],superseded:[],more:false}};
+  });
+  await openFixture(page);
+  const desk=page.getByRole('region',{name:'Signed board action follow-through'});
+  const timing=desk.getByRole('combobox',{name:'Action timing'});
+  const stage=desk.getByRole('combobox',{name:'Follow-through stage'});
+  await timing.selectOption('overdue');
+  await stage.selectOption({label:'Awaiting independent review (1)'},{timeout:3500});
+  await expect(desk.getByRole('article')).toHaveCount(1);
+  const pending=desk.getByRole('article',{name:'Check pool evidence'});
+  await expect(pending).toContainText('independent review pending');
+  await expect(pending).toContainText('Overdue');
+  await expect(desk.getByRole('article',{name:'Already reviewed'})).toHaveCount(0);
+  await timing.selectOption('all');
+  await expect(desk.getByRole('article')).toHaveCount(2);
+  await expect(stage.locator('option:checked')).toHaveText('Awaiting independent review (2)');
+  await stage.selectOption({label:'Needs completion evidence (1)'});
+  await expect(desk.getByRole('article',{name:'Record gate repair'})).toBeVisible();
+  await stage.selectOption({label:'Evidence unavailable (1)'});
+  await expect(desk.getByRole('article',{name:'Unverified evidence'})).toBeVisible();
+  forbidden=true;
+  await desk.getByRole('button',{name:'Reload current signed actions'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Current HOA manager access is required');
+  await expect(desk.getByRole('article')).toHaveCount(0);
+  await expect(stage).toBeDisabled();
+  await expect(stage.locator('option:checked')).toHaveText('Evidence unavailable');
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
