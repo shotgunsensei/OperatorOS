@@ -160,3 +160,59 @@ test('390px the exact expedite audit survives its queue refresh without enabling
   expect(requests).toEqual([{action:'request',commandId:expect.any(String),reason:receipt.reason,revision:0,ticketRevision:0}]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px prep staff can isolate allergy-note tickets without changing queue order',async({page,context})=>{
+  const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996',tenant='synthetic-prep-notes';
+  const stations='/api/modules/food-truck-ops/register/stations/',lanePath=stations+'station/kitchen/hot';
+  const writes:string[]=[];
+  const ticket=(id:string,name:string,note:string)=>({drawerId:'drawer',orderId:id,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:1,
+    lines:[{name,variantName:'Regular',quantity:1,allergyNotes:note,modifiers:[]}]});
+  const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import {createRoot} from 'react-dom/client';
+    import Kitchen from './src/components/industry/FoodTruckKitchen';
+    localStorage.setItem('activeTenantId',${JSON.stringify(tenant)});
+    createRoot(document.getElementById('root')!).render(<Kitchen tenant={${JSON.stringify(tenant)}} canManage={false}/>);
+  `},bundle:true,write:false,outfile:'food-kitchen-notes.js',loader:{'.css':'empty'},format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src')}});
+  await page.route('**/*',async route=>{
+    const r=route.request(),url=new URL(r.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+    expect(r.headers()['x-tenant-id']).toBe(tenant);
+    if(r.method()!=='GET'){writes.push(r.method());return route.abort();}
+    if(url.pathname===stations+'kitchen')return route.fulfill({json:{lanes:[{stationId:'station',label:'Downtown truck',lane:'hot'}],nextCursor:null}});
+    if(url.pathname!==lanePath)return route.abort();
+    if(url.searchParams.get('state')==='ready')return route.fulfill({json:{tickets:[],next:null}});
+    if(url.searchParams.has('orderId'))return route.fulfill({json:{tickets:[ticket('later-444444','Later bowl','')],next:null}});
+    return route.fulfill({json:{tickets:[
+      ticket('normal-111111','Regular bowl',''),
+      ticket('note-222222','Modified taco','Sesame note. Check the ticket.'),
+      ticket('note-333333','Modified wrap','Dairy note. Check the ticket.'),
+    ],next:{drawerId:'drawer',orderId:'note-333333'}}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);await page.addScriptTag({content:code.outputFiles[0].text});
+  await page.getByLabel('Prep lane').selectOption('station:hot');
+  const queue=page.getByRole('region',{name:'Hot prep queue'});
+  const filter=queue.getByRole('button',{name:'Show tickets with allergy notes',exact:true});
+  await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 111111','Ticket 222222','Ticket 333333']);
+  await filter.click({timeout:3500});
+  await expect(filter).toHaveAttribute('aria-pressed','true');
+  await expect(queue.getByRole('heading',{name:/Ticket [0-9]/})).toHaveText(['Ticket 222222','Ticket 333333']);
+  await expect(queue.getByText('Sesame note. Check the ticket.',{exact:false})).toBeVisible();
+  await expect(queue.getByText('2 of 3 tickets on this page')).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Go to next prep ticket'})).toHaveCount(0);
+  await queue.getByRole('button',{name:'Next tickets'}).click();
+  await expect(queue.getByText('No tickets with allergy notes on this page.')).toBeVisible();
+  await filter.click();
+  await expect(queue.getByRole('heading',{name:'Ticket 444444'})).toBeVisible();
+  await queue.getByRole('button',{name:'Back to first page'}).click();
+  await filter.click();
+  await context.setOffline(true);
+  await expect(queue.getByText(/Prep queue paused offline/)).toBeVisible();
+  await expect(filter).toHaveCount(0);
+  await expect(queue.getByText(/Sesame note/)).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
