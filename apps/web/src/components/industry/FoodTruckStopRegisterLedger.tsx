@@ -32,6 +32,7 @@ const responseText=(error:unknown)=>typeof error==='object'&&error!==null&&'erro
 
 export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string;stop:string}){
   const [report,setReport]=useState<FoodStopLedgerReport|null>(null);
+  const [reportAttempted,setReportAttempted]=useState(false);
   const [options,setOptions]=useState<CandidatePage|null>(null);
   const [selected,setSelected]=useState('');
   const [remove,setRemove]=useState('');
@@ -48,7 +49,12 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
     catch(e){setError(responseText(e));}
     finally{running.current=false;setBusy(false);}
   }
-  const refresh=()=>void run(async()=>setReport(await api.stopLedger(tenant,stop)));
+  const refresh=()=>void run(async()=>{
+    // A failed recheck must not leave old contribution figures or a prepared
+    // review visible as if they still describe the current drawer evidence.
+    setReportAttempted(true);setReport(null);setOptions(null);setSelected('');setRemove('');setStatusText('');
+    setReport(await api.stopLedger(tenant,stop));
+  });
   const choices=(after?:string)=>void run(async()=>{
     const page=await api.stopLedgerCandidates(tenant,stop,after);
     setOptions(prev=>({...page,drawers:after?[...(prev?.drawers??[]),...page.drawers]:page.drawers}));
@@ -81,7 +87,7 @@ export default function FoodTruckStopRegisterLedger({tenant,stop}:{tenant:string
       <p>Cash register evidence for this stop only. It is not whole-stop profit or monetary inventory valuation.</p>
       {error&&<p role="alert">{error}</p>}{statusText&&<p role="status">{statusText}</p>}
       {pending&&<button type="button" disabled={busy} style={button} onClick={()=>attempt(pending)}>Retry original stop action</button>}
-      <button type="button" disabled={disabled} style={button} onClick={refresh}>{report?'Refresh register report':'Load register report'}</button>
+      <button type="button" disabled={disabled} style={button} onClick={refresh}>{reportAttempted?'Refresh register report':'Load register report'}</button>
       {report&&<>
         <p>{status[report.state]}</p>
         {report.refundCategories&&<div aria-label="Documented refund categories">

@@ -65,7 +65,7 @@ type Link={action:string;revision:number;reason:string};
 type Review={basisDigest:string;allCashDrawers:boolean;reason:string};
 
 async function mount(page:Page,refund=false){
-  let linked=refund,reviewed=false,documented=!refund;
+  let linked=refund,reviewed=false,documented=!refund,failRefresh=false;
   const reads:string[]=[];
   const blocked:string[]=[];
   const writeRequests:{id:string;body:Link|Review}[]=[];
@@ -87,7 +87,9 @@ async function mount(page:Page,refund=false){
       body:'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closed stop fixture</title><link rel="icon" href="data:,"><div id="fixture"></div></html>'});
     if(request.headers()['x-tenant-id']!==tenant){blocked.push(request.url());return route.abort('blockedbyclient');}
     if(request.method()==='GET'&&url.pathname===path){
-      reads.push('report');return route.fulfill({json:fixture()});
+      reads.push('report');
+      if(failRefresh){failRefresh=false;return route.fulfill({status:503,json:{error:'Current register report unavailable.'}});}
+      return route.fulfill({json:fixture()});
     }
     if(request.method()==='GET'&&url.pathname===path+'/item-trace'){
       reads.push('item-trace');
@@ -128,7 +130,7 @@ async function mount(page:Page,refund=false){
     blocked.push(request.url());return route.abort('blockedbyclient');
   });
   await page.goto(origin);await page.addScriptTag({content:bundle});
-  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;}};
+  return {reads,blocked,writeRequests,markDocumented:()=>{documented=true;},failNextRefresh:()=>{failRefresh=true;}};
 }
 
 test('390px documented return reveals net amounts but requires a fresh manager review',async({page})=>{
@@ -316,4 +318,30 @@ test('390px station/date comparison withholds overlapping closeouts and shows on
   await expect(sum.getByText('$2.00',{exact:true})).toBeVisible();
   expect(compares).toBe(2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px a failed stop report refresh removes stale review controls and drafts until fresh evidence returns',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const boundary=await mount(page,true);
+  boundary.markDocumented();
+  await page.getByText('Linked register cash contribution',{exact:true}).click();
+  const report=page.getByRole('region',{name:'Linked register cash contribution',exact:true});
+  await report.getByRole('button',{name:'Load register report'}).click();
+  const form=report.getByRole('form',{name:'Confirm register contribution'});
+  await form.getByLabel('Review note').fill('Checked only the earlier snapshot');
+  await form.getByRole('checkbox').check();
+  boundary.failNextRefresh();
+  await report.getByRole('button',{name:'Refresh register report'}).click();
+  await expect(report.getByRole('alert')).toContainText('Current register report unavailable.');
+  await expect(report.getByText('$18.00',{exact:true})).toHaveCount(0);
+  await expect(form).toHaveCount(0);
+  await expect(report.getByRole('region',{name:'Linked closed drawers'})).toHaveCount(0);
+  await expect(report.getByRole('region',{name:'Per-item ingredient contribution'})).toHaveCount(0);
+  await report.getByRole('button',{name:'Refresh register report'}).click();
+  await expect(report.getByText('$18.00',{exact:true})).toBeVisible();
+  await expect(form.getByLabel('Review note')).toHaveValue('');
+  await expect(form.getByRole('checkbox')).not.toBeChecked();
+  expect(boundary.reads.filter(r=>r==='report')).toHaveLength(3);
+  expect(boundary.writeRequests).toEqual([]);
+  expect(boundary.blocked).toEqual([]);
 });
