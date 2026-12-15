@@ -243,8 +243,31 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     await db.execute(sql`UPDATE shared_attachments SET retention_until=NOW()-INTERVAL '1 minute'
       WHERE tenant_id=${tenant} AND object_id=${secondUpload.json().id}`);
     assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
+    const returned=await commandConstructionCorrection({tenantId:tenant,actorId:manager.id,projectId:project.id,manager:true},
+      otherCorrection.id,{action:'return',requestId:randomUUID(),expectedVersion:submitted.version,expectedEvidenceId:secondProof.id,
+        expectedEvidenceVersion:secondProof.version,reason:'Repeat the physical inspection and record new evidence.'});
+    assert.equal((await call(worker,'GET',secondRead)).statusCode,409);
+    const returnedBase={...form,requestId:randomUUID(),expectedVersion:returned.version};
+    for(const oldEvidence of [proof,secondProof]){
+      const refused=await call(worker,'POST',second,{...returnedBase,evidenceId:oldEvidence.id,evidenceVersion:oldEvidence.version});
+      assert.equal(refused.statusCode,409,'evidence recorded before the exact return cannot stage another file');
+    }
+    const replacement=await add('industry_v1:inspection_evidence',{inspectionId:inspection.id,category:'photo_reference',
+      reference:'FRESH-SYNTHETIC-PROOF',observed:'2026-12-12'},worker.id);
+    const staged=await call(worker,'POST',second,{...returnedBase,evidenceId:replacement.id,evidenceVersion:replacement.version});
+    assert.equal(staged.statusCode,201,staged.body);
+    assert.notEqual(staged.json().id,secondUpload.json().id);
+    const replacementRead=second+'/'+staged.json().id+'?version='+returned.version;
+    await processSharedJobBatch({workerId:'synthetic-permit-worker'});
+    assert.equal((await call(manager,'GET',replacementRead)).statusCode,409,'a clean replacement is not submitted proof');
+    const reviewedReplacement=await commandConstructionCorrection(correctionScope,otherCorrection.id,
+      {action:'submit',expectedVersion:returned.version,evidenceId:replacement.id});
+    const replacementDownload=await call(manager,'GET',replacementRead.replace('?version='+returned.version,'?version='+reviewedReplacement.version));
+    assert.equal(replacementDownload.statusCode,200,replacementDownload.body);
+    assert.deepEqual(replacementDownload.rawPayload,bytes);
+    assert.equal((await call(manager,'GET',secondRead.replace('?version='+submitted.version,'?version='+reviewedReplacement.version))).statusCode,404);
     const stored=await db.execute(sql`SELECT COUNT(*)::int AS n FROM shared_attachments WHERE tenant_id=${tenant}`);
-    assert.equal(stored.rows[0]?.n,chromiumPath?3:2,'one durable file per exact assignment version');
+    assert.equal(stored.rows[0]?.n,chromiumPath?4:3,'one durable file per exact assignment version');
 
   } finally {
     setAttachmentScannerForTests(null);

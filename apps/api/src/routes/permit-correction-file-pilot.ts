@@ -95,6 +95,24 @@ async function pinEvidence(tx:Tx,s:Scope,row:typeof items.$inferSelect,evidenceI
     FOR SHARE OF proof,fail,ins,permit
   `);
   if(proof.rows.length!==1)throw missing();
+  if(row.data.lastReturnId!=null||row.data.returnedEvidenceId!=null){
+    const returnId=uuid.safeParse(row.data.lastReturnId);
+    const returnedProof=uuid.safeParse(row.data.returnedEvidenceId);
+    if(!returnId.success||!returnedProof.success||evidenceId===returnedProof.data)throw stale();
+    // Match native submission: compare persisted PostgreSQL timestamps, not a
+    // wall-clock display value or client timestamp. The evidence row is locked above.
+    const boundary=await tx.execute<{id:string}>(sql`
+      SELECT returned.id FROM module_workflow_items returned
+      JOIN module_workflow_items proof ON proof.id=${evidenceId} AND proof.tenant_id=returned.tenant_id
+        AND proof.module_slug=returned.module_slug AND proof.created_at>returned.created_at
+      WHERE returned.id=${returnId.data} AND returned.tenant_id=${s.tenantId} AND returned.module_slug=${slug}
+        AND returned.item_type='construction_inspection_proof_return_v1' AND returned.deleted_at IS NULL
+        AND returned.data->>'projectId'=${s.projectId} AND returned.data->>'correctionId'=${s.correctionId}
+        AND returned.data->>'workerId'=${String(row.data.assigneeId)}
+      FOR SHARE OF returned
+    `);
+    if(boundary.rows.length!==1)throw stale();
+  }
   return proof.rows[0];
 }
 
