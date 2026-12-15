@@ -5,14 +5,18 @@ import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 type W=ReturnType<typeof useIndustryRecords>;
 type Props={service:IndustryRecord;coverage:IndustryRecord;records:IndustryRecord[];disabled:boolean;
   create:W['create'];update:W['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;reload:()=>void};
+type Decision={id:string;tenant:string;caseVersion:number}&(
+  {status:'dismissed'}|{status:'backup-assigned';serviceId:string;serviceVersion:number;coverageId:string;coverageVersion:number;
+    candidateId:string;candidateVersion:number;candidateTitle:string});
 const val=(row:IndustryRecord,key:string)=>String(row.data[key]??'');
 const statusLabels:Record<string,string>={reported:'Reported; backup review pending','backup-assigned':'Backup assigned; awaiting confirmation',dismissed:'Dismissed'};
 
 export default function ChurchNoShowReview({service,coverage,records,disabled,create,update,run,reload}:Props){
-  const [confirm,setConfirm]=useState<{id:string;status:'backup-assigned'|'dismissed'}|null>(null);
-  const cases=records.filter(row=>row.kind==='church_no_show_case'&&row.data.coverageId===coverage.id);
+  const [confirm,setConfirm]=useState<Decision|null>(null);
+  const cases=records.filter(row=>row.kind==='church_no_show_case'&&row.tenantId===coverage.tenantId&&
+    row.data.serviceId===service.id&&row.data.coverageId===coverage.id);
   const exists=cases.some(row=>row.status==='reported'&&val(row,'coverageVersion')===String(coverage.version));
-  const roster=records.filter(row=>row.kind==='volunteer');
+  const roster=records.filter(row=>row.kind==='volunteer'&&row.tenantId===coverage.tenantId);
   const ready=service.status==='planned'&&['assigned','confirmed'].includes(coverage.status)&&!!coverage.data.volunteerId;
   const arrived=records.some(row=>row.tenantId===coverage.tenantId&&row.kind==='volunteer_attendance'&&row.status==='checked_in'&&
     row.data.serviceId===service.id&&row.data.serviceDate===service.data.date&&val(row,'serviceVersion')===String(service.version)&&
@@ -41,7 +45,14 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
       const matching=ready&&val(row,'serviceVersion')===String(service.version)&&val(row,'coverageVersion')===String(coverage.version)&&
         row.data.absentVolunteerId===coverage.data.volunteerId;
       const contradictsArrival=arrived&&matching&&row.data.reason==='not-arrived';
-      const candidate=roster.find(person=>person.id===row.data.backupVolunteerId);
+      const candidates=roster.filter(person=>person.id===row.data.backupVolunteerId);
+      const candidate=candidates.length===1?candidates[0]:undefined;
+      const requested=confirm?.id===row.id?confirm:null;
+      const activeDecision=requested&&requested.tenant===row.tenantId&&requested.caseVersion===row.version&&(
+        requested.status==='dismissed'||(matching&&!contradictsArrival&&candidate?.status==='active'&&
+          requested.serviceId===service.id&&requested.serviceVersion===service.version&&requested.coverageId===coverage.id&&
+          requested.coverageVersion===coverage.version&&requested.candidateId===candidate.id&&
+          requested.candidateVersion===candidate.version&&requested.candidateTitle===candidate.title))?requested:null;
       return <article key={row.id} aria-label={'No-show case '+row.id}>
         <p>{statusLabels[row.status]??row.status} · source service v{val(row,'serviceVersion')} · assignment v{val(row,'coverageVersion')} · case v{row.version}</p>
         <p>{row.data.reason==='not-arrived'?'Has not arrived':'Unavailable to serve'} · original roster entry {roster.find(person=>person.id===row.data.absentVolunteerId)?.title??'Unavailable'}</p>
@@ -60,13 +71,24 @@ export default function ChurchNoShowReview({service,coverage,records,disabled,cr
               <button type="submit" disabled={disabled}>Check and save exact backup</button>
             </form>
             {candidate&&<p>Reviewed candidate: {candidate.title}. Eligibility and original versions are checked again at approval.</p>}
-            <button type="button" disabled={disabled||!candidate||candidate.status!=='active'} onClick={()=>setConfirm({id:row.id,status:'backup-assigned'})}>Review assigning backup</button>
+            <button type="button" disabled={disabled||!candidate||candidate.status!=='active'} onClick={()=>{
+              if(disabled||!candidate||candidate.status!=='active')return;
+              setConfirm({id:row.id,tenant:row.tenantId,caseVersion:row.version,status:'backup-assigned',
+                serviceId:service.id,serviceVersion:service.version,coverageId:coverage.id,coverageVersion:coverage.version,
+                candidateId:candidate.id,candidateVersion:candidate.version,candidateTitle:candidate.title});
+            }}>Review assigning backup</button>
           </>}
-          <button type="button" disabled={disabled} onClick={()=>setConfirm({id:row.id,status:'dismissed'})}>Review dismissal</button>
-          {confirm?.id===row.id&&(!contradictsArrival||confirm.status==='dismissed')&&<section aria-label="Confirm no-show decision">
-            <p>{confirm.status==='backup-assigned'?'Assign this exact backup, who must still confirm. The prior receipt and original report stay unchanged.':'Close this report without changing coverage.'}</p>
-            <button type="button" disabled={disabled} onClick={()=>void run(()=>update(row,{status:confirm.status}),()=>{setConfirm(null);reload();})}>
-              {confirm.status==='backup-assigned'?'Confirm backup assignment':'Confirm dismissal'}</button>
+          <button type="button" disabled={disabled} onClick={()=>setConfirm({id:row.id,tenant:row.tenantId,caseVersion:row.version,status:'dismissed'})}>Review dismissal</button>
+          {requested&&!activeDecision&&<p role="status">{requested.status==='backup-assigned'?
+            'The reviewed backup or source changed. Open a new confirmation.':'The report changed. Review the dismissal again.'}</p>}
+          {activeDecision&&<section aria-label="Confirm no-show decision">
+            <p>{activeDecision.status==='backup-assigned'?<>Assign <strong>{activeDecision.candidateTitle}</strong> to this role.
+              They must still confirm. The prior receipt and original report stay unchanged.</>:'Close this report without changing coverage.'}</p>
+            <button type="button" disabled={disabled} onClick={()=>{
+              if(disabled)return;
+              void run(()=>update(row,{status:activeDecision.status}),()=>{setConfirm(null);reload();});
+            }}>
+              {activeDecision.status==='backup-assigned'?'Confirm backup assignment':'Confirm dismissal'}</button>
             <button type="button" onClick={()=>setConfirm(null)}>Go back</button>
           </section>}
         </>}
