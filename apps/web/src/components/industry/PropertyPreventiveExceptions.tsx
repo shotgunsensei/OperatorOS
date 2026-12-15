@@ -8,6 +8,7 @@ type Inspected={check:{dueOn:string;completedAt:string;observation:string};plan:
 type ReviewBasis={unitId:string;dueOn:string;asOf:string;reviewDue:string|null};
 type QueueItem=Omit<ReviewBasis,'asOf'>&{planId:string;unitLabel:string;assetLabel:string};
 type QueueSnapshot={asOf:string;hasMore:boolean;items:QueueItem[]};
+type QueueFilter='all'|'unset'|'scheduled';
 type Props={tenantId:string;planId:string;expected?:ReviewBasis;onRecorded?:()=>void;onInspectionPending?:(pending:boolean)=>void};
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown):Promise<T>{
@@ -153,6 +154,7 @@ export function PropertyPreventiveExceptionQueue({tenantId}:{tenantId:string}){
 }
 function QueueDesk({tenantId}:{tenantId:string}){
  const [queue,setQueue]=useState<QueueSnapshot|null>(null);
+ const [filter,setFilter]=useState<QueueFilter>('all');
  const [selection,setSelection]=useState<(QueueItem&{asOf:string})|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
@@ -173,6 +175,8 @@ function QueueDesk({tenantId}:{tenantId:string}){
   }
  },[tenantId]);
  useEffect(()=>{void refresh();return()=>active.current?.abort();},[refresh]);
+ const visibleItems=queue?.items.filter(item=>filter==='all'||(filter==='unset'?item.reviewDue===null:item.reviewDue!==null))??[];
+ const openOutsideFilter=queue&&selection&&!visibleItems.some(item=>item.planId===selection.planId);
  return <section aria-label="Cross-unit missed inspection queue" style={{display:'grid',gap:12,minWidth:0,overflowWrap:'anywhere'}}>
   <h3 style={{margin:0}}>Cross-unit missed inspection queue</h3>
   <p style={{margin:0}}>Original inspections that are still overdue, with no follow-up set or a follow-up now due. Nothing is completed or dispatched automatically.</p>
@@ -181,8 +185,17 @@ function QueueDesk({tenantId}:{tenantId:string}){
   {needsRefresh&&<p role="status">The inspection review changed. Refresh to see the current queue.</p>}
   {queue&&<>
    <p>As of {queue.asOf} UTC.</p>
-   {!queue.items.length?<p>No current overdue reviews to act on.</p>:<ul style={{display:'grid',gap:12,paddingInlineStart:20}}>
-    {queue.items.map(item=><li key={item.planId}>
+   {queue.items.length>0&&<label style={{display:'grid',gap:4,justifyItems:'start'}}>Show overdue reviews
+    <select value={filter} disabled={inspectionPending} onChange={event=>setFilter(event.target.value as QueueFilter)}>
+     <option value="all">All loaded reviews</option>
+     <option value="unset">No follow-up set</option>
+     <option value="scheduled">Scheduled follow-up due</option>
+    </select>
+   </label>}
+   {openOutsideFilter&&<p role="status">Your open inspection is outside this filter.</p>}
+   {!queue.items.length?<p>No current overdue reviews to act on.</p>:!visibleItems.length?
+    <p role="status">No loaded reviews match this filter.</p>:<ul style={{display:'grid',gap:12,paddingInlineStart:20}}>
+    {visibleItems.map(item=><li key={item.planId}>
      <strong>{item.assetLabel}</strong> · {item.unitLabel}
      <div>Original inspection due {item.dueOn} UTC.</div>
      <div>{item.reviewDue?'Internal follow-up due '+item.reviewDue+' UTC.':'No internal follow-up set.'}</div>
