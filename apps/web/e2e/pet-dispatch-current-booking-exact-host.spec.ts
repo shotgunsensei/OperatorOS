@@ -109,15 +109,23 @@ test('Pet exact-host manager closes a historical dispatch without overwriting a 
       const row=await sameOrigin(managerSetup,tenant,operations,'POST',{kind,title,data});
       expect(row.status,JSON.stringify(row.body)).toBe(201);return row.body as Row;
     };
-    const date=(offset:number)=>new Date(Date.now()+offset*86_400_000).toISOString().slice(0,10);
+    const startedAt=Date.now();
+    const date=(offset:number)=>new Date(startedAt+offset*86_400_000).toISOString().slice(0,10);
     const serviceDate=date(7);
     const household=await create('household','Synthetic care household',{handoff:'Private synthetic intake'});
     const pet=await create('pet_profile','Synthetic Moss',{householdId:household.id,species:'Dog',handling:'Private synthetic handling'});
     const qualification=await create('worker_qualification',workerName,{workerId:worker.id,effectiveFrom:date(-1),validThrough:date(20)});
-    const booked=await create('service_booking',visitTitle,{petId:pet.id,date:serviceDate,startTime:'09:00',duration:45,
-      staff:workerName,location:privateLocation,instruction:'Private synthetic appointment instructions',followUp:'',workerQualificationId:qualification.id});
+    const visitDetails={petId:pet.id,date:serviceDate,startTime:'09:00',duration:45,staff:workerName,
+      location:privateLocation,instruction:'Private synthetic appointment instructions',followUp:'',workerQualificationId:qualification.id};
+    const booked=await create('service_booking',visitTitle,visitDetails);
     const backup=await create('worker_qualification','Synthetic qualified spare worker',{
       workerId:unrelated.id,effectiveFrom:date(-1),validThrough:date(20)});
+    const finalWeekTitle='Synthetic agenda final day', afterWeekTitle='Synthetic agenda after cutoff';
+    const differentWorkerTitle='Synthetic same-week spare worker';
+    await create('service_booking',finalWeekTitle,{...visitDetails,date:date(13)});
+    await create('service_booking',afterWeekTitle,{...visitDetails,date:date(14)});
+    await create('service_booking',differentWorkerTitle,{...visitDetails,date:date(9),
+      staff:'Synthetic qualified spare worker',workerQualificationId:backup.id});
     const incident=await create('visit_dispatch','Synthetic missed-visit dispatch',{
       visitId:booked.id,expectedVisitVersion:booked.version,
       incident:'missed',incidentNote:'Synthetic original incident.'});
@@ -134,6 +142,30 @@ test('Pet exact-host manager closes a historical dispatch without overwriting a 
     }
     const originalCard=await openDispatch();
     await expect(originalCard.getByLabel('Backup worker').locator('option[value="'+backup.id+'"]')).toHaveCount(1);
+
+    // Signed records exercise the calendar boundary in the actual deployed-form UI,
+    // using the manager session already needed for dispatch (no extra sign-in).
+    const weekSnapshot=async()=>(await pg.query<Row>(`SELECT id,status,version,data FROM module_workflow_items
+      WHERE tenant_id=$1 AND module_slug=$2 AND item_type='industry_v1:service_booking' AND deleted_at IS NULL ORDER BY id`,[tenant,slug])).rows;
+    const beforeWeek=await weekSnapshot();
+    expect(beforeWeek).toHaveLength(4);
+    const weekWrites:string[]=[];
+    const watchWeek=(request:import('@playwright/test').Request)=>{
+      const url=new URL(request.url());
+      if(url.origin===app&&url.pathname.startsWith(operations)&&request.method()!=='GET')weekWrites.push(request.method());
+    };
+    page.on('request',watchWeek);
+    const agenda=page.getByRole('region',{name:'Visit agenda'});
+    await agenda.getByLabel('Agenda date').fill(serviceDate);
+    await agenda.getByLabel('Assigned staff filter').selectOption({label:workerName});
+    await agenda.getByRole('button',{name:'Show 7 days',exact:true}).click();
+    await expect(agenda.getByRole('article',{name:visitTitle,exact:true})).toBeVisible();
+    await expect(agenda.getByRole('article',{name:finalWeekTitle,exact:true})).toBeVisible();
+    await expect(agenda.getByRole('article',{name:afterWeekTitle,exact:true})).toHaveCount(0);
+    await expect(agenda.getByRole('article',{name:differentWorkerTitle,exact:true})).toHaveCount(0);
+    expect(await weekSnapshot()).toEqual(beforeWeek);
+    expect(weekWrites).toEqual([]);
+    page.off('request',watchWeek);
 
     // Change the original booking through the normal, authenticated customer API.
     const moved=await sameOrigin(page,tenant,bookingPath,'PATCH',{
