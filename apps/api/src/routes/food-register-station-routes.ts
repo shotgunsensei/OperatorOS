@@ -142,7 +142,11 @@ export async function registerFoodRegisterStationRoutes(app: FastifyInstance,env
     const path=actionPath.safeParse(request.params),body=actionBody.safeParse(request.body);
     if(!path.success||!body.success||!emptyQuery.safeParse(request.query).success)return invalid(reply);
     const {stationId,lane,drawerId,orderId}=path.data;
-    try{return await changeKitchenTicket(kitchenScope(request),stationId,lane,drawerId,orderId,body.data);}
+    try{
+      const saved=await changeKitchenTicket(kitchenScope(request),stationId,lane,drawerId,orderId,body.data);
+      // Bind both commit and replay acknowledgments to the exact authorized command.
+      return {...saved,stationId,lane,drawerId,orderId,action:body.data.action,commandId:body.data.commandId};
+    }
     catch(error){return errorResponse(request,reply,error);}
   });
   const privateExpedite=(request:FastifyRequest)=>!context(request).tenantContext.viaPlatformRole&&manager(request);

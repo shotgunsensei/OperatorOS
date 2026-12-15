@@ -31,7 +31,12 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
         lines:[{name:savedReady?'Next bowl':basis===2?'Old bowl':'Fresh bowl',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]}],next:null}});
     }
     if(url.pathname===routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+(savedReady===0?newOrder:'next-prep-222222')+'/action'){
-      writes.push(req.postDataJSON());savedReady++;return route.fulfill({json:{revision:4,readyAt:'2027-06-10T12:01:00Z'}});
+      const command=req.postDataJSON() as {action:string;revision:number;commandId:string};
+      writes.push(command);
+      const receipt={stationId:station,drawerId,lane:'hot',orderId:savedReady===0?newOrder:'next-prep-222222',
+        action:command.action,commandId:command.commandId,revision:command.revision+1,readyAt:'2027-06-10T12:01:00Z'};
+      if(writes.length===1)return route.fulfill({json:{...receipt,orderId:'foreign-ticket-999999'}});
+      savedReady++;return route.fulfill({json:receipt});
     }
     return route.abort();
   });
@@ -53,6 +58,12 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   }finally{unlock();}
   await expect(queue.getByText(/Fresh bowl/)).toBeVisible();
   await queue.getByRole('button',{name:'Mark ready'}).click();
+  await expect(queue.getByRole('alert')).toContainText('Retry the original action');
+  await expect(queue.getByText('Ticket marked ready.')).toHaveCount(0);
+  await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toHaveCount(0);
+  await expect(queue.getByRole('button',{name:'Mark ready'})).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  await queue.getByRole('button',{name:'Retry ticket action',exact:true}).click();
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
   await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toBeFocused({timeout:3500});
   await queue.getByRole('button',{name:'Mark ready'}).click();
@@ -68,8 +79,10 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   expect(writes).toEqual([
     {action:'ready',revision:3,commandId:expect.any(String)},
     {action:'ready',revision:3,commandId:expect.any(String)},
+    {action:'ready',revision:3,commandId:expect.any(String)},
   ]);
-  expect((writes[0] as {commandId:string}).commandId).not.toBe((writes[1] as {commandId:string}).commandId);
+  expect(writes[1]).toEqual(writes[0]);
+  expect((writes[0] as {commandId:string}).commandId).not.toBe((writes[2] as {commandId:string}).commandId);
 });
 
 test('390px the exact expedite audit survives its queue refresh without enabling stale actions',async({page,context})=>{

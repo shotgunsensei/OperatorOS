@@ -135,7 +135,18 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     const canAdvance=!!trigger&&(document.activeElement===trigger||document.activeElement===document.body);
     writing.current=true;setBusy(true);setPending(request);setActionError('');setStatus('');
     try{
-      await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
+      const receipt=await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
+      const {ticket:{drawerId,orderId},command:{action,commandId,revision}}=request;
+      const matchingReadyTime=action==='ready'
+        ? typeof receipt?.readyAt==='string'&&Number.isFinite(Date.parse(receipt.readyAt))
+        : receipt?.readyAt===null;
+      if(!receipt||receipt.stationId!==active.stationId||receipt.lane!==active.lane||
+        receipt.drawerId!==drawerId||receipt.orderId!==orderId||receipt.action!==action||
+        receipt.commandId!==commandId||receipt.revision!==revision+1||!matchingReadyTime){
+        // A 2xx alone is not an acknowledgment. Keep the original command
+        // available for a deliberate, idempotent retry; never advance the lane.
+        throw new Error('Mismatched kitchen action receipt');
+      }
       setPending(null);
       setStatus({
         ready:'Ticket marked ready.', recall:'Ticket returned to active prep.',

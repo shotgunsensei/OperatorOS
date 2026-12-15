@@ -926,8 +926,9 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     const results=await Promise.all([call('PUT',ticketPath,cashier,readyCommand),call('PUT',ticketPath,cashier,readyCommand)]);
     const ready=check(results[0],200);
     assert.deepEqual(check(results[1],200),ready);
-    assert.equal(ready.revision,1);
     assert.match(ready.readyAt,/Z$/);
+    assert.deepEqual(ready,{revision:1,readyAt:ready.readyAt,stationId:s,lane:'hot',drawerId:d,orderId,
+      action:'ready',commandId:readyCommand.commandId});
     assert.deepEqual(check(await call('GET',hot,cashier),200).tickets,[]);
     const completed=check(await call('GET',hot+'?state=ready',cashier),200);
     assert.equal(completed.tickets[0].readyAt,ready.readyAt);
@@ -938,7 +939,8 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('PUT',ticketPath,cashier,{action:'recall',revision:0,commandId:randomUUID()}),409);
     const recallCommand={action:'recall',revision:1,commandId:randomUUID()};
     const recalled=check(await call('PUT',ticketPath,cashier,recallCommand),200);
-    assert.deepEqual(recalled,{revision:2,readyAt:null});
+    assert.deepEqual(recalled,{revision:2,readyAt:null,stationId:s,lane:'hot',drawerId:d,orderId,
+      action:'recall',commandId:recallCommand.commandId});
     assert.deepEqual(check(await call('PUT',ticketPath,cashier,readyCommand),200),ready);
     assert.deepEqual(check(await call('GET',hot+'?state=ready',cashier),200).tickets,[]);
     const liveHotQueue=check(await call('GET',hot,cashier),200);
@@ -1724,9 +1726,13 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
       check(await call('PUT',actionOn(cold),coworker,fulfilled),404);
       check(await call('PUT',actionOn(hot),cashier,{...send,action:'ready'}),409);
       const sent=check(await call('PUT',actionOn(hot),cashier,send),200);
+      assert.deepEqual(sent,{revision:1,readyAt:null,stationId:s,lane:'hot',drawerId:offlineDrawer,
+        orderId:sale.orderId,action:send.action,commandId:send.commandId});
       assert.deepEqual(check(await call('PUT',actionOn(hot),cashier,send),200),sent);
       check(await call('PUT',actionOn(hot),cashier,{...send,action:'mark-offline-fulfilled'}),409);
       const manual=check(await call('PUT',actionOn(cold),manager,fulfilled),200);
+      assert.deepEqual(manual,{revision:1,readyAt:null,stationId:s,lane:'cold',drawerId:offlineDrawer,
+        orderId:sale.orderId,action:fulfilled.action,commandId:fulfilled.commandId});
       assert.deepEqual(check(await call('PUT',actionOn(cold),manager,fulfilled),200),manual);
       check(await call('PUT',actionOn(cold),manager,{...send,commandId:randomUUID()}),409);
       check(await call('PUT',actionOn(cold),manager,{...fulfilled,action:'ready',revision:1}),409);
