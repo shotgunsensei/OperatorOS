@@ -1,6 +1,7 @@
 import {expect,test,type BrowserContext,type Page,type APIRequestContext} from '@playwright/test';
 import {randomInt,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
+import {signInToExactAppRoot} from './exact-host-sso';
 import {assertLocalBrowserTestEnvironment} from '../../../scripts/parity/lib/database.mjs';
 const {Client}=createRequire(import.meta.url)('pg') as {Client:new(options:{connectionString:string})=>{
   connect():Promise<void>;end():Promise<void>;
@@ -56,22 +57,10 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
     }
     return route.continue();
   });
-  await page.goto(root+'/app');
-  await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
-  await page.getByTestId('input-email').fill(actor.email);
-  await page.getByTestId('input-password').fill(password);
-  const [signed]=await Promise.all([
-    page.waitForResponse(r=>r.url()===auth+'/api/auth/login'&&r.request().method()==='POST'),
-    page.getByTestId('button-login').click(),
-  ]);
-  expect(signed.status(),'Exact synthetic sign-in').toBe(200);
-  await expect(page).toHaveURL(/^https:\/\/app\.operatoros\.net\//);
-  await expect.poll(async()=>(await context.cookies(app)).find(c=>c.name==='operatoros_session'))
-    .toMatchObject({domain:'app.operatoros.net',secure:true,httpOnly:true,sameSite:'Lax'});
-  await expect.poll(()=>new URL(page.url()).searchParams.has('code')).toBe(false);
-  // Stop the post-SSO client redirect from racing fixture writes. Only
-  // this blank fixture document is served by the test; API calls below
-  // still use the signed browser cookie and actual same-origin proxy.
+  await signInToExactAppRoot(page,root,actor.email,password);
+  // The real PKCE exchange, final app-root navigation, protected cookie
+  // and identity read have completed. Isolate setup writes from UI reads.
+  // Only this blank document is served by the test; APIs remain real.
   const fixturePage=app+'/__permit_callback_fixture__';
   await context.route(fixturePage,route=>route.fulfill({status:200,contentType:'text/html',
     body:'<!doctype html><title>Signed Permit fixture</title>'}));
