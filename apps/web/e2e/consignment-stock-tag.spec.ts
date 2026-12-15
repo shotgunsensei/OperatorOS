@@ -14,6 +14,7 @@ test.beforeAll(async()=>{
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
 async function start(page:Page,path:string,rows:Row[],manager=true){
+ let agingReads=0;
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
  let drawerCloseFixture:Record<string,unknown>|null=null;
  await page.route('**/*',async r=>{
@@ -223,6 +224,17 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     expect(u.searchParams.get('from')).toBe('2026-11-15');
     expect(u.searchParams.get('through')).toBe('2026-11-30');
+    if(path==='aged-markdown'){
+      agingReads++;
+      const item=(id:string,sku:string,title:string,ageDays:number,stage:string,version:number)=>({
+        id,sku,title,ageDays,stage,version,bin:'FIXTURE/RACK',intake:'2026-09-01',ageBucket:'90+ days',
+        inCohort:false,outcome:'Unsold active',evidence:null,saleOn:null,saleCents:null,checkoutReceiptId:null,tenderReference:null,refundReference:null,
+      });
+      return r.fulfill({json:{asOf:'2026-12-12T13:00:00.000Z',range:{start:'2026-11-15',end:'2026-11-30'},
+        agingCounts:{'90+ days':3},counts:{cohortIntake:0,verifiedSold:0,reversed:0,unsoldActive:0,unsoldExited:0,unresolved:0,unknownCohort:0},sellThrough:null,
+        lines:[item('aged-newer','FLOOR-62','Newer on floor',62,'on_floor',1),item('aged-held','HOLD-99','Older held',99,'held',1),
+          item('aged-floor','FLOOR-95','Oldest available',95,'on_floor',agingReads>=2?2:1)]}});
+    }
     return r.fulfill({json:{"asOf":"2026-12-12T13:00:00.000Z","range":{"start":"2026-11-15","end":"2026-11-30"},"agingCounts":{"0 to 29 days":1,"30 to 59 days":0,"60 to 89 days":0,"90+ days":0,"Unknown intake date":0},"counts":{"cohortIntake":3,"verifiedSold":1,"reversed":0,"unsoldActive":1,"unsoldExited":0,"unresolved":1,"unknownCohort":0},"sellThrough":null,"lines":[{"bin":"SHOP/A1","intake":"2026-11-20","ageDays":22,"ageBucket":"0 to 29 days","inCohort":true,"saleOn":null,"saleCents":null,"checkoutReceiptId":null,"tenderReference":null,"refundReference":null,"id":"stock-source-01","sku":"REPORT-LAMP","title":"Desk Lamp","version":2,"stage":"on_floor","outcome":"Unsold active","evidence":null},{"bin":null,"intake":"2026-11-20","ageDays":null,"ageBucket":null,"inCohort":true,"saleOn":"2026-11-22","saleCents":2001,"checkoutReceiptId":"receipt-synthetic","tenderReference":"TENDER-REPORT-1","refundReference":null,"id":"stock-source-02","sku":"REPORT-DESK","title":"Desk","version":4,"stage":"sold","outcome":"Verified sold","evidence":"Native checkout-linked sale fact. No provider was contacted."},{"bin":null,"intake":"2026-11-20","ageDays":null,"ageBucket":null,"inCohort":true,"saleOn":null,"saleCents":null,"checkoutReceiptId":null,"tenderReference":null,"refundReference":null,"id":"stock-source-03","sku":"REPORT-VASE","title":"Vase","version":3,"stage":"sold","outcome":"Unresolved","evidence":"Missing or inconsistent recorded stage, sale date, proceeds, checkout linkage or reversal evidence."}]}});
   }
   if(!u.pathname.endsWith('/industry-operations'))return r.abort();
@@ -626,6 +638,37 @@ test('manager runs the phone stock report and drills into unresolved and receipt
  await sources.getByText('REPORT-DESK · Desk · Verified sold',{exact:true}).click();
  await expect(sources.getByText('Recorded proceeds: $20.01 · 2026-11-22 UTC',{exact:true})).toBeVisible();
  await expect(sources.getByText('Linked checkout receipt-synthetic · Recorded external reference TENDER-REPORT-1',{exact:true})).toBeVisible();
+});
+
+test('manager opens the exact aging candidate in Markdowns without changing its asking price',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const stock=[row('aged-floor','stock_item','Oldest available','on_floor',{sku:'FLOOR-95',askingPriceCents:4400}),
+   row('aged-newer','stock_item','Newer on floor','on_floor',{sku:'FLOOR-62',askingPriceCents:2000})];
+ const writes:string[]=[];
+ page.on('request',request=>{if(['POST','PATCH','PUT','DELETE'].includes(request.method()))writes.push(request.url());});
+ await start(page,'aged-markdown',stock);
+ await page.getByRole('button',{name:'Stock report',exact:true}).click();
+ const report=page.getByRole('region',{name:'Stock aging and sell-through'});
+ await report.getByLabel('Intake cohort starts (UTC)').fill('2026-11-15');
+ await report.getByLabel('Intake cohort through (UTC)').fill('2026-11-30');
+ await report.getByRole('button',{name:'Run stock report'}).click();
+ await report.getByRole('combobox',{name:'Show source records'}).selectOption('Floor items 60+ days');
+ const sources=report.getByRole('region',{name:'Report stock sources'});
+ await expect(sources.locator('summary')).toHaveText(['FLOOR-95 · Oldest available · Unsold active','FLOOR-62 · Newer on floor · Unsold active']);
+ await sources.getByText('FLOOR-95 · Oldest available · Unsold active',{exact:true}).click();
+ const review=sources.getByRole('button',{name:'Review this exact floor item for markdown',exact:true});
+ await review.click();
+ await expect(report.getByRole('alert')).toContainText('changed');
+ await expect(page.getByRole('region',{name:'Inventory markdowns'})).toHaveCount(0);
+ await sources.getByText('FLOOR-62 · Newer on floor · Unsold active',{exact:true}).click();
+ await sources.locator('details').filter({hasText:'FLOOR-62'}).getByRole('button',{name:'Review this exact floor item for markdown'}).click();
+ const markdowns=page.getByRole('region',{name:'Inventory markdowns'});
+ await expect(markdowns.getByRole('heading',{name:'Inventory markdowns'})).toBeFocused();
+ await expect(markdowns.getByLabel('On-floor item')).toHaveValue('aged-newer');
+ await expect(markdowns.getByText('Current asking price: $20.00')).toBeVisible();
+ await expect(markdowns.getByLabel('New lower price (USD)')).toHaveValue('');
+ await expect(markdowns.getByRole('checkbox',{name:'I reviewed the original price, new price and effective date.'})).not.toBeChecked();
+ expect(writes).toEqual([]);
 });
 
 test('manager scans, assigns and transfers a physical bin; inventory can find the current bin after reload',async({page})=>{
