@@ -234,6 +234,7 @@ try {
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
+      'e2e/food-pilot-landing.spec.ts',
       'e2e/food-repeat-quick-pick.spec.ts',
       'e2e/food-close-held-recheck.spec.ts',
       'e2e/food-stock-count-run.spec.ts',
