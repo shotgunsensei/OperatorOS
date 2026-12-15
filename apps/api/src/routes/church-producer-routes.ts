@@ -227,10 +227,12 @@ export async function registerChurchProducerRoutes(app:FastifyInstance,hasManage
         const held=storedHold(control);
         if(held&&(held.cueId!==current.id||held.cueVersion!==current.version))
           throw conflict('The exact current cue or hold could not be verified.');
+        const pause=held?await activeHoldReceipt(tx,actor,serviceId,control,held,current):null;
         const minimal=(row:Row)=>({id:row.id,revision:row.version,title:row.title});
-        // No planned firing time, notes, owner, instructions, or public token.
+        // No planned firing time, notes, owner, receipt ID, instructions, or public token.
         return {serviceId,serviceRevision:planned.version,controlRevision:control.version,verifiedAt:new Date().toISOString(),
-          current:minimal(current),next:next?minimal(next):null,held:!!held};
+          current:minimal(current),next:next?minimal(next):null,held:!!held,
+          ...(held&&pause?{hold:{cueId:held.cueId,cueRevision:held.cueVersion,reason:held.reason,recordedAt:pause.recordedAt}}:{})};
       });
     }catch(e){return fail(reply,e);}
   });

@@ -97,6 +97,7 @@ if (code === 0) {
     'test/church-resource-campus-window.test.ts',
     'test/church-overnight-resource-integration.test.ts',
     'test/church-producer-control-integration.test.ts',
+    'test/church-producer-hold-integration.test.ts',
     'test/church-volunteer-qualification-contract.test.ts',
     'test/church-volunteer-qualification-integration.test.ts',
     'test/church-no-show-contract.test.ts',

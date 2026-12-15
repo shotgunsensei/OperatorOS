@@ -2,18 +2,26 @@
 import { useEffect,useState } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 
+const reasons={'technical-check':'Technical check','crew-not-ready':'Crew not ready','safety-check':'Safety check'} as const;
+type Hold={cueId:string;cueRevision:number;reason:keyof typeof reasons;recordedAt:string};
 type Cue={id:string;revision:number;title:string};
-type Snapshot={serviceId:string;serviceRevision:number;controlRevision:number;verifiedAt:string;current:Cue;next:Cue|null;held:boolean};
+type Snapshot={serviceId:string;serviceRevision:number;controlRevision:number;verifiedAt:string;current:Cue;next:Cue|null;held:boolean;hold?:Hold};
 type Phase='checking'|'verified'|'disconnected'|'unavailable';
 const base='/api/modules/church-ops/industry-operations/producer-control/mine/';
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const revision=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
-const cue=(value:unknown)=>isRecord(value)&&typeof value.id==='string'&&revision(value.revision)&&typeof value.title==='string';
+const cue=(value:unknown):value is Cue=>isRecord(value)&&typeof value.id==='string'&&revision(value.revision)&&typeof value.title==='string';
+const iso=(value:unknown):value is string=>typeof value==='string'&&Number.isFinite(Date.parse(value))&&
+  new Date(value).toISOString()===value;
 export function isExactProducerMonitorSnapshot(value:unknown,serviceId:string):value is Snapshot {
   if(!isRecord(value)||value.serviceId!==serviceId||!revision(value.serviceRevision)||!revision(value.controlRevision)||
-    typeof value.verifiedAt!=='string'||!Number.isFinite(Date.parse(value.verifiedAt))||typeof value.held!=='boolean'||
+    !iso(value.verifiedAt)||typeof value.held!=='boolean'||
     !cue(value.current)||(value.next!==null&&!cue(value.next)))return false;
-  return new Date(value.verifiedAt).toISOString()===value.verifiedAt;
+  const hold=value.hold;
+  return hold===undefined||(
+    value.held&&isRecord(hold)&&hold.cueId===value.current.id&&hold.cueRevision===value.current.revision&&
+    typeof hold.reason==='string'&&Object.hasOwn(reasons,hold.reason)&&iso(hold.recordedAt)&&
+    Date.parse(hold.recordedAt)<=Date.parse(value.verifiedAt));
 }
 export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tenantId:string;serviceId:string;exit:()=>void}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[recent,setRecent]=useState<string|null>(null);
@@ -85,6 +93,11 @@ export default function ChurchProducerCueMonitor({tenantId,serviceId,exit}:{tena
     {phase==='verified'&&snapshot&&<div>
       <p>Verified at <time dateTime={snapshot.verifiedAt}>{snapshot.verifiedAt}</time> · Run sheet v{snapshot.serviceRevision} · Control v{snapshot.controlRevision}</p>
       <h3>Now: {snapshot.current.title}</h3><p>Cue v{snapshot.current.revision}{snapshot.held?' · Held':''}</p>
+      {snapshot.hold?<section aria-label="Verified cue hold">
+        <strong>{reasons[snapshot.hold.reason]}</strong>
+        <p>Pause recorded at <time dateTime={snapshot.hold.recordedAt}>{snapshot.hold.recordedAt}</time>. This cue remains held.</p>
+        {snapshot.hold.reason==='safety-check'&&<p>Wait for independent manager clearance.</p>}
+      </section>:snapshot.held&&<p>Hold details could not be verified. This cue remains held.</p>}
       {snapshot.next?<><h3>Next: {snapshot.next.title}</h3><p>Cue v{snapshot.next.revision}</p></>:<p>No next queued cue.</p>}
     </div>}
     <button type="button" onClick={exit}>Close monitor</button>

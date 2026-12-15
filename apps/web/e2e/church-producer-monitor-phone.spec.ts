@@ -12,7 +12,7 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   const current={id:'cue-a',title:'Opening cue',time:'09:00',version:7,lead:'Private crew name',instruction:'Private cue instruction'};
   const next={id:'cue-b',title:'Reading cue',time:'09:05',version:3,lead:'Private next crew',instruction:'Private next instruction'};
   const first='2027-12-05T13:59:15.000Z',later='2027-12-05T13:59:58.000Z';
-  let mode:'first'|'disconnected'|'reconnected'|'revoked'='first';
+  let mode:'first'|'disconnected'|'reconnected'|'mismatch'|'legacy'|'revoked'='first';
   const writes:string[]=[];
   let monitorReads=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -41,7 +41,8 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
     return route.fulfill({json:{serviceId:service.id,serviceRevision:5,controlRevision:mode==='first'?8:9,
       verifiedAt:mode==='first'?first:later,current:mode==='first'?{id:current.id,title:current.title,revision:current.version}:
         {id:next.id,title:next.title,revision:next.version},
-      next:mode==='first'?{id:next.id,title:next.title,revision:next.version}:null,held:mode==='reconnected'}});
+      next:mode==='first'?{id:next.id,title:next.title,revision:next.version}:null,held:mode==='reconnected'||mode==='legacy'||mode==='mismatch',
+      ...(mode==='reconnected'||mode==='mismatch'?{hold:{cueId:mode==='mismatch'?current.id:next.id,cueRevision:next.version,reason:'safety-check',recordedAt:first}}:{})}});
   });
   await page.setViewportSize({width:390,height:844});
   await page.clock.install();
@@ -70,14 +71,26 @@ test('Phone producer monitor is private, read-only, drops disconnected labels an
   await page.clock.fastForward(3600);
   await expect(monitor.getByRole('heading',{name:'Now: Reading cue',exact:true})).toBeVisible();
   await expect(monitor).toContainText('Cue v3 · Held');
-  await expect(monitor.locator('time')).toHaveAttribute('datetime',later);
+  await expect(monitor.locator('time').first()).toHaveAttribute('datetime',later);
+  const hold=monitor.getByRole('region',{name:'Verified cue hold'});
+  await expect(hold).toContainText('Safety check',{timeout:3500});
+  await expect(hold).toContainText('Wait for independent manager clearance.');
+  await expect(hold.locator('time')).toHaveAttribute('datetime',first);
+  mode='mismatch';
+  await page.clock.fastForward(3600);
+  await expect(monitor.getByRole('status')).toContainText('Disconnected. Cue labels hidden.');
+  await expect(hold).toHaveCount(0);
+  mode='legacy';
+  await page.clock.fastForward(3600);
+  await expect(hold).toHaveCount(0);
+  await expect(monitor).toContainText('Hold details could not be verified. This cue remains held.');
   mode='revoked';
   await page.clock.fastForward(3600);
   await expect(monitor.getByRole('status')).toContainText('No active cue or current monitor access');
   await expect(monitor.locator('time')).toHaveCount(0);
   await expect(monitor.getByRole('heading',{name:/^(Now|Next):/})).toHaveCount(0);
   await page.clock.fastForward(10_000);
-  expect(monitorReads).toBe(4); // definitive denial stops polling
+  expect(monitorReads).toBe(6); // definitive denial stops polling
   expect(writes).toEqual([]);
   await monitor.getByRole('button',{name:'Close monitor',exact:true}).click();
   await expect(page.getByRole('region',{name:'Assigned run sheet',exact:true})).toHaveCount(0);
