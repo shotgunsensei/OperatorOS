@@ -37935,7 +37935,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupDesk.tsx",
-      "line": 55,
+      "line": 61,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37943,7 +37943,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupDesk.tsx",
-      "line": 134,
+      "line": 140,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
@@ -37951,7 +37951,7 @@
     },
     {
       "source": "apps/web/src/components/industry/ConsignmentPickupDesk.tsx",
-      "line": 138,
+      "line": 144,
       "term": "disabled",
       "classification": "fail-closed-or-busy-guard",
       "status": "ACTIVE_AND_PROVEN",
