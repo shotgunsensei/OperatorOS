@@ -249,6 +249,11 @@ test('Consignment exact-host clerk sale, manager quarantine, independent custody
       await expect(dueCase).toContainText('Internal follow-up due today.');
       await expect(missingCase).toContainText('Original deadline evidence needs review.');
       await expect(pickup.getByText(pickupTitles[2],{exact:false})).toHaveCount(0);
+      await pickup.getByLabel('Pickup queue view').selectOption('upcoming');
+      await expect(pickup.locator('summary').filter({hasText:pickupTitles[2]})).toContainText('Internal follow-up due '+utcDate(7)+' UTC.');
+      await expect(dueCase).toHaveCount(0);
+      await expect(missingCase).toHaveCount(0);
+      await pickup.getByLabel('Pickup queue view').selectOption('attention');
       await dueCase.click();
       const duePanel=dueCase.locator('..');
       await duePanel.getByRole('button',{name:'Open original custody record'}).click();
