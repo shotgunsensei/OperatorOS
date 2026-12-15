@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { and, inArray } from 'drizzle-orm';
-import { db } from '../src/db.js';
+import { db, databasePool } from '../src/db.js';
 import { activityFeed, moduleWorkflowItems, tenantModules, tenantUserModuleAccess, tenantUsers } from '../src/schema.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
 
@@ -16,6 +16,7 @@ test('Exact sealed staffing gap creates one native private follow-up that its ad
   const actors:Actor[]=[];
   const actor=async()=>{const next=await createTestUser();actors.push(next);return next;};
   let fixture:Awaited<ReturnType<typeof createTestModule>>|undefined;
+  let delayInstalled=false;
   try {
     const owner=await actor(),staff=await actor(),outsider=await actor();
     const tenant=owner.currentTenantId;
@@ -29,6 +30,28 @@ test('Exact sealed staffing gap creates one native private follow-up that its ad
       userId:user.id,email:user.email,role:user.role,tokenVersion:user.tokenVersion,sessionType:'platform',
     }),'x-tenant-id':user.id===outsider.id?user.currentTenantId:tenant});
     await app.register((await import('@fastify/cookie')).default);
+    // Delay only this synthetic tenant's new staffing receipts at transaction commit.
+    assert.match(tenant,/^[0-9a-f-]{36}$/i);
+    await databasePool.query(`
+      CREATE FUNCTION church_staffing_receipt_test_commit_delay() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END; $$;
+      CREATE CONSTRAINT TRIGGER church_staffing_receipt_test_commit_delay
+        AFTER INSERT ON module_workflow_items DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW WHEN (NEW.tenant_id = '${tenant}' AND NEW.item_type IN
+          ('industry_v1:church_service_staffing_closeout','industry_v1:church_service_followup'))
+        EXECUTE FUNCTION church_staffing_receipt_test_commit_delay();
+    `);
+    delayInstalled=true;
+    const committedAtSend:Record<string,boolean>={};
+    app.addHook('onSend',async(request,reply,payload)=>{
+      if(request.method!=='POST'||reply.statusCode!==201||!request.url.startsWith(base+'/staffing-closeout/'))return;
+      const isSeal=request.url.endsWith('/seal'), result=JSON.parse(String(payload));
+      const receiptId=isSeal?result.receipt.id:result.followup.id;
+      const {rowCount}=await databasePool.query(
+        'SELECT 1 FROM module_workflow_items WHERE tenant_id=$1 AND id=$2 AND item_type=$3',
+        [tenant,receiptId,'industry_v1:'+(isSeal?'church_service_staffing_closeout':'church_service_followup')]);
+      committedAtSend[isSeal?'seal':'followup']=rowCount===1;
+    });
     await registerIndustryOperationsRoutes(app);
     await app.ready();
     const post=(kind:string,title:string,data:Record<string,unknown>,user=owner,status?:string)=>
@@ -125,10 +148,15 @@ test('Exact sealed staffing gap creates one native private follow-up that its ad
     assert.equal(fresh.followups[0].status,'completed');
     const final=check(await list(),200).records as Array<{id:string;data:Record<string,unknown>}>;
     assert.deepEqual(final.filter(row=>row.id!==linked.id),prior);
+    assert.deepEqual(committedAtSend,{seal:true,followup:true});
     assert.equal(final.find(row=>row.id===linked.id)?.data.staffingArchiveId,archive.id);
 
   } finally {
     await app.close();
+    if(delayInstalled)await databasePool.query(`
+      DROP TRIGGER church_staffing_receipt_test_commit_delay ON module_workflow_items;
+      DROP FUNCTION church_staffing_receipt_test_commit_delay();
+    `);
     const ids=actors.map(user=>user.currentTenantId);
     if(ids.length) {
       await db.delete(activityFeed).where(inArray(activityFeed.tenantId,ids));
