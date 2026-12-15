@@ -672,7 +672,10 @@ test('pet manager records a coverage incident and assigns a qualified backup on 
   await opening.getByLabel('Affected visit').selectOption({label:'2027-07-09 10:00 · Private training · Morgan'});
   await opening.getByLabel('Coverage issue').selectOption('missed');
   await opening.getByLabel('Private incident note').fill('Morgan was unable to attend.');
+  const request=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON()?.kind==='visit_dispatch');
   await opening.getByRole('button',{name:'Open dispatch incident'}).click();
+  expect((await request).postDataJSON().data).toEqual({visitId:'affected',expectedVisitVersion:1,
+    incident:'missed',incidentNote:'Morgan was unable to attend.'});
   const incident=page.getByRole('article',{name:'2027-07-09 dispatch'});
   await expect(incident.getByText('Original worker: Morgan',{exact:true})).toBeVisible();
   const form=incident.getByRole('form',{name:'Resolve dispatch incident'});
@@ -687,6 +690,39 @@ test('pet manager records a coverage incident and assigns a qualified backup on 
   await page.getByLabel('Agenda date').fill('2027-07-09');
   await expect(page.getByText('Casey · Blue studio',{exact:true})).toBeVisible();
   expect(records.filter(r=>r.kind==='service_booking').map(r=>r.id)).toEqual(['affected']);
+});
+
+test('390px Pet dispatch report rejects a changed appointment until it is explicitly selected again',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const terms={effectiveFrom:'2027-07-01',validThrough:'2027-07-31'};
+  const visit=row('coverage-visit','service_booking','Changed visit','booked',{
+    date:'2027-07-09',startTime:'10:00',staff:'Morgan',workerQualificationId:'primary'});
+  const records=[visit,row('primary','worker_qualification','Morgan','qualified',{...terms,workerId:'morgan'})];
+  const writes:unknown[]=[];
+  page.on('request',r=>{if(r.method()==='POST'&&r.postDataJSON()?.kind==='visit_dispatch')writes.push(r.postDataJSON().data);});
+  await openFixture(page,'pet',records);
+  await page.getByText('Visit dispatch',{exact:true}).click();
+  await page.getByRole('button',{name:'Report coverage issue'}).click();
+  const form=page.getByRole('form',{name:'Report visit dispatch incident'});
+  const pick=form.getByLabel('Affected visit');
+  const send=form.getByRole('button',{name:'Open dispatch incident'});
+  await pick.selectOption({label:'2027-07-09 10:00 · Changed visit · Morgan'});
+  await form.getByLabel('Private incident note').fill('First appointment record.');
+  await expect(send).toBeEnabled();
+  visit.version=2;visit.data.startTime='11:00';
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(form.getByRole('status')).toContainText('The selected appointment changed');
+  await expect(send).toBeDisabled();
+  await expect(pick).toHaveValue('');
+  expect(writes).toEqual([]);
+  await pick.selectOption({label:'2027-07-09 11:00 · Changed visit · Morgan'});
+  await form.getByLabel('Private incident note').fill('Checked the revised appointment.');
+  await send.click();
+  const card=page.getByRole('article',{name:'2027-07-09 dispatch'});
+  await expect(card).toContainText('Late · 2027-07-09 at 11:00');
+  expect(writes).toEqual([{visitId:'coverage-visit',expectedVisitVersion:2,
+    incident:'late',incidentNote:'Checked the revised appointment.'}]);
+  expect(visit.version).toBe(2);
 });
 
 test('Pet manager records exact elapsed offer and the next pet can reserve on a phone',async({page})=>{

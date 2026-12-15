@@ -1,3 +1,7 @@
+## 2026-12-14 - Pet dispatch pins the appointment selected in its desk
+
+PET-08 retains draft verification. The desk pins the exact booking revision and requires reselection when it changes. Existing authority and assignment checks stay server-enforced. The 390px regression confirms zero premature writes and one explicit current-version report. No live rollout.
+
 ## 2026-12-14 - Food Truck finishes item choices before holding a ticket
 
 FT-01 keeps the approved quick-pick marker formats and FT-03 remains partial. The 390px regression verifies that unfinished options or allergy prompts cannot be skipped by holding the draft, and a menu change requires deliberate discard of the unavailable choice. No production or payment change.
