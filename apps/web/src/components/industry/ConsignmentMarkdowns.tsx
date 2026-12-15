@@ -1,7 +1,8 @@
 'use client';
-import {useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import type {useIndustryRecords} from './useIndustryRecords';
+import type {AgedMarkdownPin} from './ConsignmentStockReport';
 
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const money=(v:unknown)=>usd.format(Number(v)/100);
@@ -80,14 +81,17 @@ function BatchMarkdowns({ops,stock,canEdit,tomorrow}:{ops:ReturnType<typeof useI
     </section>}
   </details>;
 }
-export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
-  shelfTagBusy?:boolean;shelfTagError?:string;onShelfTag?:(record:ReturnType<typeof useIndustryRecords>['records'][number],application:ReturnType<typeof useIndustryRecords>['records'][number])=>void}){
+export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onAppliedNotice,shelfTagBusy,shelfTagError,onShelfTag,initialFloor}:{ops:ReturnType<typeof useIndustryRecords>;canEdit:boolean;appliedNotice:string;onAppliedNotice:(text:string)=>void;
+  initialFloor?:AgedMarkdownPin;shelfTagBusy?:boolean;shelfTagError?:string;onShelfTag?:(record:ReturnType<typeof useIndustryRecords>['records'][number],application:ReturnType<typeof useIndustryRecords>['records'][number])=>void}){
   const stock=ops.records.filter(row=>row.kind==='stock_item');
   const floor=stock.filter(item=>item.status==='on_floor');
-  const [selected,setSelected]=useState('');
+  const [selected,setSelected]=useState(initialFloor?.id??'');
+  const [pinned,setPinned]=useState(initialFloor);
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{if(initialFloor)heading.current?.focus();},[initialFloor]);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
-  const item=floor.find(row=>row.id===selected);
+  const item=floor.find(row=>row.id===selected&&(!pinned||row.version===pinned.version&&row.data.sku===pinned.sku&&row.title===pinned.title));
   const plans=ops.records.filter(row=>row.kind==='markdown_plan');
   const events=ops.records.filter(row=>row.kind==='markdown_application');
   const withdrawals=ops.records.filter(row=>row.kind==='markdown_withdrawal');
@@ -110,7 +114,7 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
         stockId:item.id,expectedVersion:item.version,oldCents,newCents,effectiveOn:String(data.get('due')??''),
         reference:String(data.get('reference')??''),reason:String(data.get('reason')??''),reviewed:data.get('reviewed')==='on',
       }});
-      form.reset();setSelected('');setNotice('Markdown scheduled. No stock price changed.');
+      form.reset();setPinned(undefined);setSelected('');setNotice('Markdown scheduled. No stock price changed.');
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown plan.');}
   }
   async function apply(event:FormEvent<HTMLFormElement>,planId:string){
@@ -135,13 +139,14 @@ export default function ConsignmentMarkdowns({ops,canEdit,appliedNotice,onApplie
     }catch(err){setError(err instanceof Error?err.message:'Could not confirm the markdown withdrawal.');}
   }
   return <section aria-label="Inventory markdowns" style={panel}>
-    <h2>Inventory markdowns</h2>
+    <h2 ref={heading} tabIndex={-1}>Inventory markdowns</h2>
+    {pinned&&!item&&<p role="alert">This stock changed since the aging review. Select the current item again to continue.</p>}
     <p>Schedule a lower price for a future UTC date. Nothing changes automatically. Apply a due plan only if the original on-floor price and version are still current.</p>
     {(notice||appliedNotice)&&<p role="status">{notice||appliedNotice}</p>}
     {error&&<p role="alert">{error}</p>}
     {shelfTagError&&<p role="alert">{shelfTagError}</p>}
     <form aria-label="Schedule markdown" onSubmit={schedule} style={{display:'grid',gap:space.sm}}>
-      <label>On-floor item <select value={selected} required onChange={event=>setSelected(event.target.value)}>
+      <label>On-floor item <select value={pinned&&!item?'':selected} required onChange={event=>{setPinned(undefined);setSelected(event.target.value);}}>
         <option value="">Choose stock</option>
         {floor.map(row=><option key={row.id} value={row.id}>{String(row.data.sku)} · {row.title}</option>)}
       </select></label>

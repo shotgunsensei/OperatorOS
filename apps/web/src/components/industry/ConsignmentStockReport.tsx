@@ -17,8 +17,11 @@ type StockReport={
   counts:{cohortIntake:number;verifiedSold:number;reversed:number;unsoldActive:number;unsoldExited:number;unresolved:number;unknownCohort:number};
   lines:Line[];sellThrough:{sold:number;intake:number}|null;
 };
-const outcomeOptions=['All sources','Current aging','Intake cohort','Unresolved'] as const;
-export default function ConsignmentStockReport({tenantId,consignors}:{tenantId:string;consignors:IndustryRecord[]}){
+const outcomeOptions=['All sources','Current aging','Floor items 60+ days','Intake cohort','Unresolved'] as const;
+export type AgedMarkdownPin={id:string;version:number;sku:string;title:string};
+const isAgedFloor=(row:Line)=>row.stage==='on_floor'&&Number.isSafeInteger(row.ageDays)&&Number(row.ageDays)>=60;
+export default function ConsignmentStockReport({tenantId,consignors,onReviewMarkdown}:{tenantId:string;consignors:IndustryRecord[];
+  onReviewMarkdown?:(pin:AgedMarkdownPin)=>boolean}){
   const [report,setReport]=useState<StockReport|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -50,11 +53,36 @@ export default function ConsignmentStockReport({tenantId,consignors}:{tenantId:s
       if(!ctl.signal.aborted)setError(err instanceof Error?err.message:'Could not read the stock report.');
     }finally{if(!ctl.signal.aborted)setBusy(false);}
   }
+  async function reviewMarkdown(target:Line){
+    if(!report||!onReviewMarkdown||busy||!isAgedFloor(target)||!target.sku||getActiveTenantId()!==tenantId)return;
+    request.current?.abort();
+    const ctl=new AbortController();request.current=ctl;
+    setBusy(true);setError('');
+    try{
+      const {start,end}=report.range;
+      const query=new URLSearchParams({from:start,through:end});
+      const response=await fetch('/api/modules/consignment/industry-operations/stock-report?'+query,{
+        credentials:'same-origin',cache:'no-store',headers:{'X-Tenant-Id':tenantId},signal:ctl.signal,
+      });
+      if(!response.ok)throw Error();
+      const fresh=await response.json() as StockReport;
+      if(ctl.signal.aborted)return;
+      if(getActiveTenantId()!==tenantId||fresh.range?.start!==start||fresh.range?.end!==end||!Array.isArray(fresh.lines))throw Error();
+      const candidates=fresh.lines.filter(row=>row.id===target.id);
+      const tag=target.sku.trim().toUpperCase();
+      const tagMatches=fresh.lines.filter(row=>row.sku?.trim().toUpperCase()===tag);
+      const [exact]=candidates;
+      if(candidates.length!==1||tagMatches.length!==1||!isAgedFloor(exact)||exact.version!==target.version||
+        exact.sku!==target.sku||exact.title!==target.title||!onReviewMarkdown({id:target.id,version:target.version,sku:target.sku,title:target.title}))throw Error();
+    }catch{if(!ctl.signal.aborted)setError('This floor item changed or could not be verified. Rerun the report and refresh inventory before opening it.');}
+    finally{if(!ctl.signal.aborted)setBusy(false);}
+  }
   const search=lookup.trim().toLowerCase();
   const sources=(report?.lines??[]).filter(row=>
-    (filter==='All sources'||filter==='Current aging'&&Boolean(row.ageBucket)||filter==='Intake cohort'&&row.inCohort||
+    (filter==='All sources'||filter==='Current aging'&&Boolean(row.ageBucket)||filter==='Floor items 60+ days'&&isAgedFloor(row)||filter==='Intake cohort'&&row.inCohort||
       filter==='Unresolved'&&row.outcome==='Unresolved')&&
     (!search||[row.id,row.title,row.sku,row.bin].some(value=>value?.toLowerCase().includes(search))));
+  if(filter==='Floor items 60+ days')sources.sort((a,b)=>Number(b.ageDays)-Number(a.ageDays)||a.id.localeCompare(b.id));
   return <section aria-label="Stock aging and sell-through" style={panel}>
     <h2>Stock aging and sell-through</h2>
     <p>Age starts when a native stock record was entered. This is current recorded stock, not days on the floor, and not a historical as-of report. POS previews and legacy notes are not sale evidence.</p>
@@ -89,10 +117,11 @@ export default function ConsignmentStockReport({tenantId,consignors}:{tenantId:s
       </section>
       <section aria-label="Report stock sources" style={panel}>
         <h3>Stock source records</h3>
-        <label>Show source records <select value={filter} onChange={event=>{setFilter(event.target.value as typeof filter);setPage(0);}}>
+        <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setPage(0);}}>
           {outcomeOptions.map(option=><option key={option}>{option}</option>)}
         </select></label>
-        <label>Find source by item, tag, bin or ID <input type="search" value={lookup} onChange={event=>{setLookup(event.target.value);setPage(0);}}/></label>
+        <label>Find source by item, tag, bin or ID <input type="search" value={lookup} disabled={busy} onChange={event=>{setLookup(event.target.value);setPage(0);}}/></label>
+        {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}
         {!sources.length&&<p>No source records match this view.</p>}
         {sources.slice(page*25,(page+1)*25).map(row=><details key={row.id} style={{overflowWrap:'anywhere'}}>
           <summary>{row.sku??'No tag'} · {row.title} · {row.outcome}</summary>
@@ -103,6 +132,7 @@ export default function ConsignmentStockReport({tenantId,consignors}:{tenantId:s
           {row.checkoutReceiptId&&<p>Linked checkout {row.checkoutReceiptId} · Recorded external reference {row.tenderReference}</p>}
           {row.refundReference&&<p>Recorded refund reference: {row.refundReference}</p>}
           {row.evidence&&<p>{row.evidence}</p>}
+          {filter==='Floor items 60+ days'&&row.sku&&onReviewMarkdown&&<button type="button" style={buttonStyles.secondary} disabled={busy} onClick={()=>void reviewMarkdown(row)}>Review this exact floor item for markdown</button>}
         </details>)}
         {sources.length>25&&<div>
           <button type="button" style={buttonStyles.secondary} disabled={page===0} onClick={()=>setPage(n=>n-1)}>Previous sources</button>{' '}

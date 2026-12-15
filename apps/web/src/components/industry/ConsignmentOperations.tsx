@@ -9,7 +9,7 @@ import PosReviewDesk from './PosReviewDesk';
 import ConsignmentCycleCount from './ConsignmentCycleCount';
 import ConsignmentMarkdowns from './ConsignmentMarkdowns';
 import ConsignmentStockBins from './ConsignmentStockBins';
-import ConsignmentStockReport from './ConsignmentStockReport';
+import ConsignmentStockReport,{type AgedMarkdownPin} from './ConsignmentStockReport';
 import ConsignmentPayableProof from './ConsignmentPayableProof';
 import ConsignmentPickupDesk from './ConsignmentPickupDesk';
 import {nextMatchedIntakeStock} from './consignment-handoff-tag';
@@ -76,6 +76,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const [batchNotice,setBatchNotice]=useState('');
   const [cashShift,setCashShift]=useState<{tenantId:string;id:string}|null>(null);
   const [markdownNotice,setMarkdownNotice]=useState('');
+  const [agedMarkdown,setAgedMarkdown]=useState<(AgedMarkdownPin&{tenantId:string})|null>(null);
   const [binNotice,setBinNotice]=useState('');
   const [tagPrintBusy,setTagPrintBusy]=useState(false),[tagPrintError,setTagPrintError]=useState('');
   const [stageFilter,setStageFilter]=useState('all');
@@ -298,7 +299,7 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const availableTabs=tabs.filter(name=>ops.canManage||name==='Inventory'||name==='Checkout'||name==='Consignors'||name==='Settlements');
   const workTab=(name:typeof tabs[number],ref?:typeof phoneTools,focusDesk=false)=><button ref={ref} key={name} type="button" aria-pressed={tab===name}
     style={tab===name?buttonStyles.primary:buttonStyles.secondary}
-    onClick={()=>{setTab(name);setFormError('');setSelected(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
+    onClick={()=>{setTab(name);setFormError('');setSelected(null);setAgedMarkdown(null);if(focusDesk)counterHeading.current?.focus();}}>{name}</button>;
   const refreshRecords=<button type="button" onClick={()=>void ops.reload()} disabled={ops.loading||ops.working} style={buttonStyles.secondary}>Refresh records</button>;
   function goCounter(target:'scan'|'receive'){
     if(ops.loading||ops.error||(target==='receive'&&!canWrite))return;
@@ -355,9 +356,15 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
         if(!own){setFormError('The original worksheet is not in this workspace. Refresh records before opening it.');return;}
         setFormError('');setSettlementConsignor(partyId);setTab('Settlements');setFocusedWorksheet(worksheetId);
       }}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock report'&&<ConsignmentStockReport key={tenantId} tenantId={tenantId} consignors={consignors}/>}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock report'&&<ConsignmentStockReport key={tenantId} tenantId={tenantId} consignors={consignors} onReviewMarkdown={canEdit?(pin=>{
+        if(!ops.canManage||ops.refreshRequired||getActiveTenantId()!==tenantId)return false;
+        const matches=stock.filter(row=>row.tenantId===tenantId&&String(row.data.sku??'').trim().toUpperCase()===pin.sku.trim().toUpperCase());
+        if(matches.length!==1||matches[0].id!==pin.id||matches[0].version!==pin.version||matches[0].status!=='on_floor'||
+          matches[0].title!==pin.title||matches[0].data.sku!==pin.sku)return false;
+        setFormError('');setMarkdownNotice('');setAgedMarkdown({...pin,tenantId});setTab('Markdowns');return true;
+      }):undefined}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Stock bins'&&<ConsignmentStockBins key={tenantId} tenantId={tenantId} ops={ops} canEdit={canEdit} notice={binNotice} onNotice={setBinNotice}/>}
-    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
+    {!ops.loading&&!ops.error&&ops.canManage&&tab==='Markdowns'&&<ConsignmentMarkdowns key={tenantId} initialFloor={agedMarkdown?.tenantId===tenantId?agedMarkdown:undefined} ops={ops} canEdit={canEdit} appliedNotice={markdownNotice} onAppliedNotice={setMarkdownNotice}
       shelfTagBusy={tagPrintBusy} shelfTagError={tagPrintError} onShelfTag={(record,application)=>void downloadStockTag(record,'standard',application)}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='Cycle count'&&<ConsignmentCycleCount key={tenantId} ops={ops} canEdit={canEdit}/>}
     {!ops.loading&&!ops.error&&ops.canManage&&tab==='POS review'&&<PosReviewDesk key={tenantId} ops={ops} canEdit={canEdit}/>}
