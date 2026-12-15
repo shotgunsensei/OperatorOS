@@ -3,14 +3,17 @@
 import {useEffect,useRef,useState} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle} from '@/lib/design-tokens';
+import type {PreventiveNativeOrder} from './PropertyPreventiveWorkOrderDesk';
 
-const root='/api/modules/hoa-property-management/preventive-work-orders/batches';
-type Choice={id:string;assetLabel:string;nextDue:string};
+const root='/api/modules/hoa-property-management/preventive-work-orders';
+type Choice={id:string;unitId:string|null;assetLabel:string;nextDue:string};
 type Entry={planId:string;dueOn:string};
 type Reviewed=Entry&{status:string;sourceDigest:string|null};
 type Review={canCreate:boolean;occurrences:Reviewed[]};
 type Commit={requestId:string;occurrences:Array<Entry&{sourceDigest:string}>;internalOrdersConfirmed:true};
-type Receipt={workOrderId:string;dueOn:string;sourceDigest:string;initialState:string};
+type Receipt=PreventiveNativeOrder&Entry&{sourceDigest:string;initialState:string};
+type OpenReview={status:string;sourceDigest:string|null;canCreate:boolean;receipt:Omit<Receipt,'planId'>|null;workState:string|null};
+const openStates=new Set(['reported','assigned','scheduled','awaiting_acceptance','accepted']);
 const labels:Record<string,string>={eligible:'Ready for internal work order','order-already-recorded':'Work order already recorded',
  'unit-unavailable':'Managed unit unavailable','occurrence-changed':'Due date changed','not-due':'Not due',
  'internal-review-hold':'Held for a later review'};
@@ -19,11 +22,14 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const panel={...cardStyle,display:'grid',gap:8,minWidth:0,padding:12,overflowWrap:'anywhere'} as const;
 const statusOf=(error:unknown)=>typeof error==='number'?error:0;
 
-export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{tenantId:string;plans:Choice[];disabled:boolean}){
+export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled,onOpenOrder}:{
+ tenantId:string;plans:Choice[];disabled:boolean;onOpenOrder?:(order:PreventiveNativeOrder)=>void;
+}){
  const [selected,setSelected]=useState<string[]>([]),[review,setReview]=useState<Review|null>(null);
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<Commit|null>(null);
+ const [created,setCreated]=useState<Array<Receipt&{assetLabel:string}>>([]);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  const selectedPlans=plans.filter(plan=>selected.includes(plan.id));
@@ -31,13 +37,15 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{t
  const reviewMatches=review?.occurrences.length===entries.length&&review.occurrences.every((item,i)=>
    item.planId===entries[i]?.planId&&item.dueOn===entries[i]?.dueOn);
  const pendingMatches=pending?.occurrences.every((item,i)=>item.planId===entries[i]?.planId&&item.dueOn===entries[i]?.dueOn)&&pending.occurrences.length===entries.length;
- async function request<T>(method:'POST'|'PUT',path:string,body:unknown,signal:AbortSignal):Promise<T>{
+ async function request<T>(method:'GET'|'POST'|'PUT',path:string,body:unknown,signal:AbortSignal):Promise<T>{
    if(getActiveTenantId()!==tenantId)throw 403;
-   const r=await fetch(root+path,{method,body:JSON.stringify(body),signal,credentials:'same-origin',cache:'no-store',redirect:'error',
-     headers:{'Content-Type':'application/json','X-Tenant-Id':tenantId}});
-   if(getActiveTenantId()!==tenantId)throw 403;
+   const r=await fetch(root+path,{method,...(method!=='GET'?{body:JSON.stringify(body)}:{}),signal,
+     credentials:'same-origin',cache:'no-store',redirect:'error',
+     headers:{'X-Tenant-Id':tenantId,...(method==='GET'?{}:{'Content-Type':'application/json'})}});
    if(!r.ok)throw r.status;
-   return await r.json() as T;
+   const result=await r.json() as T;
+   if(getActiveTenantId()!==tenantId)throw 403;
+   return result;
  }
  async function run(action:(signal:AbortSignal)=>Promise<void>){
    if(active.current||disabled)return;
@@ -54,7 +62,7 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{t
    setReview(null);setConfirmed(false);
    void run(async signal=>{
      try{
-       const result=await request<Review>('POST','/review',{occurrences:entries},signal);
+       const result=await request<Review>('POST','/batches/review',{occurrences:entries},signal);
        if(signal.aborted)return;
        if(!Array.isArray(result?.occurrences)||result.occurrences.length!==entries.length||
          result.occurrences.some((item,i)=>!item||item.planId!==entries[i].planId||item.dueOn!==entries[i].dueOn||
@@ -75,12 +83,14 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{t
    void run(async signal=>{
      setPending(input);
      try{
-       const result=await request<{requestId:string;receipts:Receipt[]}>('PUT','',input,signal);
+       const result=await request<{requestId:string;receipts:Receipt[]}>('PUT','/batches',input,signal);
        if(signal.aborted)return;
        if(result?.requestId!==input.requestId||!Array.isArray(result.receipts)||result.receipts.length!==input.occurrences.length||
-         new Set(result.receipts.map(r=>r.workOrderId)).size!==input.occurrences.length||
-         result.receipts.some((r,i)=>r?.initialState!=='reported'||!uuid.test(r.workOrderId)||r.dueOn!==input.occurrences[i].dueOn||r.sourceDigest!==input.occurrences[i].sourceDigest))
-         throw 0;
+         new Set(result.receipts.map(r=>r?.workOrderId)).size!==input.occurrences.length||
+         result.receipts.some((r,i)=>r?.initialState!=='reported'||!uuid.test(r.workOrderId)||!uuid.test(r.unitId)||
+           r.planId!==input.occurrences[i].planId||r.dueOn!==input.occurrences[i].dueOn||r.sourceDigest!==input.occurrences[i].sourceDigest||
+           plans.find(plan=>plan.id===r.planId)?.unitId!==r.unitId))throw 0;
+       setCreated(result.receipts.map(r=>({...r,assetLabel:plans.find(plan=>plan.id===r.planId)!.assetLabel})));
        setSelected([]);setPending(null);setReview(null);setConfirmed(false);
        setNotice(result.receipts.length+' internal work orders recorded. None assigned or dispatched.');
      }catch(cause){
@@ -92,7 +102,26 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{t
      }
    });
  }
- if(plans.length<2&&!pending)return null;
+ function open(row:Receipt){
+   if(!onOpenOrder||pending)return;
+   void run(async signal=>{
+     try{
+       const fresh=await request<OpenReview>('GET','/'+encodeURIComponent(row.planId)+'/occurrences/'+encodeURIComponent(row.dueOn),undefined,signal);
+       if(signal.aborted)return;
+       const r=fresh?.receipt;
+       if(fresh?.canCreate!==false||!fresh.workState||!openStates.has(fresh.workState)||
+          (fresh.status!=='eligible'&&fresh.status!=='occurrence-changed')||
+          (fresh.status==='eligible'&&fresh.sourceDigest!==row.sourceDigest)||!r||r.workOrderId!==row.workOrderId||
+          r.unitId!==row.unitId||r.dueOn!==row.dueOn||r.sourceDigest!==row.sourceDigest)throw 404;
+       onOpenOrder({workOrderId:r.workOrderId,unitId:r.unitId});
+     }catch(cause){
+       if(signal.aborted)return;
+       if([401,403].includes(statusOf(cause)))setCreated([]);
+       setError('This exact batch work order is no longer available. Check the current inspection or maintenance desk.');
+     }
+   });
+ }
+ if(plans.length<2&&!pending&&!created.length)return null;
  return <section aria-label="Internal preventive work-order batch" style={panel}>
    <h3 style={{margin:0}}>Create internal work orders together</h3>
    <p>Select 2–8 due inspections. Orders are recorded together, not assigned, scheduled or dispatched. Inspection due dates stay unchanged.</p>
@@ -116,5 +145,14 @@ export default function PropertyPreventiveBatchDesk({tenantId,plans,disabled}:{t
    {pending&&<button type="button" style={buttonStyles.primary} disabled={busy||disabled||!pendingMatches} onClick={commit}>Retry the same work-order batch</button>}
    {pending&&!pendingMatches&&<p role="alert">The source selection changed. Check earlier work-order receipts before creating new orders.</p>}
    {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+   {created.length>0&&<section aria-label="Recorded batch work orders" style={panel}>
+     <h4 style={{margin:0}}>Recorded batch work orders</h4>
+     <p>Review the exact orders created in this batch. Opening an order does not assign or dispatch it.</p>
+     <ul style={{paddingInlineStart:18}}>{created.map(row=><li key={row.workOrderId} style={{marginBlockEnd:8}}>
+       <p>{row.assetLabel} · Inspection due {row.dueOn} UTC</p>
+       {onOpenOrder&&<button type="button" style={{...buttonStyles.secondary,minHeight:44}} disabled={disabled||busy||Boolean(pending)}
+         onClick={()=>open(row)}>Open {row.assetLabel} work order</button>}
+     </li>)}</ul>
+   </section>}
  </section>;
 }

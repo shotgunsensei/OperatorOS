@@ -228,13 +228,13 @@ export function propertyPreventiveWorkOrderService(pool:Pick<Pool,'connect'>){
       if(!Array.isArray(keys)||keys.length!==checked.length||new Set(keys).size!==keys.length)throw conflict();
       const receipts=checked.map(({row,v},index)=>{
         if(!v.prior||!v.work||v.prior.source_digest!==row.sourceDigest||v.prior.work_key!==keys[index])throw conflict();
-        return view(v.prior);
+        return {planId:row.planId,...view(v.prior)};
       });
       return {created:false,body:{requestId,receipts}};
     }
     if(checked.some(({row,v})=>v.prior||v.status!=='eligible'||!v.plan.unit_id||v.digest!==row.sourceDigest))throw conflict();
     const receipts=[];
-    for(const {row,v} of checked)receipts.push(await createOn(db,actor,row.planId,row.dueOn,v));
+    for(const {row,v} of checked)receipts.push({planId:row.planId,...await createOn(db,actor,row.planId,row.dueOn,v)});
     await db.query(`INSERT INTO module_workflow_items(id,tenant_id,created_by_user_id,module_slug,item_type,title,status,data)
       VALUES($1,$2,$3,$4,$5,'Internal preventive batch receipt','recorded',$6::jsonb)`,
       [randomUUID(),actor.tenantId,actor.userId,propertyModuleSlug,privateBatchKind,

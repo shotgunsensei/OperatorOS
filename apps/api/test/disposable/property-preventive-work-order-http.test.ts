@@ -196,6 +196,21 @@ test('signed preventive action creates one ordinary internal work order with exa
     assert.deepEqual(committed.map(r=>r.statusCode).sort(),[200,201],committed.map(r=>r.body).join(' '));
     assert.deepEqual(committed[0].json(),committed[1].json());
     assert.equal(committed[0].json().receipts.length,2);
+    const bound=committed[0].json().receipts as Array<{planId:string;unitId:string;workOrderId:string;sourceDigest:string;dueOn:string}>;
+    assert.deepEqual(bound.map(r=>[r.planId,r.unitId,r.sourceDigest,r.dueOn]),
+      input.occurrences.map(r=>[r.planId,unit.id,r.sourceDigest,r.dueOn]));
+    assert.equal(new Set(bound.map(r=>r.workOrderId)).size,2);
+    for(const row of bound){
+      const read=await api.inject({method:'GET',url:'/v1/modules/'+slug+'/preventive-work-orders/'+row.planId+'/occurrences/'+row.dueOn,
+        headers:signed(manager)});
+      assert.equal(read.statusCode,200,read.body);
+      const result=read.json();
+      assert.equal(result.canCreate,false);
+      assert.equal(result.workState,'reported');
+      assert.equal(result.receipt.workOrderId,row.workOrderId);
+      assert.equal(result.receipt.unitId,row.unitId);
+      assert.equal(result.receipt.sourceDigest,row.sourceDigest);
+    }
     const witness=await databasePool.query<{id:string}>("SELECT id FROM module_workflow_items WHERE tenant_id=$1 AND item_type='private_hoa_preventive_order_batch_v1' AND data->>'requestId'=$2",[tenant,input.requestId]);
     assert.equal(witness.rows.length,1);
     const refreshedBoard=await api.inject({method:'GET',url:nativePath,headers:signed(manager)});
