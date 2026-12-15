@@ -30,6 +30,19 @@ const timing={overdue:'Overdue',due:'Due today',upcoming:'Upcoming'};
 const dateStatus=(action:Action)=>action.dueTiming??(action.timing==='acknowledged'?null:action.timing);
 const acknowledged=(action:Action)=>Boolean(action.followthrough?.acknowledgedAt);
 const dateLabel=(action:Action)=>{const status=dateStatus(action);return status?timing[status]:'Date status unavailable';};
+const stageLabels={
+  unassigned:'Needs follow-through assignment',unacknowledged:'Acknowledgment pending',
+  evidence:'Needs completion evidence',submitted:'Awaiting independent review',
+  'internally-reviewed':'Completion reviewed internally',unavailable:'Evidence unavailable',
+} as const;
+type Stage=keyof typeof stageLabels;
+function stageOf(action:Action):Stage{
+  if(!action.followthrough)return 'unassigned';
+  const status=action.completion?.status;
+  if(!acknowledged(action))return status==='submitted'||status==='internally-reviewed'?'unavailable':'unacknowledged';
+  if(status==='none')return 'evidence';
+  return status==='submitted'||status==='internally-reviewed'?status:'unavailable';
+}
 const messages:Record<number,string>={400:'Check the officer, date and follow-up notes.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'This signed action or assignment is not available.',409:'The signed decision or assignment changed. Reload current signed actions before trying again.'};
 class FollowError extends Error{constructor(readonly status:number){super(messages[status]??'Could not confirm this operation.');}}
@@ -51,6 +64,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [queue,setQueue]=useState<Queue|null>(null);
   const [view,setView]=useState<DeskView>('actions');
   const [filter,setFilter]=useState<'all'|DueTiming|'acknowledged'|'internally-reviewed'>('all');
+  const [stage,setStage]=useState<'all'|Stage>('all');
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
@@ -79,7 +93,7 @@ function Desk({tenantId}:{tenantId:string}){
     }
   },[tenantId]);
   const refresh=useCallback((next:DeskView)=>void run(async signal=>{
-    if(next==='assigned-reviews')setQueue(null);
+    setQueue(null);
     await load(next,signal);
   }),[run,load]);
   useEffect(()=>{refresh('actions');return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
@@ -127,13 +141,18 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const locked=busy||Boolean(retry);
   const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
-  const visible=queue?.current.filter(action=>{
+  const timingMatches=queue?.current.filter(action=>{
     if(view==='assigned-reviews')return action.completion?.status==='submitted'&&action.completion.canVerify;
     if(filter==='all')return true;
     if(filter==='acknowledged')return acknowledged(action);
     if(filter==='internally-reviewed')return action.completion?.status==='internally-reviewed';
     return action.completion?.status!=='internally-reviewed'&&dateStatus(action)===filter;
   })??[];
+  const stageCounts=new Map<Stage,number>();
+  for(const action of timingMatches){
+    const phase=stageOf(action);stageCounts.set(phase,(stageCounts.get(phase)??0)+1);
+  }
+  const visible=view==='actions'&&stage!=='all'?timingMatches.filter(action=>stageOf(action)===stage):timingMatches;
   return <section aria-label="Signed board action follow-through" style={card}>
     <h2 style={{margin:0}}>Signed board action follow-through</h2>
     <p>Review actions from current signed minutes. Follow-through assignments do not modify the minutes or send notices.</p>
@@ -153,6 +172,14 @@ function Desk({tenantId}:{tenantId:string}){
       <option value="upcoming">Upcoming</option><option value="acknowledged">Acknowledged</option>
       <option value="internally-reviewed">Completion reviewed internally</option>
     </select></label>}
+    {view==='actions'&&<div style={field}>
+      <label style={field}>Follow-through stage<select value={stage} disabled={!queue||locked} onChange={event=>setStage(event.target.value as typeof stage)}>
+        <option value="all">All follow-through stages{queue?' ('+timingMatches.length+')':''}</option>
+        {(Object.entries(stageLabels) as [Stage,string][]).map(([id,label])=>
+          <option key={id} value={id}>{label}{queue?' ('+(stageCounts.get(id)??0)+')':''}</option>)}
+      </select></label>
+      <small>Counts are for loaded current actions matching the timing filter. Submitted evidence is not completion.</small>
+    </div>}
     {queue&&!visible.length&&!queue.more&&<p>{view==='actions'?'No signed actions match this view.':'No current completion reviews are assigned to you.'}</p>}
     {view==='assigned-reviews'&&queue?.more&&<p>More reviews are pending. Finish the earliest reviews and reload for the next items.</p>}
     {visible.map(action=><article style={card} key={action.meetingId+':'+action.revision+':'+action.itemId} aria-label={action.topic}>
