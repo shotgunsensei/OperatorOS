@@ -43,6 +43,10 @@ test('signed recount requires a third independent manager and preserves both sea
       reason:'Initial source check did not prove difference.',reviewed:true},reviewer);
     assert.equal(note.statusCode,201,note.body);
     const reviewId=note.json().id;
+    const loaded=await call('GET',path,undefined,verifier);
+    assert.equal(loaded.statusCode,200,loaded.body);
+    assert.deepEqual(loaded.json(),{closeId:close.id,closeVersion:close.version,reviewId,receiptDigest:digest,
+      sealedCents:4220,expectedCents:4226,canRecord:true,receipt:null});
     const command={closeVersion:close.version,reviewId,receiptDigest:digest,reference,recountedCents:4224,reviewed:true};
     assert.equal((await call('GET',path,undefined,staff)).statusCode,403);
     assert.equal((await call('GET',path,undefined,outsider,outsider.currentTenantId)).statusCode,404);
@@ -52,6 +56,10 @@ test('signed recount requires a third independent manager and preserves both sea
     const results=await Promise.all([call('POST',path,command,verifier),call('POST',path,command,verifier)]);
     assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,201],results.map(r=>r.body).join(' '));
     const saved=await call('GET',path,undefined,verifier);assert.equal(saved.headers['cache-control'],'private, no-store');
+    assert.equal(saved.json().closeId,close.id);
+    assert.equal(saved.json().closeVersion,close.version);
+    assert.deepEqual(results[0].json(),saved.json());
+    assert.deepEqual(results[1].json(),saved.json());
     const receipt=saved.json().receipt;
     assert.equal(receipt.comparison,'differs_from_sealed_count');assert.equal(receipt.differenceFromSealedCount,4);assert.equal(receipt.differenceFromExpected,-2);
     assert.equal((await call('POST',path,{...command,recountedCents:4226},verifier)).statusCode,409);
