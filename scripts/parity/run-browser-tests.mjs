@@ -208,6 +208,7 @@ try {
       'e2e/consignment-return-quarantine.spec.ts',
       'e2e/consignment-pickup-tag.spec.ts',
       'e2e/consignment-drawer-recount.spec.ts',
+      'e2e/consignment-cycle-count-bin-phone.spec.ts',
       'e2e/consignment-markdown-batch.spec.ts',
       'e2e/church-volunteer-exact-host.spec.ts',
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
