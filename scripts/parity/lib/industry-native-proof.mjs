@@ -8,6 +8,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'hoa', file: 'property-bank-reference-preview.spec.ts', title: '390px checks sanitized references in one private selected assessment and clears input' }),
   Object.freeze({ id: 'shared-sign-in', file: 'six-industry-launchpad-exact-host.spec.ts', title: 'Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in' }),
   Object.freeze({ id: 'church-volunteer-handoff', file: 'church-coverage-shortlist-exact-host.spec.ts', title: 'Exact-host Church manager fills reviewed coverage; only the assigned adult confirms and manager reload sees both receipts' }),
+  Object.freeze({ id: 'consignment-current-holds', file: 'consignment-stock-tag.spec.ts', title: '390px counter quickly isolates its own current holds and preserves exact tag lookup' }),
   Object.freeze({ id: 'consignment-clerk-return', file: 'consignment-return-exact-host.spec.ts', title: 'Consignment exact-host clerk sale, manager quarantine, independent custody and protected history' }),
   Object.freeze({ id: 'consignment-mapped-receipt', file: 'consignment-mapped-pos-exact-host.spec.ts', title: 'Consignment exact-host manager reviews a mapped register file, reloads its redacted receipt and blocks cashier creation' }),
   Object.freeze({ id: 'permit-project-site-search', file: 'industry-operations-component.spec.ts', title: '390px Permit desk finds an exact project by site without changing the current job' }),
@@ -40,7 +41,7 @@ export function auditIndustryNativeProof(observed, cases = industryNativeProofCa
 // case. Keep headroom, and never depend on synthetic forwarded client addresses.
 export const industryNativeProofGroups = Object.freeze([
   Object.freeze({ id: 'coverage-stock', authentications: 8, ids: Object.freeze([
-    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'consignment-clerk-return', 'shared-sign-in',
+    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'consignment-clerk-return', 'consignment-current-holds', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
     'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation',
