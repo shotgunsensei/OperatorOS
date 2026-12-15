@@ -133,12 +133,12 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
   app.post(base+'/:id/seal',options,async(request,reply)=>{
     try{
       const who=actor(request),{id}=key.parse(request.params),input=seal.parse(request.body);
-      return await db.transaction(async tx=>{
+      const result=await db.transaction(async tx=>{
         await lock(tx,who.tenantId);
         const old=await stored(tx,who,id);
         if(old){
           if(old.data.serviceVersion===input.serviceVersion&&old.data.reviewDigest===input.digest&&old.createdByUserId===who.userId)
-            return {receipt:archived(old)};
+            return {status:200,body:{receipt:archived(old)}} as const;
           throw conflict('This service already has a different sealed closeout.');
         }
         const summary=await reconstruct(tx,who,id,input.serviceVersion);
@@ -150,14 +150,15 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
           title:'Adult service staffing closeout',data:{serviceId:id,serviceVersion:input.serviceVersion,
             snapshot,snapshotDigest:hash(snapshot),reviewDigest:input.digest},
         }).returning();
-        return reply.code(201).send({receipt:archived(saved)});
+        return {status:201,body:{receipt:archived(saved)}} as const;
       });
+      return reply.code(result.status).send(result.body);
     }catch(e){return fail(reply,e);}
   });
   app.post(base+'/:id/follow-up',options,async(request,reply)=>{
     try{
       const who=actor(request),{id}=key.parse(request.params),input=followup.parse(request.body);
-      return await db.transaction(async tx=>{
+      const result=await db.transaction(async tx=>{
         await lock(tx,who.tenantId);
         const closing=await stored(tx,who,id);
         if(!closing||closing.id!==input.closeoutId)throw missing();
@@ -176,7 +177,7 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
           eq(roleField,line.roleId))).limit(1);
         if(prior){
           if(prior.createdByUserId===who.userId&&prior.data.ownerUserId===input.ownerUserId&&prior.data.due===input.due&&
-            prior.data.staffingRoleVersion===line.roleVersion)return {followup:followupView(prior)};
+            prior.data.staffingRoleVersion===line.roleVersion)return {status:200,body:{followup:followupView(prior)}} as const;
           throw conflict('This exact staffing line already has a private follow-up.');
         }
         const data=churchContract.church_service_followup.parse({serviceId:id,ownerUserId:input.ownerUserId,due:input.due,
@@ -189,8 +190,9 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
             staffingRoleId:line.roleId,staffingRoleVersion:line.roleVersion,staffingArchiveId:frozen.summary.archiveId,
             staffingServiceVersion:frozen.summary.serviceVersion,adultStaffOwnerVerified:true},
         }).returning();
-        return reply.code(201).send({followup:followupView(saved)});
+        return {status:201,body:{followup:followupView(saved)}} as const;
       });
+      return reply.code(result.status).send(result.body);
     }catch(e){return fail(reply,e);}
   });
 }
