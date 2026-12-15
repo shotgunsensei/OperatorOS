@@ -53,7 +53,7 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     check(await req('GET',url(),otherManager,undefined,otherManager.currentTenantId),404);
     const start=await req('GET',url());
     assert.equal(start.headers['cache-control'],'private, no-store');
-    assert.deepEqual(check(start,200),{visitVersion:done.version,date,observation:'water_and_condition',state:'not_opened',
+    assert.deepEqual(check(start,200),{visitId:done.id,visitVersion:done.version,date,observation:'water_and_condition',state:'not_opened',
       handoffId:null,acknowledgedAt:null,canOpen:true,canAcknowledge:false});
     const open={...args,action:'open'};
     check(await req('POST',endpoint,workerAccount,open),404);
@@ -76,6 +76,7 @@ test('signed Pet completed care handoff opens and acknowledges once without leak
     assert.deepEqual(acks.map(row=>row.statusCode).sort(),[200,201]);
     const at=acks[0].json().acknowledgedAt;
     assert.equal(acks[1].json().acknowledgedAt,at);
+    assert.ok(acks.every(row=>row.json().visitId===done.id&&row.json().handoffId===handoffId));
     assert.equal(check(await req('GET',url()),200).state,'acknowledged');
     await patch(worker,manager,{status:'revoked'});
     check(await req('GET',url(),workerAccount),404);

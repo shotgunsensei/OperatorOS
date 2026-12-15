@@ -71,7 +71,7 @@ export function registerPetCompletedCareHandoff(app:FastifyInstance,path:string,
           handoff.data.observation!==observation||handoff.actor===assigned||!timestamp(handoff.data.recordedAt))||
           ack&&(ack.status!=='acknowledged'||ack.data.handoffId!==handoff?.id||ack.data.visitVersion!==visit.version||
             ack.actor!==assigned||!timestamp(ack.data.recordedAt)||String(ack.data.recordedAt)<String(handoff?.data.recordedAt)))return {status:409,body:conflict};
-      const pack=(id:string|null,reviewedAt:string|null)=>({visitVersion:visit.version,date,observation,
+      const pack=(id:string|null,reviewedAt:string|null)=>({visitId:input.visitId,visitVersion:visit.version,date,observation,
         state:reviewedAt?'acknowledged':id?'awaiting_worker':'not_opened',handoffId:id,acknowledgedAt:reviewedAt,
         canOpen:!id&&manager&&eligible&&actorId!==assigned,canAcknowledge:!!id&&!reviewedAt&&assignedActor});
       if(!write)return {status:200,body:pack(handoff?.id??null,timestamp(ack?.data.recordedAt))};
