@@ -7597,3 +7597,7 @@ Food Truck can repeat one eligible marked cart item without bypassing product ch
 ## 2026-12-14 - Better handling of uncertain frontline results
 
 Food Truck can check a lost hold response without posting the ticket again. Consignment can find unresolved receiving issues across batches. The Church adult door confirms only a committed and exact receipt. Permit managers can own a check of stated warranty dates without making a coverage decision. HOA refuses new evidence for a retired unit and protects current issue revisions. Pet managers can check whether the proposed room and turnaround interval fit before a separate save. These are in-app review workflows with no provider, payment, notice or production side effects.
+
+## 2026-12-14 - Food Truck keeps an unfinished item choice out of ticket holds
+
+The register cannot hold a short ticket or start another item while an option or allergy prompt is open. A changed menu leaves the unsaved choice visible as unavailable until the cashier explicitly discards it. The 390px routed browser regression was red for an enabled Hold and passed after the fix; it also checks the held payload after selection and no silent add when the menu changes. No cash, storage, or production change.

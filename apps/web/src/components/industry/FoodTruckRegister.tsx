@@ -524,6 +524,11 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const soldOut=new Set(menu?.availability.filter(item=>item.soldOut).map(item=>item.itemId));
   const unavailableInCart=cart.some(entry=>soldOut.has(entry.line.itemId));
   const outdatedDraft=!!cart.length&&menu?.id!==draftMenuId;
+  const activeChoice=choice&&choice.menuId===menu?.id&&!outdatedDraft&&!soldOut.has(choice.item.id)?choice:null;
+  function cancelChoice(){
+    setChoice(null);setQuickPickStatus('');
+    if(choice?.keyboard)searchBox.current?.focus();
+  }
   function add(item:FoodRegisterItem,line:FoodRegisterSelection) {
     if(!menu||soldOut.has(item.id)||outdatedDraft)return;
     setDraftMenuId(menu.id);
@@ -563,7 +568,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
     });
   }
   async function hold() {
-    if(!menu||!cart.length||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
+    if(!menu||!cart.length||choice||recovery.command||!pendingLoaded||closing||closePending!==null||(!saveAttempt&&(unavailableInCart||outdatedDraft)))return;
     const tipCents=saveAttempt?.order.tipCents??(cashTip.trim()===''?0:cents(cashTip));
     if(tipCents===null){setFault('Enter an optional cash tip in dollars, with up to two decimal places.');return;}
     const attempt=saveAttempt??{id:key(),order:{expectedMenuId:menu.id,channel,note,tipCents,lines:cart.map(x=>x.line)}};
@@ -771,7 +776,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   const composing=!closing&&closePending===null&&!ticket&&!recovery.command&&!recovery.unreadable;
   const keypadEnabled=menu?.definition.items.some(item=>item.quickPickBadge&&item.quickPickBadge.kind!=='icon');
   function startItem(item:FoodRegisterItem,keyboard=false){
-    if(!menu||!composing||busy||operation.current||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
+    if(!menu||!composing||busy||operation.current||choice||saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50)return;
     if(item.variants.length===1&&item.modifierGroups.length===0&&!item.allergyNotes){
       add(item,{itemId:item.id,variantId:item.variants[0].id,quantity:1,modifierIds:[]});
       if(keyboard)setQuickPickStatus(item.name+' added to the ticket draft.');
@@ -842,6 +847,10 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         </form>
       </details>}
     </section>}
+    {composing&&choice&&!activeChoice&&<div role="group" aria-label="Unavailable item choice" style={section}>
+      <p role="status" style={{margin:0}}>{choice.item.name} changed or is no longer available. It was not added.</p>
+      <div><button type="button" style={button} onClick={cancelChoice}>Discard item choice</button></div>
+    </div>}
     {composing&&menu&&<div style={{display:'grid',gap:12}}>
       <h3 style={{margin:0}}>{menu.definition.label}</h3>
       {hasQuickPicks&&<div role="group" aria-label="Register menu view" style={row}>
@@ -859,14 +868,18 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
       <div style={tiles} role="group" aria-label="Menu tiles">{sorted.map(item=><button key={item.id} style={{...button,minHeight:58}}
         aria-label={item.quickPickBadge?['Quick pick '+quickPickName(item.quickPickBadge),item.name,
           soldOut.has(item.id)?'Sold out':null,(item.variants.length>1?'From ':'')+usd(Math.min(...item.variants.map(v=>v.priceCents)))].filter(Boolean).join(' · '):undefined}
-        disabled={busy||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
+        disabled={busy||!!choice||!!saveAttempt||outdatedDraft||soldOut.has(item.id)||cart.length>=50}
         onClick={()=>{setQuickPickStatus('');startItem(item);}}>
         {item.quickPickBadge&&<FoodTruckQuickPick badge={item.quickPickBadge}/>}
         {item.name}<br/>{soldOut.has(item.id)?'Sold out · ':''}{item.variants.length>1?'From ':''}{usd(Math.min(...item.variants.map(v=>v.priceCents)))}
       </button>)}</div>
-      {choice?.menuId===menu.id&&!outdatedDraft&&!soldOut.has(choice.item.id)&&<ItemChoice item={choice.item} key={choice.item.id}
-        focusHeading={choice.keyboard} cancel={()=>{setChoice(null);setQuickPickStatus('');if(choice.keyboard)searchBox.current?.focus();}}
-        add={line=>{add(choice.item,line);if(choice.keyboard)searchBox.current?.focus();}}/>}
+      {activeChoice&&<ItemChoice item={activeChoice.item} key={activeChoice.item.id} cancel={cancelChoice}
+        focusHeading={activeChoice.keyboard} blocked={busy||!!saveAttempt}
+        add={line=>{
+          if(busy||operation.current||saveAttempt)return;
+          add(activeChoice.item,line);
+          if(activeChoice.keyboard)searchBox.current?.focus();
+        }}/>}
       {cart.length>0&&<section style={section} aria-label="Ticket draft">
         <h3 style={{margin:0}}>New ticket</h3>
         {outdatedDraft&&!saveAttempt&&<p role="status">The menu changed. Remove the old draft items and add them again to review current prices and modifiers.</p>}
@@ -898,7 +911,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
         {saveAttempt&&<p role="status">The hold is unconfirmed. Check for the original ticket before ringing it again.</p>}
         <div style={row}>
           {saveAttempt&&<button type="button" style={button} disabled={busy} onClick={checkOriginalHold}>Check original hold</button>}
-          <button style={primary} disabled={busy||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button>
+          <button style={primary} disabled={busy||!!choice||!pendingLoaded||(!saveAttempt&&(unavailableInCart||outdatedDraft))} onClick={()=>void hold()}>{saveAttempt?'Retry holding ticket':'Hold ticket'}</button>
         </div>
       </section>}
     </div>}
@@ -955,7 +968,7 @@ function Shift({tenant,stationId,drawer,menu,refreshMenu,canManage,pickupDisplay
   </div>;
 }
 
-function ItemChoice({item,cancel,add,focusHeading}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean}) {
+function ItemChoice({item,cancel,add,focusHeading,blocked}:{item:FoodRegisterItem;cancel:()=>void;add:(line:FoodRegisterSelection)=>void;focusHeading?:boolean;blocked:boolean}) {
   const heading=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{if(focusHeading)heading.current?.focus();},[focusHeading]);
   const [variant,setVariant]=useState(item.variants[0].id);
@@ -964,7 +977,7 @@ function ItemChoice({item,cancel,add,focusHeading}:{item:FoodRegisterItem;cancel
     const count=g.options.filter(o=>selected.includes(o.id)).length;
     return count>=g.minimum&&count<=g.maximum;
   });
-  return <form style={section} onSubmit={e=>{e.preventDefault();if(valid)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
+  return <form style={section} onSubmit={e=>{e.preventDefault();if(valid&&!blocked)add({itemId:item.id,variantId:variant,quantity:1,modifierIds:selected});}}>
     <h3 ref={heading} tabIndex={focusHeading?-1:undefined} style={{margin:0}}>{item.name}</h3>
     {item.allergyNotes&&<p>Allergy note: {item.allergyNotes}</p>}
     <label>Variant<select style={input} value={variant} onChange={e=>setVariant(e.target.value)}>
@@ -980,6 +993,6 @@ function ItemChoice({item,cancel,add,focusHeading}:{item:FoodRegisterItem;cancel
         });}}/>{option.name} {option.cents>0&&'+'+usd(option.cents)}
       </label>)}
     </fieldset>)}
-    <div style={row}><button style={primary} disabled={!valid}>Add to ticket</button><button type="button" style={button} onClick={cancel}>Cancel</button></div>
+    <div style={row}><button style={primary} disabled={!valid||blocked}>Add to ticket</button><button type="button" style={button} onClick={cancel}>Cancel</button></div>
   </form>;
 }

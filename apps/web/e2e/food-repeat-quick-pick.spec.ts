@@ -66,7 +66,10 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await page.screenshot({path:test.info().outputPath('draft-repeat-390px.png')});
   await quick.fill('8');await quick.press('Enter');
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
+  await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled({timeout:2000});
+  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeDisabled();
   await expect(repeat).toBeDisabled();
+  expect(held).toBeUndefined();
   await page.getByRole('button',{name:'Add to ticket',exact:true}).click();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
@@ -83,8 +86,16 @@ test('390px cashier repeats a simple marked item directly from the draft without
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
   await quick.fill('7');await quick.press('Enter');
+  await menuTiles.getByRole('button',{name:/Quick pick 8.*Wrap/}).click();
+  await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
   menuId='menu-two';await page.clock.runFor(15_050);
   await expect(draft.getByText(/The menu changed/)).toBeVisible();
+  const staleChoice=page.getByRole('group',{name:'Unavailable item choice'});
+  await expect(staleChoice.getByRole('status')).toHaveText('Wrap changed or is no longer available. It was not added.');
+  await expect(draft.getByRole('button',{name:/Remove Wrap/})).toHaveCount(0);
+  await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled();
+  await staleChoice.getByRole('button',{name:'Discard item choice'}).click();
+  await expect(staleChoice).toHaveCount(0);
   await expect(marks).toHaveAttribute('aria-pressed','false');
   await expect(repeat).toBeDisabled();
   await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled();
