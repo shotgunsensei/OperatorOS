@@ -233,6 +233,7 @@ try {
       'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
       'e2e/property-issue-cure-desk.spec.ts',
       'e2e/pet-elapsed-offer-shortcut.spec.ts',
+      'e2e/pet-care-recovery-exact-host.spec.ts',
       'e2e/food-upcoming-menu-review-shortcut.spec.ts',
       'e2e/food-pilot-landing.spec.ts',
       'e2e/food-repeat-quick-pick.spec.ts',
