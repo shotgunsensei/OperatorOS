@@ -83,3 +83,37 @@ test('manager records due inspection, recovers a lost completion response, and s
   await expect(page.getByText(new RegExp(observation.replace(/\.$/,'')))).toBeVisible();
   expect(accepted).toBe(1);
 });
+
+test('390px property manager filters due inspections by exact unit without changing schedules',async({page,context})=>{
+  const other={id:randomUUID(),name:'Synthetic Pines · B-18'};
+  const plan=(unitId:string,assetLabel:string,timing:string)=>({id:randomUUID(),unitId,assetLabel,
+    checkScope:'Check the latch and hinges.',intervalDays:14,firstDue:'2026-12-12',nextDue:'2026-12-12',timing});
+  const due=plan(unit.id,'Access gate','overdue'),future=plan(unit.id,'Roof vent','upcoming'),adjacent=plan(other.id,'Access gate','due');
+  let reads=0;
+  const writes:string[]=[];
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method!=='GET')writes.push(method);
+    if(path!=='')return {status:404};
+    ++reads;
+    return {status:200,body:{plans:[due,future,adjacent],units:reads===1?[unit,other]:[other]}};
+  });
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page);
+  const region=page.getByRole('region',{name:'Inspection schedule filters'});
+  const select=region.getByLabel('Filter inspection schedules by unit');
+  await select.selectOption(unit.id,{timeout:3500});
+  await expect(page.getByRole('article',{name:'Access gate',exact:true})).toHaveCount(1);
+  await expect(page.getByRole('article',{name:'Access gate',exact:true})).toContainText(unit.name);
+  await expect(page.getByRole('article',{name:'Roof vent',exact:true})).toBeVisible();
+  await region.getByRole('button',{name:'Due or overdue only'}).click();
+  await expect(page.getByRole('article',{name:'Roof vent',exact:true})).toHaveCount(0);
+  expect(reads).toBe(1);
+  await page.getByRole('button',{name:'Refresh inspection queue'}).click();
+  await expect(region.getByText('The selected unit is no longer in this queue.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('article',{name:'Access gate',exact:true})).toHaveCount(0);
+  await region.getByRole('button',{name:'Clear schedule filters'}).click();
+  await expect(page.getByRole('article',{name:'Access gate',exact:true}).filter({hasText:other.name})).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
