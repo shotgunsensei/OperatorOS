@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_ROOT, REPOSITORY_ROOT } from './lib/compiler.mjs';
@@ -6,17 +7,22 @@ import {
   stripExternalProviderEnvironment,
 } from './lib/database.mjs';
 import { runCaptured, spawnLogged, stopChild, waitForHttp, waitForPort } from './lib/process.mjs';
+import { nativeProofGroup } from './lib/industry-native-proof.mjs';
+import { runNativeProofs } from './lib/industry-native-runner.mjs';
 
 const suiteIndex = process.argv.indexOf('--suite');
 const suite = suiteIndex >= 0 ? process.argv[suiteIndex + 1] : 'all';
 const grepIndex = process.argv.indexOf('--grep');
 const grep = grepIndex >= 0 ? process.argv[grepIndex + 1] : undefined;
-if (grepIndex >= 0 && (!grep || grep.startsWith('--') || suite !== 'polish')) {
-  throw new Error('--grep requires a pattern and --suite polish');
+if (grepIndex >= 0 && (!grep || grep.startsWith('--') || !['polish','business-readiness'].includes(suite))) {
+  throw new Error('--grep requires a pattern and --suite polish or business-readiness');
 }
 const webRoot = join(REPOSITORY_ROOT, 'apps/web');
 const playwrightCli = join(webRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-if (!['e2e', 'visual', 'polish', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, or all');
+if (!['e2e', 'visual', 'polish', 'industry-proofs', 'industry-launchpad', 'industry-native-ops', 'industry-native-proof-group', 'industry-offline-cash-proof', 'business-readiness', 'all'].includes(suite)) throw new Error('--suite must be e2e, visual, polish, industry-proofs, industry-launchpad, industry-native-ops, industry-offline-cash-proof, business-readiness, or all');
+const rawProxyPort = process.env.E2E_PROXY_PORT ?? '443';
+const proxyPort = /^\d{1,5}$/.test(rawProxyPort) ? Number(rawProxyPort) : 0;
+if (proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid local E2E TLS proxy port');
 const browserEnv = {
   ...stripExternalProviderEnvironment(process.env),
   CI: 'true',
@@ -27,6 +33,7 @@ const browserEnv = {
   E2E_API_URL: 'http://127.0.0.1:5001',
   E2E_WEB_URL: 'http://127.0.0.1:5000',
   E2E_PROXY_HOST: '127.0.0.1',
+  E2E_PROXY_PORT: String(proxyPort),
   E2E_PROXY_TARGET: 'http://127.0.0.1:5000',
   INTERNAL_API_URL: 'http://127.0.0.1:5001',
   APP_BASE_URL: 'https://app.operatoros.net',
@@ -61,6 +68,31 @@ const browserEnv = {
   OUTCALL_URL: 'https://outcall.operatoros.net',
 };
 assertLocalBrowserTestEnvironment(browserEnv, { requireExactHosts: true });
+// Ignore caller-supplied quick-pick proof and tenant switches. Only the
+// fresh selected tenant created in the guarded suite below can write badges.
+delete browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID;
+delete browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF;
+if (suite === 'industry-native-ops') process.exit(await runNativeProofs(browserEnv));
+const proofGroupIndex = process.argv.indexOf('--proof-group');
+const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
+  ? nativeProofGroup(process.argv[proofGroupIndex + 1]) : null;
+if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$/.test(browserEnv.OPERATOROS_NATIVE_PROOF_RUN ?? '') ||
+    !new RegExp('^/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_[12]$').test(new URL(browserEnv.DATABASE_URL).pathname))) {
+  throw new Error('Native proof group requires its own fresh disposable database');
+}
+
+// Allocate per run only after proving the harness uses a disposable DB and
+// the guarded local exact-host proxy. Test identities create this tenant;
+// never arm an inherited tenant from a developer shell or hosted deploy.
+if (suite === 'all' || suite === 'e2e') {
+  const pilotTenant = randomUUID();
+  browserEnv.OPERATOROS_FOOD_REGISTER_PICKUP_PILOT_TENANT_ID = pilotTenant;
+  browserEnv.OPERATOROS_FOOD_QUICK_PICK_WRITES_TENANT_ID = pilotTenant;
+  browserEnv.OPERATOROS_FOOD_EXACT_QUICK_PICK_VIEW_PROOF = '1';
+}
+if (suite === 'industry-offline-cash-proof') {
+  browserEnv.OPERATOROS_FOOD_REGISTER_OFFLINE_PILOT_TENANT_ID = randomUUID();
+}
 mkdirSync(BUILD_ROOT, { recursive: true });
 
 const runtimeEnv = {
@@ -83,20 +115,68 @@ try {
   runtime = spawnLogged(process.execPath, ['scripts/start-unified-runtime.mjs'], {
     cwd: REPOSITORY_ROOT,
     env: runtimeEnv,
-    logPath: join(BUILD_ROOT, 'runtime.log'),
+    logPath: join(BUILD_ROOT, nativeProof ? 'runtime-' + nativeProof.id + '.log' : 'runtime.log'),
     mirrorToParent: false,
   });
   await waitForHttp('http://127.0.0.1:5000/api/health', runtime, 180_000);
   proxy = spawnLogged(process.execPath, ['apps/web/e2e/production-host-proxy.mjs'], {
     cwd: REPOSITORY_ROOT,
-    env: { ...runtimeEnv, E2E_PROXY_PORT: '443' },
-    logPath: join(BUILD_ROOT, 'exact-host-proxy.log'),
+    env: runtimeEnv,
+    logPath: join(BUILD_ROOT, nativeProof ? 'exact-host-proxy-' + nativeProof.id + '.log' : 'exact-host-proxy.log'),
     mirrorToParent: false,
   });
-  await waitForPort(443, '127.0.0.1', 30_000, proxy);
+  await waitForPort(proxyPort, '127.0.0.1', 30_000, proxy);
   if (suite === 'polish') {
     const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', 'e2e/module-clarity-polish.spec.ts', 'e2e/help-center.spec.ts', 'e2e/sso-v1.spec.ts', ...(grep ? ['--grep', grep] : [])], { cwd: webRoot, env: runtimeEnv });
     exitCode = result.status;
+  }
+  if (suite === 'industry-launchpad') {
+    const launchCases = ['e2e/six-industry-launchpad-exact-host.spec.ts', 'e2e/church-producer-exact-host.spec.ts'];
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', ...launchCases],
+      { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
+  }
+  if (suite === 'business-readiness') {
+    // A production-shaped runtime on a verified disposable DB. This suite
+    // tests existing records/workflows and anonymous pricing navigation, not
+    // checkout, providers, production access, or all-module completion.
+    const cases = [
+      'e2e/techdeck-resolution-workspace.spec.ts',
+      'e2e/tradeflowkit-first-outcome.spec.ts',
+      'e2e/pricing-selection.spec.ts',
+    ];
+    const proof = await runCaptured(process.execPath,
+      [playwrightCli, 'test', '--retries=0', ...cases, ...(grep ? ['--grep', grep] : [])],
+      { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
+  }
+  if (suite === 'industry-proofs') {
+    // Run the capture-heavy signed workflows against their own fresh disposable
+    // database. Do not weaken production authentication limits or send.
+    const cases = [
+      'e2e/food-pickup-allocation-exact-host.spec.ts',
+      'e2e/permit-unit-price-exact-host.spec.ts',
+      'e2e/pet-renewal-exact-host.spec.ts',
+      'e2e/pet-migration-preview-exact-host.spec.ts',
+    ];
+    if (runtimeEnv.OPERATOROS_HOA_ADVISORY_POLLS_ENABLED === '1') {
+      cases.push('e2e/property-advisory-poll-exact-host.spec.ts');
+    }
+    if (runtimeEnv.OPERATOROS_HOA_GOVERNANCE_BUDGET_ENABLED === '1') {
+      cases.push('e2e/hoa-governance-budget-exact-host.spec.ts');
+    }
+    const result = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0', ...cases], {
+      cwd: webRoot,
+      env: runtimeEnv,
+    });
+    exitCode = result.status;
+  }
+  if (suite === 'industry-offline-cash-proof') {
+    // Separate disposable tenant, PostgreSQL fixture and no retries. A second
+    // run uses a new database and tenant rather than the same pilot identity.
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
+      'e2e/food-offline-sealed-sync-exact-host.spec.ts'], { cwd: webRoot, env: runtimeEnv });
+    exitCode = proof.status;
   }
   if (suite === 'e2e' || suite === 'all') {
     const browserArgs = [
@@ -119,7 +199,57 @@ try {
       'e2e/audience-lanes.spec.ts',
       'e2e/pricing-selection.spec.ts',
       'e2e/billing-read-truth.spec.ts',
+      'e2e/v2-sandbox-checkout-lifetime.spec.ts',
       'e2e/auth-tenant-lifetimes.spec.ts',
+      'e2e/food-register-exact-host.spec.ts',
+      'e2e/food-kitchen-reconnect.spec.ts',
+      'e2e/food-stop-register-ledger-component.spec.ts',
+      'e2e/consignment-checkout-exact-host.spec.ts',
+      'e2e/consignment-return-quarantine.spec.ts',
+      'e2e/consignment-drawer-recount.spec.ts',
+      'e2e/consignment-markdown-batch.spec.ts',
+      'e2e/church-volunteer-exact-host.spec.ts',
+      'e2e/church-volunteer-substitution-offer-phone.spec.ts',
+      'e2e/church-group-calendar-exact-host.spec.ts',
+      'e2e/church-adult-service-door.spec.ts',
+      'e2e/church-staffing-closeout-followup.spec.ts',
+      'e2e/church-volunteer-role-brief.spec.ts',
+      'e2e/church-free-event-capacity-exact-host.spec.ts',
+      'e2e/church-free-event-readiness.spec.ts',
+      'e2e/church-free-event-opening-reserve.spec.ts',
+      'e2e/church-roster-capability-refresh.spec.ts',
+      'e2e/church-declined-role-shortcut.spec.ts',
+      'e2e/permit-capability-refresh.spec.ts',
+      'e2e/permit-warranty-callback-resolution-exact-host.spec.ts',
+      'e2e/property-preventive-work-order.spec.ts',
+      'e2e/property-preventive-maintenance.spec.ts',
+      'e2e/property-board-followthrough-desk.spec.ts',
+      'e2e/food-catering-prep-lane.spec.ts',
+      'e2e/church-free-event-attendance-correction.spec.ts',
+      'e2e/permit-equipment-warranty-date-review-mobile.spec.ts',
+      'e2e/property-issue-cure-desk.spec.ts',
+      'e2e/pet-elapsed-offer-shortcut.spec.ts',
+      'e2e/food-upcoming-menu-review-shortcut.spec.ts',
+      'e2e/food-repeat-quick-pick.spec.ts',
+      'e2e/food-close-held-recheck.spec.ts',
+      'e2e/food-stock-count-run.spec.ts',
+      'e2e/food-cash-movement-recovery.spec.ts',
+      'e2e/food-pickup-slot-refresh.spec.ts',
+      'e2e/permit-work-order-withdrawal.spec.ts',
+      'e2e/property-maintenance-handoff-desk.spec.ts',
+      'e2e/property-preventive-exceptions-desk.spec.ts',
+      'e2e/food-handoff-summary.spec.ts',
+      'e2e/permit-warranty-handback.spec.ts',
+      'e2e/permit-warranty-same-asset.spec.ts',
+      'e2e/permit-crew-completion-handoff.spec.ts',
+      'e2e/permit-trade-bids-mobile.spec.ts',
+      'e2e/permit-recorded-visit-focus.spec.ts',
+      'e2e/consignment-physical-handback.spec.ts',
+      'e2e/property-private-exact-host.spec.ts',
+      'e2e/permit-submission-exact-host.spec.ts',
+      'e2e/property-vendor-exact-host.spec.ts',
+      'e2e/food-offline-journal.spec.ts',
+      'e2e/food-offline-shell.spec.ts',
     ];
     const focusedPattern = process.env.PARITY_BROWSER_GREP?.trim();
     if (focusedPattern) browserArgs.push('--grep', focusedPattern);
@@ -128,6 +258,13 @@ try {
       env: runtimeEnv,
     });
     exitCode = browserResult.status;
+  }
+  if (nativeProof) {
+    const cases = nativeProof.cases.map(({ file }) => 'e2e/' + file);
+    const proof = await runCaptured(process.execPath, [playwrightCli, 'test', '--retries=0',
+      '--output=test-results/native-' + nativeProof.id, '--reporter=line,./e2e/industry-native-proof-reporter.ts', '--grep', nativeProof.grep, ...cases],
+      { cwd: webRoot, env: { ...runtimeEnv, OPERATOROS_NATIVE_PROOF_GROUP: nativeProof.id } });
+    exitCode = proof.status;
   }
   if (suite === 'visual' || suite === 'all') {
     const visualArgs = ['test', '--config', 'playwright.visual.config.ts'];
@@ -141,7 +278,20 @@ try {
     if (exitCode === 0) exitCode = visualResult.status;
   }
 } finally {
-  await stopChild(proxy);
-  await stopChild(runtime);
+  // Try both owned children even if one cannot be reaped. Treat cleanup
+  // failure separately from the browser result so a passing suite cannot
+  // look green while the disposable proxy/runtime remains occupied.
+  const cleanup = await Promise.allSettled([stopChild(proxy), stopChild(runtime)]);
+  const failed = cleanup.filter(result => result.status === 'rejected');
+  if (failed.length > 0) {
+    for (const result of failed) console.error(result.reason instanceof Error ? result.reason.message : String(result.reason));
+    if (exitCode === 0) exitCode = 1;
+  }
+}
+// Restart the exact runtime after the ordinary suite, but also use a fresh
+// database per native group: the real limiter is persisted, not in memory.
+if (suite === 'all' && !process.env.PARITY_BROWSER_GREP?.trim()) {
+  const proofCode = await runNativeProofs(browserEnv);
+  if (exitCode === 0) exitCode = proofCode;
 }
 process.exitCode = exitCode;

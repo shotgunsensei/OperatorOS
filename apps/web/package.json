@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "next dev -p 3001",
-    "build": "next build",
+    "build": "node ../../scripts/build-food-offline-pilot.mjs && next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test",

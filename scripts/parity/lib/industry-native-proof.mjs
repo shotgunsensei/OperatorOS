@@ -1,0 +1,59 @@
+// A small cross-industry acceptance slice, not the complete feature ledger.
+export const industryNativeProofCases = Object.freeze([
+  Object.freeze({ id: 'church', file: 'church-staffing-closeout.spec.ts', title: 'Phone manager seals service staffing evidence without treating missing arrival as no-show' }),
+  Object.freeze({ id: 'consignment', file: 'consignment-stock-tag.spec.ts', title: 'manager sees archived payable cents, opens signed source lines, and never displays mismatched evidence' }),
+  Object.freeze({ id: 'food-truck', file: 'food-stop-stock-desk-component.spec.ts', title: '390px current count review and exact assigned-ticket claim/release use the displayed evidence' }),
+  Object.freeze({ id: 'permit-warranty', file: 'permit-inspection-windows.spec.ts', title: 'inspection manager compares two internal UTC alternatives and editing clears the result' }),
+  Object.freeze({ id: 'pet', file: 'pet-service-workflows.spec.ts', title: 'Pet independent manager opens a completed care handoff and assigned worker acknowledges it on a phone' }),
+  Object.freeze({ id: 'hoa', file: 'property-bank-reference-preview.spec.ts', title: '390px checks sanitized references in one private selected assessment and clears input' }),
+  Object.freeze({ id: 'shared-sign-in', file: 'six-industry-launchpad-exact-host.spec.ts', title: 'Exact-host desktop Launchpad opens the six industry desks through one OperatorOS sign-in' }),
+  Object.freeze({ id: 'church-saved-location-schedule', file: 'industry-operations-component.spec.ts', title: '390px Church coordinator filters same-name services by their saved location and coverage' }),
+  Object.freeze({ id: 'church-volunteer-handoff', file: 'church-coverage-shortlist-exact-host.spec.ts', title: 'Exact-host Church manager fills reviewed coverage; only the assigned adult confirms and manager reload sees both receipts' }),
+  Object.freeze({ id: 'consignment-current-holds', file: 'consignment-stock-tag.spec.ts', title: '390px counter quickly isolates its own current holds and preserves exact tag lookup' }),
+  Object.freeze({ id: 'consignment-clerk-return', file: 'consignment-return-exact-host.spec.ts', title: 'Consignment exact-host clerk sale, manager quarantine, independent custody and protected history' }),
+  Object.freeze({ id: 'consignment-mapped-receipt', file: 'consignment-mapped-pos-exact-host.spec.ts', title: 'Consignment exact-host manager reviews a mapped register file, reloads its redacted receipt and blocks cashier creation' }),
+  Object.freeze({ id: 'permit-project-site-search', file: 'industry-operations-component.spec.ts', title: '390px Permit desk finds an exact project by site without changing the current job' }),
+  Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
+  Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
+  Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
+  Object.freeze({ id: 'pet-first-visit', file: 'pet-service-workflows.spec.ts', title: 'Pet phone guides an empty shop from household to pet to the first visit without an automatic booking' }),
+  Object.freeze({ id: 'pet-first-visit-household-choice', file: 'pet-service-workflows.spec.ts', title: 'Pet first-visit setup requires choosing among existing households and never auto-saves' }),
+  Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
+]);
+
+const regexEscape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const industryNativeProofGrep = industryNativeProofCases.map(({ title }) => regexEscape(title) + '$').join('|');
+
+export function auditIndustryNativeProof(observed, cases = industryNativeProofCases) {
+  const expected = new Set(cases.map(({ file, title }) => file + '\n' + title));
+  const results = cases.map(({ id, file, title }) => {
+    const matches = observed.filter((test) => test.file === file && test.title === title);
+    return {
+      id,
+      result: matches.length === 0 ? 'missing'
+        : matches.length > 1 ? 'duplicate'
+        : matches[0].expectedStatus === 'passed' && matches[0].outcome === 'expected'
+          && matches[0].statuses.length === 1 && matches[0].statuses[0] === 'passed' ? 'passed' : 'not-passed-once',
+    };
+  });
+  const unexpected = observed.filter(({ file, title }) => !expected.has(file + '\n' + title)).length;
+  return { expected: results.length, unexpected, results, passed: unexpected === 0 && results.every(({ result }) => result === 'passed') };
+}
+
+// Every real login shares the normal persisted 10-request budget in the worst
+// case. Keep headroom, and never depend on synthetic forwarded client addresses.
+export const industryNativeProofGroups = Object.freeze([
+  Object.freeze({ id: 'coverage-stock', authentications: 8, ids: Object.freeze([
+    'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'church-saved-location-schedule', 'consignment-clerk-return', 'consignment-current-holds', 'shared-sign-in',
+  ]) }),
+  Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
+    'permit-warranty', 'pet', 'hoa', 'permit-project-site-search', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-first-visit', 'pet-first-visit-household-choice',
+  ]) }),
+]);
+
+export function nativeProofGroup(id) {
+  const group = industryNativeProofGroups.find((candidate) => candidate.id === id);
+  if (!group) throw new Error('Unrecognized native proof group');
+  const cases = industryNativeProofCases.filter((entry) => group.ids.includes(entry.id));
+  return { ...group, cases, grep: cases.map(({title}) => regexEscape(title) + '$').join('|') };
+}
