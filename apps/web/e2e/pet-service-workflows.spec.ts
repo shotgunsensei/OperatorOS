@@ -2808,6 +2808,7 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   await page.setViewportSize({width:390,height:844});
   const mutations:string[]=[];
   page.on('request',request=>{if(request.url().includes('/industry-operations')&&request.method()!=='GET')mutations.push(request.method());});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
   const visit=(id:string,title:string,date:string,qualification?:string)=>row(id,'service_booking',title,'booked',{
     staff:'Morgan Lee',date,startTime:'09:00',duration:30,location:'Studio',
     ...(qualification?{workerQualificationId:qualification}:{}),
@@ -2821,6 +2822,7 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
     visit('second-visit','Different worker visit','2027-12-10','second'),
     visit('different-next','Different worker early day','2027-12-11','second'),
     visit('renewed-visit','Renewed worker visit','2027-12-12','renewal'),
+    {...visit('archived','Archived worker visit','2027-12-11','first'),status:'completed'},
     visit('legacy-visit','Legacy visit','2027-12-10'),
   ]);
   const agenda=page.getByRole('region',{name:'Visit agenda'});
@@ -2832,7 +2834,16 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   await expect(agenda.getByRole('article',{name:'Legacy visit'})).toHaveCount(0);
   await agenda.getByRole('button',{name:'Next booked day: 2027-12-12'}).click();
   await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toBeVisible();
-  await agenda.getByLabel('Agenda date').fill('2027-12-10');
+  await agenda.getByRole('button',{name:'Previous booked day: 2027-12-10'}).click();
+  await expect(agenda.getByLabel('Agenda date')).toBeFocused();
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toBeVisible();
+  await expect(agenda.getByRole('article',{name:'Different worker visit'})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Show all dates'}).click();
+  await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Today',exact:true}).click();
+  await expect(agenda.getByLabel('Agenda date')).toHaveValue('2027-12-10');
+  await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toHaveCount(0);
+  await expect(filter).toHaveValue('account:worker-a');
   await filter.selectOption({label:'Morgan Lee (name only)'});
   await expect(agenda.getByRole('article',{name:'Legacy visit'})).toBeVisible();
   await expect(agenda.getByRole('article',{name:'First worker visit'})).toHaveCount(0);

@@ -7,7 +7,7 @@ import {PetRescheduleRoomCheck} from './PetRescheduleRoomCheck';
 import {PetBookedHandoff} from './PetBookedHandoff';
 import {PetCompletedCareHandoff} from './PetCompletedCareHandoff';
 import {getActiveTenantId} from '@/lib/auth';
-import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { lookupPetWorker } from './pet-worker-lookup';
 import { buildPetAgendaStaff } from './pet-agenda-staff';
 import { buttonStyles, cardStyle, semantic } from '@/lib/design-tokens';
@@ -234,6 +234,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [bookingWorker,setBookingWorker]=useState('');
   const [bookingRoom,setBookingRoom]=useState('');
   const [day, setDay] = useState(localDate);
+  const agendaDateInput=useRef<HTMLInputElement>(null);
   const [showAllDays, setShowAllDays] = useState(false);
   const [showRecorded, setShowRecorded] = useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
@@ -267,9 +268,14 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   );
   const selectedStaff = agendaStaff;
   const staffFilterUnavailable = Boolean(selectedStaff && !agendaStaffLabels.has(selectedStaff));
-  const activeVisits = bookings.filter(row => ['booked', 'arrived'].includes(row.status));
-  const nextVisit = activeVisits.filter(row => s(row, 'date') > day && (!selectedStaff || staffKey(row) === selectedStaff))
-    .sort((a, b) => s(a, 'date').localeCompare(s(b, 'date')))[0];
+  const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
+    (!selectedStaff||staffKey(row)===selectedStaff)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
+  const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
+  const nextBookedDay=bookedDays.find(value=>value>day);
+  function jumpAgendaDate(date:string){
+    setDay(date);setShowAllDays(false);
+    agendaDateInput.current?.focus();
+  }
   const agenda = bookings.filter(row => (showAllDays || row.data.date === day) && (!selectedStaff || staffKey(row) === selectedStaff) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
@@ -413,7 +419,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
       <section style={css.panel} aria-label="Visit agenda">
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
-          <Field label="Agenda date"><input style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
+          <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setShowAllDays(false); }} /></Field>
           {(staffOptions.length > 0 || staffFilterUnavailable) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
             <option value="">All staff</option>
             {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
@@ -422,7 +428,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         </div>
         <div style={css.row}>
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setShowAllDays(value => !value)}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
-          {!showAllDays && nextVisit && <button type="button" style={buttonStyles.secondary} onClick={() => setDay(s(nextVisit, 'date'))}>Next booked day: {s(nextVisit, 'date')}</button>}
+          <button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
+          {!showAllDays&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous booked day: {previousBookedDay}</button>}
+          {!showAllDays&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match this date and staff filter.</p>}

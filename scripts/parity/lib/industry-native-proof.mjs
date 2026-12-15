@@ -12,6 +12,7 @@ export const industryNativeProofCases = Object.freeze([
   Object.freeze({ id: 'consignment-mapped-receipt', file: 'consignment-mapped-pos-exact-host.spec.ts', title: 'Consignment exact-host manager reviews a mapped register file, reloads its redacted receipt and blocks cashier creation' }),
   Object.freeze({ id: 'permit-proof-return', file: 'permit-inspection-proof-return-exact-host.spec.ts', title: 'signed Permit worker replaces returned exact inspection proof while authority history is preserved' }),
   Object.freeze({ id: 'pet-care-handoff', file: 'pet-care-correction-exact-host.spec.ts', title: 'Pet exact-host assigned worker completes care and independent manager corrects it without changing the shared report' }),
+  Object.freeze({ id: 'pet-agenda-date-navigation', file: 'pet-service-workflows.spec.ts', title: 'Pet agenda filters same-name workers and next dates by exact assigned account on a phone' }),
   Object.freeze({ id: 'pet-dispatch-booking-version', file: 'pet-dispatch-current-booking-exact-host.spec.ts', title: 'Pet exact-host manager closes a historical dispatch without overwriting a genuinely changed visit' }),
 ]);
 
@@ -41,7 +42,7 @@ export const industryNativeProofGroups = Object.freeze([
     'church', 'consignment', 'food-truck', 'church-volunteer-handoff', 'consignment-clerk-return', 'shared-sign-in',
   ]) }),
   Object.freeze({ id: 'inspection-care-property', authentications: 8, ids: Object.freeze([
-    'permit-warranty', 'pet', 'hoa', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version',
+    'permit-warranty', 'pet', 'hoa', 'permit-proof-return', 'pet-care-handoff', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation',
   ]) }),
 ]);
 
