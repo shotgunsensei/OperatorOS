@@ -44,7 +44,8 @@ async function installBundle(context:BrowserContext, fixture:(request:{
       '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
     if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
     if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
-    if(nativeOnly==='batch'&&(url.pathname==='/api/modules/hoa-property-management/preventive-maintenance'||url.pathname.startsWith(base+'/batches'))){
+    if(nativeOnly==='batch'&&(url.pathname==='/api/modules/hoa-property-management/preventive-maintenance'||
+      url.pathname.startsWith(base+'/batches')||(url.pathname.startsWith(base+'/')&&url.pathname.includes('/occurrences/')))){
       const path=url.pathname.startsWith(base)?url.pathname.slice(base.length):'/agenda';
       const result=fixture({path,method:req.method(),headers:req.headers(),body:req.postData()?req.postDataJSON():null});
       if(result.abort)return route.abort('failed');
@@ -258,6 +259,10 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  const due='2026-02-10';
  const plans=ids.map((id,i)=>({id,unitId,assetLabel:['Gate','Roof','Drain'][i],checkScope:'Verify condition',
    intervalDays:14,firstDue:due,nextDue:due,timing:'overdue'}));
+ const receiptIds=[randomUUID(),randomUUID()];
+ const reads:string[]=[];
+ const receipts=ids.slice(0,2).map((planId,i)=>({planId,unitId,workOrderId:receiptIds[i],dueOn:due,
+   sourceDigest:(i===0?'a':'b').repeat(64),initialState:'reported'}));
  const writes:unknown[]=[];
  let reviews=0;
  await installBundle(context,({path,method,body,headers})=>{
@@ -277,9 +282,20 @@ test('390px manager reviews exact due inspections and retries the same work-orde
      expect(input.occurrences.map(row=>row.planId)).toEqual(ids.slice(0,2));
      if(writes.length===1)return {status:201,abort:true};
      expect(body).toEqual(writes[0]);
-     return {status:200,body:{requestId:input.requestId,receipts:input.occurrences.map(row=>({
-       workOrderId:randomUUID(),dueOn:row.dueOn,sourceDigest:row.sourceDigest,initialState:'reported',
-     }))}};
+     return {status:200,body:{requestId:input.requestId,receipts}};
+   }
+   if(path.endsWith('/occurrences/'+due)){
+     expect(method).toBe('GET');
+     const picked=receipts.find(r=>path==='/'+r.planId+'/occurrences/'+due)!;
+     expect(picked).toBeTruthy();reads.push(picked.planId);
+     return {status:200,body:{status:'eligible',sourceDigest:picked.sourceDigest,workState:'reported',canCreate:false,
+       receipt:picked.planId===ids[0]?{...picked,unitId:randomUUID()}:picked}};
+   }
+   if(path==='/native'){
+     expect(method).toBe('GET');
+     return {status:200,body:{capabilities:{manager:true},records:receipts.map((r,i)=>({id:r.workOrderId,tenantId,
+       kind:'maintenance',status:'reported',version:1,title:i===0?'Exact renewed gate work':'Exact renewed roof work',
+       updatedAt:'2026-02-10T00:00:00.000Z',data:{unitId,category:'other',dueDate:due}}))}};
    }
    return {status:404};
  },'batch');
@@ -302,6 +318,16 @@ test('390px manager reviews exact due inspections and retries the same work-orde
  await desk.getByRole('button',{name:'Retry the same work-order batch'}).click();
  await expect(desk.getByRole('status')).toContainText('2 internal work orders recorded. None assigned or dispatched.');
  await expect(desk.getByRole('button',{name:'Retry the same work-order batch'})).toHaveCount(0);
+ const created=desk.getByRole('region',{name:'Recorded batch work orders'});
+ await expect(created).toContainText('Gate');
+ await expect(created).toContainText('Roof');
+ await expect(created).not.toContainText('Drain');
+ await created.getByRole('button',{name:'Open Gate work order',exact:true}).click();
+ await expect(desk.getByRole('alert')).toContainText('exact batch work order is no longer available');
+ await expect(page.getByRole('region',{name:'Property operations'})).toHaveCount(0);
+ await created.getByRole('button',{name:'Open Roof work order',exact:true}).click();
+ await expect(page.getByText('Exact renewed roof work',{exact:true}).first()).toBeVisible();
+ expect(reads).toEqual(ids.slice(0,2));
  expect(reviews).toBe(2);
  expect(writes).toHaveLength(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
