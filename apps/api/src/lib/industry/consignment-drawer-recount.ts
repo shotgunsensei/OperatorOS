@@ -46,7 +46,7 @@ async function load(tx:Tx,tenantId:string,closeId:string){
 }
 function view(s:NonNullable<Awaited<ReturnType<typeof load>>>,actorId:string,current:Row|undefined=s.existing){
  const {source,review}=s;
- return {closeVersion:source.version,reviewId:review.id,receiptDigest:source.receiptDigest,sealedCents:source.countedCents,
+ return {closeId:source.id,closeVersion:source.version,reviewId:review.id,receiptDigest:source.receiptDigest,sealedCents:source.countedCents,
    expectedCents:source.expectedCents,canRecord:!current&&Boolean(recountEvidence(source,review.createdByUserId,actorId,0)),
    receipt:current?{id:current.id,reference:current.data.reference,recountedCents:current.data.recountedCents,
      comparison:current.data.comparison,differenceFromSealedCount:current.data.differenceFromSealedCount,

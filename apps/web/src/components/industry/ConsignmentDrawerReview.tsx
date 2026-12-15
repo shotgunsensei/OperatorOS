@@ -54,7 +54,7 @@ function ReviewCard({record,canEdit,tenantId,onSaved}:{record:Record;canEdit:boo
       <p>The original variance remains on the sealed close. This review records evidence, not a correction or payment.</p>
       <p>{reasons[review.outcome]} · {review.reference} · {review.reviewedOn} UTC</p>
       <p>{review.reason}</p><small>Reviewer account {review.reviewerId} · Review {review.id}</small>
-      <ConsignmentDrawerRecount key={tenantId+':'+closed.id+':'+closed.version} tenantId={tenantId} closeId={closed.id} canEdit={canEdit}/>
+      <ConsignmentDrawerRecount key={tenantId+':'+closed.id+':'+closed.version} tenantId={tenantId} closeId={closed.id} closeVersion={closed.version} canEdit={canEdit}/>
     </section>:!record.canReview?<p>A different manager must review this cashier count.</p>:
       <form aria-label="Review sealed drawer variance" onSubmit={confirm} style={panel}>
         <label>Review outcome <select name="outcome" defaultValue="" required><option value="">Choose reviewed outcome</option>

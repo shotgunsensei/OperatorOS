@@ -2,38 +2,75 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
-type Review={closeVersion:number;reviewId:string;receiptDigest:string;expectedCents:number;sealedCents:number;canRecord:boolean;
+import CashDenominationCounter from './CashDenominationCounter';
+type Review={closeId:string;closeVersion:number;reviewId:string;receiptDigest:string;expectedCents:number;sealedCents:number;canRecord:boolean;
  receipt:{id:string;reference:string;comparison:string;recountedCents:number;differenceFromSealedCount:number;differenceFromExpected:number;recordedOn:string}|null};
+type Attempt={basis:Review;reference:string;recountedCents:number};
+const max=4_500_099_954_999;
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const safeCents=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=max;
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 const cents=(v:unknown)=>{
  if(typeof v!=='string'||!/^\d{1,11}(?:\.\d{1,2})?$/.test(v))return null;
  const [whole,fraction='']=v.split('.');return Number(whole)*100+Number(fraction.padEnd(2,'0'));
 };
 const pane={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
-export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{tenantId:string;closeId:string;canEdit:boolean}){
+function validView(result:Review,closeId:string,closeVersion:number){
+ const r=result?.receipt;
+ return !!result&&result.closeId===closeId&&result.closeVersion===closeVersion&&
+   typeof result.reviewId==='string'&&uuid.test(result.reviewId)&&typeof result.receiptDigest==='string'&&/^[a-f0-9]{64}$/.test(result.receiptDigest)&&
+   safeCents(result.sealedCents)&&safeCents(result.expectedCents)&&typeof result.canRecord==='boolean'&&(r===null||!!r&&!result.canRecord&&
+     uuid.test(r.id)&&uuid.test(r.reference)&&safeCents(r.recountedCents)&&typeof r.recordedOn==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(r.recordedOn)&&
+     r.differenceFromSealedCount===r.recountedCents-result.sealedCents&&r.differenceFromExpected===r.recountedCents-result.expectedCents&&
+     r.comparison===(r.differenceFromSealedCount===0?'matches_sealed_count':'differs_from_sealed_count'));
+}
+function matchesAttempt(row:Review,attempt:Attempt){
+ return row.reviewId===attempt.basis.reviewId&&row.receiptDigest===attempt.basis.receiptDigest&&
+   row.expectedCents===attempt.basis.expectedCents&&row.sealedCents===attempt.basis.sealedCents&&
+   row.receipt?.reference===attempt.reference&&row.receipt.recountedCents===attempt.recountedCents;
+}
+export default function ConsignmentDrawerRecount({tenantId,closeId,closeVersion,canEdit}:{tenantId:string;closeId:string;closeVersion:number;canEdit:boolean}){
  const [state,setState]=useState<Review|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [count,setCount]=useState(''),[reviewed,setReviewed]=useState(false),[uncertain,setUncertain]=useState<Attempt|null>(null);
  const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
+ function useAmount(amount:string){setCount(amount);setReviewed(false);}
  async function load(event?:FormEvent<HTMLFormElement>){
    event?.preventDefault();
-   if(request.current||event&&(!state||!canEdit||!state.canRecord||state.receipt))return;
+   if(request.current||event&&(!state||!canEdit||!state.canRecord||state.receipt||uncertain))return;
+   const fields=event?new FormData(event.currentTarget):null;
+   const entered=cents(fields?.get('count')),reference=String(fields?.get('reference')??'');
+   if(fields&&(!state||!safeCents(entered)||!uuid.test(reference)||!reviewed)){
+     setError('Review the exact evidence UUID, supported count and physical recount attestation.');return;
+   }
+   const sent=fields&&state&&entered!==null?{basis:state,recountedCents:entered,reference}:null;
+   const expected=sent??uncertain;
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
-   const form=event?.currentTarget,fields=form?new FormData(form):null;
-   if(!fields)setState(null);
+   if(!sent){setState(null);useAmount('');}
+   let explicitRefusal=false;
    try{
      if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before reviewing drawer evidence.');
      const response=await fetch('/api/modules/consignment/industry-operations/drawer-recounts/'+encodeURIComponent(closeId),
-       {credentials:'same-origin',cache:'no-store',signal:ctl.signal,headers:{'X-Tenant-Id':tenantId,'Content-Type':'application/json'},
-       ...(fields&&state?{method:'POST',body:JSON.stringify({closeVersion:state.closeVersion,reviewId:state.reviewId,receiptDigest:state.receiptDigest,
-         reference:fields.get('reference'),recountedCents:cents(fields.get('count')),reviewed:fields.get('reviewed')==='on'})}:{})});
+       {credentials:'same-origin',cache:'no-store',redirect:'error',signal:ctl.signal,
+        headers:{'X-Tenant-Id':tenantId,...(sent?{'Content-Type':'application/json'}:{})},
+        ...(sent?{method:'POST',body:JSON.stringify({closeVersion,reviewId:sent.basis.reviewId,receiptDigest:sent.basis.receiptDigest,
+          reference:sent.reference,recountedCents:sent.recountedCents,reviewed:true})}:{})});
      const result=await response.json();
      if(ctl.signal.aborted)return;
-     if(getActiveTenantId()!==tenantId){setState(null);return;}
-     if(!response.ok)throw new Error(typeof result.error==='string'?result.error:'Could not load drawer recount.');
-     form?.reset();setState(result);
+     if(getActiveTenantId()!==tenantId){setState(null);setUncertain(null);useAmount('');return;}
+     if(!response.ok){
+       explicitRefusal=response.status===400||response.status===403||response.status===404||response.status===409;
+       throw new Error(typeof result?.error==='string'?result.error:'Could not load drawer recount.');
+     }
+     if(!validView(result,closeId,closeVersion))throw new Error('This evidence does not match this sealed drawer.');
+     if(expected&&!matchesAttempt(result,expected))throw new Error('The original recount could not be verified from the current evidence.');
+     setUncertain(null);useAmount('');setState(result);
    }catch(e){
      if(!ctl.signal.aborted){
-       setState(null);setError(e instanceof Error?e.message:'Could not load drawer recount.');
+       setState(null);useAmount('');
+       if(expected&&(!sent||!explicitRefusal)){
+         setUncertain(expected);setError('Could not confirm this recount. Check the original recount before entering another count.');
+       }else setError(e instanceof Error?e.message:'Could not load drawer recount.');
      }
    }
    finally{if(request.current===ctl){request.current=null;if(!ctl.signal.aborted)setBusy(false);}}
@@ -41,7 +78,8 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{ten
  return <details style={pane}>
    <summary>Independent physical drawer recount</summary>
    <p>Complete a new physical count after the first manager review. The sealed close stays unchanged. This does not resolve any cash shortage, move money, or create a correction.</p>
-   <button type="button" style={buttonStyles.secondary} onClick={()=>void load()} disabled={busy}>Load independent recount</button>
+   <button type="button" style={buttonStyles.secondary} onClick={()=>void load()} disabled={busy}>
+     {uncertain?'Check original recount':'Load independent recount'}</button>
    {error&&<p role="alert">{error}</p>}
    {state?.receipt?<section aria-label="Independent recount receipt" style={pane}>
      <p role="status">{state.receipt.comparison==='matches_sealed_count'?'Matches sealed physical count':'Differs from sealed physical count'} · Recounted {money(state.receipt.recountedCents)}</p>
@@ -49,10 +87,12 @@ export default function ConsignmentDrawerRecount({tenantId,closeId,canEdit}:{ten
      <p>{state.receipt.differenceFromExpected===0?'The independent recount reached expected cash. The original variance remains on record.':'The independent recount still differs from expected cash. Keep both counts for finance follow-up.'} No adjustment or payment was recorded.</p>
      <p>{state.receipt.recordedOn} UTC · {state.receipt.reference} · Preserve both counts for finance follow-up.</p>
    </section>:state&&!state.canRecord?<p>A manager who neither counted nor reviewed the original drawer must record this recount.</p>:
-    state&&canEdit&&<form onSubmit={load} style={pane}>
-     <label>Physical recount in USD <input name="count" inputMode="decimal" required pattern="[0-9]{1,11}([.][0-9]{1,2})?"/></label>
-     <label>Opaque evidence UUID <input name="reference" autoComplete="off" required pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"/></label>
-     <label><input type="checkbox" name="reviewed" required/> I physically recounted cash for this exact sealed drawer after the initial review and verified the evidence reference.</label>
+    state&&canEdit&&!uncertain&&<form onSubmit={load} style={pane}>
+     <CashDenominationCounter key={state.reviewId+':'+state.receiptDigest} disabled={busy} onUse={useAmount} maximumCents={max}/>
+     <label>Physical recount in USD <input name="count" inputMode="decimal" required pattern="[0-9]{1,11}([.][0-9]{1,2})?"
+       value={count} disabled={busy} onChange={event=>useAmount(event.currentTarget.value)}/></label>
+     <label>Opaque evidence UUID <input name="reference" autoComplete="off" required pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}" disabled={busy} onChange={()=>setReviewed(false)}/></label>
+     <label><input type="checkbox" name="reviewed" required checked={reviewed} disabled={busy} onChange={event=>setReviewed(event.currentTarget.checked)}/> I physically recounted cash for this exact sealed drawer after the initial review and verified the evidence reference.</label>
      <button style={buttonStyles.primary} disabled={busy}>Seal independent recount</button>
     </form>}
  </details>;
