@@ -51,6 +51,7 @@ export default function FoodTruckKitchen({tenant,canManage}:{tenant:string;canMa
 
 function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;canManage:boolean}) {
   const [state,setState]=useState<FoodKitchenState>('active');
+  const [allergyOnly,setAllergyOnly]=useState(false);
   const [after,setAfter]=useState<FoodKitchenCursor|null>(null);
   const [view,setView]=useState<Awaited<ReturnType<typeof api.kitchenQueue>>|null>(null);
   const [error,setError]=useState('');
@@ -70,15 +71,19 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const [focusTarget,setFocusTarget]=useState<string|null>(null);
   const currentView=viewGeneration===refresh&&!offline;
   const isCurrent=()=>fresh.current&&navigator.onLine;
-  const first=view?.tickets[0];
+  const showingAllergyNotes=state==='active'&&allergyOnly;
+  const visibleTickets=showingAllergyNotes
+    ?view?.tickets.filter(ticket=>ticket.lines.some(line=>typeof line.allergyNotes==='string'&&line.allergyNotes.trim()))
+    :view?.tickets;
+  const first=visibleTickets?.[0];
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
     if(focusTarget===null)return;
     // An automatic advance must not take focus back from a control the worker chose.
     const mayFocus=!automaticFocus.current||document.activeElement===document.body;
-    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after)firstHeading.current?.focus();
+    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after&&!showingAllergyNotes)firstHeading.current?.focus();
     setFocusTarget(null);
-  },[focusTarget,firstKey,state,after]);
+  },[focusTarget,firstKey,state,after,showingAllergyNotes]);
   useEffect(()=>{
     const requireFresh=(disconnected:boolean)=>{
       fresh.current=false;
@@ -153,7 +158,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         'send-offline-to-prep':'Offline ticket sent to active prep.',
         'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
       }[request.command.action]);
-      const advance=request.command.action==='ready'&&state==='active'&&generation.current===actionGeneration&&
+      const advance=request.command.action==='ready'&&state==='active'&&!showingAllergyNotes&&generation.current===actionGeneration&&
         canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
       go(null,advance,false,advance);
     }catch(e){
@@ -171,7 +176,16 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       <button type="button" style={state==='ready'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='ready'} onClick={()=>pick('ready')}>Ready tickets</button>
       <button type="button" style={state==='offline-review'?{...buttonStyles.primary,minHeight:46}:button} aria-pressed={state==='offline-review'} onClick={()=>pick('offline-review')}>Offline cash review</button>
     </div>
-    {state==='active'&&<button type="button" style={button} disabled={!!pending||busy||offline}
+    {state==='active'&&currentView&&view&&<div>
+      <button type="button" style={button} aria-pressed={allergyOnly} onClick={()=>setAllergyOnly(value=>!value)}>
+        Show tickets with allergy notes
+      </button>
+      {showingAllergyNotes&&<>
+        <p>{visibleTickets?.length ?? 0} of {view.tickets.length} tickets on this page</p>
+        <p>Only recorded ticket notes are shown. A blank note does not mean an order is allergen-free.</p>
+      </>}
+    </div>}
+    {state==='active'&&!showingAllergyNotes&&<button type="button" style={button} disabled={!!pending||busy||offline}
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
@@ -180,9 +194,10 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
     {state==='offline-review'&&<p>These orders were paid offline. Check with this prep lane before sending anything to cook. Your choice applies only to this lane and does not change cash or receipts.</p>}
-    {view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
+    {showingAllergyNotes&&currentView&&visibleTickets?.length===0&&<p>No tickets with allergy notes on this page.</p>}
+    {!showingAllergyNotes&&view?.tickets.length===0&&<p>{{active:'No active tickets on this page.',ready:'No ready tickets on this page.',
       'offline-review':'No offline tickets need review on this page.'}[state]}</p>}
-    {view?.tickets.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
+    {visibleTickets?.map((ticket,index)=><article key={ticket.drawerId+'/'+ticket.orderId} style={panel}>
       <h4 tabIndex={-1} ref={index===0?firstHeading:undefined} style={{margin:0}}>Ticket {ticket.orderId.slice(-6).toUpperCase()}</h4>
       {ticket.expedited&&<p><strong>Manager-approved priority</strong></p>}
       <time dateTime={ticket.queuedAt}>{state==='offline-review'?'Synced':'Queued'} {new Date(ticket.queuedAt).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time>

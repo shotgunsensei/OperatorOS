@@ -1532,11 +1532,13 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     await write(stationPath,{label:'Phone expedite station',cashierId:actor.id});
     await write(stationPath+'/menus/'+testMenu,{label:'Phone expedite menu',taxBasisPoints:0,effectiveAt:null,favoriteItemIds:['prep-entree'],
       items:[{id:'prep-entree',name:'Expedite entree',allergyNotes:'Contains wheat',prepLane:'hot',
-        variants:[{id:'standard',name:'Standard',priceCents:500}],modifierGroups:[]}]});
+        variants:[{id:'standard',name:'Standard',priceCents:500}],modifierGroups:[]},
+        {id:'prep-side',name:'Synthetic side',allergyNotes:'',prepLane:'hot',
+          variants:[{id:'standard',name:'Standard',priceCents:500}],modifierGroups:[]}]});
     await write(stationPath+'/drawers/'+testDrawer,{floatCents:1000});
     for(const id of ticketIds){
       await write(orderPath+id,{expectedMenuId:testMenu,channel:'walk-up',note:'',tipCents:0,
-        lines:[{itemId:'prep-entree',variantId:'standard',quantity:1,modifierIds:[]}]});
+        lines:[{itemId:id===ticketIds[1]?'prep-entree':'prep-side',variantId:'standard',quantity:1,modifierIds:[]}]});
       const cash=await page.evaluate(async({path,tenant})=>{
         const response=await fetch(path,{method:'POST',headers:{'X-Tenant-Id':tenant,'Content-Type':'application/json'},
           body:JSON.stringify({operationId:'fixture-expedite-paid',expectedVersion:1,receivedCents:500})});
@@ -1557,6 +1559,23 @@ test('Food Truck exact-host register: Workspace to persisted close and receipt',
     const lane=page.getByRole('region',{name:'Hot prep queue'});
     const delayed=lane.getByRole('article').filter({hasText:label});
     await expect(delayed.getByText('Contains wheat',{exact:false})).toBeVisible();
+    const normalLabel='Ticket '+ticketIds[0].slice(-6).toUpperCase();
+    const noteFilter=lane.getByRole('button',{name:'Show tickets with allergy notes',exact:true});
+    const queueWrites:string[]=[];
+    const observeQueue=(request:import('@playwright/test').Request)=>{
+      if(new URL(request.url()).pathname.startsWith(stationPath+'/kitchen/')&&request.method()!=='GET')queueWrites.push(request.method());
+    };
+    page.on('request',observeQueue);
+    await expect(lane.getByRole('heading',{name:normalLabel,exact:true})).toBeVisible();
+    await noteFilter.click();
+    await expect(lane.getByText('1 of 2 tickets on this page',{exact:true})).toBeVisible();
+    await expect(lane.getByRole('heading',{name:normalLabel,exact:true})).toHaveCount(0);
+    await expect(delayed.getByText('Contains wheat',{exact:false})).toBeVisible();
+    await noteFilter.click();
+    await expect(lane.getByRole('heading',{name:normalLabel,exact:true})).toBeVisible();
+    expect(queueWrites).toEqual([]);
+    page.off('request',observeQueue);
+
     await delayed.getByText('Manager expedite review',{exact:true}).click();
     const applicant=delayed.getByRole('region',{name:'Manager expedite review'});
     await applicant.getByRole('button',{name:'Load expedite audit'}).click();
