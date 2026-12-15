@@ -68,7 +68,7 @@ async function login(page:Page,context:BrowserContext,root:string,actor:Actor,ip
   await expect(page).toHaveTitle('Signed Permit fixture');
 }
 
-test('signed Permit staff dispatch, arrive, submit repair proof, independently accept, and close the callback on a phone',async({page,context,browser,request},testInfo)=>{
+for(const handback of [false,true])test(handback?'signed Permit technician recovers the exact persisted handback after a lost phone response':'signed Permit staff dispatch, arrive, submit repair proof, independently accept, and close the callback on a phone',async({page,context,browser,request},testInfo)=>{
   test.setTimeout(120_000);
   const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const suffix=randomUUID().slice(0,12);
@@ -141,6 +141,41 @@ test('signed Permit staff dispatch, arrive, submit repair proof, independently a
     await expect(workerService.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
     const arrived=await savedVisit(technicianPage,path,'PATCH',200,()=>workerService.getByRole('button',{name:'Record my arrival now'}).click());
     expect(arrived).toMatchObject({id:assigned.id,version:assigned.version+1,status:'arrived'});
+    if(handback){
+      const detail='Synthetic workshop needs the correct mounting bracket.';
+      await workerService.getByText('Hand back this visit',{exact:true}).click();
+      await workerService.getByLabel('Handback reason').selectOption('parts_required');
+      await workerService.getByLabel('Internal detail').fill(detail);
+      let writes=0;
+      await technicianPage.route(app+path,async intercepted=>{
+        const req=intercepted.request();
+        if(req.method()!=='PATCH')return intercepted.fallback();
+        writes++;
+        expect(req.postDataJSON()).toEqual({action:'hand_back',expectedVersion:arrived.version,reasonCode:'parts_required',detail});
+        const committed=await intercepted.fetch({url:webUrl+path,maxRedirects:0,headers:{
+          ...await req.allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+        }});
+        expect(committed.status()).toBe(200);
+        await intercepted.abort('connectionreset');
+      });
+      try{
+        await workerService.getByRole('button',{name:'Send to internal review',exact:true}).click();
+        await expect(workerService.getByRole('status')).toHaveText('Verified your original handback was saved. No second submission was sent.');
+        expect(writes).toBe(1);
+      }finally{await technicianPage.unroute(app+path);}
+      const assignedRows=await send<{visits:Native[]}>(technicianPage,tenant,route,'GET',200);
+      expect(assignedRows.visits).toHaveLength(1);
+      expect(assignedRows.visits[0]).toMatchObject({id:assigned.id,version:arrived.version+1,status:'handed_back',
+        data:{projectId:job.id,claimId:callback.id,assigneeId:technician.id,handbackBy:technician.id,handbackFromState:'arrived',
+          handbackFromVersion:arrived.version,handbackReasonCode:'parts_required',handbackDetail:detail}});
+      expect(assignedRows.visits[0].data.acceptedAt).toBeUndefined();
+      const {service:managerHandback}=await callbackPanel(page);
+      await expect(managerHandback.getByText('Manager review needed:',{exact:true})).toBeVisible();
+      await expect(managerHandback.getByText('Handback: Parts needed',{exact:false})).toBeVisible();
+      await expect(managerHandback.getByText('Record service acceptance',{exact:true})).toHaveCount(0);
+      expect((await send<{records:Native[]}>(page,tenant,operations,'GET',200)).records.find(x=>x.id===callback.id)).toEqual(callback);
+      return;
+    }
     await workerService.getByLabel('Repair work completed').fill('Synthetic repaired bracket');
     await workerService.getByLabel('Repair proof reference').fill('SYN-WARRANTY-PROOF');
     let patchCount=0;
