@@ -46,6 +46,8 @@ function Desk({tenantId,onOpenOrder}:Props){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
+  const [inspectionUnit,setInspectionUnit]=useState('');
+  const [dueOnly,setDueOnly]=useState(false);
   const [retry,setRetry]=useState<Pending|null>(null);
   const active=useRef<AbortController|null>(null);
   const unresolved=useRef<Pending|null>(null);
@@ -129,6 +131,10 @@ function Desk({tenantId,onOpenOrder}:Props){
       if(!signal.aborted)setHistory({planId:id,checks:result.checks});
     });
   }
+  const unitNames=new Map(queue?.units.map(unit=>[unit.id,unit.name]));
+  const filterMissing=Boolean(inspectionUnit&&!unitNames.has(inspectionUnit));
+  const shownPlans=queue?.plans.filter(plan=>!filterMissing&&
+    (!inspectionUnit||plan.unitId===inspectionUnit)&&(!dueOnly||plan.timing==='overdue'||plan.timing==='due'))??[];
   return <section aria-label="Preventive maintenance" style={card}>
     <h2 style={{margin:0}}>Preventive maintenance</h2>
     <p>Set a recurring asset inspection and record the actual check. Dates are UTC. Nothing is dispatched automatically.</p>
@@ -153,8 +159,23 @@ function Desk({tenantId,onOpenOrder}:Props){
     {queue?.plans.length===0&&<p>No recurring inspections yet.</p>}
     {queue?.workOrderPilotAvailable===true&&<PropertyPreventiveBatchDesk tenantId={tenantId} disabled={busy||Boolean(retry)}
       plans={queue.plans.filter(plan=>plan.timing==='overdue'||plan.timing==='due')}/>}
-    {queue?.plans.map(plan=><article key={plan.id} aria-label={plan.assetLabel} style={card}>
+    {queue&&(queue.plans.length>0||inspectionUnit||dueOnly)&&<section aria-label="Inspection schedule filters" style={card}>
+      <label style={field}>Filter inspection schedules by unit<select value={inspectionUnit} style={{width:'100%',minWidth:0}}
+        disabled={busy||Boolean(retry)} onChange={event=>setInspectionUnit(event.target.value)}>
+        <option value="">All scheduled units</option>
+        {filterMissing&&<option value={inspectionUnit} disabled>Previously selected unit</option>}
+        {queue.units.map(unit=><option key={unit.id} value={unit.id}>{unit.name}</option>)}
+      </select></label>
+      <button type="button" style={buttonStyles.secondary} aria-pressed={dueOnly} disabled={busy||Boolean(retry)}
+        onClick={()=>setDueOnly(value=>!value)}>Due or overdue only</button>
+      {(inspectionUnit||dueOnly)&&<button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)}
+        onClick={()=>{setInspectionUnit('');setDueOnly(false);}}>Clear schedule filters</button>}
+      {filterMissing?<p role="status">The selected unit is no longer in this queue.</p>:
+        shownPlans.length===0&&queue.plans.length>0?<p role="status">No schedules match these filters.</p>:null}
+    </section>}
+    {shownPlans.map(plan=><article key={plan.id} aria-label={plan.assetLabel} style={card}>
       <h3 style={{margin:0,overflowWrap:'anywhere'}}>{plan.assetLabel}</h3>
+      <p style={{margin:0,...wrap}}>{plan.unitId&&unitNames.get(plan.unitId)||'Unit unavailable in this queue'}</p>
       <p style={wrap}>{plan.checkScope}</p>
       <p><strong>{timingLabels[plan.timing??'blocked']}</strong> · Next due <time dateTime={plan.nextDue}>{plan.nextDue}</time> · Every {plan.intervalDays} days</p>
       <button type="button" style={buttonStyles.secondary} disabled={busy||Boolean(retry)} onClick={()=>showHistory(plan.id)}>View completed inspections</button>
