@@ -65,6 +65,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const writing=useRef(false);
   const generation=useRef(0);
   const focusRequest=useRef<number|null>(null);
+  const automaticFocus=useRef(false);
   const firstHeading=useRef<HTMLHeadingElement|null>(null);
   const [focusTarget,setFocusTarget]=useState<string|null>(null);
   const currentView=viewGeneration===refresh&&!offline;
@@ -73,14 +74,16 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
   const firstKey=first?exactIdentity(first):null;
   useEffect(()=>{
     if(focusTarget===null)return;
-    if(focusTarget===firstKey&&state==='active'&&!after)firstHeading.current?.focus();
+    // An automatic advance must not take focus back from a control the worker chose.
+    const mayFocus=!automaticFocus.current||document.activeElement===document.body;
+    if(mayFocus&&focusTarget===firstKey&&state==='active'&&!after)firstHeading.current?.focus();
     setFocusTarget(null);
   },[focusTarget,firstKey,state,after]);
   useEffect(()=>{
     const requireFresh=(disconnected:boolean)=>{
       fresh.current=false;
       const next=++generation.current;
-      focusRequest.current=null;setFocusTarget(null);setView(null);setViewGeneration(null);
+      focusRequest.current=null;automaticFocus.current=false;setFocusTarget(null);setView(null);setViewGeneration(null);
       setError('');setAfter(null);setOffline(disconnected);setRefresh(next);
     };
     const lost=()=>requireFresh(true),restored=()=>requireFresh(false);
@@ -115,19 +118,21 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
     void poll();
     return ()=>{controller.abort();clearTimeout(timer);};
   },[tenant,active.stationId,active.lane,state,after,refresh,offline]);
-  const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false)=>{
+  const go=(cursor:FoodKitchenCursor|null,focusNext=false,keepVisible=false,autoFocus=false)=>{
     fresh.current=false;
     const next=++generation.current;
-    focusRequest.current=focusNext?next:null;
+    focusRequest.current=focusNext?next:null;automaticFocus.current=autoFocus;
     setFocusTarget(null);if(!keepVisible)setView(null);setError('');setAfter(cursor);setRefresh(next);
   };
   const pick=(next:FoodKitchenState)=>{if(next!==state){setState(next);go(null);}};
-  async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action']){
+  async function act(ticket?:FoodKitchenTicket,action?:FoodKitchenCommand['action'],trigger?:HTMLButtonElement){
     if(writing.current||!fresh.current||!navigator.onLine)return;
     if(ticket&&pending)return;
     const request=pending??(ticket?{ticket:{drawerId:ticket.drawerId,orderId:ticket.orderId},
       command:{action:action??(ticket.readyAt?'recall':'ready'),revision:ticket.revision,commandId:crypto.randomUUID()}}:null);
     if(!request)return;
+    const actionGeneration=generation.current;
+    const canAdvance=!!trigger&&(document.activeElement===trigger||document.activeElement===document.body);
     writing.current=true;setBusy(true);setPending(request);setActionError('');setStatus('');
     try{
       await api.actOnKitchenTicket(tenant,active.stationId,active.lane,request.ticket,request.command);
@@ -137,7 +142,9 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
         'send-offline-to-prep':'Offline ticket sent to active prep.',
         'mark-offline-fulfilled':'Recorded as already fulfilled. Not sent to prep.',
       }[request.command.action]);
-      go(null);
+      const advance=request.command.action==='ready'&&state==='active'&&generation.current===actionGeneration&&
+        canAdvance&&(document.activeElement===trigger||document.activeElement===document.body);
+      go(null,advance,false,advance);
     }catch(e){
       const known=['KITCHEN_TICKET_CHANGED','KITCHEN_COMMAND_CONFLICT','KITCHEN_LANE_NOT_FOUND',
         'TENANT_MODULE_WRITE_ACCESS_REQUIRED','TENANT_MODULE_ACCESS_REQUIRED','TENANT_WRITE_ACCESS_REQUIRED'].includes(String(errorCode(e)));
@@ -157,7 +164,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       onClick={()=>go(null,true)}>Go to next prep ticket</button>}
     {status&&<p role="status">{status}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
-    {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={()=>void act()}>Retry ticket action</button>}
+    {pending&&<button type="button" style={button} disabled={busy||!currentView} onClick={event=>void act(undefined,undefined,event.currentTarget)}>Retry ticket action</button>}
     {error&&<p role="alert">{error}</p>}
     {offline?<p role="status">Prep queue paused offline. It will recheck this lane before showing ticket actions.</p>:
       !view&&!error&&<p role="status">Loading paid tickets…</p>}
@@ -180,7 +187,7 @@ function Queue({tenant,active,canManage}:{tenant:string;active:FoodKitchenLane;c
       {state==='offline-review'?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
         <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'send-offline-to-prep')}>Send to prep</button>
         <button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket,'mark-offline-fulfilled')}>Already fulfilled by hand</button>
-      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={()=>void act(ticket)}>
+      </div>:<button type="button" style={button} disabled={!!pending||busy||!currentView} onClick={event=>void act(ticket,undefined,event.currentTarget)}>
         {ticket.readyAt?'Recall to prep':'Mark ready'}
       </button>}
     </article>)}

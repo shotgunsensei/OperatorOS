@@ -6,7 +6,8 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41994';
   const tenant='synthetic-prep-reconnect',station='station',routePath='/api/modules/food-truck-ops/register/stations/';
   const drawerId='drawer-old',orderId='order-old-123456',newOrder='order-new-654321';
-  let version=2,connectedAgain=false,started=0;
+  let version=2,connectedAgain=false,started=0,savedReady=0;
+  let finishLastRefresh!:()=>void;const lastRefresh=new Promise<void>(r=>{finishLastRefresh=r;});
   let unlock!:()=>void;const held=new Promise<void>(r=>{unlock=r;});
   const writes:unknown[]=[];
   const code=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -25,11 +26,12 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
     if(url.pathname===routePath+station+'/kitchen/hot'){
       const basis=version;
       if(connectedAgain){started++;await held;}
-      return route.fulfill({json:{tickets:[{drawerId,orderId:basis===2?orderId:newOrder,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:basis,
-        lines:[{name:basis===2?'Old bowl':'Fresh bowl',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]}],next:null}});
+      if(savedReady===2)await lastRefresh;
+      return route.fulfill({json:{tickets:[{drawerId,orderId:savedReady===2?'last-prep-333333':savedReady===1?'next-prep-222222':basis===2?orderId:newOrder,queuedAt:'2027-06-10T12:00:00Z',readyAt:null,revision:basis,
+        lines:[{name:savedReady?'Next bowl':basis===2?'Old bowl':'Fresh bowl',variantName:'Regular',quantity:1,allergyNotes:'',modifiers:[]}]}],next:null}});
     }
-    if(url.pathname===routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+newOrder+'/action'){
-      writes.push(req.postDataJSON());return route.fulfill({json:{revision:4,readyAt:'2027-06-10T12:01:00Z'}});
+    if(url.pathname===routePath+station+'/kitchen/hot/tickets/'+drawerId+'/'+(savedReady===0?newOrder:'next-prep-222222')+'/action'){
+      writes.push(req.postDataJSON());savedReady++;return route.fulfill({json:{revision:4,readyAt:'2027-06-10T12:01:00Z'}});
     }
     return route.abort();
   });
@@ -52,7 +54,22 @@ test('390px prep board clears old actions offline and rechecks the exact lane be
   await expect(queue.getByText(/Fresh bowl/)).toBeVisible();
   await queue.getByRole('button',{name:'Mark ready'}).click();
   await expect(queue.getByText('Ticket marked ready.')).toBeVisible();
-  expect(writes).toEqual([{action:'ready',revision:3,commandId:expect.any(String)}]);
+  await expect(queue.getByRole('heading',{name:'Ticket 222222',exact:true})).toBeFocused({timeout:3500});
+  await queue.getByRole('button',{name:'Mark ready'}).click();
+  const lanePicker=page.getByLabel('Prep lane');
+  try{
+    await expect.poll(()=>savedReady).toBe(2);
+    await lanePicker.focus();
+    await expect(lanePicker).toBeFocused();
+    await expect(queue.getByRole('button',{name:'Mark ready'})).toHaveCount(0);
+  }finally{finishLastRefresh();}
+  await expect(queue.getByRole('heading',{name:'Ticket 333333',exact:true})).toBeVisible();
+  await expect(lanePicker).toBeFocused();
+  expect(writes).toEqual([
+    {action:'ready',revision:3,commandId:expect.any(String)},
+    {action:'ready',revision:3,commandId:expect.any(String)},
+  ]);
+  expect((writes[0] as {commandId:string}).commandId).not.toBe((writes[1] as {commandId:string}).commandId);
 });
 
 test('390px the exact expedite audit survives its queue refresh without enabling stale actions',async({page,context})=>{
