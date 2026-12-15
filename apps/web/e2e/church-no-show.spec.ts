@@ -1,0 +1,82 @@
+import { expect, test } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+
+const web=resolve(import.meta.dirname,'..');
+const require=createRequire(resolve(web,'package.json'));
+const {build}=require('esbuild') as typeof import('esbuild');
+
+for(const alreadyArrived of [false,true])test(alreadyArrived?'Phone no-show desk honors exact verified arrival after backup review':'Phone coordinator saves, reviews and assigns an exact eligible adult backup',async({page})=>{
+  const tenantId='fictional-no-show',origin='http://church-no-show.invalid';
+  const path='/api/modules/church-ops/industry-operations';
+  const base={tenantId,version:1,updatedAt:'2026-12-12T15:00:00Z'};
+  let records:Array<Record<string,unknown>>=[
+    {...base,id:'service',kind:'service',status:'planned',title:'Sunday Worship',data:{date:'2027-01-17',time:'09:15',location:'Main campus',handoff:''}},
+    {...base,id:'absent',kind:'volunteer',status:'active',title:'First Operator',data:{team:'Audio',roleNotes:''}},
+    {...base,id:'backup',kind:'volunteer',status:'active',title:'Backup Operator',data:{team:'Audio',roleNotes:''}},
+    {...base,id:'slot',kind:'coverage',version:5,status:'confirmed',title:'Sound desk',data:{serviceId:'service',assignment:'First Operator',volunteerId:'absent',handoff:''}},
+  ];
+  const commands:unknown[]=[];
+  const result=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import Church from './src/components/industry/ChurchOperations';
+    localStorage.setItem('activeTenantId', ${JSON.stringify(tenantId)});
+    createRoot(document.getElementById('root')!).render(<Church tenantId={${JSON.stringify(tenantId)}} canWrite />);
+  `},bundle:true,write:false,outfile:'church-no-show.js',format:'iife',platform:'browser',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+    nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+    alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    const method=route.request().method();
+    if(url.pathname===path&&method==='GET')return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
+    if(url.pathname===path&&method==='POST'){
+      const command=route.request().postDataJSON();commands.push(command);
+      const record={...base,...command,id:'case'};records.push(record);return route.fulfill({status:201,json:record});
+    }
+    if(url.pathname===path+'/case'&&method==='PATCH'){
+      const command=route.request().postDataJSON();commands.push(command);
+      const current=records.find(row=>row.id==='case')!;
+      const next={...current,status:command.status??current.status,version:Number(current.version)+1,
+        data:{...current.data as Record<string,unknown>,...command.data}};
+      records=records.map(row=>row.id==='case'?next:command.status==='backup-assigned'&&row.id==='slot'?
+        {...row,status:'assigned',version:6,data:{...row.data as Record<string,unknown>,volunteerId:'backup',assignment:'Backup Operator'}}:row);
+      return route.fulfill({json:next});
+    }
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin);
+  const js=result.outputFiles.find(file=>file.path.endsWith('.js'));
+  if(!js)throw new Error('Missing Church no-show fixture script');
+  await page.addScriptTag({content:js.text});
+  await page.getByText('Private no-show and backup review',{exact:true}).click();
+  await page.getByRole('button',{name:'Record no-show case',exact:true}).click();
+  await expect(page.getByText('Reported; backup review pending',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toBeDisabled();
+  await page.getByRole('combobox',{name:'Exact backup adult roster entry',exact:true}).selectOption('backup');
+  await page.getByRole('button',{name:'Check and save exact backup',exact:true}).click();
+  await expect(page.getByText('Reviewed candidate: Backup Operator.',{exact:false})).toBeVisible();
+  if(alreadyArrived){
+    records.push({...base,id:'arrival',kind:'volunteer_attendance',status:'checked_in',title:'Signed exact adult arrival',
+      data:{serviceId:'service',serviceDate:'2027-01-17',serviceVersion:'1',coverageId:'slot',coverageVersion:'5',volunteerId:'absent'}});
+    await page.reload();
+    await page.addScriptTag({content:js.text});
+    await page.getByText('Private no-show and backup review',{exact:true}).click();
+    await expect(page.getByText(/Dismiss this no-arrival case; its exact adult role/)).toBeVisible();
+    await expect(page.getByRole('button',{name:'Review assigning backup',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Review dismissal',exact:true})).toBeVisible();
+    expect(commands).toHaveLength(2);
+    return;
+  }
+  await page.getByRole('button',{name:'Review assigning backup',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm backup assignment',exact:true}).click();
+  await expect(page.getByText('Awaiting confirmation · Backup Operator',{exact:true})).toBeVisible();
+  expect(commands).toEqual([{kind:'church_no_show_case',status:'reported',title:'Private staffed no-show review',data:{
+    serviceId:'service',serviceVersion:'1',coverageId:'slot',coverageVersion:'5',absentVolunteerId:'absent',
+    reason:'not-arrived',backupVolunteerId:''}},{expectedVersion:1,data:{backupVolunteerId:'backup'}},
+  {expectedVersion:2,status:'backup-assigned'}]);
+});

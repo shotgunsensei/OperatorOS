@@ -1,0 +1,287 @@
+import type { FastifyInstance,FastifyReply } from 'fastify';
+import { and,desc,eq,inArray,sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db.js';
+import { moduleWorkflowItems as items,tenantUsers } from '../schema.js';
+import { requireTenantMember,requireTenantModuleAccess,requireTenantModuleWriteAccess } from '../lib/tenant-auth.js';
+import { tenantHasModuleEntitlement } from '../lib/tenant-entitlements.js';
+import { churchProducerControl,producerControlKind,producerEvidenceKind,producerField,producerScope,
+  type ChurchProducerTx as Tx } from '../lib/industry/church-producer-integrity.js';
+
+const slug='church-ops',base='/v1/modules/'+slug+'/industry-operations/producer-control';
+type Actor={tenantId:string;userId:string};
+type Row=typeof items.$inferSelect;
+const id=z.string().uuid(),version=z.number().int().positive().max(2_147_483_646);
+const key=z.object({serviceId:id});
+const holdReasons=z.enum(['technical-check','crew-not-ready','safety-check']);
+const resumeReasons=z.enum(['checks-complete','crew-ready']);
+const clearReasons=z.enum(['manager-verified-safe','operator-unavailable']);
+const assignment=z.discriminatedUnion('action',[
+  z.object({action:z.literal('assign'),operatorUserId:id,expectedVersion:version.nullable()}).strict(),
+  z.object({action:z.literal('release'),expectedVersion:version}).strict(),
+  z.object({action:z.literal('clear-hold'),expectedVersion:version,serviceVersion:version,cueId:id,cueVersion:version,
+    reason:clearReasons,confirmed:z.literal(true)}).strict(),
+]);
+const stepKeys={serviceVersion:version,controlVersion:version,requestKey:id};
+const step=z.discriminatedUnion('action',[
+  z.object({...stepKeys,action:z.literal('acknowledge')}).strict(),
+  z.object({...stepKeys,action:z.literal('advance'),cueId:id,cueVersion:version}).strict(),
+  z.object({...stepKeys,action:z.literal('hold'),cueId:id,cueVersion:version,reason:holdReasons}).strict(),
+  z.object({...stepKeys,action:z.literal('resume'),cueId:id,cueVersion:version,reason:resumeReasons}).strict(),
+]);
+const auth=(request:unknown):Actor=>{
+  const {tenantContext,user}=request as {tenantContext:{tenantId:string};user:{id:string}};
+  return {tenantId:tenantContext.tenantId,userId:user.id};
+};
+const lock=(tx:Tx,id:string)=>tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+id+':'+slug}, 0))`);
+class Refusal extends Error {constructor(readonly status:number,message:string){super(message);}}
+const missing=()=>new Refusal(404,'No matching assigned producer service was found.');
+const conflict=(message:string)=>new Refusal(409,message);
+function fail(reply:FastifyReply,e:unknown) {
+  if(e instanceof Refusal)return reply.code(e.status).send({error:e.message});
+  if(e instanceof z.ZodError)return reply.code(400).send({error:'Check the producer action and exact version fields.'});
+  throw e;
+}
+async function member(tx:Tx,actor:Actor) {
+  const [row]=await tx.select({id:tenantUsers.userId}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,actor.tenantId),
+    eq(tenantUsers.userId,actor.userId),inArray(tenantUsers.role,['owner','admin','member']))).limit(1);
+  if(!row)throw missing();
+}
+async function service(tx:Tx,actor:Actor,serviceId:string) {
+  const [row]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service'),eq(items.id,serviceId))).limit(1);
+  if(!row)throw missing();
+  return row;
+}
+async function requireControl(tx:Tx,actor:Actor,serviceId:string) {
+  const control=await churchProducerControl(tx,actor.tenantId,serviceId);
+  if(!control||control.data.operatorUserId!==actor.userId||!['offered','active'].includes(control.status))throw missing();
+  return control;
+}
+const cmp=(a:string,b:string)=>a<b?-1:a>b?1:0;
+async function cuesFor(tx:Tx,actor:Actor,serviceId:string) {
+  const cues=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service_cue'),
+    eq(producerField('serviceId'),serviceId),inArray(items.status,['waiting','done']))).limit(1001);
+  if(cues.length>1000)throw conflict('The run sheet is too large to verify exact cue order.');
+  return cues.sort((a,b)=>cmp(String(a.data.time),String(b.data.time))||cmp(a.title,b.title)||cmp(a.id,b.id));
+}
+function cue(row:Row|undefined) {
+  return row?{id:row.id,title:row.title,version:row.version,time:row.data.time,lead:row.data.owner,instruction:row.data.instruction}:null;
+}
+async function evidence(tx:Tx,actor:Actor,serviceId:string,data:Row['data']) {
+  const [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+    itemType:'industry_v1:'+producerEvidenceKind,title:'Producer control evidence',status:'recorded',data:{serviceId,...data}}).returning();
+  return saved;
+}
+function storedHold(row:Row|undefined|null){
+  if(!row||!row.data.heldCueId&&!row.data.heldCueVersion&&!row.data.holdReason&&!row.data.heldByUserId)return null;
+  const cueId=id.safeParse(row.data.heldCueId),cueVersion=version.safeParse(row.data.heldCueVersion),
+    reason=holdReasons.safeParse(row.data.holdReason),actor=id.safeParse(row.data.heldByUserId);
+  if(!cueId.success||!cueVersion.success||!reason.success||!actor.success)throw conflict('The stored hold needs manager review.');
+  return {cueId:cueId.data,cueVersion:cueVersion.data,reason:reason.data,actorId:actor.data};
+}
+const holdView=(held:ReturnType<typeof storedHold>)=>held?{cueId:held.cueId,cueVersion:held.cueVersion,reason:held.reason}:null;
+const clearData=(data:Row['data'])=>({...data,heldCueId:null,heldCueVersion:null,holdReason:null,heldByUserId:null,holdReceiptId:null});
+async function activeHoldReceipt(tx:Tx,actor:Actor,serviceId:string,control:Row,held:ReturnType<typeof storedHold>,current:Row|undefined){
+  const pin=id.safeParse(control.data.holdReceiptId);
+  if(control.status!=='active'||!held||!pin.success||!current||current.id!==held.cueId||current.version!==held.cueVersion)return null;
+  const [saved]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+    eq(producerField('serviceId'),serviceId),eq(items.id,pin.data),eq(items.createdByUserId,held.actorId),eq(items.status,'recorded'))).limit(1);
+  const recordedVersion=version.safeParse(saved?.data.resultVersion);
+  if(!saved||saved.data.action!=='hold'||saved.data.cueId!==held.cueId||saved.data.cueVersion!==held.cueVersion||
+    saved.data.reason!==held.reason||!recordedVersion.success||recordedVersion.data>control.version)return null;
+  return {id:saved.id,recordedAt:saved.createdAt.toISOString()};
+}
+async function exactCue(tx:Tx,actor:Actor,serviceId:string,command:{cueId:string;cueVersion:number}){
+  const current=(await cuesFor(tx,actor,serviceId)).find(row=>row.status==='waiting');
+  if(!current||current.id!==command.cueId||current.version!==command.cueVersion)
+    throw conflict('The current cue changed. Reload before continuing; only the first unfinished cue is actionable.');
+  return current;
+}
+
+export async function registerChurchProducerRoutes(app:FastifyInstance,hasManagerAccess:(request:unknown)=>boolean) {
+  const gate=async(request:unknown,reply:FastifyReply)=>{
+    const {authSession}=request as {authSession?:{sessionType:string;moduleId?:string}};
+    if(authSession?.sessionType==='module'&&authSession.moduleId!==slug)
+      return reply.code(403).send({error:'This session is bound to a different module.'});
+    if(!await tenantHasModuleEntitlement(auth(request).tenantId,slug))
+      return reply.code(404).send({error:'Organization producer workspace is unavailable.'});
+  };
+  const opts={onRequest:async (_:unknown,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');},
+    preHandler:[requireTenantMember,gate],bodyLimit:4096};
+  const managers={...opts,preHandler:[requireTenantMember,requireTenantModuleAccess(slug),requireTenantModuleWriteAccess]};
+  function managerOnly(request:unknown) {if(!hasManagerAccess(request))throw missing();}
+
+  app.get(base+'/manager/:serviceId',managers,async(request,reply)=>{
+    try {
+      managerOnly(request);
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);const planned=await service(tx,actor,serviceId);
+        const current=await churchProducerControl(tx,actor.tenantId,serviceId);
+        const logs=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+          eq(producerField('serviceId'),serviceId))).orderBy(desc(sql`(${items.data} ->> 'resultVersion')::integer`),desc(items.id)).limit(200);
+        const held=storedHold(current),heldView=holdView(held);
+        return {control:current?{status:current.status,version:current.version,operatorUserId:current.data.operatorUserId,
+            hold:heldView,serviceVersion:planned.version,
+            mayClearHold:!!held&&held.actorId!==actor.userId}:null,
+          history:logs.map(row=>({id:row.id,action:row.data.action,actorId:row.createdByUserId,operatorUserId:row.data.operatorUserId,
+            previousOperatorUserId:row.data.previousOperatorUserId,cueTitle:row.data.cueTitle,reason:row.data.reason??null,controlVersion:row.data.resultVersion,at:row.createdAt}))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+  app.post(base+'/manager/:serviceId',managers,async(request,reply)=>{
+    try {
+      managerOnly(request);
+      const actor=auth(request),{serviceId}=key.parse(request.params),input=assignment.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned'&&input.action!=='clear-hold')throw conflict('Only a planned service can assign or release producer control.');
+        const current=await churchProducerControl(tx,actor.tenantId,serviceId);
+        if((current?.version??null)!==input.expectedVersion)throw conflict('Producer control changed. Reload before assigning or releasing it.');
+        const hold=storedHold(current);
+        if(input.action==='clear-hold'){
+          const {tenantContext}=request as unknown as {tenantContext:{membershipRole:string|null;viaPlatformRole:boolean}};
+          if(tenantContext.viaPlatformRole||!['owner','admin','member'].includes(tenantContext.membershipRole??''))throw missing();
+          if(!current||!hold||planned.version!==input.serviceVersion||
+            hold.cueId!==input.cueId||hold.cueVersion!==input.cueVersion)throw conflict('The exact held cue or service changed.');
+          if(hold.actorId===actor.userId)throw conflict('A different authorized manager must review this hold.');
+          if(hold.reason==='safety-check'&&input.reason!=='manager-verified-safe')
+            throw conflict('A safety hold requires explicit independent verification. Operator absence cannot clear it.');
+          const held=await exactCue(tx,actor,serviceId,input);
+          const [saved]=await tx.update(items).set({data:clearData(current.data),version:current.version+1,updatedAt:new Date()})
+            .where(eq(items.id,current.id)).returning();
+          await evidence(tx,actor,serviceId,{action:input.action,reason:input.reason,priorHoldReason:hold.reason,
+            operatorUserId:current.data.operatorUserId??null,cueId:held.id,cueTitle:held.title,cueVersion:held.version,resultVersion:saved.version});
+          return {control:{status:saved.status,version:saved.version,operatorUserId:saved.data.operatorUserId,hold:null}};
+        }
+        if(hold&&input.action==='release')throw conflict('Clear the exact hold before releasing this desk to normal editing.');
+        if(input.action==='release'&&(!current||current.status==='released'))throw conflict('There is no active or offered producer to release.');
+        if(input.action==='assign') {
+          await member(tx,{...actor,userId:input.operatorUserId});
+          if(current?.status!=='released'&&current?.data.operatorUserId===input.operatorUserId)
+            throw conflict('This exact account already holds the open handoff.');
+        }
+        const operatorUserId=input.action==='assign'?input.operatorUserId:null;
+        const status=input.action==='assign'?'offered':'released';
+        const data={...current?.data,serviceId,operatorUserId,controlEra:(Number(current?.data.controlEra??0)+1)};
+        let saved:Row;
+        if(current) {
+          [saved]=await tx.update(items).set({status,data,version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id)).returning();
+        } else {
+          [saved]=await tx.insert(items).values({tenantId:actor.tenantId,createdByUserId:actor.userId,moduleSlug:slug,
+            itemType:'industry_v1:'+producerControlKind,title:'Named producer control',status,data}).returning();
+        }
+        await evidence(tx,actor,serviceId,{action:input.action,operatorUserId,previousOperatorUserId:current?.data.operatorUserId??null,
+          resultVersion:saved.version});
+        return {control:{status:saved.status,version:saved.version,operatorUserId:saved.data.operatorUserId}};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/mine',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const assigned=tx.select({id:producerField('serviceId')}).from(items).where(and(...producerScope(actor.tenantId,producerControlKind),
+          eq(producerField('operatorUserId'),actor.userId),inArray(items.status,['offered','active'])));
+        const rows=await tx.select().from(items).where(and(...producerScope(actor.tenantId,'service'),eq(items.status,'planned'),
+          sql`${items.id} in (${assigned})`)).limit(201);
+        if(rows.length>200)throw conflict('Too many assigned producer services to load.');
+        return {services:rows.map(row=>({id:row.id,title:row.title,date:row.data.date,time:row.data.time}))
+          .sort((a,b)=>cmp(String(a.date),String(b.date))||cmp(String(a.time),String(b.time)))};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/mine/:serviceId',opts,async(request,reply)=>{
+    try{
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const held=storedHold(control);
+        const cues=await cuesFor(tx,actor,serviceId),waiting=cues.filter(row=>row.status==='waiting');
+        return {service:{id:planned.id,title:planned.title,version:planned.version,date:planned.data.date,time:planned.data.time},
+          control:{status:control.status,version:control.version,hold:holdView(held),
+            holdReceipt:await activeHoldReceipt(tx,actor,serviceId,control,held,waiting[0])},complete:cues.length-waiting.length,total:cues.length,
+          current:control.status==='active'?cue(waiting[0]):null,next:control.status==='active'?cue(waiting[1]):null};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.get(base+'/mine/:serviceId/monitor',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{serviceId}=key.parse(request.params);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        if(control.status!=='active')throw missing();
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const [current,next]= (await cuesFor(tx,actor,serviceId)).filter(row=>row.status==='waiting');
+        if(!current)throw missing();
+        const held=storedHold(control);
+        if(held&&(held.cueId!==current.id||held.cueVersion!==current.version))
+          throw conflict('The exact current cue or hold could not be verified.');
+        const minimal=(row:Row)=>({id:row.id,revision:row.version,title:row.title});
+        // No planned firing time, notes, owner, instructions, or public token.
+        return {serviceId,serviceRevision:planned.version,controlRevision:control.version,verifiedAt:new Date().toISOString(),
+          current:minimal(current),next:next?minimal(next):null,held:!!held};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+
+  app.post(base+'/mine/:serviceId',opts,async(request,reply)=>{
+    try {
+      const actor=auth(request),{serviceId}=key.parse(request.params),input=step.parse(request.body);
+      return await db.transaction(async tx=>{
+        await lock(tx,actor.tenantId);await member(tx,actor);
+        const control=await requireControl(tx,actor,serviceId);
+        const planned=await service(tx,actor,serviceId);
+        if(planned.status!=='planned')throw missing();
+        const [prior]=await tx.select().from(items).where(and(...producerScope(actor.tenantId,producerEvidenceKind),
+          eq(producerField('serviceId'),serviceId),eq(items.createdByUserId,actor.userId),eq(producerField('requestKey'),input.requestKey))).limit(1);
+        if(prior) {
+          if(prior.data.controlEra!==control.data.controlEra||Object.entries(input).some(([key,value])=>prior.data[key]!==value))
+            throw conflict('This producer request reference was used for a different or superseded action.');
+          return {receiptId:prior.id,action:input.action};
+        }
+        if(control.version!==input.controlVersion||planned.version!==input.serviceVersion)
+          throw conflict('Producer control or service changed. Reload this device before continuing.');
+        let cueEvidence:Row['data']={},controlData=control.data;
+        if(input.action==='acknowledge') {
+          if(control.status!=='offered')throw conflict('This handoff is no longer awaiting acknowledgement.');
+        } else {
+          if(control.status!=='active')throw conflict('Acknowledge this named handoff before using cue controls.');
+          const current=await exactCue(tx,actor,serviceId,input),held=storedHold(control);
+          const isSameHold=held?.cueId===current.id&&held?.cueVersion===current.version;
+          const facts={cueTitle:current.title,cueTime:current.data.time,cueFromStatus:current.status};
+          if(input.action==='hold'){
+            if(held)throw conflict('The current exact cue already has a hold.');
+            controlData={...control.data,heldCueId:current.id,heldCueVersion:current.version,holdReason:input.reason,heldByUserId:actor.userId};
+            cueEvidence={...facts,cueToStatus:'waiting',cueResultVersion:current.version};
+          }else if(input.action==='resume'){
+            if(!held||!isSameHold)throw conflict('There is no exact active hold on the current cue.');
+            if(held.reason==='safety-check')throw conflict('This safety hold requires a different authorized manager to verify clearance.');
+            controlData=clearData(control.data);
+            cueEvidence={...facts,priorHoldReason:held.reason,cueToStatus:'waiting',cueResultVersion:current.version};
+          }else{
+            if(held)throw conflict('The cue is held. Clear or resume the exact hold before completing it.');
+            await tx.update(items).set({status:'done',version:current.version+1,updatedAt:new Date()}).where(eq(items.id,current.id));
+            cueEvidence={...facts,cueToStatus:'done',cueResultVersion:current.version+1};
+          }
+        }
+        const nextVersion=control.version+1;
+        const receipt=await evidence(tx,actor,serviceId,{...input,...cueEvidence,operatorUserId:actor.userId,
+          controlEra:control.data.controlEra,resultVersion:nextVersion});
+        if(input.action==='hold')controlData={...controlData,holdReceiptId:receipt.id};
+        await tx.update(items).set({status:'active',data:controlData,version:nextVersion,updatedAt:new Date()}).where(eq(items.id,control.id));
+        return {receiptId:receipt.id,action:input.action};
+      });
+    }catch(e){return fail(reply,e);}
+  });
+}

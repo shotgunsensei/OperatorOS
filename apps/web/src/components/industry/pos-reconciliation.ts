@@ -1,8 +1,9 @@
 /** Normalized POS CSV v1. Pure preview only: never adjusts stock, a ledger or a payout. */
+import { encodeConsignmentPosEvidence, type ConsignmentPosReason } from '@operatoros/sdk/consignment-pos-evidence';
 export const HEADER='source_id,line_id,kind,date,sku,gross,tax,currency,original_id,original_line';
 export const MAX_BYTES=1_000_000, MAX_ROWS=1_000;
 type Flag='reviewed'|'duplicate'|'conflict'|'invalid'|'unresolved';
-export type Line={line:number; key:string; sku:string; flag:Flag; detail:string; basis:number};
+export type Line={line:number; key:string; sku:string; flag:Flag; reason:ConsignmentPosReason; detail:string; basis:number};
 type Sale={key:string; sku:string; kind:'sale'|'refund'; day:string; gross:number; tax:number; original:string};
 export type Review={lines:Line[]; reviewed:number; duplicate:number; conflict:number; invalid:number; unresolved:number; saleBasisCents:number; refundBasisCents:number};
 const ident=/^[a-zA-Z0-9._-]{1,64}$/;
@@ -47,36 +48,36 @@ export function previewPos(bytes:Uint8Array, inventorySkus:readonly string[]):Re
   const lines:Line[]=[],parsed:(Sale|undefined)[]=[],groups=new Map<string,number[]>();
   for(const [i,r] of input.entries()){
     const key=ident.test(r[0]??'')&&ident.test(r[1]??'')?r[0]+'/'+r[1]:'';
-    const line:Line={line:i+2,key,sku:ident.test(r[4]??'')?r[4]:'',flag:'reviewed',detail:'File and inventory matched',basis:0};
-    try{parsed[i]=parse(r);}catch(e){line.flag='invalid';line.detail=e instanceof Error?e.message:'Invalid line.';}
+    const line:Line={line:i+2,key,sku:ident.test(r[4]??'')?r[4]:'',flag:'reviewed',reason:'matched',detail:'File and inventory matched',basis:0};
+    try{parsed[i]=parse(r);}catch(e){line.flag='invalid';line.reason='invalid';line.detail=e instanceof Error?e.message:'Invalid line.';}
     if(key){const g=groups.get(key)??[];g.push(i);groups.set(key,g);} lines.push(line);
   }
-  const mark=(i:number,flag:Flag,detail:string)=>{lines[i].flag=flag;lines[i].detail=detail;};
+  const mark=(i:number,flag:Flag,reason:ConsignmentPosReason,detail:string)=>{lines[i].flag=flag;lines[i].reason=reason;lines[i].detail=detail;};
   for(const ids of groups.values()){
     const [first,...rest]=ids; const signature=JSON.stringify(parsed[first]);
     if(rest.length&&ids.some(i=>!parsed[i]||JSON.stringify(parsed[i])!==signature)){
-      ids.forEach(i=>mark(i,'conflict','Same transaction/line ID has incompatible source content.'));continue;
+      ids.forEach(i=>mark(i,'conflict','changed','Same transaction/line ID has incompatible source content.'));continue;
     }
-    rest.forEach(i=>mark(i,'duplicate','Repeat of row '+(first+2)+' in this file; excluded from totals.'));
+    rest.forEach(i=>mark(i,'duplicate','repeated','Repeat of row '+(first+2)+' in this file; excluded from totals.'));
   }
   const saleBySku=new Map<string,number[]>();
   parsed.forEach((p,i)=>{if(!p||lines[i].flag!=='reviewed')return;
-    if(skus.get(p.sku)!==1)mark(i,'unresolved',skus.has(p.sku)?'Multiple inventory items use this SKU.':'SKU not found in this workspace.');
+    if(skus.get(p.sku)!==1)mark(i,'unresolved',skus.has(p.sku)?'ambiguous_sku':'missing_sku',skus.has(p.sku)?'Multiple inventory items use this SKU.':'SKU not found in this workspace.');
     else if(p.kind==='sale'){const g=saleBySku.get(p.sku)??[];g.push(i);saleBySku.set(p.sku,g);}
   });
-  for(const ids of saleBySku.values())if(ids.length>1)ids.forEach(i=>mark(i,'unresolved','Multiple distinct sales use one inventory lifecycle; review the resale mapping.'));
+  for(const ids of saleBySku.values())if(ids.length>1)ids.forEach(i=>mark(i,'unresolved','resale','Multiple distinct sales use one inventory lifecycle; review the resale mapping.'));
   const refunds=new Map<string,number[]>();
   parsed.forEach((p,i)=>{if(!p||p.kind!=='refund'||lines[i].flag!=='reviewed')return;
     const n=groups.get(p.original)?.[0],s=n===undefined?undefined:parsed[n];
     if(n===undefined||!s||s.kind!=='sale'||lines[n].flag!=='reviewed'||s.sku!==p.sku||p.day<s.day){
-      mark(i,'unresolved','No matching, eligible original sale in this file; verify the original receipt, SKU and date.');return;
+      mark(i,'unresolved','origin','No matching, eligible original sale in this file; verify the original receipt, SKU and date.');return;
     }
     const g=refunds.get(p.original)??[];g.push(i);refunds.set(p.original,g);
   });
   for(const [k,ids] of refunds){const sale=parsed[groups.get(k)![0]]!;
     const tax=ids.reduce((v,i)=>v+parsed[i]!.tax,0);
     const basis=ids.reduce((v,i)=>v+parsed[i]!.gross-parsed[i]!.tax,0);
-    if(tax>sale.tax||basis>sale.gross-sale.tax)ids.forEach(i=>mark(i,'unresolved','Combined refund tax or proceeds exceed the original sale.'));
+    if(tax>sale.tax||basis>sale.gross-sale.tax)ids.forEach(i=>mark(i,'unresolved','refund_cap','Combined refund tax or proceeds exceed the original sale.'));
   }
   const review:Review={lines,reviewed:0,duplicate:0,conflict:0,invalid:0,unresolved:0,saleBasisCents:0,refundBasisCents:0};
   lines.forEach((l,i)=>{review[l.flag]++;if(l.flag!=='reviewed')return;const p=parsed[i]!,v=p.gross-p.tax;l.basis=p.kind==='sale'?v:-v;if(p.kind==='sale')review.saleBasisCents+=v;else review.refundBasisCents+=v;});
@@ -103,6 +104,9 @@ export function estimatePosAllocation(review: Review, inventory: readonly {sku:s
     consignorCents+=Math.floor((basis*candidates[0]+5000)/10_000);
   }
   return {allocatedBasisCents,consignorCents,shopCents:allocatedBasisCents-consignorCents,allocatedItems:net.size-unallocatedItems,unallocatedItems};
+}
+export function evidenceReceiptData(p:Review,sourceSha256:string){
+  return {...receiptData(p,sourceSha256),...encodeConsignmentPosEvidence(p.lines)};
 }
 export function receiptData(p:Review,sourceSha256:string){
   return {sourceSha256,totalRows:p.lines.length,reviewed:p.reviewed,duplicates:p.duplicate,conflicts:p.conflict,invalid:p.invalid,unresolved:p.unresolved,saleBasisCents:p.saleBasisCents,refundBasisCents:p.refundBasisCents};
