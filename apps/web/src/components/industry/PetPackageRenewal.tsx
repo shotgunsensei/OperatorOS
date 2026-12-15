@@ -17,11 +17,12 @@ function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolea
   const [notice,setNotice]=useState(''),[checking,setChecking]=useState(false);
   const pending=useRef<AbortController|null>(null);
   useEffect(()=>()=>pending.current?.abort(),[]);
-  async function check(){
+  async function check(includeCurrent=false){
     if(working||pending.current||getActiveTenantId()!==pack.tenantId)return;
     const controller=new AbortController();pending.current=controller;setChecking(true);setNotice('');
     try{
-      const query=new URLSearchParams({packageId:pack.id,renewalId:row.id,expectedVersion:String(row.version),expectedStatus:row.status});
+      const query=new URLSearchParams({packageId:pack.id,renewalId:row.id,expectedVersion:String(row.version),expectedStatus:row.status,
+        ...(includeCurrent?{includeCurrent:'1'}:{})});
       const res=await fetch('/api/modules/pet-service-manager/industry-operations/renewal-receipt?'+query,
         {headers:{'X-Tenant-Id':pack.tenantId},credentials:'same-origin',cache:'no-store',signal:controller.signal});
       if(!res.ok)throw new Error();
@@ -33,19 +34,35 @@ function CheckRenewalReceipt({pack,row,working}:{pack:Row;row:Row;working:boolea
       }else if(r.state==='issued'&&r.renewalVersion===row.version+(row.status==='draft'?1:0)&&
         typeof r.successorPackageId==='string'&&r.successorPackageId!==pack.id&&
         r.credits===row.data.credits&&r.validFrom===row.data.validFrom&&r.validThrough===row.data.validThrough){
-        setNotice('Successor verified · '+String(r.credits)+' originally issued credits · '+String(r.validFrom)+' through '+
-          String(r.validThrough)+'. This is not the current balance. No changes made.');
+        if(!includeCurrent){
+          setNotice('Successor verified · '+String(r.credits)+' originally issued credits · '+String(r.validFrom)+' through '+
+            String(r.validThrough)+'. This is not the current balance. No changes made.');
+          return;
+        }
+        const balance=r.creditBalance as Record<string,unknown>|null|undefined;
+        if(!balance||balance.packageId!==r.successorPackageId||balance.packageVersion!==1)throw new Error();
+        if(balance.state==='unverified'){
+          setNotice('Original issuance verified. Current balance unavailable because the exact credit history could not be reconciled. No changes made.');
+          return;
+        }
+        if(balance.state!=='verified'||typeof balance.asOf!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(balance.asOf)||
+          ![balance.unallocated,balance.reserved,balance.consumed].every(value=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0))throw new Error();
+        setNotice('Checked '+balance.asOf+' UTC: '+String(r.credits)+' originally issued · '+String(balance.unallocated)+' unallocated · '+
+          String(balance.reserved)+' reserved · '+String(balance.consumed)+' consumed. Not a booking or payment approval.');
       }else throw new Error();
     }catch{
       if(!controller.signal.aborted&&getActiveTenantId()===pack.tenantId)
-        setNotice('Issuance could not be verified. Refresh the wallet before attempting another change.');
+        setNotice(includeCurrent?'The exact successor balance could not be verified. Refresh the wallet and check again.':
+          'Issuance could not be verified. Refresh the wallet before attempting another change.');
     }finally{
       if(!controller.signal.aborted){pending.current=null;setChecking(false);}
     }
   }
   return <div>
     <button type="button" style={buttonStyles.secondary} disabled={working||checking}
-      onClick={()=>void check()}>Check exact successor receipt</button>
+      onClick={()=>void check()}>Check exact successor receipt</button>{' '}
+    <button type="button" style={buttonStyles.secondary} disabled={working||checking}
+      onClick={()=>void check(true)}>Check successor credit balance</button>
     {notice&&<p role="status">{notice}</p>}
   </div>;
 }

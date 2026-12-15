@@ -395,10 +395,14 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
         if(!hasManagerAccess(request))return reply.code(404).send(hidden);
         const version=z.string().regex(/^[1-9][0-9]{0,9}$/).transform(Number).refine(n=>n<=2147483646);
         const parsed=z.object({packageId:idSchema,renewalId:idSchema,expectedVersion:version,
-          expectedStatus:z.enum(['draft','approved'])}).strict().safeParse(request.query);
+          expectedStatus:z.enum(['draft','approved']),includeCurrent:z.literal('1').optional()}).strict().safeParse(request.query);
         if(!parsed.success)return reply.code(400).send({error:'Choose an exact reviewed renewal.'});
-        const {tenantId}=(request as any).tenantContext as {tenantId:string};
-        const {packageId,renewalId,expectedVersion,expectedStatus}=parsed.data;
+        const {tenantContext:{tenantId,viaPlatformRole,membershipRole}}=request as unknown as {
+          tenantContext:{tenantId:string;viaPlatformRole:boolean;membershipRole:string|null}
+        };
+        const {packageId,renewalId,expectedVersion,expectedStatus,includeCurrent}=parsed.data;
+        if(includeCurrent&&(viaPlatformRole||!['owner','admin','member'].includes(membershipRole??'')))
+          return reply.code(404).send(hidden);
         try{
           const checked=await db.transaction(async tx=>{
             await lockScope(tx,tenantId,slug);
@@ -411,7 +415,21 @@ export async function registerIndustryOperationsRoutes(app: FastifyInstance) {
             if(!original||!renewal||renewal.data.packageId!==original.id)return undefined;
             const successor=idSchema.safeParse(renewal.data.successorPackageId);
             const issued=successor.success?await read(successor.data,'visit_package'):undefined;
-            return petRenewalReceipt(original,renewal,issued,expectedVersion,expectedStatus);
+            const receipt=petRenewalReceipt(original,renewal,issued,expectedVersion,expectedStatus);
+            if(!includeCurrent||receipt?.state!=='issued'||!issued)return receipt;
+            // Read the current credit evidence on the proved successor under
+            // the same tenant lock. Historical issuance is not availability.
+            const clock=await tx.execute<{today:string}>(sql`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as today`);
+            const today=clock.rows[0]?.today;
+            if(!today)throw new Error('Could not verify the package audit date');
+            const evidence=await readPetPackageReconciliation(tx,tenantId,issued.id,issued.version,today,today);
+            const target={packageId:issued.id,packageVersion:issued.version};
+            return {...receipt,creditBalance:evidence.state==='checked'&&evidence.complete&&
+              evidence.issuedCredits===receipt.credits&&evidence.currentUnallocated!==null&&evidence.checkedOn===today?
+              {...target,state:'verified' as const,asOf:today,unallocated:evidence.currentUnallocated,
+                reserved:evidence.current.reserved,consumed:evidence.current.consumed}:
+              {...target,state:'unverified' as const}};
+
           });
           if(checked===undefined)return reply.code(404).send(hidden);
           return checked??reply.code(409).send({error:'Current issuance could not be verified for that exact renewal. Refresh the wallet.'});

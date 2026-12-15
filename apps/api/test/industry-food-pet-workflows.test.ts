@@ -953,11 +953,12 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     assert.deepEqual(resumedCycle.data,cycleReview.data);
     check(await patch(pet,pausedCycle,{status:'draft'}),409);
     const receiptURL=endpoint(pet)+'/renewal-receipt?';
-    const renewalReceipt=(renewal=resumedCycle,actor=owner,packageId=originalCycle.id)=>app.inject({method:'GET',
-      url:receiptURL+new URLSearchParams({packageId,renewalId:renewal.id,expectedVersion:String(renewal.version),expectedStatus:renewal.status}),
-      headers:headers(actor)});
+    const renewalReceipt=(renewal=resumedCycle,actor=owner,packageId=originalCycle.id,includeCurrent=false)=>app.inject({method:'GET',
+      url:receiptURL+new URLSearchParams({packageId,renewalId:renewal.id,expectedVersion:String(renewal.version),expectedStatus:renewal.status,
+        ...(includeCurrent?{includeCurrent:'1'}:{})}),headers:headers(actor)});
     const pendingReceipt=check(await renewalReceipt(),200);
     assert.deepEqual(pendingReceipt,{state:'not_issued',packageId:originalCycle.id,renewalId:resumedCycle.id,renewalVersion:resumedCycle.version});
+    assert.deepEqual(check(await renewalReceipt(resumedCycle,owner,originalCycle.id,true),200),pendingReceipt);
     check(await renewalReceipt(resumedCycle,staff),404);
     check(await renewalReceipt(resumedCycle,other),404);
     check(await renewalReceipt(resumedCycle,owner,competingPackage.id),404);
@@ -981,6 +982,27 @@ test('Food Truck and Pet Service workflows persist using authenticated tenant-sc
     check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-01','18:10'),staff),201);
     check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-31','18:10'),staff),201);
     check(await post(pet,walletUseFor(issuedCycle.data.successorPackageId,'2027-08-30','18:10'),staff),409);
+    const withBalance=await renewalReceipt(issuedCycle,owner,originalCycle.id,true);
+    assert.equal(withBalance.headers['cache-control'],'private, no-store');
+    const {creditBalance,...issuance}=check(withBalance,200);
+    assert.deepEqual(issuance,expectedReceipt);
+    assert.deepEqual(creditBalance,{state:'verified',packageId:issuedCycle.data.successorPackageId,packageVersion:1,
+      asOf:creditBalance.asOf,unallocated:0,reserved:2,consumed:0});
+    assert.match(creditBalance.asOf,/^\d{4}-\d{2}-\d{2}$/);
+    assert.doesNotMatch(withBalance.body,/petId|householdId|visitId|worker|email/);
+    check(await renewalReceipt(issuedCycle,staff,originalCycle.id,true),404);
+    check(await renewalReceipt(issuedCycle,other,originalCycle.id,true),404);
+    const missingIssueEvidence=await db.delete(activityFeed).where(and(eq(activityFeed.tenantId,owner.currentTenantId),
+      eq(activityFeed.entityId,issuedCycle.data.successorPackageId),eq(activityFeed.action,'pet-service-manager_industry_created'))).returning();
+    assert.equal(missingIssueEvidence.length,1);
+    try{
+      const {creditBalance:incomplete,...originalIssuance}=check(await renewalReceipt(issuedCycle,owner,originalCycle.id,true),200);
+      assert.deepEqual(originalIssuance,expectedReceipt);
+      assert.deepEqual(incomplete,{state:'unverified',packageId:issuedCycle.data.successorPackageId,packageVersion:1});
+    }finally{
+      await db.insert(activityFeed).values(missingIssueEvidence);
+    }
+
     const preservedCycle=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,originalCycle.id));
     const preservedAttendance=await db.select().from(moduleWorkflowItems).where(eq(moduleWorkflowItems.id,oldAttendance.id));
     assert.equal(preservedCycle[0].version,originalCycle.version);
