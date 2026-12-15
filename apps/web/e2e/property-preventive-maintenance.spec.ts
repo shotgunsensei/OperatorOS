@@ -117,3 +117,36 @@ test('390px property manager filters due inspections by exact unit without chang
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px manager finds an asset by name without widening due or unit scope',async({page,context})=>{
+  const other={id:randomUUID(),name:'Synthetic Pines · B-18'};
+  const plan=(unitId:string,assetLabel:string,timing:string)=>({id:randomUUID(),unitId,assetLabel,
+    checkScope:'Do not search the roof latch notes.',intervalDays:14,firstDue:'2026-12-12',nextDue:'2026-12-12',timing});
+  const plans=[plan(unit.id,'North roof vent','due'),plan(unit.id,'South roof vent','upcoming'),
+    plan(other.id,'Roof vent at loading bay','overdue'),plan(unit.id,'Access gate','overdue')];
+  const writes:string[]=[];
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method!=='GET')writes.push(method);
+    if(path==='/missed-exceptions/access')return {status:200,body:{enabled:false}};
+    return path===''?{status:200,body:{plans,units:[unit,other]}}:{status:404};
+  });
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page);
+  const region=page.getByRole('region',{name:'Inspection schedule filters'});
+  const search=region.getByRole('searchbox',{name:'Find an inspection asset'});
+  await search.fill('  ROOF  VENT  ',{timeout:3500});
+  await expect(page.getByRole('article')).toHaveCount(3);
+  await expect(page.getByRole('article',{name:'Access gate',exact:true})).toHaveCount(0);
+  await region.getByLabel('Filter inspection schedules by unit').selectOption(unit.id);
+  await region.getByRole('button',{name:'Due or overdue only'}).click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article',{name:'North roof vent',exact:true})).toBeVisible();
+  await search.fill('notes');
+  await expect(page.getByText('No schedules match these filters.',{exact:true})).toBeVisible();
+  await region.getByRole('button',{name:'Clear schedule filters'}).click();
+  await expect(search).toHaveValue('');
+  await expect(page.getByRole('article')).toHaveCount(4);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(writes).toEqual([]);
+});
