@@ -155,7 +155,11 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const ambiguousScan=Boolean(scannedSku)&&exactScan.length>1;
   // An edited scan is not a match. Hide old item actions while the next tag is being entered.
   const scanPending=scan.trim()!==scannedSku;
-  const visibleStock=scanPending ? [] : scannedSku ? exactScan : stock.filter(r=>(stageFilter==='all'||r.status===stageFilter) &&
+  const now=Date.now();
+  const inStockStage=(record:typeof stock[number])=>stageFilter==='all'||(stageFilter==='mine'
+    ? record.status==='held'&&record.data.heldByMe===true&&typeof record.data.holdUntil==='string'&&Date.parse(record.data.holdUntil)>now
+    : record.status===stageFilter);
+  const visibleStock=scanPending ? [] : scannedSku ? exactScan : stock.filter(r=>inStockStage(r) &&
     [r.title,r.data.sku,r.data.binCode,consignors.find(c=>c.id===r.data.consignorId)?.title].some(v=>typeof v==='string'&&v.toLowerCase().includes(search.trim().toLowerCase())));
   const split=(r: typeof stock[number])=>{
     const sale=typeof r.data.saleCents==='number' ? r.data.saleCents : 0;
@@ -379,8 +383,16 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
           scannedSku&&<p role="status">{exactScan.length===0?'No item has this tag.':exactScan.length===1?'One exact tag match.':'Multiple items share this tag. No item action is available from this lookup. Clear it and verify the exact item separately.'}</p>}
         {ops.canManage&&<ConsignmentFloorTagBatch key={tenantId} tenantId={tenantId} stock={stock} canEdit={canEdit}/>}
         <label style={field}>Search inventory<input disabled={scanPending||Boolean(scannedSku)} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, SKU, consignor, or bin"/></label>
-        <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>setStageFilter(e.target.value)}><option value="all">All stages</option>{Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-        {!scanPending && !scannedSku && !visibleStock.length && <p>{stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
+        <div role="group" aria-label="Stock queue shortcuts" style={row}>
+          {[['all','All stock'],['on_floor','On floor'],['mine','My active holds']].map(([value,label])=>
+            <button key={value} type="button" aria-pressed={stageFilter===value} disabled={scanPending||Boolean(scannedSku)}
+              style={stageFilter===value?buttonStyles.primary:buttonStyles.secondary} onClick={()=>{setSelected(null);setStageFilter(value);}}>{label}</button>)}
+        </div>
+        <label style={field}>Show stage<select disabled={scanPending||Boolean(scannedSku)} value={stageFilter} onChange={e=>{setSelected(null);setStageFilter(e.target.value);}}>
+          <option value="all">All stages</option><option value="mine">My active holds</option>
+          {Object.entries(stage).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        {!scanPending && !scannedSku && !visibleStock.length && <p>{stageFilter==='mine'
+          ?'No active holds of yours match this view.':stock.length?'No items match these filters.':'No stock received in this workspace yet.'}</p>}
         <ul style={{display:'grid',gap:space.sm,listStyle:'none',padding:0,margin:0}}>
           {visibleStock.map(record=><li key={record.id} style={panel}>
             <strong>{record.title}</strong>

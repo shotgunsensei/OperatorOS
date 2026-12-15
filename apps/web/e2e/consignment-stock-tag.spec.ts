@@ -1874,3 +1874,42 @@ test('phone counter opens the one native scanner and receiving form before manag
  await expect(controls).toBeHidden();
  await expect(page.getByRole('navigation',{name:'Consignment work areas'}).getByRole('button',{name:'Pickup queue',exact:true})).toBeVisible();
 });
+
+test('390px counter quickly isolates its own current holds and preserves exact tag lookup',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const now=Date.parse('2026-12-15T15:00:00Z');
+  await page.clock.install({time:new Date(now)});
+  const writes:string[]=[];
+  page.on('request',request=>{if(request.method()!=='GET'&&request.url().includes('/industry-operations'))writes.push(request.method());});
+  const stock=(id:string,title:string,status:string,heldByMe=false,holdUntil='')=>row(id,'stock_item',title,status,{
+    sku:id,askingPriceCents:1000,consignorShareBps:6000,heldByMe,holdUntil,
+  });
+  await start(page,'counter-current-holds',[
+    stock('READY','Ready floor bowl','on_floor'),
+    stock('MINE','My held lamp','held',true,new Date(now+10_000).toISOString()),
+    stock('OTHER','Their held chair','held',false,new Date(now+60_000).toISOString()),
+    stock('PAST','Expired held plate','held',true,new Date(now-60_000).toISOString()),
+    stock('UNKNOWN','Uncertain held pot','held',true,'not a date'),
+  ],false);
+  const inventory=page.getByRole('region',{name:'Stock queue'});
+  const mine=inventory.getByRole('button',{name:'My active holds',exact:true});
+  await mine.click({timeout:3500});
+  await expect(mine).toHaveAttribute('aria-pressed','true');
+  await expect(inventory.getByText('My held lamp',{exact:true})).toBeVisible();
+  for(const title of ['Ready floor bowl','Their held chair','Expired held plate','Uncertain held pot'])
+    await expect(inventory.getByText(title,{exact:true})).toHaveCount(0);
+  const scan=inventory.getByRole('textbox',{name:'Scan or enter a tag'});
+  await scan.fill('OTHER');
+  await expect(mine).toBeDisabled();
+  await scan.press('Enter');
+  await expect(inventory.getByText('Their held chair',{exact:true})).toBeVisible();
+  await expect(inventory.getByText('My held lamp',{exact:true})).toHaveCount(0);
+  await inventory.getByRole('button',{name:'Clear tag lookup'}).click();
+  await expect(mine).toHaveAttribute('aria-pressed','true');
+  await page.clock.runFor(15_100);
+  await expect(inventory.getByText('No active holds of yours match this view.')).toBeVisible();
+  await inventory.getByRole('button',{name:'On floor',exact:true}).click();
+  await expect(inventory.getByText('Ready floor bowl',{exact:true})).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
