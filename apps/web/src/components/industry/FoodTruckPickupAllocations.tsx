@@ -42,7 +42,13 @@ export default function FoodTruckPickupAllocations({tenant,stop,station}:{tenant
     try{await work();}catch(e){setError(allocationErrorText(e));}
     finally{lock.current=false;setBusy(false);}
   };
-  const load=async()=>setDesk(await api.pickupAllocations(tenant,stop,station));
+  const load=async()=>{
+    try{setDesk(await api.pickupAllocations(tenant,stop,station));}
+    catch{
+      setDesk(null);
+      setError('Could not refresh held pickup tickets. Load held pickup tickets again before changing a slot.');
+    }
+  };
   function save(current:Ticket,action:FoodPickupAllocationAction){
     if(disabled||current.stockClaimPending)return;
     const command=crypto.randomUUID();
