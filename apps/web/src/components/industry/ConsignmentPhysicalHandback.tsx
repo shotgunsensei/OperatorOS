@@ -3,7 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 
-type State={stockId?:string;stage?:string;version:number;originalOn:string|null;report:{id:string;observedOn:string;reference:string;canConfirm:boolean}|null;
+type State={stockId:string;stage:'donated'|'picked_up';version:number;originalOn:string|null;report:{id:string;observedOn:string;reference:string;canConfirm:boolean}|null;
  closure:{id:string;outcome:'witnessed_physical_handback'|'verified_donation_documentation'|'cannot_verify';reference:string;confirmedOn:string}|null};
 const pane={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 export default function ConsignmentPhysicalHandback({tenantId,stockId,canEdit,donation=false}:{tenantId:string;stockId:string;canEdit:boolean;donation?:boolean}){
@@ -15,7 +15,7 @@ export default function ConsignmentPhysicalHandback({tenantId,stockId,canEdit,do
    if(request.current||event&&(!state||!canEdit||state.closure||state.report&&!state.report.canConfirm))return;
    const ctl=new AbortController();request.current=ctl;setBusy(true);setError('');
    const form=event?.currentTarget,data=form?new FormData(form):null;
-   if(donation)setState(null);
+   setState(null);
    try{
      if(getActiveTenantId()!==tenantId)throw new Error('Reselect this shop before opening pickup evidence.');
      const result=await fetch('/api/modules/consignment/industry-operations/physical-handbacks/'+encodeURIComponent(stockId),{
@@ -26,7 +26,8 @@ export default function ConsignmentPhysicalHandback({tenantId,stockId,canEdit,do
      const body=await result.json();
      if(ctl.signal.aborted||getActiveTenantId()!==tenantId)return;
      if(!result.ok)throw new Error(typeof body.error==='string'?body.error:'Could not load physical handback.');
-     if(donation&&(body?.stockId!==stockId||body?.stage!=='donated'))throw new Error('The result did not match this completed donation.');
+     if(body?.stockId!==stockId||body?.stage!==(donation?'donated':'picked_up'))throw new Error(
+       donation?'The result did not match this completed donation.':'The result did not match this recorded pickup.');
      form?.reset();setState(body);
    }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not open physical handback.');}
    finally{if(request.current===ctl){request.current=null;if(!ctl.signal.aborted)setBusy(false);}}

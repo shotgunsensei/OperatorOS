@@ -12,7 +12,7 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
  alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
  const js=built.outputFiles.find(f=>f.path.endsWith('.js'))!.text;
  const css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.text;
- let first=true,reported=false,closed=false,wrongScope=donation;
+ let first=true,reported=false,closed=false,wrongScope=true,wrongStage=false;
  const result=donation?'verified_donation_documentation':'witnessed_physical_handback';
  const day=new Date().toISOString().slice(0,10);
  const evidence='00000000-0000-4000-8000-000000000001',independent='00000000-0000-4000-8000-000000000002';
@@ -26,7 +26,7 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
      if(first){expect(data).toMatchObject({action:'report',observedOn:day,reference:evidence,expectedVersion:2,reviewed:true,reason:donation?'reported_donation_documentation_gap':'reported_physical_return'});reported=true;}
      else{expect(data).toMatchObject({action:'confirm',reportId:'case-1',reference:independent,reason:result,expectedVersion:2,reviewed:true});closed=true;}
    }
-   return route.fulfill({json:{stockId:wrongScope?'other-fixture':'fixture-pickup',stage:donation?'donated':'picked_up',version:2,originalOn:day,report:reported?{id:'case-1',observedOn:day,reference:evidence,canConfirm:!first&&!closed}:null,
+   return route.fulfill({json:{stockId:wrongScope?'other-fixture':'fixture-pickup',stage:donation!==wrongStage?'donated':'picked_up',version:2,originalOn:day,report:reported?{id:'case-1',observedOn:day,reference:evidence,canConfirm:!first&&!closed}:null,
      closure:closed?{id:'final',outcome:result,reference:independent,confirmedOn:day}:null}});
  });
  async function open(){
@@ -37,12 +37,20 @@ for(const donation of [false,true])test('different logged-in manager closes '+(d
    await page.getByRole('button',{name:donation?'Load completed donation evidence':'Load physical handback review'}).click();
  }
  await open();
- if(donation){
-   await expect(page.getByRole('alert')).toContainText('The result did not match this completed donation.');
-   await expect(page.getByRole('button',{name:'Record donation documentation gap'})).toHaveCount(0);
-   wrongScope=false;
-   await page.getByRole('button',{name:'Load completed donation evidence'}).click();
- }
+ const loadButton=page.getByRole('button',{name:donation?'Load completed donation evidence':'Load physical handback review'});
+ const recordButton=page.getByRole('button',{name:donation?'Record donation documentation gap':'Record physical handback report'});
+ const mismatch=donation?'The result did not match this completed donation.':'The result did not match this recorded pickup.';
+ await expect(page.getByRole('alert')).toContainText(mismatch);
+ await expect(recordButton).toHaveCount(0);
+ wrongScope=false;
+ await loadButton.click();
+ await expect(recordButton).toBeVisible();
+ wrongStage=true;
+ await loadButton.click();
+ await expect(page.getByRole('alert')).toContainText(mismatch);
+ await expect(recordButton).toHaveCount(0);
+ wrongStage=false;
+ await loadButton.click();
  await page.getByLabel(donation?'Documentation gap observed on (UTC)':'Physically returned on (UTC)').fill(day);
  await page.getByLabel('Opaque evidence UUID').fill(evidence);
  await page.getByRole('checkbox').check();
