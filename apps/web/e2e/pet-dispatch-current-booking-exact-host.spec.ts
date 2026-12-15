@@ -68,6 +68,7 @@ test('Pet exact-host manager closes a historical dispatch without overwriting a 
   const assignedEmail='pet-dispatch-assigned-'+randomUUID()+'@example.test';
   const unrelatedEmail='pet-dispatch-unassigned-'+randomUUID()+'@example.test';
   const password='Isolated-Pet-Dispatch-958!'+randomUUID(),workerName='Synthetic qualified completing worker';
+  const spareWorkerName='Synthetic unrelated Pet worker';
   const visitTitle='Synthetic exact dispatch appointment';
   const privateLocation='Synthetic testing location';
   const pg=new Client({connectionString:database.url});
@@ -75,7 +76,7 @@ test('Pet exact-host manager closes a historical dispatch without overwriting a 
   const context=await browser.newContext(browserOptions);
   try{
     await context.route('**/*',route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
-    for(const [email,name] of [[managerEmail,'Synthetic independent care manager'],[assignedEmail,workerName],[unrelatedEmail,'Synthetic unrelated Pet worker']]){
+    for(const [email,name] of [[managerEmail,'Synthetic independent care manager'],[assignedEmail,workerName],[unrelatedEmail,spareWorkerName]]){
       const response=await request.post(apiUrl+'/v1/auth/register',{maxRedirects:0,headers:{
         host:'auth.operatoros.net','x-forwarded-host':'auth.operatoros.net','x-forwarded-proto':'https',
         'x-forwarded-for':'10.88.88.'+randomInt(10,230)},data:{email,password,name}});
@@ -118,14 +119,14 @@ test('Pet exact-host manager closes a historical dispatch without overwriting a 
     const visitDetails={petId:pet.id,date:serviceDate,startTime:'09:00',duration:45,staff:workerName,
       location:privateLocation,instruction:'Private synthetic appointment instructions',followUp:'',workerQualificationId:qualification.id};
     const booked=await create('service_booking',visitTitle,visitDetails);
-    const backup=await create('worker_qualification','Synthetic qualified spare worker',{
+    const backup=await create('worker_qualification',spareWorkerName,{
       workerId:unrelated.id,effectiveFrom:date(-1),validThrough:date(20)});
     const finalWeekTitle='Synthetic agenda final day', afterWeekTitle='Synthetic agenda after cutoff';
     const differentWorkerTitle='Synthetic same-week spare worker';
     await create('service_booking',finalWeekTitle,{...visitDetails,date:date(13)});
     await create('service_booking',afterWeekTitle,{...visitDetails,date:date(14)});
     await create('service_booking',differentWorkerTitle,{...visitDetails,date:date(9),
-      staff:'Synthetic qualified spare worker',workerQualificationId:backup.id});
+      staff:spareWorkerName,workerQualificationId:backup.id});
     const incident=await create('visit_dispatch','Synthetic missed-visit dispatch',{
       visitId:booked.id,expectedVisitVersion:booked.version,
       incident:'missed',incidentNote:'Synthetic original incident.'});
