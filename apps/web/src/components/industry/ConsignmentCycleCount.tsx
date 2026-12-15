@@ -57,11 +57,31 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const scanner=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(begun)scanner.current?.focus();},[begun]);
   const [sku,setSku]=useState('');
+  const [expectedSku,setExpectedSku]=useState('');
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const missing=selected.filter(row=>row.observation==='missing').length;
   function reset(){
-    setSelected([]);setBegun(false);setSku('');setNotice('');setError('');
+    setSelected([]);setBegun(false);setSku('');setExpectedSku('');setNotice('');setError('');
+  }
+  function selectExpected(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!canEdit||begun||!expectedSku.trim())return;
+    setError('');setNotice('');
+    const matches=matchConsignmentTag(stock,expectedSku);
+    if(matches.length!==1){
+      setError(matches.length?'Duplicate tag. No item was selected.':'No loaded stock has this exact tag.');
+      return;
+    }
+    const match=matches[0];
+    if(match.status!=='on_floor'){setError('That item is not on the floor. No item was selected.');return;}
+    if(!visible.some(item=>item.id===match.id)){setError('That item is outside the selected bin. No item was selected.');return;}
+    if(selected.some(entry=>entry.item.id===match.id)){
+      setExpectedSku('');setNotice('That tag is already selected.');return;
+    }
+    if(selected.length>=countLimit){setError('This spot check already has 12 selected items.');return;}
+    setSelected(rows=>rows.length>=countLimit||rows.some(entry=>entry.item.id===match.id)?rows:[...rows,{item:match}]);
+    setExpectedSku('');setNotice(match.title+' selected; not counted yet.');
   }
   function scan(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');setNotice('');
@@ -102,13 +122,22 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
     {!begun?<fieldset>
       <legend>Expected on-floor items</legend>
       <label style={{display:'grid',gap:space.xs,maxWidth:'100%'}}>Filter expected items by bin
-        <select value={bin} style={{minHeight:44,minWidth:0,maxWidth:'100%'}} onChange={event=>setBin(event.target.value)}>
+        <select value={bin} style={{minHeight:44,minWidth:0,maxWidth:'100%'}} onChange={event=>{setBin(event.target.value);setExpectedSku('');setError('');setNotice('');}}>
           <option value="all">All loaded bins</option>
           {bins.map(code=><option key={code} value={'bin:'+code}>{code}</option>)}
           <option value="unassigned">No bin recorded</option>
           {bin.startsWith('bin:')&&!bins.includes(bin.slice(4))&&<option value={bin}>{bin.slice(4)} (no longer loaded)</option>}
         </select>
       </label>
+      <form onSubmit={selectExpected} aria-label="Select an expected item by tag" style={{display:'grid',gap:space.xs,maxWidth:'100%'}}>
+        <label style={{display:'grid',gap:space.xs,minWidth:0}}>Scan a tag to select an expected item
+          <input required maxLength={48} value={expectedSku} disabled={!canEdit}
+            onChange={event=>setExpectedSku(event.target.value)} autoComplete="off" autoCorrect="off"
+            autoCapitalize="none" spellCheck={false} enterKeyHint="next" style={{minHeight:44,minWidth:0}}/>
+        </label>
+        <button type="submit" style={buttonStyles.secondary} disabled={!canEdit||!expectedSku.trim()}>Select exact tag</button>
+        <small>This chooses what to count. It does not mark the item present.</small>
+      </form>
       <p aria-live="polite">{selected.length} of {countLimit} selected across all bins</p>
       {!eligible.length?<p>No on-floor items are available for a count.</p>:!visible.length&&<p>No loaded on-floor items match this bin.</p>}
       {visible.map(item=><label key={item.id} style={{display:'block'}}>
@@ -124,7 +153,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
           }}/>
         {String(item.data.sku)} · {item.title}
       </label>)}
-      <button type="button" style={buttonStyles.primary} disabled={!canEdit||!selected.length} onClick={()=>{setBegun(true);setNotice('');}}>Begin selected count</button>
+      <button type="button" style={buttonStyles.primary} disabled={!canEdit||!selected.length} onClick={()=>{setBegun(true);setExpectedSku('');setNotice('');setError('');}}>Begin selected count</button>
     </fieldset>:<>
       <form onSubmit={scan}>
         <label>Scan exact count tag <input ref={scanner} maxLength={48} required value={sku} onChange={event=>setSku(event.target.value)}/></label>{' '}

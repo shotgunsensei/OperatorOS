@@ -13,7 +13,8 @@ test('phone manager narrows the expected floor count by bin without losing expli
       import Count from './src/components/industry/ConsignmentCycleCount';
       const stock=(id,title,sku,binCode,status='on_floor')=>({id,title,kind:'stock_item',status,version:2,data:{sku,binCode}});
       const records=[stock('a','Jacket','TAG-A','A-01'),stock('b','Boots','TAG-B','B-01'),
-        stock('u','Scarf','TAG-U',''),stock('s','Sold hat','TAG-S','A-01','sold')];
+        stock('u','Scarf','TAG-U',''),stock('s','Sold hat','TAG-S','A-01','sold'),
+        stock('dup-a','Duplicate A','TAG-DUP','A-01'),stock('dup-b','Duplicate B','TAG-DUP','B-01')];
       window.witness=[];
       createRoot(document.getElementById('root')).render(<Count canEdit ops={{
         records,working:false,create:async record=>{window.witness.push(record);}
@@ -30,7 +31,22 @@ test('phone manager narrows the expected floor count by bin without losing expli
   await bin.selectOption({label:'A-01'});
   await expect(expected.getByRole('checkbox',{name:'TAG-A · Jacket'})).toBeVisible();
   await expect(expected.getByRole('checkbox',{name:/TAG-B|TAG-S|TAG-U/})).toHaveCount(0);
-  await expected.getByRole('checkbox',{name:'TAG-A · Jacket'}).check();
+  const selector=expected.getByRole('textbox',{name:'Scan a tag to select an expected item'});
+  await selector.fill('TAG-B',{timeout:3500});await selector.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('outside the selected bin');
+  await selector.fill('TAG-DUP');await selector.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Duplicate tag');
+  await selector.fill('TAG-S');await selector.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('not on the floor');
+  await expect(expected.getByText('0 of 12 selected across all bins')).toBeVisible();
+  await selector.fill('TAG-A');await selector.press('Enter');
+  await expect(page.getByRole('status')).toContainText('Jacket selected; not counted yet.');
+  await expect(expected.getByRole('checkbox',{name:'TAG-A · Jacket'})).toBeChecked();
+  await expect(selector).toHaveValue('');
+  await expect(selector).toBeFocused();
+  await selector.fill('TAG-A');await selector.press('Enter');
+  await expect(page.getByRole('status')).toContainText('already selected');
+  await expect(expected.getByText('1 of 12 selected across all bins')).toBeVisible();
   await bin.selectOption({label:'B-01'});
   await expect(expected.getByText('1 of 12 selected across all bins')).toBeVisible();
   await expected.getByRole('checkbox',{name:'TAG-B · Boots'}).check();
@@ -41,6 +57,7 @@ test('phone manager narrows the expected floor count by bin without losing expli
   await page.getByRole('button',{name:'Begin selected count'}).click();
   const scanner=page.getByRole('textbox',{name:'Scan exact count tag'});
   await expect(scanner).toBeFocused();
+  await expect(page.getByText(/TAG-A · Jacket · Not checked/)).toBeVisible();
   await scanner.fill('TAG-U');await scanner.press('Enter');
   await expect(page.getByRole('alert')).toContainText('outside this count');
   await scanner.fill('TAG-A');await scanner.press('Enter');
