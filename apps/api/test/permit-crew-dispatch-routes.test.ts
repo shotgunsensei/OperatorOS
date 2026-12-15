@@ -78,9 +78,11 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       const handoff=handoffBase+'/'+assigned.id+'/completion-handoff';
       const offer={action:'offer',requestId:randomUUID(),expectedVersion:acknowledged.version,expectedMilestoneVersion:started.version,
         previousReceiptId:null,workOn:utcDay,reference:'FIELD-RECORD-01'};
-      const first=expectStatus(await call(staff,'POST',handoff,offer),201).receipt;
+      const firstResponse=expectStatus(await call(staff,'POST',handoff,offer),201);
+      const first=firstResponse.receipt;
       assert.equal(first.status,'submitted');
-      assert.deepEqual(expectStatus(await call(staff,'POST',handoff,offer),200).receipt,first);
+      assert.deepEqual(firstResponse,{receipt:first,replayed:false,appointmentId:assigned.id,requestId:offer.requestId});
+      assert.deepEqual(expectStatus(await call(staff,'POST',handoff,offer),200),{...firstResponse,replayed:true});
       expectStatus(await call(unassigned,'GET',handoff),404);
       expectStatus(await call(other,'GET',handoff),404);
       expectStatus(await call(owner,'POST',handoff,{...offer,requestId:randomUUID()}),403);
@@ -97,6 +99,7 @@ test('signed field dispatch serializes cross-job conflicts and preserves exact a
       const results=await Promise.all([call(owner,'POST',handoff,readyCommand),call(owner,'POST',handoff,readyCommand)]);
       assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,201]);
       assert.equal(results[0].json().receipt.id,results[1].json().receipt.id);
+      assert.ok(results.every(row=>row.json().appointmentId===assigned.id&&row.json().requestId===readyCommand.requestId));
       const ready=expectStatus(await call(owner,'GET',handoff),200);
       assert.equal(ready.history.length,4);
       assert.equal(ready.review.status,'ready');

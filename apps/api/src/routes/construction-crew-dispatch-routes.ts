@@ -100,7 +100,7 @@ export function registerConstructionCrewDispatchRoutes(app:FastifyInstance,manag
     if(!p.success||!c.success||!query.safeParse(r.query).success)return invalid(reply);
     try{
       const result=await writeCrewCompletionHandoff(scope(r,p.data.projectId),p.data.id,c.data);
-      return reply.code(result.replayed?200:201).send(result);
+      return reply.code(result.replayed?200:201).send({...result,appointmentId:p.data.id,requestId:c.data.requestId});
     }catch(e){return failure(reply,e);}
   });
   app.post(base+'/:id/replace',{onRequest:noStore,preHandler:write,bodyLimit:4096},async(r,reply)=>{

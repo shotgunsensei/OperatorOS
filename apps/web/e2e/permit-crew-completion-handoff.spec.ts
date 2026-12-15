@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 import { dirname,resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
-for(const manager of [false,true])test('390px exact field-work handoff '+(manager?'review does not mark complete':'offer recovers one lost receipt'),async({page})=>{
+for(const manager of [false,true])test('390px exact field-work handoff '+(manager?'review rejects an unrelated same-version receipt':'offer recovers one lost receipt'),async({page})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:42087';
   const require=createRequire(resolve(web,'package.json'));
   const path='/api/modules/permit-warranty/projects/synthetic-job/crew-dispatch/exact-appointment/completion-handoff';
@@ -34,7 +34,8 @@ for(const manager of [false,true])test('390px exact field-work handoff '+(manage
       {action:'offer',workOn:'2026-12-14',reference:'FIELD-ALCOVE-01',previousReceiptId:null})});
     current??={...source,id:'saved-exact-receipt',status:manager?'ready':'submitted'};
     if(!manager&&attempts.length===1)return route.abort('connectionreset');
-    return route.fulfill({status:attempts.length===1?201:200,json:{receipt:current,replayed:attempts.length>1}});
+    return route.fulfill({status:attempts.length===1?201:200,json:{appointmentId:'exact-appointment',requestId:manager&&attempts.length===1?'different-command':body.requestId,
+      receipt:current,replayed:attempts.length>1}});
   });
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
@@ -46,8 +47,11 @@ for(const manager of [false,true])test('390px exact field-work handoff '+(manage
     await card.getByLabel('Internal disposition').selectOption('ready_for_manager_completion');
     await card.getByRole('checkbox',{name:'I independently reviewed this exact reference.'}).check();
     await card.getByRole('button',{name:'Record internal review'}).click();
+    await expect(card.getByRole('alert')).toContainText('receipt could not be verified');
+    await expect(card.getByRole('status')).toHaveCount(0);
+    await card.getByRole('button',{name:'Retry original handoff'}).click();
     await expect(card.getByRole('status')).toHaveText('Internal review recorded. Complete the milestone separately.');
-    expect(attempts).toHaveLength(1);
+    expect(attempts).toHaveLength(2);expect(attempts[0]).toEqual(attempts[1]);
   }else{
     await card.getByLabel('Actual work date (UTC)').fill('2026-12-14');
     await card.getByLabel('Internal evidence reference').fill('FIELD-ALCOVE-01');

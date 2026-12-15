@@ -59,11 +59,12 @@ export function ConstructionCrewCompletionHandoff({tenantId,path,appointmentId,a
     const scope=channel.current;locked.current=true;
     setPending(true);setError('');setNotice('');setDesk(undefined);
     try{
-      const response=await request<{receipt?:Receipt}>(scope.signal,original);
+      const response=await request<{appointmentId:string;requestId:string;receipt?:Receipt}>(scope.signal,original);
       if(scope.signal.aborted)return;
       const receipt=response.receipt;
       const status=original.action==='offer'?'submitted':original.decision==='ready_for_manager_completion'?'ready':'returned';
-      if(invalidReceipt(receipt)||receipt?.status!==status||receipt.appointmentVersion!==appointmentVersion||
+      if(response.appointmentId!==appointmentId||response.requestId!==original.requestId||
+        invalidReceipt(receipt)||receipt?.status!==status||receipt.appointmentVersion!==appointmentVersion||
         receipt.milestoneVersion!==milestoneVersion)throw new Error('The original handoff receipt could not be verified.');
       setUncertain(undefined);
       setNotice(status==='ready'?'Internal review recorded. Complete the milestone separately.':
