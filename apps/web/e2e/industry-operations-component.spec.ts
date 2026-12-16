@@ -278,13 +278,15 @@ test('property visit agenda separates scheduled work from deadlines and review',
     const url=new URL(route.request().url());
     if(url.hostname!=='industry.invalid')return route.abort();
     if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/private-cases/access')
+      return route.fulfill({json:{portalOnly:false,canReview:true,canRoute:true,followups:true}});
     if(url.pathname==='/api/modules/'+slug+'/industry-operations/today'&&route.request().method()==='PATCH'){
       const body=route.request().postDataJSON();
       received.push(body);
       visit={...visit,version:2,data:{...visit.data,...body.data}};
       return route.fulfill({json:visit});
     }
-    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,records:[
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations')return route.fulfill({json:{nextCursor:null,capabilities:{manager:true},records:[
       {...base,id:'unit',title:'Fictional property',kind:'unit',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}},
       order('past','Earlier visit','scheduled','2026-12-05','2026-12-10'),
       visit,
@@ -471,4 +473,63 @@ test('390px Church manager triages due blockers and opens the exact service with
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await expect(page.getByText('Readiness blocker queue',{exact:true})).toHaveCount(0);
   await expect.poll(()=>requests).toEqual(['GET','GET']);
+});
+
+test('390px Property manager downloads only an exact redacted visit handoff and refuses stale or revoked evidence',async({page})=>{
+  const tenantId='fictional-industry-tenant',slug='hoa-property-management',date='2026-12-06';
+  await page.clock.setFixedTime(new Date(date+'T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  const base={tenantId,version:1,updatedAt:date+'T15:00:00Z'};
+  const unit={...base,id:'hidden-unit-id',kind:'unit',title:'Hidden unit title',status:'active',data:{propertyName:'Example Court',unitCode:'A-12'}};
+  const visit={...base,id:'hidden-work-id',kind:'maintenance',title:'Private order title',status:'scheduled',
+    data:{unitId:unit.id,scheduledDate:date,dueDate:'2026-12-08',category:'plumbing',priority:'urgent',assignee:'Private worker',description:'Private access instructions'}};
+  let manager=true,revision=1,reads=0;
+  const writes:string[]=[];
+  const downloads:string[]=[];
+  page.on('download',d=>downloads.push(d.suggestedFilename()));
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'});
+    if(url.pathname==='/api/modules/'+slug+'/private-cases/access')
+      return route.fulfill({json:{portalOnly:false,canReview:true,canRoute:true,followups:true}});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      if(req.method()!=='GET')writes.push(req.method());
+      expect(req.headers()['x-tenant-id']).toBe(tenantId);
+      reads++;
+      return route.fulfill({json:{nextCursor:null,capabilities:{manager},records:[
+        unit,{...visit,version:revision},{...visit,id:'another-date',data:{...visit.data,scheduledDate:'2026-12-07'}},
+        {...visit,id:'awaiting',status:'awaiting_acceptance'},
+      ]}});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('button',{name:'Visit agenda'}).click();
+  const handoff=page.getByRole('region',{name:'Daily maintenance handoff'});
+  await expect(handoff.getByRole('heading',{name:'Daily maintenance handoff'})).toBeVisible({timeout:5000});
+  await handoff.getByRole('button',{name:'Review scheduled day'}).click();
+  await expect(handoff).toContainText('Example Court / A-12');
+  await expect(handoff).toContainText('1 scheduled visit');
+  expect(reads).toBe(1);
+  const [download]=await Promise.all([page.waitForEvent('download'),handoff.getByRole('button',{name:'Download verified handoff'}).click()]);
+  expect(download.suggestedFilename()).toBe('maintenance-handoff-'+date+'.txt');
+  const parts:Buffer[]=[];
+  for await(const part of await download.createReadStream())parts.push(Buffer.from(part));
+  const body=Buffer.concat(parts).toString('utf8');
+  expect(body).toContain('Example Court / A-12 | Plumbing | Urgent | Due 2026-12-08');
+  expect(body).not.toMatch(/hidden-|Private|2026-12-07|fictional-industry-tenant/);
+  expect(reads).toBe(2);
+  revision=2;
+  await handoff.getByRole('button',{name:'Download verified handoff'}).click();
+  await expect(handoff.getByRole('alert')).toContainText('changed or is no longer available');
+  await expect(handoff.getByRole('button',{name:'Download verified handoff'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Refresh records'}).click();
+  await handoff.getByRole('button',{name:'Review scheduled day'}).click();
+  manager=false;
+  await handoff.getByRole('button',{name:'Download verified handoff'}).click();
+  await expect(handoff.getByRole('alert')).toContainText('changed or is no longer available');
+  expect(writes).toEqual([]);
+  expect(downloads).toEqual(['maintenance-handoff-'+date+'.txt']);
 });
