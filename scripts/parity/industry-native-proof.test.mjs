@@ -5,13 +5,13 @@ import {industryNativeProofCases, industryNativeProofGrep, auditIndustryNativePr
 
 const completed = () => industryNativeProofCases.map(({file, title}) =>
   ({file, title, expectedStatus: 'passed', outcome: 'expected', statuses: ['passed']}));
-test('the twenty-one declared native browser cases point to exact tracked fixture titles', () => {
+test('the twenty-two declared native browser cases point to exact tracked fixture titles', () => {
   const pattern = new RegExp(industryNativeProofGrep);
-  assert.equal(industryNativeProofCases.length, 21);
+  assert.equal(industryNativeProofCases.length, 22);
   const ids = new Set(industryNativeProofCases.map(({id}) => id));
-  assert.equal(ids.size, 21);
+  assert.equal(ids.size, 22);
   for (const id of ['church', 'consignment', 'food-truck', 'permit-warranty', 'pet', 'hoa', 'shared-sign-in',
-    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'permit-project-site-search', 'consignment-current-holds', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-care-sealed-restart']) assert.ok(ids.has(id), id);
+    'church-volunteer-handoff', 'consignment-clerk-return', 'pet-care-handoff', 'permit-proof-return', 'consignment-mapped-receipt', 'pet-dispatch-booking-version', 'pet-agenda-date-navigation', 'pet-agenda-seven-days', 'permit-project-site-search', 'consignment-current-holds', 'church-saved-location-schedule', 'pet-first-visit', 'pet-first-visit-household-choice', 'pet-care-sealed-restart', 'pet-booked-handoff-recovery']) assert.ok(ids.has(id), id);
   for (const {file, title} of industryNativeProofCases) {
     const body = readFileSync(new URL('../../apps/web/e2e/' + file, import.meta.url), 'utf8');
     assert.ok(body.includes("test('" + title + "'") || body.includes('test("' + title + '"'), file);
@@ -43,11 +43,19 @@ test('native acceptance uses a complete, duplicate-free split below the real sha
   assert.deepEqual([...new Set(ids)].sort(),industryNativeProofCases.map(({id})=>id).sort());
   assert.equal(industryNativeProofGroups.length,3);
   assert.equal(nativeProofGroup('sealed-visit-restart').ordinal,3);
-  assert.equal(nativeProofGroup('sealed-visit-restart').authentications,2);
-  assert.deepEqual(nativeProofGroup('sealed-visit-restart').ids,['pet-care-sealed-restart']);
+  assert.equal(nativeProofGroup('sealed-visit-restart').authentications,4);
+  assert.deepEqual(nativeProofGroup('sealed-visit-restart').ids,['pet-care-sealed-restart','pet-booked-handoff-recovery']);
   for(const group of industryNativeProofGroups)assert.ok(group.authentications<=8,group.id);
   const receiptGroup = industryNativeProofGroups.find(group => group.ids.includes('consignment-mapped-receipt'));
   assert.equal(receiptGroup?.id,'inspection-care-property');
   assert.equal(receiptGroup?.authentications,8);
   assert.ok(receiptGroup?.ids.includes('pet-dispatch-booking-version'));
+});
+
+
+test('the two-actor Pet handoff uses the isolated database only, not the shared browser run',()=>{
+  const runner=readFileSync(new URL('./run-browser-tests.mjs',import.meta.url),'utf8');
+  assert.doesNotMatch(runner,/['"]e2e\/pet-booked-handoff-exact-host\.spec\.ts['"]/);
+  const moved=industryNativeProofCases.filter(row=>row.file==='pet-booked-handoff-exact-host.spec.ts');
+  assert.deepEqual(moved.map(row=>row.id),['pet-booked-handoff-recovery']);
 });

@@ -49,11 +49,11 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
   const clear=()=>{request.current?.abort();setReport(null);setEditing(null);};
   function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(station)void run(load);}
   // Use the server’s station-local service order, not a device-local re-sort.
-  const next=report?.entries.find(row=>row.status==='unreviewed'&&row.window&&Number.isSafeInteger(row.planRevision)&&
+  const next=report?.entries.find(row=>row.status==='unreviewed'&&row.window&&row.candidateMenuId&&Number.isSafeInteger(row.planRevision)&&
     row.planRevision>0&&report.entries.filter(entry=>entry.stopId===row.stopId).length===1);
   function openNext(){
-    if(!report||!next?.window||editing||working.current)return;
-    const {stopId,planRevision,window}=next;
+    if(!report||!next?.window||!next.candidateMenuId||editing||working.current)return;
+    const {stopId,planRevision,window,candidateMenuId}=next;
     const stationId=report.stationId;
     void run(async()=>{
       request.current?.abort();
@@ -61,7 +61,7 @@ export default function FoodTruckUpcomingStopMenus({tenant}:{tenant:string}){
       try{
         const current=await api.reviewStopPickupMenu(tenant,stopId,stationId,ac.signal);
         if(ac.signal.aborted)return;
-        if(current.status!=='candidate'||!current.menu||current.planRevision!==planRevision||
+        if(current.status!=='candidate'||current.menu?.id!==candidateMenuId||current.planRevision!==planRevision||
           current.windowStart!==window.start||current.windowEnd!==window.end){
           throw new Error('This stop changed before review. Compare station menus again.');
         }

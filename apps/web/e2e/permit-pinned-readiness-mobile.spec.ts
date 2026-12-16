@@ -11,8 +11,7 @@ const path='/api/modules/permit-warranty/projects/job-a/inspections/inspection-a
 const pin={id:'correction-a',version:2};
 test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
 
-test('pinned reinspection withholds changed or foreign repair and never auto-signs',async({page})=>{
-  const bundle=await build({
+const readinessBundle=()=>build({
     stdin:{resolveDir:web,loader:'tsx',contents:`
       import React from 'react';
       import {createRoot} from 'react-dom/client';
@@ -25,6 +24,9 @@ test('pinned reinspection withholds changed or foreign repair and never auto-sig
     define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
     alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))},
   });
+
+test('pinned reinspection withholds changed or foreign repair and never auto-signs',async({page})=>{
+  const bundle=await readinessBundle();
   const requests:string[]=[];
   let mode:'exact'|'newer'|'other'|'forbidden'|'signed'|'withdrawn'='exact';
   const receipt={id:'signed-readiness',reviewedAt:'2026-12-12T02:30:00Z',note:'Synthetic review',proofReference:'SYN-EXACT-PROOF'};
@@ -82,4 +84,59 @@ test('pinned reinspection withholds changed or foreign repair and never auto-sig
   await page.getByText('Previous readiness reviews (1)').click();
   await expect(page.getByText(/Withdrawn · original review retained.*SYN-EXACT-PROOF/)).toBeVisible();
   expect(requests).toEqual(['GET','GET','GET','GET','GET','WITHDRAW','GET']);
+});
+
+
+for(const mode of ['exact','foreign','superseded','lost'] as const)test('Permit phone confirms only a current exact readiness signature ('+mode+')',async({page})=>{
+  const bundle=await readinessBundle();
+  const scope={projectId:'job-a',inspectionId:'inspection-a'};
+  const sha256='a'.repeat(64);
+  const proof={id:'proof-a',version:3,reference:'SYN-EXACT-PROOF',date:'2026-12-12',detail:'Synthetic'};
+  const failure={id:'failure-a',version:1,reference:'SYN-FAILURE',date:'2026-12-11',detail:'Synthetic'};
+  const receipt={id:'signed-readiness',...scope,sourceSha256:sha256,failureId:failure.id,
+    assignmentId:pin.id,assignmentVersion:pin.version,proofId:proof.id,proofVersion:proof.version,proofReference:proof.reference,
+    reviewedAt:'2026-12-12T02:30:00Z',note:'Reviewed exact work evidence.',failureScope:true,proofMatches:true,correctionAddressed:true};
+  let posted=false;
+  const requests:string[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==host)return route.abort();
+    if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main id="root"></main></body></html>'});
+    expect(url.pathname).toBe(path);
+    expect(req.headers()['x-tenant-id']).toBe(tenant);
+    requests.push(req.method());
+    if(req.method()==='POST'){
+      expect(posted).toBe(false);
+      posted=true;
+      expect(req.postDataJSON()).toEqual({requestId:expect.any(String),expectedSha256:sha256,
+        checks:{failureScope:true,proofMatches:true,correctionAddressed:true},note:receipt.note});
+      if(mode==='lost')return route.abort('connectionreset');
+      return route.fulfill({status:201,json:{receipt:mode==='foreign'?{...receipt,inspectionId:'inspection-b'}:receipt,replayed:false}});
+    }
+    const current=posted&&mode!=='superseded'&&mode!=='foreign'?receipt:null;
+    return route.fulfill({json:{state:'reviewable',sha256:posted&&mode==='superseded'?'b'.repeat(64):sha256,
+      failure,current,history:posted&&mode!=='foreign'?[receipt]:[],proof,
+      assignment:{...pin,instructions:'Synthetic exact repair'}}});
+  });
+  await page.goto(host+'/fixture');
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const sign=page.getByRole('button',{name:'Sign exact internal review'});
+  await expect(sign).toBeVisible();
+  for(const box of await page.getByRole('checkbox').all())await box.check();
+  await page.getByLabel('Supervisor review note').fill(receipt.note);
+  await sign.click();
+  if(mode==='exact'){
+    await expect(page.getByRole('status')).toContainText('Internal review recorded');
+    await expect(sign).toHaveCount(0);
+  }else{
+    await expect(page.getByRole('alert')).toContainText('Your readiness signature was not confirmed');
+    await expect(page.getByText(/Internal review recorded at/)).toHaveCount(0);
+    if(mode==='lost'){
+      await expect(page.getByText('An independent manager signed the current internal source.')).toBeVisible();
+      await expect(sign).toHaveCount(0);
+    }
+    if(mode==='superseded')await expect(page.getByLabel('Supervisor review note')).toHaveValue('');
+  }
+  expect(requests).toEqual(['GET','POST','GET']);
 });

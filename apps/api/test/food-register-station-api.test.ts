@@ -1825,8 +1825,11 @@ test('station cash keeps accepted tickets intact across sold-out, restock and cl
     check(await call('GET',menuReviewPath,outsider,undefined,outsider.currentTenantId),404);
     const preview=check(await call('GET',upcomingPath,manager),200);
     assert.equal(preview.stationId,s);
-    assert.deepEqual(preview.entries.map((x:{stopId:string;status:string;menu:unknown})=>[x.stopId,x.status,x.menu]),
-      [[capacityStop,'unreviewed',null]]);
+    assert.deepEqual(preview.entries.map((x:{stopId:string;status:string;menu:unknown;candidateMenuId?:string})=>
+      [x.stopId,x.status,x.menu,x.candidateMenuId]),[[capacityStop,'unreviewed',null,capacityFitMenu]]);
+    assert.equal(preview.entries[0].window.start,menuCandidate.windowStart);
+    assert.equal(preview.entries[0].window.end,menuCandidate.windowEnd);
+    assert.equal(preview.entries[0].planRevision,menuCandidate.planRevision);
     check(await call('GET',upcomingPath,cashier),403);
     check(await call('GET',upcomingPath,outsider,undefined,outsider.currentTenantId),404);
     check(await call('GET',spot+'/upcoming-stop-menus?from=2090-10-01&to=2090-11-10',manager),400);

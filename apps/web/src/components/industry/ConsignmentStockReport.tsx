@@ -27,13 +27,14 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
   const [busy,setBusy]=useState(false);
   const [filter,setFilter]=useState<typeof outcomeOptions[number]>('All sources');
   const [lookup,setLookup]=useState('');
+  const [bin,setBin]=useState('all');
   const [page,setPage]=useState(0);
   const request=useRef<AbortController|null>(null);
   const today=new Date().toISOString().slice(0,10);
   const recent=new Date(Date.now()-29*86_400_000).toISOString().slice(0,10);
   useEffect(()=>()=>request.current?.abort(),[]);
   async function load(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);
+    event.preventDefault();setReport(null);setError('');setBusy(true);setPage(0);setBin('all');
     request.current?.abort();
     const ctl=new AbortController();
     request.current=ctl;
@@ -78,7 +79,10 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
     finally{if(!ctl.signal.aborted)setBusy(false);}
   }
   const search=lookup.trim().toLowerCase();
-  const sources=(report?.lines??[]).filter(row=>
+  const rows=report?.lines??[];
+  const bins=Array.from(new Set(rows.flatMap(row=>row.bin?[row.bin]:[]))).sort((a,b)=>a.localeCompare(b,'en-US'));
+  const sources=rows.filter(row=>
+    (bin==='all'||(bin==='none'?!row.bin:bin==='bin:'+row.bin))&&
     (filter==='All sources'||filter==='Current aging'&&Boolean(row.ageBucket)||filter==='Floor items 60+ days'&&isAgedFloor(row)||filter==='Intake cohort'&&row.inCohort||
       filter==='Unresolved'&&row.outcome==='Unresolved')&&
     (!search||[row.id,row.title,row.sku,row.bin].some(value=>value?.toLowerCase().includes(search))));
@@ -120,6 +124,12 @@ export default function ConsignmentStockReport({tenantId,consignors,onReviewMark
         <label>Show source records <select value={filter} disabled={busy} onChange={event=>{setFilter(event.target.value as typeof filter);setPage(0);}}>
           {outcomeOptions.map(option=><option key={option}>{option}</option>)}
         </select></label>
+        <label>Recorded stock bin <select value={bin} disabled={busy}
+          onChange={event=>{setBin(event.target.value);setPage(0);}} style={{minHeight:44,maxWidth:'100%'}}>
+          <option value="all">All recorded bins</option><option value="none">No bin recorded</option>
+          {bins.map(label=><option key={label} value={'bin:'+label}>{label}</option>)}
+        </select></label>
+        {bin!=='all'&&<small>Matches the current or last recorded bin in this snapshot. Report totals are unchanged.</small>}
         <label>Find source by item, tag, bin or ID <input type="search" value={lookup} disabled={busy} onChange={event=>{setLookup(event.target.value);setPage(0);}}/></label>
         {filter==='Floor items 60+ days'&&<p>Oldest recorded intake first. Held and sold stock is excluded. Reviewing never changes prices.</p>}
         {!sources.length&&<p>No source records match this view.</p>}

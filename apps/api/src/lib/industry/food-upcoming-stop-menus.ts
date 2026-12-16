@@ -50,7 +50,10 @@ export async function readUpcomingStopMenus(s:Scope,q:Query){
         entries.push({...basic,status:review.status==='reviewed'||review.status==='candidate'?'schedule_changed' as const:review.status,window,menu:null});
         continue;
       }
-      if(review.status==='candidate'){entries.push({...basic,status:'unreviewed' as const,window,menu:null});continue;}
+      if(review.status==='candidate'){
+        // Manager-only binding for the next-stop shortcut; never project unreviewed menu details here.
+        entries.push({...basic,status:'unreviewed' as const,window,menu:null,candidateMenuId:review.menu.id});continue;
+      }
       const label=(await tx.execute<{label:string|null}>(sql`SELECT definition->>'label' AS label FROM food_register_menus
         WHERE tenant_id=${s.tenant} AND station_id=${s.station} AND id=${review.menu.id}`)).rows[0]?.label;
       if(!label){entries.push({...basic,status:'schedule_changed' as const,window:null,menu:null});continue;}
