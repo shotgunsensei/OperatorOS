@@ -618,6 +618,12 @@ test('manager filters consignor stock and downloads the exact local CSV with a p
 
 test('manager runs the phone stock report and drills into unresolved and receipt-linked evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});
+ let stockReportReads=0;
+ const writes:string[]=[];
+ page.on('request',request=>{
+   if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/modules/consignment/industry-operations/stock-report')stockReportReads++;
+   if(['POST','PATCH','PUT','DELETE'].includes(request.method()))writes.push(request.method());
+ });
  await start(page,'stock-report',[]);
  await page.getByRole('button',{name:'Stock report',exact:true}).click();
  const report=page.getByRole('region',{name:'Stock aging and sell-through',exact:true});
@@ -628,6 +634,14 @@ test('manager runs the phone stock report and drills into unresolved and receipt
  await expect(report.getByRole('region',{name:'Aging totals'}).getByText('0 to 29 days: 1',{exact:true})).toBeVisible();
  await expect(report.getByRole('region',{name:'Sell-through totals'}).getByText('Sell-through unavailable until unresolved evidence is reviewed.')).toBeVisible();
  const sources=report.getByRole('region',{name:'Report stock sources'});
+ const bin=sources.getByRole('combobox',{name:'Recorded stock bin'});
+ await bin.selectOption({label:'SHOP/A1'},{timeout:2000});
+ await expect(sources.locator('summary')).toHaveText(['REPORT-LAMP · Desk Lamp · Unsold active']);
+ await bin.selectOption({label:'No bin recorded'});
+ await expect(sources.locator('summary')).toHaveText(['REPORT-DESK · Desk · Verified sold','REPORT-VASE · Vase · Unresolved']);
+ await bin.selectOption({label:'All recorded bins'});
+ expect(stockReportReads).toBe(1);
+ expect(writes).toEqual([]);
  await sources.getByRole('combobox',{name:'Show source records'}).selectOption('Unresolved');
  await expect(sources.getByText(/REPORT-DESK · Desk/)).toHaveCount(0);
  await sources.getByText('REPORT-VASE · Vase · Unresolved',{exact:true}).click();
