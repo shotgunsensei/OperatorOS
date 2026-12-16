@@ -4,9 +4,11 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 
-type Ref={reference:string;date:string;detail:string};
+type Ref={id:string;version:number;reference:string;date:string;detail:string};
 type Withdrawal={id:string;originalReceiptId:string;withdrawnAt:string;reasonCode:string};
-type Receipt={id:string;reviewedAt:string;note:string;proofReference:string;withdrawal?:Withdrawal};
+type Receipt={id:string;reviewedAt:string;note:string;proofReference:string;withdrawal?:Withdrawal;
+  projectId:string;inspectionId:string;sourceSha256:string;failureId:string;assignmentId:string;assignmentVersion:number;
+  proofId:string;proofVersion:number;failureScope:boolean;proofMatches:boolean;correctionAddressed:boolean};
 type CorrectionTarget={id:string;version:number};
 type Preview={state:string;sha256:string|null;failure:Ref|null;proof:Ref|null;assignment:({instructions:string}&CorrectionTarget)|null;
   current:Receipt|null;withdrawal?:Withdrawal;history:Receipt[]};
@@ -28,6 +30,7 @@ export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId
   const pending=useRef<{id:string;key:string}>();
   const withdrawPending=useRef<{id:string;key:string}>();
   const withdrawFlight=useRef<AbortController>();
+  const signFlight=useRef<AbortController>();
   const [withdrawError,setWithdrawError]=useState('');
   const busy=useRef(false);
   const panel=useRef<HTMLDetailsElement>(null);
@@ -44,7 +47,8 @@ export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId
   const url='/api/modules/permit-warranty/projects/'+encodeURIComponent(projectId)+'/inspections/'+encodeURIComponent(inspectionId)+'/internal-readiness';
   useEffect(()=>{
     setWithdrawError('');
-    return ()=>withdrawFlight.current?.abort();
+    setMessage('');
+    return ()=>{withdrawFlight.current?.abort();signFlight.current?.abort();};
   },[url,tenantId,target,opened]);
   async function api<T>(options:RequestInit={},suffix=''):Promise<T>{
     if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the inspection.');
@@ -69,15 +73,41 @@ export function ConstructionInspectionReadiness({tenantId,projectId,inspectionId
     const checks={failureScope:form.has('failureScope'),proofMatches:form.has('proofMatches'),correctionAddressed:form.has('correctionAddressed')};
     if(Object.values(checks).some(value=>!value))return;
     const input={expectedSha256:review.sha256,checks,note};
-    const key=JSON.stringify(input);
+    const key=JSON.stringify([tenantId,projectId,inspectionId,input]);
     if(pending.current?.key!==key)pending.current={id:crypto.randomUUID(),key};
-    busy.current=true;setWorking(true);setError('');setMessage('');
+    const requestId=pending.current.id,ctrl=new AbortController();signFlight.current=ctrl;
+    const matches=(r:Receipt|undefined|null)=>!!r&&typeof r.id==='string'&&r.id.length>0&&
+      typeof r.reviewedAt==='string'&&Number.isFinite(Date.parse(r.reviewedAt))&&!r.withdrawal&&
+      r.projectId===projectId&&r.inspectionId===inspectionId&&r.sourceSha256===input.expectedSha256&&
+      !!review.failure&&r.failureId===review.failure.id&&!!review.assignment&&r.assignmentId===review.assignment.id&&
+      r.assignmentVersion===review.assignment.version&&!!review.proof&&r.proofId===review.proof.id&&
+      r.proofVersion===review.proof.version&&r.proofReference===review.proof.reference&&
+      r.note===input.note&&r.failureScope===true&&r.proofMatches===true&&r.correctionAddressed===true;
+    busy.current=true;setWorking(true);setError('');setWithdrawError('');setMessage('');setLoaded(undefined);
+    let returned:Receipt|undefined;
     try{
-      const r=await api<{receipt:Receipt}>({method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
-      pending.current=undefined;setMessage('Internal review recorded at '+r.receipt.reviewedAt+'. No authority action was taken.');
-      setSeq(n=>n+1);
-    }catch(err){setError(err instanceof Error?err.message:'Could not confirm the review. Reload or retry the same request.');}
-    finally{busy.current=false;setWorking(false);}
+      try{
+        const response=await api<{receipt:Receipt}>({method:'POST',body:JSON.stringify({...input,requestId}),signal:ctrl.signal});
+        returned=response?.receipt;
+      }catch{/* A lost response may mean the review was saved. Never replay a write from here. */}
+      if(ctrl.signal.aborted)return;
+      const fresh=await api<Preview>({signal:ctrl.signal});
+      if(ctrl.signal.aborted)return;
+      // Without the original exact receipt we cannot attribute a same-source signature to this request.
+      setLoaded({value:fresh,target});
+      if(!returned||!matches(returned)||fresh.state!=='reviewable'||fresh.sha256!==input.expectedSha256||fresh.withdrawal||
+        fresh.failure?.id!==returned.failureId||fresh.assignment?.id!==returned.assignmentId||
+        fresh.assignment?.version!==returned.assignmentVersion||fresh.proof?.id!==returned.proofId||
+        fresh.proof?.version!==returned.proofVersion||fresh.proof?.reference!==returned.proofReference||
+        !matches(fresh.current)||fresh.current?.id!==returned.id||fresh.current.reviewedAt!==returned.reviewedAt)
+        throw new Error('Signature was not confirmed as current.');
+      pending.current=undefined;
+      setMessage('Internal review recorded at '+returned.reviewedAt+'. No authority action was taken.');
+    }catch{
+      if(!ctrl.signal.aborted)setError('Your readiness signature was not confirmed as current. Review the latest evidence before relying on it.');
+    }finally{
+      if(signFlight.current===ctrl){signFlight.current=undefined;busy.current=false;setWorking(false);}
+    }
   }
   async function withdraw(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
