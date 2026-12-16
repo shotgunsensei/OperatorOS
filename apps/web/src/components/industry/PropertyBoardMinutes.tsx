@@ -16,7 +16,10 @@ type Version={boardCloseBundleAvailable?:true;meetingId:string;meetingOn:string;
   correctionReason:string|null;supersedesRevision:number|null;digest:string;signedAt:string|null};
 type Status={current:Version;canSign:boolean;history:Array<{revision:number;signedAt:string|null;supersedesRevision:number|null}>};
 type Draft={meetingOn:string;title:string;expectedRevision:number|null;correctionReason:string|null;items:Item[]};
-type Pending={id:string;path:string;body:unknown;kind:'draft'|'sign'};
+type Pending={id:string;path:string}&(
+  {kind:'draft';body:Draft}|
+  {kind:'sign';body:{digest:string;historicalRecordConfirmed:true};revision:number;draftId:string;meetingOn:string}
+);
 const errors:Record<number,string>={400:'Check the agenda fields.',401:'Sign in again.',403:'Current HOA manager access is required.',
   404:'This meeting is not available.',409:'This version changed, is incomplete, or requires another eligible manager. Reload the meeting before retrying.'};
 class BoardError extends Error{constructor(readonly status:number){super(errors[status]??'Could not confirm the operation.');}}
@@ -88,6 +91,10 @@ function Desk({tenantId}:{tenantId:string}){
       try{
         const result=await request<Version>(tenantId,draft.path,signal,draft.body);
         if(signal.aborted)return;
+        // A successful status alone does not mean this reviewed revision was signed.
+        if(draft.kind==='sign'&&(!result||result.meetingId!==draft.id||result.meetingOn!==draft.meetingOn||
+          result.revision!==draft.revision||result.draftId!==draft.draftId||result.digest!==draft.body.digest||
+          typeof result.signedAt!=='string'||!Number.isFinite(Date.parse(result.signedAt))))throw new Error('Unverified minutes signature');
         pending.current=null;setRetry(null);setEditing(false);setItems([]);setHistoric(null);setStatus(null);setStale(null);
         setMeetings(list=>list.some(m=>m.id===result.meetingId)?list:[{id:result.meetingId,title:result.title,meetingOn:result.meetingOn},...list]);
         setMessage(draft.kind==='sign'?'Minutes signed. Prior versions are preserved.':'Frozen draft version '+result.revision+' saved.');
@@ -118,7 +125,8 @@ function Desk({tenantId}:{tenantId:string}){
     event.preventDefault();
     if(pending.current||stale||!status?.canSign||new FormData(event.currentTarget).get('historical')!=='on')return;
     store({id:version.meetingId,path:ref(version.meetingId)+'/revisions/'+version.revision+'/sign',
-      body:{digest:version.digest,historicalRecordConfirmed:true},kind:'sign'});
+      body:{digest:version.digest,historicalRecordConfirmed:true},kind:'sign',revision:version.revision,
+      draftId:version.draftId,meetingOn:version.meetingOn});
   }
   const locked=busy||Boolean(retry);
   const current=status?.current;

@@ -1,3 +1,8 @@
+## 2026-12-16 - HOA board minutes verify the exact signature response
+
+- The board desk shows success only for a signed response matching the reviewed meeting, date, draft, revision and digest. An ambiguous success response keeps the original review and offers a deliberate retry of the same sign-off. No automatic repeat, authority change, notices, or changes to earlier minutes.
+- Evidence: routed 390px minutes and close bundle fixtures 2/2 (red showed success despite a mismatched digest); signed disposable PostgreSQL board-minutes suite 1/1 including independent signatures/replay and supersession; web types, scoped lint, diff and native witness registration 4/4. No schema, API or deployment change.
+
 ## 2026-12-16 - Pet managers verify the graduation in the evidence card
 
 - Replace the native browser prompt with an inline confirmation that names the exact pet and class in the evidence card. Opening or cancelling does not write. Approval uses the displayed draft’s current version and depends on the existing server recheck for completed attendance and the independently approved goal. An updated record cannot carry over an old confirmation, and no household notice or certificate is created.

@@ -1,3 +1,7 @@
+## 2026-12-16 - HOA board minutes sign-off stays tied to reviewed evidence
+
+- The private manager workflow checks the exact reviewed snapshot identity before reporting a signature. If a success response is ambiguous, staff can retry the same server-idempotent sign-off without rebasing the decision. Routed phone and signed disposable database checks passed; not deployed.
+
 ## 2026-12-16 - Pet class graduation has an in-context approval
 
 - In the private graduation workflow a manager reviews the named pet and course on the existing exact evidence before locking it. Cancellation leaves the draft alone, and the existing signed server checks still decide whether it can be approved. Phone and disposable database checks passed; not deployed.

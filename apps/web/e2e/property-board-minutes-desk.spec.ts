@@ -54,6 +54,7 @@ test('390px board desk records an accountable action and independently signs exa
   let state:Record<string,unknown>|null=null;
   let independent=false;
   let signatures=0;
+  const signWrites:unknown[]=[];
   await installBundle(context,({path,method,body,headers})=>{
     expect(headers['x-tenant-id']).toBe(tenantId);
     if(path==='/action-owners')return {status:200,body:{owners:[owner]}};
@@ -71,8 +72,12 @@ test('390px board desk records an accountable action and independently signs exa
     if(method==='PUT'&&path.endsWith('/sign')&&state){
       expect(independent).toBe(true);
       expect(body).toEqual({digest:state.digest,historicalRecordConfirmed:true});
-      signatures++;
-      state={...state,signedAt:'2026-12-13T04:30:00.000Z'};
+      signWrites.push({path,body});
+      if(!state.signedAt) {
+        signatures++;
+        state={...state,signedAt:'2026-12-13T04:30:00.000Z'};
+        return {status:200,body:{...state,digest:'b'.repeat(64)}};
+      }
       return {status:200,body:state};
     }
     if(method==='GET'&&state&&path==='/'+state.meetingId){
@@ -101,7 +106,14 @@ test('390px board desk records an accountable action and independently signs exa
   await expect(page.getByRole('region',{name:'Current minutes'})).toContainText('Synthetic Board Officer');
   await page.getByRole('checkbox',{name:/I independently reviewed/}).check();
   await page.getByRole('button',{name:'Sign this exact version',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the operation.',{timeout:3500});
+  await expect(page.getByRole('region',{name:'Current minutes'})).toContainText('Draft minutes');
+  await expect(page.getByText('Minutes signed. Prior versions are preserved.',{exact:true})).toHaveCount(0);
+  expect(signWrites).toHaveLength(1);
+  await page.getByRole('button',{name:'Retry the same sign-off',exact:true}).click();
   await expect(page.getByRole('region',{name:'Current minutes'})).toContainText('Signed minutes');
+  expect(signWrites).toHaveLength(2);
+  expect(signWrites[1]).toEqual(signWrites[0]);
   await expect(page.getByRole('button',{name:'Draft a correction',exact:true})).toBeVisible();
   expect(signatures).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
