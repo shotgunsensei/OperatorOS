@@ -19,6 +19,7 @@ import ConsignmentCheckoutRecovery,{type CheckoutRecoveryAttempt} from './Consig
 import ConsignmentCheckoutLineReturn from './ConsignmentCheckoutLineReturn';
 import ConsignmentCustodyTerms,{FrozenCustodyTerms} from './ConsignmentCustodyTerms';
 import ConsignmentCashShift from './ConsignmentCashShift';
+import ConsignmentCheckoutTagScanner from './ConsignmentCheckoutTagScanner';
 import ConsignmentStoreCredit from './ConsignmentStoreCredit';
 import ConsignmentDrawerReview from './ConsignmentDrawerReview';
 import { useIndustryRecords } from './useIndustryRecords';
@@ -265,13 +266,24 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
   const cashPreviewReady=basketReady&&canEdit&&basket.every(r=>r.tenantId===tenantId&&
     typeof r.data.askingPriceCents==='number'&&Number.isInteger(r.data.askingPriceCents)&&r.data.askingPriceCents>=1&&r.data.askingPriceCents<=99_999_999);
   async function addToCheckout(record:typeof stock[number]){
-    if(!canEdit||pendingCheckout||basketIds.includes(record.id)||basketIds.length>=8)return;
+    if(!canEdit||pendingCheckout||basketIds.includes(record.id)||basketIds.length>=8||
+      record.tenantId!==tenantId||getActiveTenantId()!==tenantId)return false;
     setFormError('');
     try{
-      if(record.status==='on_floor')await ops.update(record,{status:'held'});
+      if(record.status==='on_floor'){
+        const saved=await ops.update(record,{status:'held'});
+        if(saved.id!==record.id||saved.kind!=='stock_item'||saved.version!==record.version+1||
+          saved.status!=='held'||saved.data.heldByMe!==true||typeof saved.data.holdUntil!=='string'||
+          !(Date.parse(saved.data.holdUntil)>Date.now())||saved.data.sku!==record.data.sku||
+          saved.data.askingPriceCents!==record.data.askingPriceCents||saved.title!==record.title){
+          ops.reload();
+          throw new Error('Could not verify the original hold. Check refreshed stock before adding it.');
+        }
+      }
       else if(record.status!=='held'||record.data.heldByMe!==true||holdExpired(record))throw new Error('Only available or active held items can be added.');
       setBasketIds(ids=>ids.includes(record.id)?ids:[...ids,record.id]);
-    }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');}
+      return true;
+    }catch(e){setFormError(e instanceof Error?e.message:'The item could not be added. Refresh records before retrying.');return false;}
   }
   async function releaseFromCheckout(record:typeof stock[number]){
     if(!canEdit||pendingCheckout)return;
@@ -503,8 +515,10 @@ export default function ConsignmentOperations({tenantId,canWrite}:{tenantId:stri
       <section style={panel} aria-label="Recorded tender checkout">
         {canWrite&&<ConsignmentCashShift key={tenantId} tenantId={tenantId} canEdit={canEdit} setActive={setCashShift}/>}
         <h2 style={{margin:0}}>Scan and stage a basket</h2>
-        <p>Scan an exact SKU in Inventory, then hold and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
-        <button type="button" style={buttonStyles.secondary} onClick={()=>setTab('Inventory')}>Open inventory scanner</button>
+        <p>Find an exact tag, review the item, and add up to eight items. Each stays held for 15 minutes. This checkout only records an already accepted full external tender. It does not authorize, charge, collect tax, or pay anyone.</p>
+        {canWrite&&!pendingCheckout&&<ConsignmentCheckoutTagScanner key={tenantId} tenantId={tenantId} stock={stock}
+          basketIds={basketIds} canEdit={canEdit} onAdd={addToCheckout}/>}
+        <button type="button" style={buttonStyles.secondary} onClick={()=>goCounter('scan')}>Open inventory scanner</button>
         {!basket.length&&<p>No items in this basket. Existing holds can be re-added from Inventory.</p>}
         <ul style={{margin:0,padding:0,listStyle:'none',display:'grid',gap:space.sm}}>
           {basket.map(r=><li key={r.id} style={panel}><strong>{r.title}</strong>
