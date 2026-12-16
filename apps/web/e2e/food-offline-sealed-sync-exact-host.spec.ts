@@ -183,7 +183,19 @@ test('Food Truck exact-host sealed offline cash retry preserves the original bat
       await launcher.getByRole('combobox',{name:'Menu item'}).selectOption('tea');
       await launcher.getByRole('button',{name:'Quote test sale'}).click();
       await expect(launcher.getByText('Total $2.50',{exact:true})).toBeVisible();
-      await launcher.getByLabel('Test cash tendered (USD)',{exact:true}).fill('3.00');
+      await launcher.getByLabel('Quantity',{exact:true}).fill('2');
+      await expect(launcher.getByText('Total $2.50',{exact:true})).toHaveCount(0);
+      await launcher.getByLabel('Quantity',{exact:true}).fill('1');
+      const tender=launcher.getByLabel('Test cash tendered (USD)',{exact:true});
+      await tender.fill('2.00');
+      await launcher.getByRole('button',{name:'Prepare to collect test cash'}).click();
+      await expect(launcher.getByRole('alert')).toHaveText('Test cash is $0.50 short of the $2.50 total. Do not collect yet.');
+      await expect(launcher.getByRole('button',{name:'Confirm test cash received'})).toHaveCount(0);
+      expect(await launcher.evaluate(({scope})=>{
+        const {foodPilot}=globalThis as unknown as {foodPilot:Pilot};
+        return foodPilot.inspectOfflineRegister(scope);
+      },{scope})).toEqual({state:'active',orderIds:[]});
+      await tender.fill('3.00');
       await launcher.getByRole('button',{name:'Prepare to collect test cash'}).click();
       await expect(launcher.getByText('Collect test cash $3.00 and give $0.50 change.')).toBeVisible();
       await launcher.getByRole('button',{name:'Confirm test cash received'}).click();

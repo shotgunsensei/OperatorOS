@@ -86,6 +86,10 @@ function mount(root:HTMLElement) {
   function renderEntry(current:Scope,menu:Choice) {
     const form=element('form'),items=element('select'),variants=element('select'),choices=element('fieldset');
     const cash=element('input'),quantity=element('input'),total=element('output');
+    let cartRevision=0;
+    form.addEventListener('input',event=>{
+      if(event.target!==cash){cartRevision++;total.textContent='';}
+    });
     const available=menu.definition.items.filter(item=>!menu.soldOutItemIds.includes(item.id));
     items.append(option('','Choose an item'));
     for(const item of available)items.append(option(item.id,item.name));
@@ -109,14 +113,29 @@ function mount(root:HTMLElement) {
     const selection=()=>({tipCents:0,lines:[{itemId:items.value,variantId:variants.value,
       quantity:Number(quantity.value),modifierIds:[...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.value)}]});
     form.append(label('Menu item',items),label('Size',variants),label('Quantity',quantity),choices,
-      act('Quote test sale',async()=>{total.textContent='Total '+money((await quoteOfflineRegisterSale(current,selection())).totalCents);}),
+      act('Quote test sale',async()=>{
+        const revision=cartRevision;
+        const quote=await quoteOfflineRegisterSale(current,selection());
+        if(revision===cartRevision)total.textContent='Total '+money(quote.totalCents);
+      }),
       total,label('Test cash tendered (USD)',cash),act('Prepare to collect test cash',async()=>{
-        const amount=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(cash.value.trim());
-        if(!amount)throw new Error('INVALID_CASH');
+        const tender=cash.value.trim();
+        const amount=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(tender);
+        if(!amount){announce.textContent='Enter test cash in dollars, for example 3.00. Do not collect yet.';return;}
+        const revision=cartRevision;
         const cart=selection();
         const quote=await quoteOfflineRegisterSale(current,cart);
-        const sale={...cart,orderId:crypto.randomUUID(),expectedTotalCents:quote.totalCents,
-          receivedCents:Number(amount[1])*100+Number((amount[2]??'').padEnd(2,'0'))};
+        if(revision!==cartRevision||tender!==cash.value.trim()){
+          announce.textContent='The order or tender changed. Check it before collecting test cash.';
+          return;
+        }
+        total.textContent='Total '+money(quote.totalCents);
+        const receivedCents=Number(amount[1])*100+Number((amount[2]??'').padEnd(2,'0'));
+        if(receivedCents<quote.totalCents){
+          announce.textContent='Test cash is '+money(quote.totalCents-receivedCents)+' short of the '+money(quote.totalCents)+' total. Do not collect yet.';
+          return;
+        }
+        const sale={...cart,orderId:crypto.randomUUID(),expectedTotalCents:quote.totalCents,receivedCents};
         if(await beginOfflineRegisterHandoff(current,sale)!=='collect')throw new Error('HANDOFF_PENDING');
         // The only moment we instruct a test collection, after strict durable write.
         panel.replaceChildren(element('p','Collect test cash '+money(sale.receivedCents)+' and give '+money(sale.receivedCents-sale.expectedTotalCents)+' change.'),

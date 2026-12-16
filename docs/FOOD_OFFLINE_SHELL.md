@@ -78,3 +78,13 @@ after verification. To refresh intentional source changes, run
 production build and browser suite. A normal build does not rewrite pins.
 Increment the shell version when changing cache compatibility. Do not
 commit generated bundles, authenticated response data, or journal contents.
+
+## Shell version 6: confirm the current test-cash total
+
+Changing the item, size, quantity or options clears the old quote. Before
+offering collection, the cashier view checks the current pinned quote and
+explains how much tender is missing. An invalid or short amount does not
+start a handoff or write an order. The existing signed journal still owns the
+final amount check and the original payment survives a lost sync response.
+Version 6 uses a separate verified cache; it does not change the journal
+format, enable real cash, or remove previous cached assets.
