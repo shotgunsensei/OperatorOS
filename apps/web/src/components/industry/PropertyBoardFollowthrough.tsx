@@ -17,7 +17,16 @@ type Action={meetingId:string;meetingTitle:string;revision:number;itemId:string;
   sourceAction:string;signedAt:string;sourceDigest:string;followthrough:RecordView|null;canAcknowledge:boolean;dueTiming?:DueTiming;timing:DueTiming|'acknowledged';completion?:Completion};
 type Queue={current:Action[];superseded:RecordView[];officers:Officer[];more?:boolean};
 type DeskView='actions'|'assigned-reviews';
-type Draft={path:string;body:unknown;kind:'assign'|'acknowledge'|'complete'|'verify';expectedEvidenceDigest?:string};
+type AssignmentWitness=Pick<RecordView,'id'|'meetingId'|'revision'|'itemId'|'sourceDigest'|'officerId'|'dueOn'|'directive'>;
+type Draft={path:string;body:unknown}&(
+  {kind:'assign';witness:AssignmentWitness}|
+  {kind:'acknowledge';witness:AssignmentWitness;notes:string}|
+  {kind:'complete'}|{kind:'verify';expectedEvidenceDigest:string});
+function sameAssignment(receipt:RecordView|null,witness:AssignmentWitness){
+  return receipt&&receipt.id===witness.id&&receipt.meetingId===witness.meetingId&&receipt.revision===witness.revision&&
+    receipt.itemId===witness.itemId&&receipt.sourceDigest===witness.sourceDigest&&receipt.officerId===witness.officerId&&
+    receipt.dueOn===witness.dueOn&&receipt.directive===witness.directive;
+}
 const trackedCompletion:Record<CompletionStatus,string>={
  none:'Completion not recorded',submitted:'Completion evidence submitted; independent review pending.',
  'internally-reviewed':'Completion evidence independently reviewed for internal tracking.',
@@ -106,6 +115,12 @@ function Desk({tenantId}:{tenantId:string}){
     void run(async signal=>{
       try{
         const response=await request<RecordView&{evidenceDigest?:string;status?:CompletionStatus}>(tenantId,draft.path,signal,draft.body);
+        if(draft.kind==='assign'||draft.kind==='acknowledge'){
+          if(!sameAssignment(response,draft.witness)||
+            (draft.kind==='acknowledge'&&(response.acknowledgment!==draft.notes||
+              typeof response.acknowledgedAt!=='string'||!Number.isFinite(Date.parse(response.acknowledgedAt)))))
+            throw Error('Unconfirmed follow-through receipt');
+        }
         if(draft.kind==='complete'||draft.kind==='verify'){
           if(typeof response.evidenceDigest!=='string'||!/^[a-f0-9]{64}$/.test(response.evidenceDigest)||
             (draft.kind==='verify'&&(response.evidenceDigest!==draft.expectedEvidenceDigest||response.status!=='internally-reviewed'))||
@@ -127,17 +142,20 @@ function Desk({tenantId}:{tenantId:string}){
   function assign(event:FormEvent<HTMLFormElement>,action:Action){
     event.preventDefault();if(pending.current)return;
     const data=new FormData(event.currentTarget);
-    save({path:'/'+crypto.randomUUID(),kind:'assign',body:{
+    const id=crypto.randomUUID(),body={
       meetingId:action.meetingId,revision:action.revision,itemId:action.itemId,sourceDigest:action.sourceDigest,
       officerId:String(data.get('officer')??''),dueOn:String(data.get('due')??''),directive:String(data.get('directive')??'').trim(),
-    }});
+    };
+    save({path:'/'+id,kind:'assign',body,witness:{id,...body}});
   }
   function ack(event:FormEvent<HTMLFormElement>,action:Action){
     event.preventDefault();if(pending.current||!action.followthrough||!action.canAcknowledge)return;
     const data=new FormData(event.currentTarget);
-    save({path:'/'+encodeURIComponent(action.followthrough.id)+'/acknowledge',kind:'acknowledge',body:{
-      sourceDigest:action.sourceDigest,notes:String(data.get('ack')??'').trim(),
-    }});
+    const {id,officerId,dueOn,directive}=action.followthrough;
+    const {meetingId,revision,itemId,sourceDigest}=action;
+    const notes=String(data.get('ack')??'').trim();
+    save({path:'/'+encodeURIComponent(id)+'/acknowledge',kind:'acknowledge',body:{sourceDigest,notes},
+      witness:{id,meetingId,revision,itemId,sourceDigest,officerId,dueOn,directive},notes});
   }
   const locked=busy||Boolean(retry);
   const name=(id:string|null)=>(id&&queue?.officers.find(p=>p.id===id)?.name)||'Previously designated officer';
@@ -248,7 +266,7 @@ function CompletionDesk({action,completion,locked,onSave}:{action:Action;complet
       <button style={buttonStyles.primary} disabled={locked||!attest}>Record completion for review</button>
     </form>}
     {canVerify&&<form style={field} onSubmit={event=>{
-      event.preventDefault();if(!review||locked)return;
+      event.preventDefault();if(!review||locked||!completion.evidenceDigest)return;
       onSave({path:path+'/verify',kind:'verify',expectedEvidenceDigest:completion.evidenceDigest,body:{
        sourceDigest:action.sourceDigest,evidenceDigest:completion.evidenceDigest,evidenceReviewedConfirmed:true}});
     }}>
