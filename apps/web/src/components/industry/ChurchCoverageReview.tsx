@@ -14,11 +14,16 @@ const flags:Record<string,string>={
   'proof-ends-final-day':'Proof is valid but ends on the final occupied day',
   'roster-inactive':'Current active roster entry could not be verified',
 };
+const qualificationFlags=new Set(['proof-missing','proof-expires-before-end','proof-ends-final-day','roster-inactive']);
 type Row={id:string;version:number;title:string;volunteer:string|null;coverageStatus:string;requiredCode:string|null;verifiedThrough:string|null;flags:string[]};
 type Result={serviceId:string;serviceVersion:number;campus:string;timeZone:string;from:string;through:string;checkedAt:string;attention:Row[]};
 
 export default function ChurchCoverageReview({tenantId,service,disabled,openShortlist}:{tenantId:string;service:IndustryRecord;disabled:boolean;openShortlist:(id:string,version:number)=>boolean}){
   const [working,setWorking]=useState(false),[result,setResult]=useState<Result|null>(null),[error,setError]=useState('');
+  const [filter,setFilter]=useState('all');
+  const visible=result?.attention.filter(row=>filter==='open'?row.flags.includes('open'):
+    filter==='confirmation'?row.flags.includes('awaiting-confirmation'):
+    filter==='qualification'?row.flags.some(flag=>qualificationFlags.has(flag)):true)??[];
   const busy=useRef(false);
   async function readReview():Promise<Result>{
     if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before reviewing.');
@@ -61,13 +66,22 @@ export default function ChurchCoverageReview({tenantId,service,disabled,openShor
       <p>{result.campus} · {result.timeZone} · Occupied local dates {result.from}{result.from!==result.through?' through '+result.through:''} · Service v{result.serviceVersion}</p>
       <p>Snapshot checked {result.checkedAt.replace('T',' ').replace('Z',' UTC')}. Recheck after a schedule, roster, or proof change.</p>
       {result.attention.length===0?<p>No open roles, unconfirmed roles, or recorded proof concerns were found for this window.</p>:
-        <ul>{result.attention.map(item=><li key={item.id}>
+        <>
+          <label>Show coverage concerns <select value={filter} onChange={event=>setFilter(event.target.value)}>
+            <option value="all">All concerns</option>
+            <option value="open">Open roles</option>
+            <option value="confirmation">Awaiting confirmation</option>
+            <option value="qualification">Qualification or roster concerns</option>
+          </select></label>
+          <p>Showing {visible.length} of {result.attention.length} concerns</p>
+          {visible.length===0?<p>No concerns match this filter.</p>:<ul>{visible.map(item=><li key={item.id}>
           <strong>{item.title}</strong>{item.volunteer?' · '+item.volunteer:''} · Coverage v{item.version}
           {item.requiredCode&&<p>Requires {item.requiredCode}{item.verifiedThrough?' · Verified through '+item.verifiedThrough:''}</p>}
           <p>{item.flags.map(flag=>flags[flag]??'Requires review').join(' · ')}</p>
           {churchReviewedOpenObligation(result.attention,item.id,item.version)&&<button type="button" style={buttonStyles.secondary}
             disabled={disabled||working} onClick={()=>void openObligation(item)}>Start shortlist for {item.title}</button>}
-        </li>)}</ul>}
+          </li>)}</ul>}
+        </>}
     </section>}
   </details>;
 }

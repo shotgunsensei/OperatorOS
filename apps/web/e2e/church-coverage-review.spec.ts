@@ -70,6 +70,18 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
   await expect(review).toContainText('Sound desk');
   await expect(review).toContainText('Awaiting confirmation · Proof expires before the final occupied day');
   await expect(review).not.toContainText('QF-');
+  const filter=review.getByLabel('Show coverage concerns');
+  await filter.selectOption('confirmation');
+  await expect(review.getByText('Night sound',{exact:true})).toBeVisible();
+  await expect(review.getByText('Sound desk',{exact:true})).toHaveCount(0);
+  await filter.selectOption('qualification');
+  await expect(review.getByText('Night sound',{exact:true})).toBeVisible();
+  await expect(review.getByText('Sound desk',{exact:true})).toHaveCount(0);
+  await filter.selectOption('open');
+  await expect(review.getByText('Sound desk',{exact:true})).toBeVisible();
+  await expect(review.getByText('Night sound',{exact:true})).toHaveCount(0);
+  await expect(review).toContainText('Showing 1 of 2 concerns');
+  expect(reviewed).toBe(1);
   const shortlistButton=review.getByRole('button',{name:'Start shortlist for Sound desk',exact:true});
   await expect(shortlistButton).toBeVisible();
   await expect(review.getByRole('button',{name:'Start shortlist for Night sound',exact:true})).toHaveCount(0);
@@ -83,6 +95,9 @@ test('Phone manager reviews exact service coverage, while ordinary staff do not 
   await expect(page.getByRole('alert')).toContainText('This exact open role changed');
   await expect(native).not.toBeFocused();
   await expect(review.getByRole('button',{name:'Start shortlist for Sound desk',exact:true})).toHaveCount(0);
+  await expect(review).toContainText('No concerns match this filter.');
+  await filter.selectOption('all');
+  await expect(review.getByText('Sound desk',{exact:true})).toBeVisible();
   // The last successful recheck had changed the slot; restore the original
   // snapshot, then simulate an unavailable server during the next exact shortlist recheck.
   stale=false;
