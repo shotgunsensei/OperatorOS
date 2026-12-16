@@ -37,10 +37,39 @@ function exactTime(value:string){
   return d.toISOString();
 }
 
+
+function localDay(date:Date){
+  const at=date.getTime();
+  if(!Number.isFinite(at)||date.getFullYear()<1||date.getFullYear()>9999)return '';
+  const pad=(value:number,width=2)=>String(value).padStart(width,'0');
+  return pad(date.getFullYear(),4)+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate());
+}
+function shiftDay(day:string,delta:number){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';
+  const date=new Date(day+'T12:00:00');
+  if(localDay(date)!==day)return '';
+  date.setDate(date.getDate()+delta);
+  return localDay(date);
+}
+function windowForDay(day:string){
+  const next=shiftDay(day,1);
+  if(!next)return null;
+  const start=new Date(day+'T00:00:00').getTime(),end=new Date(next+'T00:00:00').getTime();
+  return Number.isFinite(start)&&Number.isFinite(end)&&end>start?{start,end}:null;
+}
+function appointmentWindow(r:Appointment){
+  const {startsAt,endsAt}=r.data;
+  if(typeof startsAt!=='string'||typeof endsAt!=='string')return null;
+  const start=Date.parse(startsAt),end=Date.parse(endsAt);
+  return Number.isFinite(start)&&Number.isFinite(end)&&end>start&&
+    new Date(start).toISOString()===startsAt&&new Date(end).toISOString()===endsAt?{start,end}:null;
+}
+
 export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,milestones}:{
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;milestones:Milestone[];
 }){
   const [appointments,setAppointments]=useState<Appointment[]>();
+  const [agendaDate,setAgendaDate]=useState('');
   const [team,setTeam]=useState<Team[]>([]);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -66,7 +95,7 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   useEffect(()=>{
     const abort=new AbortController();ctrl.current=abort;busy.current=false;lastRequest.current=undefined;
     checkGeneration.current++;setWindowResult(undefined);setWindowError(undefined);setChecking(undefined);
-    setAppointments(undefined);setTeam([]);setError('');setNotice('');setWorking(false);
+    setAppointments(undefined);setAgendaDate('');setTeam([]);setError('');setNotice('');setWorking(false);
     async function load(){
       async function get<T>(path:string):Promise<T>{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the project.');
@@ -148,6 +177,12 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
   const scheduled=new Set(appointments?.filter(r=>r.canChange||r.status==='field_blocked').map(r=>r.data.milestoneId));
   const available=milestones.filter(row=>['scheduled','in_progress'].includes(row.status)&&!scheduled.has(row.id));
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dateWindow=agendaDate?windowForDay(agendaDate):null;
+  const overlapsDay=(range:ReturnType<typeof appointmentWindow>)=>Boolean(range&&dateWindow&&range.start<dateWindow.end&&range.end>dateWindow.start);
+  const unverifiedCount=appointments?.filter(r=>!appointmentWindow(r)).length??0;
+  const visibleCount=appointments?.filter(r=>overlapsDay(appointmentWindow(r))).length??0;
+  const previousDay=agendaDate?shiftDay(agendaDate,-1):'';
+  const nextDay=agendaDate?shiftDay(agendaDate,1):'';
   function slot(prior?:Appointment){
     const key=prior?.id??'new',review=windowResult?.key===key?windowResult.report:undefined;
     return <form style={stack} onInput={()=>clearPreflight(key)} onSubmit={e=>schedule(e,prior)}>
@@ -183,15 +218,36 @@ export function ConstructionCrewDispatch({tenantId,projectId,canManage,canWrite,
     <p>Time and date are shown in your device’s local time zone ({zone}). This schedules internal work only; no appointment messages are sent.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {appointments?.length===0&&<p>No crew appointments for this job yet.</p>}
+    {!!appointments?.length&&<section aria-label="Daily crew agenda" style={{display:'grid',gap:space.sm,minWidth:0}}>
+      <label style={{display:'grid',gap:4}}>Crew agenda date
+        <input type="date" value={agendaDate} onChange={e=>setAgendaDate(e.target.value)}
+          style={{boxSizing:'border-box',width:'100%',maxWidth:'15rem',minWidth:0,minHeight:44}}/>
+      </label>
+      <div style={{display:'flex',gap:space.sm,flexWrap:'wrap'}}>
+        <button type="button" style={buttonStyles.secondary} onClick={()=>setAgendaDate(localDay(new Date()))}>Today</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!previousDay} onClick={()=>setAgendaDate(previousDay)}>Previous day</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!nextDay} onClick={()=>setAgendaDate(nextDay)}>Next day</button>
+        <button type="button" style={buttonStyles.secondary} disabled={!agendaDate} onClick={()=>setAgendaDate('')}>All loaded appointments</button>
+      </div>
+      <p role="status" style={{margin:0}}>
+        {!agendaDate?'Showing this job’s loaded appointments, including history.':!dateWindow?'This local calendar date could not be verified.':
+          visibleCount===0?'No verified loaded crew appointments overlap this day.':
+          visibleCount+' loaded crew '+(visibleCount===1?'appointment overlaps':'appointments overlap')+' this local day.'}
+      </p>
+      {!!agendaDate&&unverifiedCount>0&&<p style={{margin:0}}>{unverifiedCount} loaded {unverifiedCount===1?'appointment has an unverified time':'appointments have unverified times'}; use All loaded appointments to review {unverifiedCount===1?'it':'them'}.</p>}
+      <small>This view does not check availability or change an appointment.</small>
+    </section>}
+
     {canManage&&canWrite&&!!appointments&&team.length>0&&(available.length?
       <details><summary>Schedule a crew appointment</summary>{slot()}</details>:
       <p>Add an open crew milestone or reschedule an active appointment below.</p>)}
     {appointments?.map(r=>{
       const member=team.find(person=>person.id===r.data.assigneeId);
       const m=milestones.find(row=>row.id===r.data.milestoneId);
-      return <article key={r.id} style={{...stack,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
+      const range=appointmentWindow(r),visible=!agendaDate||overlapsDay(range);
+      return <article key={r.id} hidden={!visible} style={{...stack,display:visible?'grid':'none',borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
         <h4>{r.title} · {r.status==='field_blocked'?'Field blocker awaiting review':r.status.charAt(0).toUpperCase()+r.status.slice(1)}</h4>
-        <p>{stamp(r.data.startsAt)} to {stamp(r.data.endsAt)}</p>
+        <p>{range?stamp(r.data.startsAt)+' to '+stamp(r.data.endsAt):'Appointment time is unverified.'}</p>
         <p>{String(r.data.crew)} · {String(r.data.workArea)}{member?' · '+member.name:''}</p>
         {r.dependencyBlocked&&<p>Staff confirmation is waiting for recorded predecessor completion.</p>}
         {r.data.fieldBlockedAt&&<p><strong>{blockLabels[String(r.data.fieldBlockCode) as keyof typeof blockLabels]}</strong> · {String(r.data.fieldBlockReason)}
