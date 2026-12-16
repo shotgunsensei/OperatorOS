@@ -254,10 +254,10 @@ export default function NinjamationShell({
     router.push(
       routeHref(
         next === 'dashboard'
-          ? '/'
+          ? '/dashboard'
           : next === 'sync'
             ? '/sources'
-            : next === 'account' || next === 'admin'
+            : next === 'account'
               ? '/settings'
               : `/${next}`,
       ),
@@ -410,6 +410,15 @@ export default function NinjamationShell({
       setBusy(null);
     }
   }
+  async function openNewDraft(id: string) {
+    if (embedded) {
+      router.push(routeHref('/scripts/' + encodeURIComponent(id)));
+      return;
+    }
+    await Promise.all([loadWorkspace(), loadLibrary()]);
+    await loadDetail(id);
+  }
+
   async function generateScript(event: React.FormEvent) {
     event.preventDefault();
     if (!canWrite || busy) return;
@@ -427,8 +436,7 @@ export default function NinjamationShell({
         'Validated AI draft created. Static analysis and human approval are still required.',
       );
       setGeneration({ ...generation, prompt: '', name: '' });
-      await Promise.all([loadWorkspace(), loadLibrary()]);
-      await loadDetail(result.script.id);
+      await openNewDraft(result.script.id);
     } catch (caught) {
       setError(errorMessage(caught, 'Could not generate the script'));
     } finally {
@@ -448,8 +456,7 @@ export default function NinjamationShell({
       })) as Row;
       setNotice('Manual script draft created.');
       setManual({ ...manual, name: '', description: '', content: '' });
-      await Promise.all([loadWorkspace(), loadLibrary()]);
-      await loadDetail(result.script?.id ?? result.id);
+      await openNewDraft(result.script?.id ?? result.id);
     } catch (caught) {
       setError(errorMessage(caught, 'Could not create the draft'));
     } finally {
