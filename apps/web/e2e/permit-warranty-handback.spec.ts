@@ -10,10 +10,10 @@ for(const missed of [false,true])test('assigned Permit technician retries a bloc
  await page.setViewportSize({width:390,height:844});
  const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" canManage={false} canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-warranty-handback.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
 
- const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';let visit:{id:string;version:number;status:string;canHandBack:boolean;canReportMissedWindow:boolean;canSubmit:boolean;data:Record<string,string>}={id:'visit-syn',version:2,status:missed?'assigned':'arrived',canHandBack:true,canReportMissedWindow:missed,canSubmit:!missed,data:{startsAt:'2027-01-01T10:00:00Z',endsAt:'2027-01-01T11:00:00Z'}};
+ const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';let visit:{id:string;version:number;status:string;canHandBack:boolean;canReportMissedWindow:boolean;canSubmit:boolean;data:Record<string,string>}={id:'visit-syn',version:2,status:missed?'assigned':'arrived',canHandBack:true,canReportMissedWindow:missed,canSubmit:!missed,data:{projectId:'job-a',claimId:'claim-syn',assigneeId:'worker-a',startsAt:'2027-01-01T10:00:00Z',endsAt:'2027-01-01T11:00:00Z',...(missed?{}:{arrivedBy:'worker-a',arrivedAt:'2027-01-01T10:06:00Z'})}};
 let submissions=0;
 const detail=missed?'Synthetic scheduled visit did not happen.':'Synthetic bracket needed.';
-await page.route('**/*',async r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<main></main>'});if(u.pathname===api)return r.fulfill({json:{visits:[visit]}});if(u.pathname===api+'/visit-syn'&&r.request().method()==='PATCH'){submissions++;expect(r.request().headers()['x-tenant-id']).toBe('lab-org');expect(r.request().postDataJSON()).toEqual({action:'hand_back',expectedVersion:2,reasonCode:missed?'scheduled_window_missed':'parts_required',detail});if(submissions===1)return r.fulfill({status:503,json:{error:'Temporary synthetic interruption. Try again.'}});visit={...visit,version:3,status:'handed_back',canHandBack:false,canSubmit:false,data:{...visit.data,handbackAt:'2027-01-01T10:15:00Z',handbackReasonCode:missed?'scheduled_window_missed':'parts_required',handbackDetail:detail}};return r.fulfill({json:{visit}});}return r.abort();});
+await page.route('**/*',async r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<main></main>'});if(u.pathname===api)return r.fulfill({json:{visits:[visit]}});if(u.pathname===api+'/visit-syn'&&r.request().method()==='PATCH'){submissions++;expect(r.request().headers()['x-tenant-id']).toBe('lab-org');expect(r.request().postDataJSON()).toEqual({action:'hand_back',expectedVersion:2,reasonCode:missed?'scheduled_window_missed':'parts_required',detail});if(submissions===1)return r.fulfill({status:503,json:{error:'Temporary synthetic interruption. Try again.'}});visit={...visit,version:3,status:'handed_back',canHandBack:false,canSubmit:false,data:{...visit.data,handbackBy:'worker-a',handbackFromState:visit.status,handbackFromVersion:2,handbackAt:'2027-01-01T10:15:00Z',handbackReasonCode:missed?'scheduled_window_missed':'parts_required',handbackDetail:detail}};return r.fulfill({json:{visit}});}return r.abort();});
 await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByText('Hand back this visit',{exact:true}).click();await expect(page.locator('select[name=reasonCode] option[value=scheduled_window_missed]')).toHaveCount(missed?1:0);await page.getByLabel('Handback reason').selectOption(missed?'scheduled_window_missed':'parts_required');await page.getByLabel('Internal detail').fill(detail);await page.getByRole('button',{name:'Send to internal review'}).click();await expect(page.getByRole('alert')).toContainText('Temporary synthetic interruption');await page.getByRole('button',{name:'Send to internal review'}).click();await expect(page.getByRole('status')).toContainText('No repair was accepted');await expect(page.getByText(missed?'Handback: Scheduled visit window missed':'Handback: Parts needed',{exact:false})).toBeVisible();await expect(page.getByRole('button',{name:'Submit repair proof'})).toHaveCount(0);
 expect(submissions).toBe(2);
 });
@@ -110,7 +110,7 @@ for(const arrives of [false,true])test('390px manager reviews exact unstarted wa
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
 
-for(const variant of ['exact','wrong detail'] as const)test('390px warranty handback checks the original receipt after connection loss: '+variant,async({page})=>{
+for(const mode of ['connection loss','wrong success receipt'] as const)for(const variant of ['exact','wrong detail'] as const)test('390px warranty handback checks the original receipt after '+mode+': '+variant,async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const origin='http://127.0.0.1:42017',api='/api/modules/permit-warranty/projects/job-a/warranty/claim-syn/service-dispatch';
  const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionWarrantyAssignedService} from './src/components/industry/ConstructionWarrantyAssignedService';localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionWarrantyAssignedService tenantId="lab-org" projectId="job-a" claimId="claim-syn" canManage={false} canWrite/>);`,loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-lost-handback.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
@@ -131,6 +131,11 @@ for(const variant of ['exact','wrong detail'] as const)test('390px warranty hand
   }
   if(url.pathname===api+'/visit-syn'&&request.method()==='PATCH'){
    writes++;expect(request.postDataJSON()).toEqual({action:'hand_back',expectedVersion:2,reasonCode:'scheduled_window_missed',detail});
+   if(mode==='wrong success receipt')return route.fulfill({json:{visit:{
+    ...initial,id:'different-visit',version:3,status:'handed_back',data:{...initial.data,handbackBy:'worker-a',
+      handbackFromState:'assigned',handbackFromVersion:2,handbackReasonCode:'scheduled_window_missed',
+      handbackAt:'2027-01-01T12:00:00Z',handbackDetail:detail},
+   }}});
    return route.abort('connectionreset');
   }
   return route.abort();
@@ -141,10 +146,10 @@ for(const variant of ['exact','wrong detail'] as const)test('390px warranty hand
  await page.getByLabel('Internal detail').fill(detail);
  await page.getByRole('button',{name:'Send to internal review'}).click();
  if(variant==='exact'){
-  await expect(page.getByRole('status')).toContainText('Verified your original handback was saved');
+  await expect(page.getByRole('status')).toContainText('Verified your original handback was saved',{timeout:3500});
   await expect(page.getByRole('alert')).toHaveCount(0);
  }else{
-  await expect(page.getByRole('alert')).toContainText('Could not verify this exact handback');
+  await expect(page.getByRole('alert')).toContainText('Could not verify this exact handback',{timeout:3500});
   await expect(page.getByRole('status')).toHaveCount(0);
  }
  await expect(page.getByRole('heading',{name:'Handed back for manager review'})).toBeVisible();

@@ -27,7 +27,7 @@ function confirmsHandback(rows:Visit[],original:Visit,attempt:ServiceUpdate,proj
   const matches=rows.filter(row=>row.id===original.id);
   const row=matches[0];
   const assignee=original.data.assigneeId;
-  return matches.length===1&&['assigned','arrived'].includes(original.status)&&typeof assignee==='string'&&assignee.length>0&&
+  return matches.length===1&&!!row.data&&['assigned','arrived'].includes(original.status)&&typeof assignee==='string'&&assignee.length>0&&
     row.status==='handed_back'&&row.version===original.version+1&&row.data.assigneeId===assignee&&row.data.handbackBy===assignee&&
     row.data.projectId===projectId&&row.data.claimId===claimId&&row.data.handbackFromState===original.status&&
     row.data.handbackFromVersion===original.version&&row.data.arrivedAt===original.data.arrivedAt&&
@@ -117,8 +117,13 @@ export function ConstructionWarrantyAssignedService({tenantId,projectId,claimId,
         data={...data,requestId:request.current.id};
       }
       if(recoverableVisit&&(data.action==='submit_proof'||data.action==='hand_back'))recoverableAttempt=data;
-      await api(base+path,{method,signal,body:JSON.stringify(data)});
+      const saved=await api<{visit?:Visit}>(base+path,{method,signal,body:JSON.stringify(data)});
       if(signal.aborted)return;
+      if(recoverableVisit&&recoverableAttempt?.action==='hand_back'&&
+        !confirmsHandback(saved?.visit?[saved.visit]:[],recoverableVisit,recoverableAttempt,projectId,claimId)){
+        // A 2xx status alone cannot confirm this handback. Re-read the signed visit list without replaying.
+        throw new Error('The handback reply did not match this visit.');
+      }
       recoverableAttempt=undefined;
       completed(success);
       try{await refresh();}catch{
