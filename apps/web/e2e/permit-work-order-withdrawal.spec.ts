@@ -59,3 +59,45 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
  expect(requests).toHaveLength(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px assigned worker rejects a response for a different work-order edition and retries only the original',async({page})=>{
+ const bundle=await build({stdin:{loader:'tsx',resolveDir:web,contents:`import {createRoot} from 'react-dom/client';
+   import {ConstructionSubcontractorOrders} from './src/components/industry/ConstructionSubcontractorOrders';
+   localStorage.setItem('activeTenantId', '${tenant}');
+   createRoot(document.querySelector('main')).render(<ConstructionSubcontractorOrders tenantId="${tenant}" projectId="synthetic-job" canManage={false} canWrite/>);`},
+   bundle:true,write:false,outfile:'permit-order-response.js',format:'iife',platform:'browser',jsx:'automatic',
+   define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+   alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ const issued={id:'exact-order',title:'Fixture direction',version:2,status:'issued',canRespond:true,
+   canReplace:false,canResolveClarification:false,data:{projectId:'synthetic-job',dispatchId:'same-appointment',edition:1,
+     editionSha256:'b'.repeat(64),assigneeId:'assigned-worker',due:'2026-12-15',trade:'Synthetic field crew',workRole:'Fixture work',workArea:'Fixture bay',scope:'Read the fixture instructions.'}};
+ const note='Read the exact fixture edition.';
+ const saved={...issued,version:3,status:'acknowledged',canRespond:false,
+   data:{...issued.data,receiptId:'retained-response',response:'acknowledged',responseNote:note,respondedBy:'assigned-worker'}};
+ const writes:Record<string,unknown>[]=[];
+ await page.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.origin!==host)return route.abort();
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><main></main>'});
+   if(req.method()==='GET'&&url.pathname===base)return route.fulfill({json:{eligible:[],orders:[writes.length>1?saved:issued]}});
+   if(req.method()==='POST'&&url.pathname===base+'/exact-order/respond'){
+     writes.push(req.postDataJSON());
+     return route.fulfill({json:{workOrder:writes.length===1?{...saved,data:{...saved.data,editionSha256:'c'.repeat(64)}}:saved,replayed:writes.length>1}});
+   }
+   return route.abort();
+ });
+ await page.setViewportSize({width:390,height:844});
+ await page.goto(host);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
+ await page.getByLabel('Notes for the manager').fill(note);
+ const response=page.getByRole('button',{name:'Record written response'});
+ await response.click();
+ await expect(page.getByRole('alert')).toContainText('The exact work-order receipt was not confirmed.');
+ await expect(page.getByRole('status')).toHaveCount(0);
+ await expect(page.getByLabel('Notes for the manager')).toHaveValue(note);
+ expect(writes).toHaveLength(1);
+ await response.click();
+ await expect(page.getByRole('status')).toHaveText('Response recorded for this exact work-order edition.');
+ await expect(page.getByText('Recorded response: Acknowledged · '+note)).toBeVisible();
+ expect(writes).toEqual(Array(2).fill({expectedVersion:2,decision:'acknowledged',note,requestId:expect.any(String)}));
+ expect(writes[1]).toEqual(writes[0]);
+});

@@ -50,7 +50,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
     })();
     return()=>ctrl.abort();
   },[base,tenantId,rev]);
-  async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown)=>boolean){
+  async function post(path:string,data:Record<string,string|number|null>,notice:string,reset?:HTMLFormElement,verify?:(result:unknown)=>boolean,verifyMessage='The exact withdrawal receipt was not confirmed.'){
     if(!controller.current||busy.current)return;
     const {signal}=controller.current;busy.current=true;setWorking(true);setError('');setMessage('');
     const refresh=async()=>{const current=await api<Queue>('',{signal});if(!signal.aborted)setQueue(current);};
@@ -58,7 +58,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       const key=path+JSON.stringify(data);
       if(pending.current?.key!==key)pending.current={key,id:crypto.randomUUID()};
       const result=await api(path,{signal,method:'POST',body:JSON.stringify({...data,requestId:pending.current.id})});
-      if(verify&&!verify(result))throw new Error('The exact withdrawal receipt was not confirmed.');
+      if(verify&&!verify(result))throw new Error(verifyMessage);
       if(signal.aborted)return;
       pending.current=undefined;reset?.reset();setMessage(notice);await refresh();
     }catch(e){
@@ -77,9 +77,19 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   }
   function response(event:FormEvent<HTMLFormElement>,row:Order){
     event.preventDefault();
-    const target=event.currentTarget,f=new FormData(target);
-    void post('/'+row.id+'/respond',{expectedVersion:row.version,decision:val(f,'decision'),note:val(f,'note')},
-      'Response recorded for this exact work-order edition.',target);
+    if(!canWrite||!row.canRespond||busy.current)return;
+    const target=event.currentTarget,f=new FormData(target),decision=val(f,'decision'),note=val(f,'note');
+    if(decision!=='acknowledged'&&decision!=='clarification_requested')return;
+    void post('/'+row.id+'/respond',{expectedVersion:row.version,decision,note},
+      'Response recorded for this exact work-order edition.',target,result=>{
+        const saved=(result as {workOrder?:Order}|null)?.workOrder,facts=saved?.data;
+        return !!facts&&saved.id===row.id&&saved.version===row.version+1&&saved.status===decision&&saved.canRespond===false&&
+          facts.projectId===projectId&&facts.dispatchId===row.data.dispatchId&&typeof facts.dispatchId==='string'&&
+          facts.edition===row.data.edition&&typeof facts.edition==='number'&&facts.editionSha256===row.data.editionSha256&&
+          typeof facts.editionSha256==='string'&&/^[a-f0-9]{64}$/.test(facts.editionSha256)&&
+          facts.assigneeId===row.data.assigneeId&&typeof facts.assigneeId==='string'&&facts.respondedBy===facts.assigneeId&&
+          facts.response===decision&&facts.responseNote===note&&typeof facts.receiptId==='string'&&!!facts.receiptId;
+      },'The exact work-order receipt was not confirmed. Check the recorded response before retrying.');
   }
   function answer(event:FormEvent<HTMLFormElement>,row:Order){
     event.preventDefault();

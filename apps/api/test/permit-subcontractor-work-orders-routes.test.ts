@@ -99,6 +99,12 @@ test('signed subcontractor work orders bind current same-job crew assignment and
     expectStatus(await call(staff,'POST',otherPath+'/'+issued.id+'/respond',ack),404);
     expectStatus(await call(staff,'POST',respond,{...ack,expectedVersion:issued.version+1}),409);
     const acknowledged=expectStatus(await call(staff,'POST',respond,ack),200).workOrder;
+    assert.deepEqual({id:acknowledged.id,version:acknowledged.version,status:acknowledged.status,canRespond:acknowledged.canRespond,
+      projectId:acknowledged.data.projectId,dispatchId:acknowledged.data.dispatchId,edition:acknowledged.data.edition,
+      editionSha256:acknowledged.data.editionSha256,decision:acknowledged.data.response,assigneeId:acknowledged.data.assigneeId},
+      {id:issued.id,version:issued.version+1,status:ack.decision,canRespond:false,projectId:job.id,dispatchId:first.visit.id,
+        edition:issued.data.edition,editionSha256:issued.data.editionSha256,decision:ack.decision,assigneeId:staff.id});
+    assert.match(acknowledged.data.receiptId,/^[a-f0-9-]{36}$/);
     assert.equal(acknowledged.data.respondedBy,staff.id);
     assert.equal(acknowledged.data.responseNote,ack.note);
     const replay=expectStatus(await call(staff,'POST',respond,ack),200);
