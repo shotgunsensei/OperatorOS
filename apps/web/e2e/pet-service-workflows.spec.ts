@@ -2921,6 +2921,7 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
     visit('second-visit','Different worker visit','2027-12-10','second'),
     visit('different-next','Different worker early day','2027-12-11','second'),
     visit('renewed-visit','Renewed worker visit','2027-12-12','renewal','pines-pet'),
+    {...visit('arrived-renewal','Checked-in visit to finish','2027-12-13','renewal','pines-pet'),status:'arrived'},
     {...visit('archived','Archived worker visit','2027-12-11','first'),status:'completed'},
     visit('legacy-visit','Legacy visit','2027-12-10'),
   ]);
@@ -2943,6 +2944,19 @@ test('Pet agenda filters same-name workers and next dates by exact assigned acco
   await expect(agenda.getByLabel('Agenda date')).toHaveValue('2027-12-10');
   await expect(agenda.getByRole('article',{name:'Renewed worker visit'})).toHaveCount(0);
   await expect(filter).toHaveValue('account:worker-a');
+  const unfinished=agenda.getByRole('button',{name:'Show check-ins to finish'});
+  await unfinished.click({timeout:2000});
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toHaveCount(0);
+  await expect(agenda.getByRole('button',{name:'Next booked day: 2027-12-12'})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Next check-in day: 2027-12-13'}).click();
+  const arrived=agenda.getByRole('article',{name:'Checked-in visit to finish'});
+  await expect(arrived).toBeVisible();
+  await arrived.getByRole('button',{name:'Record completion'}).click();
+  await expect(unfinished).toBeDisabled();
+  await arrived.getByRole('button',{name:'Cancel'}).click();
+  await unfinished.click();
+  await agenda.getByRole('button',{name:'Today',exact:true}).click();
+  await expect(agenda.getByRole('article',{name:'First worker visit'})).toBeVisible();
   await filter.selectOption({label:'Morgan Lee (name only)'});
   await expect(agenda.getByRole('article',{name:'Legacy visit'})).toBeVisible();
   await expect(agenda.getByRole('article',{name:'First worker visit'})).toHaveCount(0);

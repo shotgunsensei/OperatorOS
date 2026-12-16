@@ -252,6 +252,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   const [agendaRange, setAgendaRange] = useState<'day' | 'week' | 'all'>('day');
   const showAllDays = agendaRange === 'all';
   const [showRecorded, setShowRecorded] = useState(false);
+  const [finishingOnly,setFinishingOnly]=useState(false);
   const [agendaStaff, setAgendaStaff] = useState('');
   const [agendaPet, setAgendaPet] = useState('');
   const [householdId, setHouseholdId] = useState('');
@@ -308,7 +309,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
   });
   const petFilterUnavailable = Boolean(agendaPet && !petChoices.some(option=>option.id===agendaPet));
   const matchesAgendaFilters = (row:Row) => (!selectedStaff || staffKey(row)===selectedStaff) &&
-    (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet));
+    (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) && (!finishingOnly||row.status==='arrived');
   const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
     matchesAgendaFilters(row)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
   const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
@@ -322,6 +323,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     (agendaRange === 'week' ? weekDates.includes(s(row, 'date')) : row.data.date === day)) && matchesAgendaFilters(row) && (showRecorded || ['booked', 'arrived'].includes(row.status)))
     .sort((a, b) => (s(a, 'date') + s(a, 'startTime')).localeCompare(s(b, 'date') + s(b, 'startTime')));
   const days = [...new Set(agenda.map(row => s(row, 'date')))];
+  const editingVisible=editing!==null&&agenda.some(row=>row.id===editing.id);
 
   function inspectEligibility(target:PetEligibilityTarget){
     if(!canWrite||!store.canManage||!ready||store.refreshRequired||store.error||getActiveTenantId()!==tenantId)return;
@@ -337,7 +339,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const match=bookings.find(row=>row.id===id&&row.version===version&&row.tenantId===tenantId&&
       row.data.roomId===roomId&&row.data.date===date&&['booked','arrived','completed'].includes(row.status));
     if(!store.canManage||!match||store.loading||store.working||store.refreshRequired)return;
-    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setAgendaStaff('');setAgendaPet('');
+    setEditing(null);setDay(date);setAgendaRange('day');setShowRecorded(true);setFinishingOnly(false);setAgendaStaff('');setAgendaPet('');
     setInspecting({id,version,roomId,date});
   }
   useEffect(()=>{
@@ -348,7 +350,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     const target=document.getElementById('pet-agenda-booking-'+row.id);
     target?.focus();
     setInspecting(null);
-  },[inspecting,day,showRecorded,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
+  },[inspecting,day,showRecorded,finishingOnly,selectedStaff,agendaPet,store.canManage,store.loading,store.working,store.refreshRequired,store.records]);
 
   const setupReady=canWrite&&ready&&!store.refreshRequired&&!store.error;
   const activeHouseholds=households.filter(row=>row.tenantId===tenantId&&row.status==='active');
@@ -437,7 +439,7 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         petId: chosen,...(get(f,'serviceType')?{serviceType:get(f,'serviceType')}:{}), packageId: get(f, 'packageId') || null, date: get(f, 'date'), startTime: get(f, 'start'), duration: Number(get(f, 'duration')),
         staff: selectedWorker?.title??get(f,'staff'), ...(selectedWorker?{workerQualificationId:selectedWorker.id}:{}), location: selectedRoom?s(selectedRoom,'roomLabel'):get(f,'location'), ...(selectedRoom?{roomId:selectedRoom.id}:{}), instruction: get(f, 'instruction'), followUp: '',
       } });
-      setDay(get(f, 'date')); setAgendaRange('day'); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
+      setDay(get(f, 'date')); setAgendaRange('day'); setFinishingOnly(false); setAgendaStaff(''); setBookingWorker(''); setBookingRoom(''); setAdding(null);
     } catch { /* Keep the draft. */ }
   }
   async function changeVisit(row: Row, status: string) {
@@ -539,9 +541,11 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
           <button type="button" style={buttonStyles.secondary} aria-pressed={showAllDays} onClick={() => setAgendaRange(showAllDays ? 'day' : 'all')}>{showAllDays ? 'All dates shown' : 'Show all dates'}</button>
           <button type="button" style={buttonStyles.secondary} aria-pressed={agendaRange === 'week'} onClick={() => setAgendaRange(agendaRange === 'week' ? 'day' : 'week')}>Show 7 days</button>
           <button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(localDate())}>Today</button>
-          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous booked day: {previousBookedDay}</button>}
-          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next booked day: {nextBookedDay}</button>}
-          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
+          {agendaRange==='day'&&previousBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(previousBookedDay)}>Previous {finishingOnly?'check-in':'booked'} day: {previousBookedDay}</button>}
+          {agendaRange==='day'&&nextBookedDay&&<button type="button" style={buttonStyles.secondary} onClick={()=>jumpAgendaDate(nextBookedDay)}>Next {finishingOnly?'check-in':'booked'} day: {nextBookedDay}</button>}
+          <button type="button" style={{...buttonStyles.secondary,minHeight:44}} aria-pressed={finishingOnly} disabled={editingVisible}
+            onClick={()=>setFinishingOnly(value=>!value)}>Show check-ins to finish</button>
+          <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&!finishingOnly} disabled={finishingOnly} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
         {weekDates.length > 0 && <p role="status" style={css.quiet}>Showing {weekDates[0]} through {weekDates.at(-1)}</p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
