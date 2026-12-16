@@ -42,9 +42,9 @@ async function sameOrigin(page:Page,tenant:string,path:string,method='GET',body?
 
 // Register only for an explicit opt-in run; broad default-off suites should not skip or exercise it.
 if(process.env.OPERATOROS_HOA_VENDOR_VISIT_ACK_ENABLED==='1'){
-test('HOA vendor acknowledges an exact real proposed window and manager sees its receipt at 390px',async({page,request,browser,context})=>{
+test('HOA vendor recovers an exact committed window acknowledgment after a lost response at 390px',async({page,request,browser,context})=>{
  test.setTimeout(120_000);
- const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+ const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
  for(const key of ['OPERATOROS_HOA_VENDOR_VISIT_PROPOSALS_ENABLED','OPERATOROS_HOA_VENDOR_OFFERS_ENABLED','OPERATOROS_HOA_MANAGED_UNIT_TIME_ZONES_ENABLED']){
   expect(process.env[key],key+' must be set in this opt-in run').toBe('1');
  }
@@ -157,18 +157,38 @@ test('HOA vendor acknowledges an exact real proposed window and manager sees its
   const allowed=await sameOrigin(vendorPage,tenant,vendorWindow);
   expect(allowed).toMatchObject({status:200,cache:'no-store',body:{current:{proposalHash:hash,localStart:start,localEnd:end}}});
   expect(JSON.stringify(allowed.body)).not.toMatch(/unitId|vendorId|offerHash|holdHash|instructions/);
+  const writes:string[]=[],reads:string[]=[];
+  let accepted:{id:string;proposalHash:string;receiptHash:string}|undefined;
+  vendorPage.on('request',req=>{
+   const url=new URL(req.url());
+   if(url.origin!==product)return;
+   if(url.pathname===vendorWindow&&req.method()==='GET')reads.push(url.pathname);
+   if(url.pathname.startsWith(vendorWindow+'/')&&req.method()==='PUT')writes.push(url.pathname);
+  });
+  await vendorPage.route(url=>url.origin===product&&url.pathname.startsWith(vendorWindow+'/'),async route=>{
+   if(route.request().method()!=='PUT'||accepted)return route.fallback();
+   // Use only the already-verified loopback web listener, preserving the signed browser request.
+   const upstream=await route.fetch({url:webUrl+new URL(route.request().url()).pathname,maxRedirects:0,maxRetries:0,headers:{
+    ...await route.request().allHeaders(),host:'app.operatoros.net',
+    'x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+   }});
+   expect(upstream.status(),await upstream.text()).toBe(201);
+   accepted=await upstream.json();
+   await route.abort('connectionreset');
+  });
   await vendorDesk.getByRole('button',{name:'Load proposed visit window',exact:true}).click();
   await expect(vendorDesk).toContainText(start+' to '+end+' (America/New_York).');
   await vendorDesk.getByRole('checkbox',{name:/I acknowledge this exact proposed window/}).check();
-  const [created]=await Promise.all([vendorPage.waitForResponse(response=>response.request().method()==='PUT'&&
-    new URL(response.url()).pathname.startsWith(vendorWindow+'/')),
-   vendorDesk.getByRole('button',{name:'Acknowledge visit window',exact:true}).click()]);
-  expect(created.status()).toBe(201);
-  const receipt=await created.json();
+  await vendorDesk.getByRole('button',{name:'Acknowledge visit window',exact:true}).click();
+  await expect.poll(()=>accepted?.receiptHash).toMatch(/^[a-f0-9]{64}$/);
+  await expect(vendorDesk.getByRole('status')).toContainText('No visit was booked. Receipt '+accepted!.receiptHash);
+  const receipt=accepted!,receiptPath=vendorWindow+'/'+receipt.id;
   expect(receipt).toMatchObject({proposalHash:hash,receiptHash:expect.stringMatching(/^[a-f0-9]{64}$/)});
-  await expect(vendorDesk.getByRole('status')).toContainText('No visit was booked. Receipt '+receipt.receiptHash);
+  expect(writes).toEqual([receiptPath]);
+  expect(reads).toEqual([vendorWindow,vendorWindow]);
   await expect(vendorDesk.getByRole('button',{name:'Acknowledge visit window',exact:true})).toHaveCount(0);
-  const receiptPath=new URL(created.url()).pathname;
+  const rows=await pg.query('SELECT id, ack_hash FROM hoa_vendor_visit_acknowledgments WHERE tenant_id=$1 AND job_id=$2',[tenant,job]);
+  expect(rows.rows).toEqual([{id:receipt.id,ack_hash:receipt.receiptHash}]);
   expect(await sameOrigin(vendorPage,tenant,receiptPath,'PUT',ack)).toMatchObject({status:200,body:receipt});
   await proposal.getByRole('button',{name:'Refresh appointment source',exact:true}).click();
   await expect(proposal).toContainText('Assigned vendor acknowledged this exact window. No visit was booked.');
