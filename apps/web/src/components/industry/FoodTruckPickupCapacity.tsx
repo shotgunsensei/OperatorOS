@@ -1,7 +1,7 @@
 'use client';
 
 import {useRef,useState,type FormEvent,type CSSProperties} from 'react';
-import {foodRegisterApi as api,type FoodPickupCapacity,type FoodPickupCapacityReview,type FoodRegisterStation} from '@/lib/auth';
+import {foodRegisterApi as api,type FoodPickupCapacity,type FoodPickupCapacityReview,type FoodPickupCapacitySlot,type FoodRegisterStation} from '@/lib/auth';
 import FoodTruckPickupAllocations from './FoodTruckPickupAllocations';
 import FoodTruckStopStockDesk from './FoodTruckStopStockDesk';
 import FoodTruckPickupMenu from './FoodTruckPickupMenu';
@@ -12,6 +12,10 @@ const field={display:'block',width:'100%',minWidth:0,minHeight:44,boxSizing:'bor
   border:'1px solid '+semantic.border,background:semantic.bg,color:semantic.text} satisfies CSSProperties;
 const button={...buttonStyles.secondary,minHeight:46,whiteSpace:'normal'} satisfies CSSProperties;
 const text=(f:FormData,key:string)=>String(f.get(key)??'').trim();
+const clockMinutes=(value:string)=>/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)
+  ?Number(value.slice(0,2))*60+Number(value.slice(3)):null;
+const localClock=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+const validLimit=(raw:string)=>/^\d{1,3}$/.test(raw)&&Number(raw)>=1&&Number(raw)<=200;
 const statusCopy={
   closed:'This stop is closed or cancelled. No pickup capacity preview is available.',
   unplanned:'No reviewed plan for this stop and station.',
@@ -26,11 +30,12 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
   const [next,setNext]=useState<string|null>(null);
   const [station,setStation]=useState('');
   const [report,setReport]=useState<FoodPickupCapacity|null>(null);
-  const [rows,setRows]=useState(1);
+  const [windows,setWindows]=useState<(FoodPickupCapacitySlot|null)[]>([null]);
   const [epoch,setEpoch]=useState(0);
   const [pending,setPending]=useState<Work|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const [repeatError,setRepeatError]=useState('');
   const running=useRef(false);
   const disabled=busy||!!pending;
   const run=async(work:Work)=>{
@@ -44,17 +49,37 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
     setStations(previous=>after?[...(previous??[]),...result.stations]:result.stations);setNext(result.nextCursor);
   });
   async function refresh(stationId:string){
-    setReport(null);
+    setReport(null);setRepeatError('');
     const next=await api.pickupCapacity(tenant,stop,stationId);
-    setRows(next.plan?.slots.length??1);setReport(next);setEpoch(value=>value+1);
+    setWindows(next.plan?.slots.length?next.plan.slots:[null]);setReport(next);setEpoch(value=>value+1);
+  }
+  function repeatWindow(form:HTMLFormElement|null){
+    if(!form||!report||disabled||windows.length>=16)return;
+    setRepeatError('');
+    const fields=new FormData(form),last=windows.length-1;
+    const start=clockMinutes(text(fields,'start'+last)),end=clockMinutes(text(fields,'end'+last));
+    const limit=text(fields,'limit'+last),stopStart=clockMinutes(report.stop.startTime);
+    if(start===null||end===null||start>=end||stopStart===null||start<stopStart||!validLimit(limit)){
+      setRepeatError('Enter a valid last pickup window and limit before repeating it.');return;
+    }
+    const nextEnd=end+(end-start);
+    if(nextEnd>=24*60){setRepeatError('The repeated pickup window must end on the same day.');return;}
+    for(let index=0;index<last;index++){
+      const earlierStart=clockMinutes(text(fields,'start'+index)),earlierEnd=clockMinutes(text(fields,'end'+index));
+      if(earlierStart!==null&&earlierEnd!==null&&earlierStart<nextEnd&&earlierEnd>end){
+        setRepeatError('The repeated pickup window would overlap another window.');return;
+      }
+    }
+    setWindows(previous=>[...previous,{start:localClock(end),end:localClock(nextEnd),limit:Number(limit)}]);
   }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!report||!station||disabled)return;
+    setRepeatError('');
     try{
       const f=new FormData(event.currentTarget),selected=station;
-      const slots=Array.from({length:rows},(_,index)=>{
+      const slots=windows.map((_,index)=>{
         const raw=text(f,'limit'+index);
-        if(!/^\d{1,3}$/.test(raw)||Number(raw)<1||Number(raw)>200)throw new Error('Use a whole limit between 1 and 200.');
+        if(!validLimit(raw))throw new Error('Use a whole limit between 1 and 200.');
         return {start:text(f,'start'+index),end:text(f,'end'+index),limit:Number(raw)};
       });
       if(f.get('reviewed')!=='on')throw new Error('Confirm this is a reviewed internal plan.');
@@ -109,14 +134,19 @@ export default function FoodTruckPickupCapacity({tenant,stop,canManage}:{tenant:
         {canManage&&report.status!=='closed'&&<form aria-label="Review pickup slot plan" key={epoch} style={panel} onSubmit={submit}>
           <label>Station time zone<input style={field} name="timezone" required maxLength={64} placeholder="America/New_York"
             defaultValue={report.plan?.timezone??''} disabled={disabled}/></label>
-          {Array.from({length:rows},(_,i)=><fieldset key={i} style={{...panel,margin:0}}>
+          {windows.map((slot,i)=><fieldset key={i} style={{...panel,margin:0}}>
             <legend>Pickup window {i+1}</legend>
-            <label>From (local)<input style={field} name={'start'+i} type="time" required defaultValue={report.plan?.slots[i]?.start} disabled={disabled}/></label>
-            <label>To (local)<input style={field} name={'end'+i} type="time" required defaultValue={report.plan?.slots[i]?.end} disabled={disabled}/></label>
-            <label>Planned pickup limit<input style={field} name={'limit'+i} inputMode="numeric" maxLength={3} required defaultValue={report.plan?.slots[i]?.limit} disabled={disabled}/></label>
+            <label>From (local)<input style={field} name={'start'+i} type="time" required defaultValue={slot?.start} disabled={disabled}/></label>
+            <label>To (local)<input style={field} name={'end'+i} type="time" required defaultValue={slot?.end} disabled={disabled}/></label>
+            <label>Planned pickup limit<input style={field} name={'limit'+i} inputMode="numeric" maxLength={3} required defaultValue={slot?.limit} disabled={disabled}/></label>
           </fieldset>)}
-          <button type="button" style={button} disabled={disabled||rows>=16} onClick={()=>setRows(n=>n+1)}>Add pickup window</button>
-          {rows>1&&<button type="button" style={button} disabled={disabled} onClick={()=>setRows(n=>n-1)}>Remove last pickup window</button>}
+          <button type="button" style={button} disabled={disabled||windows.length>=16}
+            onClick={event=>repeatWindow(event.currentTarget.form)}>Repeat last window duration and limit</button>
+          {repeatError&&<p role="alert">{repeatError}</p>}
+          <button type="button" style={button} disabled={disabled||windows.length>=16}
+            onClick={()=>{setRepeatError('');setWindows(previous=>[...previous,null]);}}>Add pickup window</button>
+          {windows.length>1&&<button type="button" style={button} disabled={disabled}
+            onClick={()=>{setRepeatError('');setWindows(previous=>previous.slice(0,-1));}}>Remove last pickup window</button>}
           <label><input name="paused" type="checkbox" defaultChecked={report.plan?.paused??false} disabled={disabled}/> Pause preview for this stop and station</label>
           <label><input name="reviewed" type="checkbox" required disabled={disabled}/> I reviewed this stop date, time zone, and planned limits.</label>
           <button style={button} disabled={disabled}>Save reviewed pickup plan</button>
