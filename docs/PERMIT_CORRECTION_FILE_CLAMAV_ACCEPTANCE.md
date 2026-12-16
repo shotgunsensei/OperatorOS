@@ -52,3 +52,7 @@ The existing deterministic acceptance harness intentionally disables normal Clam
 - Do not conflate **expiry/withheld reads** with **deletion**. Before any live mount, approve file type/size/scanner update ownership, least-privilege receipt access, encryption, storage/backup isolation, retention rules, and purge behavior covering primary blobs, queued jobs, logs, backups and documented exceptions. Demonstrate fixture teardown by destroying only the dedicated scanner temp area and disposable DB and verifying no retained fixture bytes; apply no production DDL or delete any persistent data.
 
 The approved workflow ledger remains unchanged until its end-to-end acceptance is met.
+
+## December 15 Eastern: generated PDF custody
+
+The disposable rehearsal now verifies a harmless generated PDF alongside the PNG retry path. ClamAV 1.4.6 with the pinned fixture signature set scanned the PDF before scoped reviewers could download identical bytes. The metadata receipt identifies PDF; the download is deliberately a no-store, non-sniffable binary attachment, not an inline PDF preview. The fixture also checks the expired PDF is withheld but remains in metadata-only retention inventory. One real-daemon test and one separate synthetic Chromium test passed on disposable PostgreSQL. The phone picker test still covers PNG, not PDF. This does not enable the pilot route, validate production storage, or prove operational purge.

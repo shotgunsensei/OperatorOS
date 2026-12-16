@@ -9,6 +9,7 @@ import { db, databasePool } from '../src/db.js';
 import { moduleWorkflowItems as items, tenantModules, tenantUsers, tenantUserModuleAccess } from '../src/schema.js';
 import { processSharedJobBatch } from '../src/lib/shared-background-jobs.js';
 import { setAttachmentScannerForTests } from '../src/lib/shared-attachments.js';
+import { createSnapProofPdf } from '../src/lib/snapproofos-exports.js';
 import { createClamAvScanner } from '../src/lib/clamav-scanner.js';
 import { inspectFixturePermitRetention } from './fixtures/permit-retention-inventory.js';
 import { cleanupModule, cleanupUser, createTestModule, createTestUser, ensureSchemaReady } from './_setup.js';
@@ -214,7 +215,9 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     // manually rewritten safety result, to exercise the clean path.
     finishScan='clean';
     const second=base.replace(correction.id,otherCorrection.id);
-    const secondUpload=await call(worker,'POST',second,{...form,requestId:randomUUID(),expectedVersion:otherCorrection.version,evidenceId:secondProof.id,evidenceVersion:secondProof.version});
+    const pdf=createSnapProofPdf(['Synthetic Permit inspection proof','No customer or site data.']);
+    const secondUpload=await call(worker,'POST',second,{...form,requestId:randomUUID(),expectedVersion:otherCorrection.version,
+      evidenceId:secondProof.id,evidenceVersion:secondProof.version,mime:'application/pdf',contentBase64:pdf.toString('base64')});
     assert.equal(secondUpload.statusCode,201,secondUpload.body);
     await processSharedJobBatch({workerId:'synthetic-permit-worker'});
     const correctionScope={tenantId:tenant,actorId:worker.id,projectId:project.id,manager:false};
@@ -224,7 +227,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
     const discovery=second+'/receipt?version='+submitted.version;
     const reviewed=await call(manager,'GET',discovery);
     assert.equal(reviewed.statusCode,200,reviewed.body);
-    assert.deepEqual(reviewed.json(),{id:secondUpload.json().id,mime:'image/png',size:bytes.length,status:'clean'});
+    assert.deepEqual(reviewed.json(),{id:secondUpload.json().id,mime:'application/pdf',size:pdf.length,status:'clean'});
     assert.equal((await call(outsider,'GET',discovery)).statusCode,404);
     for(const actor of [manager,worker]){
       const download=await call(actor,'GET',secondRead);
@@ -232,16 +235,17 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       assert.equal(download.headers['cache-control'],'private, no-store');
       assert.equal(download.headers['x-content-type-options'],'nosniff');
       assert.match(String(download.headers['content-disposition']),/^attachment;/);
-      assert.deepEqual(download.rawPayload,bytes);
+      assert.equal(download.headers['content-type'],'application/octet-stream');
+      assert.deepEqual(download.rawPayload,pdf);
     }
     if (heldRetryId) {
-      assert.equal(scannedBytes,bytes.length,'the real daemon scanned the separate clean original exactly once');
+      assert.equal(scannedBytes,pdf.length,'the real daemon scanned the separate generated PDF exactly once');
       assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
         {id:info.id,mime:'image/png',size:bytes.length,status:'pending'});
       await db.execute(sql`UPDATE shared_jobs SET run_at=NOW()
         WHERE tenant_id=${tenant} AND id=${heldRetryId} AND status='retry'`);
       await processSharedJobBatch({workerId:'synthetic-permit-worker'});
-      assert.equal(scannedBytes,bytes.length*2,'the real daemon accepted the original retry once');
+      assert.equal(scannedBytes,pdf.length+bytes.length,'the real daemon accepted the original PNG retry once');
       assert.deepEqual((await call(worker,'GET',workerStatus)).json(),
         {id:info.id,mime:'image/png',size:bytes.length,status:'clean'});
       assert.equal((await call(manager,'GET',read)).statusCode,409,
@@ -268,7 +272,7 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
       WHERE tenant_id=${tenant} AND object_id=${secondUpload.json().id}`);
     assert.equal((await call(manager,'GET',secondRead)).statusCode,409);
     const withCleanExpired={...emptyInventory,attachments:chromiumPath?3:2,expiredPrimaryBlobs:1,
-      expiredPrimaryBytes:bytes.length,expiredOutsideSharedPurge:1,expiredWithOutstandingScan:0};
+      expiredPrimaryBytes:pdf.length,expiredOutsideSharedPurge:1,expiredWithOutstandingScan:0};
     assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withCleanExpired,
       'previously clean download denied does not demonstrate primary storage purge');
     assert.equal((await call(worker,'GET',secondRead)).statusCode,409);
