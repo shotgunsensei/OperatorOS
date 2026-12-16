@@ -1,0 +1,4 @@
+# Private catering planning
+Open **Private catering** as a Food Truck manager. Record a contact-free internal reference, headcount and service time in UTC. Add line items with exact whole-cent unit prices, quantities and a Hot, Cold or Packing prep designation. Set a future prep deadline before service. Confirm internal approval to freeze the quote and prep brief. The quote subtotal excludes tax/fees. The approval is not customer acceptance.
+
+Saved quotes and original prep briefs cannot be edited. The prep brief only includes the reference, headcount, service/deadline, prep lanes, item names and quantities. Do not put people, contact information or coordinates in references or item labels. No items are pushed to the register or kitchen queue. There is no invoicing, deposit recording, payment, or external delivery in this workflow.

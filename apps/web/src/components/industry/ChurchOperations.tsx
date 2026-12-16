@@ -1,8 +1,34 @@
 'use client';
+import ChurchStaffingCloseout from './ChurchStaffingCloseout';
+import ChurchRosterDuplicateReview from './ChurchRosterDuplicateReview';
+import ChurchCoverageReview from './ChurchCoverageReview';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect,useState, type FormEvent } from 'react';
+import {getActiveTenantId} from '@/lib/auth';
 import { buttonStyles, cardStyle, semantic, space } from '@/lib/design-tokens';
-import { useIndustryRecords } from './useIndustryRecords';
+import { useIndustryRecords, type IndustryRecord } from './useIndustryRecords';
+import { getChurchRunOfShow } from './church-run-of-show';
+import { churchTemplateDates } from './church-template-dates';
+import ChurchCampusSchedule from './ChurchCampusSchedule';
+import ChurchRosterImport from './ChurchRosterImport';
+import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
+import ChurchResources from './ChurchResources';
+import ChurchReadiness from './ChurchReadiness';
+import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
+import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
+import ChurchNoShowReview from './ChurchNoShowReview';
+import { ManagerSubstitutionOffer } from './ChurchSubstitutionOffer';
+import ChurchCoverageShortlist from './ChurchCoverageShortlist';
+import { ChurchProducerCoordinator } from './ChurchProducer';
+import ChurchVolunteerQualifications from './ChurchVolunteerQualifications';
+import { churchVolunteerWindow } from '@operatoros/sdk/church-volunteer-window';
+import { ChurchNewcomerCoordinator } from './ChurchNewcomerFollowup';
+import { ChurchServiceFollowupCoordinator,ChurchServiceFollowupQueue } from './ChurchServiceFollowup';
+import ChurchAdultAttendance from './ChurchAdultAttendance';
+import ChurchCommunicationDrafts from './ChurchCommunicationDrafts';
+import { ChurchFreeEventCoordinator,type ChurchCapacityReceipt } from './ChurchFreeEvents';
+import { ChurchSmallGroupCoordinator } from './ChurchSmallGroups';
+import { churchScheduleConflicts, type ChurchScheduleConflict } from './church-availability';
 import { churchReadiness, downloadFieldReport, receiptPerson } from './field-service-reports';
 import bench from './service-field-workspaces.module.css';
 
@@ -12,17 +38,30 @@ const line = { display: 'flex', flexWrap: 'wrap' as const, alignItems: 'center',
 const form = { display: 'grid', gap: space.sm };
 const muted = { color: semantic.textMuted };
 type Data = Record<string, string | number | boolean | null>;
+const conflictLabel:Record<ChurchScheduleConflict,string>={unavailable:'Unavailable on this date',same_start:'Assigned to another service at the same start',overlap:'Assigned to another service during this staffing window'};
+const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
 export default function ChurchOperations({ tenantId, canWrite }: { tenantId: string; canWrite: boolean }) {
-  const { records, loading, error, working, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
-  const [view, setView] = useState<'services' | 'roster'>('services');
+  const { records, loading, error, working, canManage, refreshRequired, reload, create, update } = useIndustryRecords('church-ops', tenantId, canWrite);
+  const [capacityReceipt,setCapacityReceipt]=useState<(ChurchCapacityReceipt&{tenantId:string})|null>(null);
+  const confirmedCapacity=canManage&&canWrite&&capacityReceipt?.tenantId===tenantId?capacityReceipt:null;
+  const [newcomerReceipt,setNewcomerReceipt]=useState<{tenantId:string;id:string}|null>(null);
+  const [view, setView] = useState<'services' | 'roster' | 'resources'>('services');
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
+  const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
+  const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
+  const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
+  const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [editingService, setEditingService] = useState('');
   const [templateId,setTemplateId] = useState('');
+  const [showTemplates,setShowTemplates] = useState(false);
+  const [savedDefaults,setSavedDefaults] = useState<{ id:string; name:string; time:string; location:string; date:string } | null>(null);
+  const [templateEditor,setTemplateEditor] = useState<'new' | IndustryRecord | null>(null);
+  const [retiringTemplate,setRetiringTemplate] = useState<IndustryRecord | null>(null);
   const volunteers = records.filter(r => r.kind === 'volunteer');
   const activeVolunteers = volunteers.filter(r => r.status === 'active');
   const services = records.filter(r => r.kind === 'service').sort((a, b) => [a.data.date, a.data.time].join(' ').localeCompare([b.data.date, b.data.time].join(' ')));
@@ -37,24 +76,86 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     coverage.set(slot.data.serviceId, count);
   }
   const needsCoverage = (id: string) => !coverage.get(id)?.total || !!coverage.get(id)?.pending;
-  const visibleServices = services.filter(r => mode === 'all' || (r.status === 'planned' && (mode !== 'attention' || needsCoverage(r.id))));
+  const savedLocation=(record:IndustryRecord)=>typeof record.data.location==='string'?record.data.location.trim():'';
+  const serviceLocations=[...new Set(services.map(savedLocation).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const visibleServices = services.filter(r => (!serviceLocation||savedLocation(r)===serviceLocation)&&
+    (mode === 'all' || (r.status === 'planned' && (mode !== 'attention' || needsCoverage(r.id)))));
   const selected = visibleServices.find(r => r.id === serviceId)
     ?? visibleServices.find(r => r.status === 'planned' && String(r.data.date) >= today)
     ?? visibleServices.find(r => r.status === 'planned') ?? visibleServices[0];
   const template = showCreate ? services.find(entry => entry.id === templateId) : undefined;
+  const templates = records.filter(row => row.kind === 'service_template' && row.status === 'active')
+    .sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  const planningDefaults = savedDefaults ?? (template ? {
+    id:template.id, name:template.title, time:String(template.data.time), location:String(template.data.location), date:'',
+  } : null);
+  const editingTemplate = templateEditor && templateEditor !== 'new' ? templateEditor : null;
+  useEffect(()=>{if(!canManage||!canWrite)setReplacementJump(null);},[canManage,canWrite,tenantId]);
+  const declineCounts=new Map<string,number>();
+  const openDeclined=new Map<string,IndustryRecord[]>();
+  if(canWrite&&canManage){
+    for(const receipt of records){
+      if(receipt.kind!=='coverage_receipt'||receipt.status!=='recorded'||receipt.data.toStatus!=='open'||
+        receipt.data.source!=='volunteer-self-decline')continue;
+      const key=JSON.stringify([receipt.data.serviceId,receipt.data.coverageId,receipt.data.version]);
+      declineCounts.set(key,(declineCounts.get(key)??0)+1);
+    }
+    for(const role of records){
+      const serviceId=role.data.serviceId;
+      if(role.kind!=='coverage'||role.status!=='open'||role.data.volunteerId||typeof serviceId!=='string'||
+        declineCounts.get(JSON.stringify([serviceId,role.id,role.version]))!==1)continue;
+      const roles=openDeclined.get(serviceId)??[];
+      roles.push(role);
+      openDeclined.set(serviceId,roles);
+    }
+  }
+  function reopenedRoles(service:IndustryRecord) {
+    if(service.status!=='planned'||!openDeclined.has(service.id))return [];
+    const campus=records.find(row=>row.kind==='church_campus'&&row.id===service.data.recurringCampusId&&row.status==='active');
+    if(typeof campus?.data.timeZone!=='string')return [];
+    const window=churchVolunteerWindow(service.data,campus.data.timeZone);
+    return window?.knownZone&&window.duration&&window.instant>Date.now()?(openDeclined.get(service.id)??[]):[];
+  }
+  const selectedDeclines=selected?reopenedRoles(selected):[];
   const slots = records.filter(r => r.kind === 'coverage' && r.data.serviceId === selected?.id);
-  const cues = records.filter(r => r.kind === 'service_cue' && r.data.serviceId === selected?.id)
-    .sort((a,b) => String(a.data.time).localeCompare(String(b.data.time)) || a.title.localeCompare(b.title));
+  const blackouts=records.filter(row=>row.kind==='volunteer_blackout'&&row.status==='blocked');
+  const scheduleConflicts=selected ? churchScheduleConflicts(selected,records) : new Map<string,ChurchScheduleConflict>();
+  const conflictFor=(id:unknown)=>typeof id==='string'?scheduleConflicts.get(id):undefined;
+  const campusZone=selected?.data.recurringCampusId?records.find(row=>row.kind==='church_campus'&&row.id===selected.data.recurringCampusId)?.data.timeZone:undefined;
+  const staffWindow=selected&&(!selected.data.recurringCampusId||typeof campusZone==='string')?churchVolunteerWindow(selected.data,typeof campusZone==='string'?campusZone:undefined):null;
+  const needsProof=(id:string,code:unknown)=>canManage&&typeof code==='string'&&!!code&&!!staffWindow&&!records.some(row=>
+    row.kind==='volunteer_qualification'&&row.status==='verified'&&row.data.volunteerId===id&&row.data.code===code&&
+    String(row.data.from)<=staffWindow.from&&String(row.data.through)>=staffWindow.through);
+  const chosenVolunteer=(id:string,code:unknown)=>activeVolunteers.find(person=>person.id===id&&!conflictFor(id)&&!needsProof(id,code));
+  const renderVolunteer=(person:IndustryRecord,code:unknown)=>{
+    const conflict=conflictFor(person.id),unqualified=needsProof(person.id,code);
+    return <option key={person.id} value={person.id} disabled={!!conflict||unqualified}>
+      {person.title} · {String(person.data.team)}{conflict?' · '+conflictLabel[conflict]:''}{unqualified?' · Missing verified role qualification':''}
+    </option>;
+  };
+  const conflictedSlots=slots.filter(slot=>slot.status!=='open'&&(conflictFor(slot.data.volunteerId)||needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)));
+  const activeRun = selected ? getChurchRunOfShow(selected, records) : undefined;
+  const cues = activeRun?.cues ?? [];
+  const currentCue = activeRun?.current;
+  const nextCue = activeRun?.next;
   const open = slots.filter(r => r.status === 'open').length;
   const assigned = slots.filter(r => r.status === 'assigned').length;
   const confirmed = slots.filter(r => r.status === 'confirmed').length;
-  const disabled = working || loading;
-  const ready = slots.length > 0 && open === 0 && assigned === 0;
+  const disabled = working || loading || refreshRequired;
+  const ready = slots.length > 0 && open === 0 && assigned === 0 && conflictedSlots.length===0;
 
   async function handle(action: () => Promise<unknown>, success?: () => void) {
     setLocalError('');
     try { await action(); success?.(); }
     catch (err) { setLocalError(err instanceof Error ? err.message : 'The change was not saved.'); }
+  }
+
+  function openSavedTemplate(entry: IndustryRecord, date='') {
+    setTemplateId('');
+    setSavedDefaults({id:entry.id,name:String(entry.data.serviceName),time:String(entry.data.time),
+      location:String(entry.data.location),date});
+    setShowCreate(true);
+    requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
   }
 
   function submit(event: FormEvent<HTMLFormElement>, kind: string, status: string, details: (fields: FormData) => Data, success?: (id: string) => void) {
@@ -76,7 +177,9 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
       <nav aria-label="Church workspaces" style={line}>
         <button type="button" aria-pressed={view === 'services'} style={view === 'services' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('services'); setShowCreate(false); }}>Service plan</button>
         <button type="button" aria-pressed={view === 'roster'} style={view === 'roster' ? buttonStyles.primary : buttonStyles.secondary} onClick={() => { setView('roster'); setShowCreate(false); }}>Volunteer roster ({activeVolunteers.length})</button>
-        <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
+        <button type="button" aria-pressed={view==='resources'} style={view==='resources'?buttonStyles.primary:buttonStyles.secondary}
+          onClick={()=>{setView('resources');setShowCreate(false);}}>Rooms and equipment</button>
+        <button type="button" style={buttonStyles.secondary} disabled={working || loading} onClick={() => { setLocalError(''); void reload(); }}>Refresh</button>
       </nav>
     </header>
     {(error || localError) && <p role="alert">{localError || error}</p>}
@@ -84,11 +187,49 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
     {view === 'roster' ? <div style={tiles}>
       <section style={pane}>
         <h3>Teams & volunteers</h3>
+        {canWrite&&canManage&&<ChurchVolunteerAccountLinks key={tenantId+':volunteer-links'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        {canWrite&&canManage&&<ChurchCommunicationDrafts key={tenantId+':communication-drafts'} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle}/>}
+        {confirmedCapacity&&<p role="status">Registration limit increased to {confirmedCapacity.capacity} ·
+          {' '}{confirmedCapacity.promotedCount} promoted from the waitlist · Receipt {confirmedCapacity.receiptId}.</p>}
+        {canWrite&&canManage&&<ChurchFreeEventCoordinator key={tenantId+':free-events'} tenantId={tenantId} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle} reload={reload}
+          onCapacityReceipt={receipt=>setCapacityReceipt({...receipt,tenantId})}/>}
+        {canWrite&&canManage&&<ChurchSmallGroupCoordinator key={tenantId+':small-groups'} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchNewcomerCoordinator key={tenantId+':newcomer'} tenantId={tenantId} records={records} disabled={disabled||!!error}
+          create={create} update={update} run={handle} receiptId={newcomerReceipt?.tenantId===tenantId?newcomerReceipt.id:undefined}
+          onReassigned={id=>{setNewcomerReceipt({tenantId,id});reload();}}/>}
+        {canWrite&&canManage&&<ChurchVolunteerQualifications records={records} disabled={disabled||!!error} create={create} update={update} run={handle}/>}
+        {canWrite&&canManage&&<ChurchRosterDuplicateReview key={tenantId+':roster-duplicates'} tenantId={tenantId} roster={volunteers} disabled={disabled||!!error}/>}
+        <ChurchRosterImport key={tenantId+':roster-import'} tenantId={tenantId} canManage={canWrite && canManage}
+          disabled={disabled || !!error} onComplete={reload}/>
         {volunteers.length === 0 ? <p>No volunteers added yet.</p> : <ul>
           {volunteers.map(person => <li key={person.id}>
             <strong>{person.title}</strong> · {String(person.data.team)} · {person.status === 'active' ? 'Available for assignment' : 'Inactive'}
             {person.data.roleNotes && <p>{String(person.data.roleNotes)}</p>}
             {canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(person, { status: person.status === 'active' ? 'inactive' : 'active' }))}>{person.status === 'active' ? 'Mark inactive' : 'Reactivate'}</button>}
+            {canWrite && canManage && <details style={{marginBlock:space.sm}}>
+              <summary>Unavailable dates for {person.title}</summary>
+              <p>Record dates only, not a private reason. Dates include the first and last day.</p>
+              <ul>{blackouts.filter(block=>block.data.volunteerId===person.id).map(block=><li key={block.id}>
+                {String(block.data.from)} through {String(block.data.through)}{' '}
+                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                  aria-label={'Clear unavailable dates '+String(block.data.from)+' through '+String(block.data.through)}
+                  onClick={()=>void handle(()=>update(block,{status:'withdrawn'}))}>Clear dates</button>
+              </li>)}</ul>
+              {person.status==='active' && <form style={form} onSubmit={event=>{
+                event.preventDefault();
+                const target=event.currentTarget;
+                const fields=new FormData(target);
+                void handle(()=>create({kind:'volunteer_blackout',status:'blocked',title:'Volunteer unavailable',
+                  data:{volunteerId:person.id,from:String(fields.get('from')),through:String(fields.get('through'))}}),()=>target.reset());
+              }}>
+                <label>First unavailable date <input name="from" type="date" required /></label>
+                <label>Last unavailable date <input name="through" type="date" required /></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled || !!error}>Save unavailable dates</button>
+              </form>}
+            </details>}
           </li>)}
         </ul>}
       </section>
@@ -99,47 +240,150 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Role notes <textarea name="notes" maxLength={300} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Add to roster</button>
       </form>}
-    </div> : <>
+    </div> : view==='resources' ? <ChurchResources key={tenantId} tenantId={tenantId} records={records} today={today} canWrite={canWrite}
+      canManage={canManage} disabled={disabled||!!error} reload={reload} create={create} update={update} run={handle}/> : <>
       <div style={line}>
         <label>Show services <select value={mode} onChange={e => { const value = e.target.value; setMode(value === 'all' || value === 'attention' ? value : 'upcoming'); }}>
           <option value="upcoming">Open service plans</option><option value="attention">Needs coverage</option><option value="all">All service plans</option>
         </select></label>
-        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
+        {(serviceLocations.length>1||serviceLocation)&&<label style={{maxWidth:'100%',minWidth:0}}>Service location <select
+          style={{maxWidth:'100%',minWidth:0}} value={serviceLocation} disabled={disabled} onChange={e=>{setReplacementJump(null);setServiceLocation(e.target.value);}}>
+          <option value="">All saved locations</option>
+          {serviceLocation&&!serviceLocations.includes(serviceLocation)&&<option value={serviceLocation} disabled>Previously selected location</option>}
+          {serviceLocations.map(location=><option key={location} value={location}>{location}</option>)}
+        </select></label>}
+        {canWrite && <button type="button" style={buttonStyles.secondary} onClick={() => {setTemplateId('');setSavedDefaults(null);setShowCreate(v => !v);}} aria-expanded={showCreate}>{showCreate ? 'Hide service form' : 'Plan a service'}</button>}
+        <button type="button" style={buttonStyles.secondary} aria-expanded={showTemplates} onClick={() => setShowTemplates(v => !v)}>
+          {showTemplates ? 'Hide saved templates' : 'Saved templates'}
+        </button>
       </div>
-      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={template?.id ?? 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceId(id); setShowCreate(false); })}>
-        <h3>{template?'Plan another service':'Plan a service'}</h3>
-        {template&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
-        <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={template?.title??''} /></label>
+      {canWrite&&canManage&&<ChurchCampusSchedule key={tenantId} tenantId={tenantId} records={records} disabled={disabled||!!error}
+        create={create} update={update} run={handle} onCreated={id=>{setServiceLocation('');setServiceId(id);setMode('all');reload();}}/>}
+      {showTemplates && <section aria-label="Saved service templates" style={{ ...pane, overflowWrap:'anywhere' }}>
+        <h3>Saved service templates</h3>
+        <p>Reuse a service name, local start and location. Each plan gets its own date, handoff, volunteers and cues.</p>
+        {templates.length === 0 ? <p>No active templates.</p> : <ul>{templates.map(entry => {
+          const weeklyDates=churchTemplateDates(today,{tenantId,title:String(entry.data.serviceName),
+            time:String(entry.data.time),location:String(entry.data.location),weeklyDay:String(entry.data.weeklyDay??'')},services);
+          return <li key={entry.id}>
+          <strong>{entry.title}</strong> · {String(entry.data.time)} local · {String(entry.data.location)}
+          <div style={{ ...line, marginBlock: space.sm }}>
+            {canWrite && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error} onClick={()=>openSavedTemplate(entry)}>Use {entry.title}</button>}
+            {canWrite && canManage && <>
+              <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                onClick={()=>setTemplateEditor(entry)}>Edit {entry.title}</button>
+              {retiringTemplate?.id === entry.id ? <>
+                <p>Retiring this template will not change existing service plans.</p>
+                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                  onClick={()=>void handle(()=>update(retiringTemplate,{status:'retired'}),()=>setRetiringTemplate(null))}>Confirm retirement</button>
+                <button type="button" style={buttonStyles.secondary} onClick={()=>setRetiringTemplate(null)}>Keep template</button>
+              </> : <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                onClick={()=>setRetiringTemplate(entry)}>Retire {entry.title}</button>}
+            </>}
+          </div>
+          {weeklyDates.length>0 && <details style={{ marginBlock:space.sm }}>
+            <summary>Next dates for {entry.title}</summary>
+            <p>Review one date at a time. No plans are added until you save. Check the date for the service location.</p>
+            <ul>{weeklyDates.map(({date,occupied})=><li key={date}>
+              {date} · {String(entry.data.time)} local {occupied
+                ? <span>· Matching service already listed</span>
+                : canWrite && <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+                  onClick={()=>openSavedTemplate(entry,date)}>Review {date}</button>}
+            </li>)}</ul>
+          </details>}
+        </li>;})}</ul>}
+        {canWrite && canManage && <>
+          <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error}
+            onClick={()=>setTemplateEditor('new')}>Create service template</button>
+          {templateEditor && <form aria-label="Template defaults" key={editingTemplate?.id ?? 'new'} style={{ ...form, marginBlock:space.md }} onSubmit={event=>{
+            event.preventDefault();
+            const fields=new FormData(event.currentTarget);
+            const title=String(fields.get('templateName'));
+            const weeklyDay=String(fields.get('weeklyDay')??'');
+            const data={serviceName:String(fields.get('serviceName')),time:String(fields.get('time')),location:String(fields.get('location')),
+              ...(weeklyDay || editingTemplate?.data.weeklyDay ? {weeklyDay} : {})};
+            void handle(()=>editingTemplate ? update(editingTemplate,{title,data}) :
+              create({kind:'service_template',status:'active',title,data}),()=>setTemplateEditor(null));
+          }}>
+            <label>Template name <input name="templateName" required minLength={2} maxLength={160} defaultValue={editingTemplate?.title??''}/></label>
+            <label>Default service name <input name="serviceName" required minLength={2} maxLength={160} defaultValue={String(editingTemplate?.data.serviceName??'')}/></label>
+            <label>Default local start <input name="time" type="time" required defaultValue={String(editingTemplate?.data.time??'')}/></label>
+            <label>Default location <input name="location" required maxLength={120} defaultValue={String(editingTemplate?.data.location??'')}/></label>
+            <label>Suggest weekly dates <select name="weeklyDay" defaultValue={String(editingTemplate?.data.weeklyDay??'')}>
+              <option value="">No weekly suggestion</option>
+              {weekdays.map((weekday,index)=><option key={weekday} value={String(index)}>{weekday}</option>)}
+            </select></label>
+            <button type="submit" style={buttonStyles.primary} disabled={disabled || !!error}>Save template</button>
+            <button type="button" style={buttonStyles.secondary} onClick={()=>setTemplateEditor(null)}>Cancel template edit</button>
+          </form>}
+        </>}
+      </section>}
+      {canWrite && showCreate && <form id="church-service-plan-form" tabIndex={-1} key={planningDefaults ? planningDefaults.id+':'+planningDefaults.date : 'blank'} style={{ ...pane, ...form }} onSubmit={e => submit(e, 'service', 'planned', f => ({ date: String(f.get('date')), time: String(f.get('time')), durationMinutes: String(f.get('durationMinutes')), location: String(f.get('location')), handoff: String(f.get('handoff')) }), id => { setServiceLocation(''); setServiceId(id); setShowCreate(false); })}>
+        <h3>{planningDefaults?'Plan another service':'Plan a service'}</h3>
+        {planningDefaults&&<p style={muted}>Pick a new date. The previous handoff, volunteers and run sheet are not copied.</p>}
+        <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={planningDefaults?.name??''} /></label>
         <div style={line}>
-          <label>Local date <input name="date" type="date" required /></label>
-          <label>Local start <input name="time" type="time" required defaultValue={String(template?.data.time??'')} /></label>
+          <label>Local date <input name="date" type="date" required defaultValue={planningDefaults?.date??''} /></label>
+          <label>Local start <input name="time" type="time" required defaultValue={planningDefaults?.time??''} /></label>
         </div>
-        <label>Location <input name="location" required maxLength={120} defaultValue={String(template?.data.location??'')} /></label>
+        <label>Staffing duration in minutes (optional) <input name="durationMinutes" type="number" min={1} max={720} /></label>
+        <label>Location <input name="location" required maxLength={120} defaultValue={planningDefaults?.location??''} /></label>
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
+      {canManage&&<ChurchReadinessQueue key={tenantId+':readiness-blockers'} tenantId={tenantId} records={records} today={today}
+        disabled={disabled||!!error} onOpen={target=>{
+          if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+          const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&
+            row.status==='planned'&&row.version===target.serviceVersion);
+          const exactBlocker=records.find(row=>row.tenantId===tenantId&&row.id===target.blockerId&&row.kind==='service_blocker'&&
+            row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
+          if(!exactService||!exactBlocker)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+        }}/>}
+      {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
           {visibleServices.length === 0 ? <p>{loading ? 'Loading schedule…' : 'No service plans in this view.'}</p> : visibleServices.map(entry => <article key={entry.id} style={{ marginBlock: space.sm }}>
-            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => setServiceId(entry.id)}>
+            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => {setReplacementJump(null);setBlockerJump(null);setServiceId(entry.id);}}>
               {String(entry.data.date)} · {String(entry.data.time)} · {entry.title}
             </button>
             <p style={muted}>{String(entry.data.location)} · {entry.status}</p>
+            {reopenedRoles(entry).map(role=><button key={role.id} type="button" style={buttonStyles.secondary}
+              disabled={disabled||!!error} onClick={()=>{
+                setServiceId(entry.id);
+                setReplacementJump({tenantId,roleId:role.id,roleVersion:role.version,serviceVersion:entry.version,requestId:crypto.randomUUID()});
+              }}>Find replacement for {role.title}</button>)}
             {entry.status === 'planned' && <p style={muted}>{!coverage.get(entry.id)?.total ? 'No roles added yet' : coverage.get(entry.id)?.pending ? coverage.get(entry.id)?.pending + ' roles need confirmation' : 'All roles confirmed'}</p>}
           </article>)}
         </section>
         {selected && <section style={pane} aria-label="Coverage and handoff" key={selected.id}>
           <div className={bench.serviceBanner}><span className={bench.eyebrow}>SERVICE RUN SHEET</span><h3>{selected.title}: Coverage & handoff</h3>
             <time dateTime={String(selected.data.date)}>{String(selected.data.date)} · {String(selected.data.time)} local · {String(selected.data.location)}</time>
+            <p>{selected.data.durationMinutes?String(selected.data.durationMinutes)+' minute staffing window':'Start only; no duration recorded'}</p>
             <div className={bench.meter} aria-hidden="true"><span style={{ width: (slots.length ? 100 * confirmed / slots.length : 0) + '%' }}/></div>
             <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error} onClick={() => downloadFieldReport('service-handoff', selected.id, churchReadiness(selected, records, new Date().toISOString()))}>Download dated readiness summary</button>
           </div>
           <p><strong>{selected.status === 'cancelled' ? 'Service cancelled' : selected.status === 'completed' ? 'Service held' : ready ? 'Coverage confirmed' : 'Coverage still needed'}</strong> · {open} open · {assigned} awaiting confirmation · {confirmed} confirmed</p>
           {canWrite && selected.status!=='cancelled' && <button type="button" style={buttonStyles.secondary} onClick={()=>{
-            setTemplateId(selected.id);setShowCreate(true);
+            setSavedDefaults(null);setTemplateId(selected.id);setShowCreate(true);
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
+          <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
+            disabled={disabled||!!error} create={create} update={update} run={handle}
+            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/>
+          {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
+            disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
+            tenantId={tenantId} service={selected} disabled={disabled||!!error}/>}
+          {canWrite&&canManage&&<ChurchServiceFollowupCoordinator key={selected.id} tenantId={tenantId} service={selected}
+            records={records} disabled={disabled||!!error} create={create} run={handle}/>}
+          {canWrite&&canManage&&<ChurchProducerCoordinator key={selected.id} tenantId={tenantId}
+            service={{id:selected.id,title:selected.title,status:selected.status,date:String(selected.data.date),time:String(selected.data.time)}}
+            disabled={disabled||!!error} reload={reload}/>}
+          {canWrite&&canManage&&<ChurchAdultServiceDoor key={tenantId+'-'+selected.id} tenantId={tenantId} serviceId={selected.id}
+            disabled={disabled||!!error}/>}
           {selected.data.handoff && <p style={{ whiteSpace: 'pre-wrap' }}><strong>Handoff:</strong> {String(selected.data.handoff)}</p>}
           {canWrite && selected.status === 'planned' && <>
             <button type="button" style={buttonStyles.secondary} aria-expanded={editingService === selected.id} onClick={() => setEditingService(editingService === selected.id ? '' : selected.id)}>
@@ -148,20 +392,35 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             {editingService === selected.id && <form style={{ ...form, marginBlock: space.md }} onSubmit={event => {
               event.preventDefault();
               const fields = new FormData(event.currentTarget);
-              void handle(() => update(selected, { title: String(fields.get('title')), data: { date: String(fields.get('date')), time: String(fields.get('time')), location: String(fields.get('location')), handoff: String(fields.get('handoff')) } }), () => setEditingService(''));
+              void handle(() => update(selected, { title: String(fields.get('title')), data: { date: String(fields.get('date')), time: String(fields.get('time')), durationMinutes: String(fields.get('durationMinutes')), location: String(fields.get('location')), handoff: String(fields.get('handoff')) } }), () => setEditingService(''));
             }}>
               <label>Service name <input name="title" required minLength={2} maxLength={160} defaultValue={selected.title} /></label>
               <div style={line}>
                 <label>Local date <input name="date" type="date" required defaultValue={String(selected.data.date)} /></label>
                 <label>Local start <input name="time" type="time" required defaultValue={String(selected.data.time)} /></label>
               </div>
+              <label>Staffing duration in minutes (optional) <input name="durationMinutes" type="number" min={1} max={720} defaultValue={String(selected.data.durationMinutes??'')} /></label>
               <label>Location <input name="location" required maxLength={120} defaultValue={String(selected.data.location)} /></label>
               <label>Team handoff <textarea name="handoff" maxLength={600} defaultValue={String(selected.data.handoff)} /></label>
               <button type="submit" style={buttonStyles.primary} disabled={disabled}>Update service plan</button>
             </form>}
           </>}
+          {activeRun && <section aria-label="Day-of run of show" style={{ ...pane, marginBlock: space.md, overflowWrap: 'anywhere' }}>
+            <h4>Day-of run of show</h4>
+            <p style={muted}>Cue times are planned local times. Recording completion advances this view.</p>
+            <div role="status" aria-live="polite" style={line}>
+              {refreshRequired || error ? <p>Refresh the service plan before acting on these cues.</p> : currentCue ? <div>
+                <strong>Now: {currentCue.title}</strong>
+                <p>{String(currentCue.data.time)} local · Lead: {String(currentCue.data.owner)}</p>
+                <p>{String(currentCue.data.instruction)}</p>
+              </div> : <p>{selected.status !== 'planned' ? 'This service plan is closed. Review its cue history below.' : cues.length ? 'All scheduled cues are complete.' : 'No cues added to this service yet.'}</p>}
+            </div>
+            {!refreshRequired && !error && nextCue && <p><strong>Up next:</strong> {String(nextCue.data.time)} · {nextCue.title} · Lead: {String(nextCue.data.owner)}</p>}
+            {canWrite && currentCue && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error}
+              onClick={() => void handle(() => update(currentCue, { status: 'done' }))}>Complete current cue</button>}
+          </section>}
           <details className={bench.history}>
-            <summary>Service-day cue sheet ({cues.filter(c => c.status === 'done').length}/{cues.length} done)</summary>
+            <summary>Service-day cue sheet ({activeRun?.completed ?? 0}/{cues.length} done)</summary>
             <p>Run the service in order. Assign each cue a lead and write what needs to happen.</p>
             {cues.length ? <ol>{cues.map(c => <li key={c.id}><strong>{String(c.data.time)} · {c.title}</strong> · {c.status === 'done' ? 'Done' : 'Waiting'}
               <small>Lead: {String(c.data.owner)} · {String(c.data.instruction)}</small>
@@ -175,48 +434,122 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add cue to run sheet</button>
             </form>}
           </details>
+          {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
+            <ChurchCoverageReview key={tenantId+':'+selected.id+':'+selected.version} tenantId={tenantId} service={selected}
+              disabled={disabled||!!error} openShortlist={(roleId,roleVersion)=>{
+                if(disabled||!!error||getActiveTenantId()!==tenantId||!slots.some(slot=>slot.tenantId===tenantId&&slot.id===roleId&&
+                  slot.version===roleVersion&&slot.status==='open'&&!slot.data.volunteerId))return false;
+                setReplacementJump({tenantId,roleId,roleVersion,serviceVersion:selected.version,requestId:crypto.randomUUID(),reviewedVacancy:true});
+                return true;
+              }}/>}
           {slots.length === 0 && <p>Add the roles this service needs to start tracking coverage.</p>}
-          {slots.map(slot => <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
+          {selected.status==='planned' && slots.length>0 && <p style={muted}>Availability checks use recorded date blocks and staffing windows. Known campuses use their time zones; services without a campus clock use recorded local times. An unset duration covers only the start.</p>}
+          {conflictedSlots.length>0 && <p role="status">{conflictedSlots.length} existing {conflictedSlots.length===1?'assignment needs':'assignments need'} availability review.</p>}
+          {slots.map(slot => {
+            const conflict=conflictFor(slot.data.volunteerId);
+            const requests=records.filter(row=>row.kind==='coverage_substitution'&&row.data.coverageId===slot.id);
+            return <article key={slot.id} style={{ borderTop: '1px solid currentColor', paddingBlock: space.sm }}>
             <h4>{slot.title}</h4>
             <p>{slot.status === 'confirmed' ? 'Confirmed' : slot.status === 'assigned' ? 'Awaiting confirmation' : 'Unfilled'}{slot.data.assignment ? ' · ' + String(slot.data.assignment) : ''}</p>
+            {slot.data.qualificationCode&&<p>Requires {String(slot.data.qualificationCode)} through the entire service window.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&<details>
+              <summary>Change qualification while this role is open</summary>
+              <form onSubmit={event=>{
+                event.preventDefault();const fields=new FormData(event.currentTarget);
+                void handle(()=>update(slot,{data:{qualificationCode:String(fields.get('requiredCode')??'').trim().toUpperCase()}}),reload);
+              }}>
+                <label>Qualification code, or blank to clear <input name="requiredCode" defaultValue={String(slot.data.qualificationCode??'')} maxLength={32}/></label>
+                <button type="submit" style={buttonStyles.secondary} disabled={disabled||!!error}>Save open role requirement</button>
+              </form>
+            </details>}
+            {selected.status==='planned'&&slot.data.volunteerId&&needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)&&
+              <p role="status">This existing assignment needs qualification review. Prior receipts are unchanged.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='confirmed'&&
+              <ChurchRoleBrief key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot} tenantId={tenantId} disabled={disabled||!!error}/>}
+            {canWrite&&canManage&&selected.status==='planned'&&slot.status==='open'&&typeof selected.data.recurringCampusId==='string'&&
+              <ChurchCoverageShortlist key={slot.id+':'+slot.version+':'+selected.version} service={selected} slot={slot}
+                tenantId={tenantId} roster={activeVolunteers} disabled={disabled||!!error}
+                focusRequest={replacementJump?.tenantId===tenantId&&replacementJump.roleId===slot.id&&
+                  replacementJump.roleVersion===slot.version&&replacementJump.serviceVersion===selected.version&&
+                  (replacementJump.reviewedVacancy?slot.tenantId===tenantId&&!slot.data.volunteerId:
+                    selectedDeclines.some(role=>role.id===slot.id))?replacementJump.requestId:undefined}
+                onAssigned={receiptId=>{setShortlistReceipt({slot:slot.id,receiptId});reload();}}/>}
+            {canWrite&&canManage&&shortlistReceipt?.slot===slot.id&&<p role="status">Assignment saved, awaiting volunteer confirmation. Receipt {shortlistReceipt.receiptId}.</p>}
+            {canWrite&&canManage&&selected.status==='planned'&&typeof selected.data.recurringCampusId==='string'&&
+              (slot.status==='confirmed'||slot.status==='assigned')&&!!slot.data.volunteerId&&
+              <ManagerSubstitutionOffer key={slot.id+':'+slot.version} tenantId={tenantId} slot={slot} service={selected}
+                roster={activeVolunteers} disabled={disabled||!!error} reload={reload}/>}
+            {canWrite&&canManage&&<ChurchNoShowReview service={selected} coverage={slot} records={records} disabled={disabled||!!error}
+              create={create} update={update} run={handle} reload={reload}/>}
             {slot.data.handoff && <p style={muted}>{String(slot.data.handoff)}</p>}
+            {conflict && <p><strong>{conflictLabel[conflict]}.</strong> Review this assignment before the service.</p>}
             {canWrite && selected.status === 'planned' && <div style={line}>
               {slot.status === 'open' ? <>
                 <label>Assign {slot.title} <select value={assignments[slot.id] ?? ''} onChange={e => setAssignments(previous => ({ ...previous, [slot.id]: e.target.value }))}>
                   <option value="">Choose active volunteer</option>
-                  {activeVolunteers.map(person => <option key={person.id} value={person.id}>{person.title} · {String(person.data.team)}</option>)}
+                  {activeVolunteers.map(person=>renderVolunteer(person,slot.data.qualificationCode))}
                 </select></label>
-                <button type="button" style={buttonStyles.secondary} disabled={disabled || !assignments[slot.id]} onClick={() => {
-                  const person = activeVolunteers.find(volunteer => volunteer.id === assignments[slot.id]);
+                <button type="button" style={buttonStyles.secondary} disabled={disabled || !!error || !chosenVolunteer(assignments[slot.id],slot.data.qualificationCode)} onClick={() => {
+                  const person = chosenVolunteer(assignments[slot.id],slot.data.qualificationCode);
                   if (person) void handle(() => update(slot, { status: 'assigned', data: { ...slot.data, assignment: person.title, volunteerId: person.id } }), reload);
                 }}>Assign role</button>
               </> : <>
-                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
+                {slot.status === 'assigned' && <button type="button" style={buttonStyles.primary} disabled={disabled || !!error || !!conflict || needsProof(String(slot.data.volunteerId),slot.data.qualificationCode)} onClick={() => void handle(() => update(slot, { status: 'confirmed' }), reload)}>Record confirmation</button>}
                 <form style={form} onSubmit={e => {
                   e.preventDefault();
                   const id = String(new FormData(e.currentTarget).get('replacement') || '');
-                  const person = activeVolunteers.find(v => v.id === id);
-                  if (person) void handle(() => update(slot, { status:'assigned', data:{ ...slot.data, assignment:person.title, volunteerId:person.id } }), reload);
+                  const person = chosenVolunteer(id,slot.data.qualificationCode);
+                  if (!person || (slot.data.volunteerId ? slot.data.volunteerId===person.id : slot.data.assignment===person.title)) return;
+                  const submitter=(e.nativeEvent as SubmitEvent).submitter;
+                  if (submitter instanceof HTMLButtonElement && submitter.value==='direct') {
+                    void handle(() => update(slot, { status:'assigned', data:{ ...slot.data, assignment:person.title, volunteerId:person.id } }), reload);
+                  } else {
+                    const form=e.currentTarget;
+                    void handle(() => create({kind:'coverage_substitution',status:'pending',title:'Substitution request',
+                      data:{coverageId:slot.id,replacementVolunteerId:person.id,coverageVersion:String(slot.version)}}),()=>form.reset());
+                  }
                 }}>
                   <label>Substitute for {String(slot.data.assignment)} <select name="replacement" required defaultValue="">
-                    <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(v => <option key={v.id} value={v.id}>{v.title} · {String(v.data.team)}</option>)}
+                    <option value="">Choose replacement</option>{activeVolunteers.filter(v => slot.data.volunteerId ? v.id !== slot.data.volunteerId : v.title !== slot.data.assignment).map(person=>renderVolunteer(person,slot.data.qualificationCode))}
                   </select></label>
-                  <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Save substitute for confirmation</button>
+                  <button type="submit" style={buttonStyles.primary} disabled={disabled || !!error}>Request manager review</button>
+                  <button type="submit" name="substitution-mode" value="direct" style={buttonStyles.secondary} disabled={disabled || !!error}>Save substitute for confirmation</button>
+                  <p style={muted}>Request review to keep the current assignment unchanged until a manager approves. The direct save is still available to coordinators.</p>
                 </form>
                 <button type="button" style={buttonStyles.secondary} disabled={disabled} onClick={() => void handle(() => update(slot, { status: 'open', data: { ...slot.data, assignment: '', volunteerId: '' } }), reload)}>Remove assignment</button>
               </>}
             </div>}
+            {requests.length>0 && <details className={bench.history} open={requests.some(row=>row.status==='pending')}>
+              <summary>Substitution review ({requests.filter(row=>row.status==='pending').length} pending)</summary>
+              <p>Approval replaces the assignment but does not confirm that the substitute has accepted. No notification is sent.</p>
+              <ul>{requests.map(row=>{
+                const candidate=volunteers.find(person=>person.id===row.data.replacementVolunteerId);
+                const stale=String(slot.version)!==row.data.coverageVersion || selected.status!=='planned' ||
+                  !['assigned','confirmed'].includes(slot.status);
+                return <li key={row.id} style={{marginBlock:space.sm}}>
+                  <strong>{candidate?.title??'Former roster volunteer'}</strong> · {row.status==='approved'?'Approved':row.status==='rejected'?'Rejected':
+                    stale?'No longer current':'Awaiting manager review'}
+                  {row.status==='pending' && canWrite && canManage && <div style={line}>
+                    <button type="button" style={buttonStyles.primary} disabled={disabled||!!error||stale||candidate?.status!=='active'||!!conflictFor(candidate?.id)}
+                      onClick={()=>void handle(()=>update(row,{status:'approved'}),reload)}>Approve substitute</button>
+                    <button type="button" style={buttonStyles.secondary} disabled={disabled||!!error}
+                      onClick={()=>void handle(()=>update(row,{status:'rejected'}))}>Reject request</button>
+                  </div>}
+                </li>;
+              })}</ul>
+            </details>}
             <details className={bench.history}><summary>Assignment history</summary>
               {records.some(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id) ? <ol>{records.filter(r => r.kind === 'coverage_receipt' && r.data.coverageId === slot.id).sort((a,b) => Number(b.data.version) - Number(a.data.version)).map(r => <li key={r.id}>
                 <strong>v{String(r.data.version)} · {String(r.data.toStatus)}</strong> {receiptPerson(r,'previous')} → {receiptPerson(r,'replacement')}<small>{new Date(r.updatedAt).toLocaleString()}</small>
               </li>)}</ol> : <p>No versioned assignment changes recorded yet.</p>}
             </details>
-          </article>)}
+          </article>;})}
           {canWrite && selected.status === 'planned' && <>
-            <form style={form} onSubmit={e => submit(e, 'coverage', 'open', f => ({ serviceId: selected.id, assignment: '', handoff: String(f.get('handoff')) }))}>
+            <form style={form} onSubmit={e => submit(e, 'coverage', 'open', f => ({ serviceId: selected.id, assignment: '', handoff: String(f.get('handoff')), ...(f.get('qualificationCode')?{qualificationCode:String(f.get('qualificationCode')).trim().toUpperCase()}:{}) }))}>
               <h4>Add a coverage slot</h4>
               <label>Role <input name="title" required minLength={2} maxLength={160} placeholder="Greeter, sound tech…" /></label>
               <label>Role handoff <input name="handoff" maxLength={400} /></label>
+              {canManage&&<label>Required adult qualification code (optional) <input name="qualificationCode" maxLength={32} placeholder="AUDIO-DESK"/></label>}
               <button type="submit" style={buttonStyles.secondary} disabled={disabled}>Add role slot</button>
             </form>
             <div style={{ ...line, marginTop: space.md }}>
