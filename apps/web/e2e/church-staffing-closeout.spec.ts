@@ -99,6 +99,28 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
   await expect(desk).toContainText('Original service archive original-archive');
   const seal=desk.getByRole('button',{name:'Seal staffing closeout',exact:true});
   await expect(seal).toBeDisabled();
+  const filter=desk.getByLabel('Filter staffing evidence');
+  if(recovery==='normal'){
+    const filteredRequests:string[]=[];
+    page.on('request',request=>filteredRequests.push(request.url()));
+    await expect(filter).toBeVisible({timeout:3000});
+    await desk.getByRole('checkbox').check();
+    await filter.selectOption('gaps');
+    await expect(desk).toContainText('1 exact arrivals across 2 recorded roles.');
+    await expect(desk).toContainText('Showing 1 of 2 recorded roles.');
+    await expect(desk.getByText(/Sound desk · Role v3/)).toHaveCount(0);
+    await expect(desk.getByRole('listitem').filter({hasText:'Confirmed, no arrival recorded'})).toBeVisible();
+    await expect(desk.getByRole('checkbox')).toBeDisabled();
+    await expect(seal).toBeDisabled();
+    await filter.selectOption('unmatched-arrival');
+    await expect(desk).toContainText('No recorded roles match this filter.');
+    await filter.selectOption('matched-arrival');
+    await expect(desk.getByText(/Stage manager · Role v3/)).toHaveCount(0);
+    await filter.selectOption('all');
+    await expect(desk.getByRole('checkbox')).not.toBeChecked();
+    expect(filteredRequests).toEqual([]);
+    expect(commits).toBe(0);
+  }
   await desk.getByRole('checkbox').check();
   await seal.click();
   if(recovery==='refused'){
@@ -121,7 +143,9 @@ async function checkStaffingSeal(page:Page,recovery:SealOutcome){
   await page.reload();await show();
   await expect(desk).toContainText('Confirmed, no arrival recorded');
   await expect(desk.getByRole('button',{name:'Seal staffing closeout',exact:true})).toHaveCount(0);
+  if(recovery==='normal')await filter.selectOption('no-arrival-record');
   await desk.getByRole('button',{name:'Review follow-up for Stage manager'}).click();
+  if(recovery==='normal')await expect(filter).toBeDisabled();
   const assign=desk.getByRole('form',{name:'Assign archived staffing follow-up'});
   expect(writes).toEqual([]);
   await assign.getByRole('button',{name:'Find linked roster owners'}).click();

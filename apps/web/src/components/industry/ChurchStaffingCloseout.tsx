@@ -13,6 +13,7 @@ const states={
 } as const;
 type Summary={serviceId:string;serviceVersion:number;title:string;date:string;time:string;closedAt:string;archiveId:string;
   rows:Array<{roleId:string;roleVersion:number;role:string;state:keyof typeof states;arrivalId:string|null}>;orphanedReceiptCount:number};
+type StaffingFilter='all'|'gaps'|keyof typeof states;
 type Preview={summary:Summary;digest:string};
 type Sealed={id:string;summary:Summary;digest:string;sealedAt:string};
 type OwnerChoice={linkId:string;linkVersion:number;rosterVersion:number};
@@ -26,6 +27,7 @@ class CloseoutResponseError extends Error{
 }
 export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tenantId:string;service:IndustryRecord;disabled:boolean}){
   const [review,setReview]=useState<Preview|null>(null),[sealed,setSealed]=useState<Sealed|null>(null);
+  const [filter,setFilter]=useState<StaffingFilter>('all');
   const [check,setCheck]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [handoffs,setHandoffs]=useState<Handoff[]>([]);
   const [draft,setDraft]=useState<Summary['rows'][number]|null>(null);
@@ -54,13 +56,13 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     if(summary.serviceId!==service.id||summary.serviceVersion!==service.version)throw new Error('The result does not match this service version.');
   }
   async function load(){
-    setReview(null);setSealed(null);setCheck(false);setDraft(null);clearOwnerLookup();setMessage('');setHandoffs([]);
+    setReview(null);setSealed(null);setCheck(false);setFilter('all');setDraft(null);clearOwnerLookup();setMessage('');setHandoffs([]);
     const body=await request<{review?:Preview;receipt?:Sealed;followups?:Handoff[]}>('?serviceVersion='+service.version);
     if(body.receipt){validate(body.receipt.summary);setSealed(body.receipt);setHandoffs(body.followups??[]);}
     else if(body.review){validate(body.review.summary);setReview(body.review);}
   }
   async function commit(){
-    if(!review||!check)return;
+    if(!review||!check||filter!=='all')return;
     const basis=review;
     setReview(null);setCheck(false);
     function confirm(receipt:Sealed|undefined){
@@ -129,6 +131,7 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
     });
   }
   const asked=sealed?.summary??review?.summary;
+  const shown=asked?.rows.filter(row=>filter==='all'||(filter==='gaps'?row.state!=='matched-arrival':row.state===filter))??[];
   return <details>
     <summary>Close out adult volunteer staffing</summary>
     <p>Compare the roles at service closure with exact recorded arrivals. No arrival record is not a no-show. Nothing changes assigned coverage or any prior arrival receipt.</p>
@@ -141,7 +144,17 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
       <p style={{overflowWrap:'anywhere'}}>Original service archive {asked.archiveId}</p>
       <p>{asked.rows.filter(row=>row.state==='matched-arrival').length} exact arrivals across {asked.rows.length} recorded roles.
         {asked.orphanedReceiptCount>0?' '+asked.orphanedReceiptCount+' earlier arrival receipts have no matching retained role.':''}</p>
-      {asked.rows.length===0?<p>No roles were recorded for this service.</p>:<ul>{asked.rows.map(row=>{
+      {!!asked.rows.length&&<label style={{display:'grid',gap:4,maxWidth:320}}>Filter staffing evidence
+        <select value={filter} disabled={disabled||busy||!!draft} style={{minHeight:44,maxWidth:'100%'}}
+          onChange={event=>{setFilter(event.currentTarget.value as StaffingFilter);setCheck(false);}}>
+          <option value="all">All recorded roles</option>
+          <option value="gaps">Roles without an exact arrival receipt</option>
+          {Object.entries(states).map(([state,label])=><option key={state} value={state}>{label}</option>)}
+        </select>
+      </label>}
+      {filter!=='all'&&<p>Showing {shown.length} of {asked.rows.length} recorded roles.</p>}
+      {asked.rows.length===0?<p>No roles were recorded for this service.</p>:
+        !shown.length?<p>No recorded roles match this filter.</p>:<ul>{shown.map(row=>{
         const handoff=handoffs.find(item=>item.roleId===row.roleId&&item.roleVersion===row.roleVersion);
         return <li key={row.roleId} style={{overflowWrap:'anywhere'}}>{row.role} · Role v{row.roleVersion} · {states[row.state]}
           {row.arrivalId?' · Receipt '+row.arrivalId:''}
@@ -170,8 +183,9 @@ export default function ChurchStaffingCloseout({tenantId,service,disabled}:{tena
         <button type="button" disabled={busy} onClick={()=>{setDraft(null);clearOwnerLookup();}}>Do not assign</button>
       </form>}
       {review&&<>
-        <label><input type="checkbox" checked={check} onChange={e=>setCheck(e.target.checked)}/> I reviewed this exact staffing and arrival evidence.</label>
-        <button type="button" disabled={disabled||busy||!check} onClick={()=>void run(commit)}>Seal staffing closeout</button>
+        {filter!=='all'&&<p>Show all recorded roles before confirming the full closeout.</p>}
+        <label><input type="checkbox" checked={check} disabled={filter!=='all'||disabled||busy} onChange={e=>setCheck(e.target.checked)}/> I reviewed this exact staffing and arrival evidence.</label>
+        <button type="button" disabled={disabled||busy||!check||filter!=='all'} onClick={()=>void run(commit)}>Seal staffing closeout</button>
       </>}
     </section>}
   </details>;
