@@ -39,11 +39,11 @@ export async function readPetClassReadiness(tx:Tx,tenantId:string,classId:string
   if(!session)return {state:'not_found' as const};
   if(session.version!==expectedVersion||session.status!=='open')return {state:'stale' as const};
   const time=timing(session.data);
-  if(!time)return {state:'unverified' as const,version:session.version,reason:'occurrence_time' as const};
+  if(!time)return {state:'unverified' as const,classId,version:session.version,reason:'occurrence_time' as const};
   const roster=await tx.select({id:rows.id,version:rows.version,petId:sql<string|null>`${rows.data}->>'petId'`}).from(rows)
     .where(and(scope(tenantId,'class_enrollment'),eq(rows.status,'reserved'),sql`${rows.data}->>'classId'=${classId}`))
     .orderBy(asc(rows.id)).limit(21);
-  if(roster.length>20)return {state:'unverified' as const,version:session.version,reason:'roster_size' as const};
+  if(roster.length>20)return {state:'unverified' as const,classId,version:session.version,reason:'roster_size' as const};
   const required=session.data.prerequisiteId;
   let priorVerified=required===undefined||required===null;
   if(typeof required==='string'&&uuid.test(required)){
@@ -67,5 +67,5 @@ export async function readPetClassReadiness(tx:Tx,tenantId:string,classId:string
       verdict:reasons.some(reason=>reason==='eligibility_not_clear'||reason==='prior_attendance_missing')?'blocked':
         reasons.length?'unknown':'checks_passed',reasons});
   }
-  return {state:'checked' as const,version:session.version,time,entries};
+  return {state:'checked' as const,classId,version:session.version,time,entries};
 }

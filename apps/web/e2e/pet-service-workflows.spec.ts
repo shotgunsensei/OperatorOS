@@ -41,8 +41,8 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      const slot=rows.find(item=>item.kind==='group_class'&&item.id===u.searchParams.get('classId'));
      if(!slot)return r.fulfill({status:404,json:{error:'Not found'}});
      expect(u.searchParams.get('expectedVersion')).toBe(String(slot.version));
-     if(slot.id==='unknown-class')return r.fulfill({json:{state:'unverified',version:slot.version,reason:'occurrence_time'}});
-     return r.fulfill({json:{state:'checked',version:slot.version,time:{date:slot.data.date,localTime:slot.data.startTime,timeZone:null},
+     if(slot.id==='unknown-class')return r.fulfill({json:{state:'unverified',classId:slot.id,version:slot.version,reason:'occurrence_time'}});
+     return r.fulfill({json:{state:'checked',classId:slot.id,version:slot.version,time:{date:slot.data.date,localTime:slot.data.startTime,timeZone:null},
        entries:[{reservationId:'first-seat',reservationVersion:2,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear','prior_attendance_missing']},
          {reservationId:'other-seat',reservationVersion:1,pet:'Pine',verdict:'checks_passed',reasons:[]}]}});
    }
@@ -2135,12 +2135,13 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   let version=2;
   let decoyBlocked=false;
+  let responseClass='different-class';
   const writes:string[]=[];
   page.on('request',request=>{if(request.method()==='PATCH')writes.push(new URL(request.url()).pathname);});
   await page.route('**/class-readiness?*',async route=>{
     const request=route.request();
     expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({classId:'review-class',expectedVersion:'1'});
-    await route.fulfill({json:{state:'checked',version:1,time:{date,localTime:'09:00',timeZone:null},entries:[
+    await route.fulfill({json:{state:'checked',classId:responseClass,version:1,time:{date,localTime:'09:00',timeZone:null},entries:[
       {reservationId:'blocked-seat',reservationVersion:version,pet:'Moss',verdict:'blocked',reasons:['eligibility_not_clear']},
       {reservationId:'other-seat',reservationVersion:1,pet:'Moss',verdict:decoyBlocked?'blocked':'checks_passed',reasons:[]},
     ]}});
@@ -2148,6 +2149,12 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   const group=page.getByRole('article',{name:'Reserved training'});
   await group.getByRole('button',{name:'Show class roster'}).click();
   const readiness=group.getByRole('region',{name:'Pre-class roster readiness'});
+  await readiness.getByRole('button',{name:'Check reserved roster'}).click();
+  await expect(readiness.getByRole('alert')).toHaveText('Could not verify the selected roster.');
+  await expect(readiness.getByRole('article')).toHaveCount(0);
+  await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
+  expect(writes).toEqual([]);
+  responseClass='review-class';
   await readiness.getByRole('button',{name:'Check reserved roster'}).click();
   await expect(readiness.getByText('Moss · Blocked by these checks')).toBeVisible();
   await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
@@ -2200,6 +2207,17 @@ test('Pet managers check exact pre-class readiness on a phone without attendance
   await expect(moss.getByText(/No attended record/)).toBeVisible();
   await expect(moss.getByText(/Reservation version 2/)).toBeVisible();
   await expect(ready.getByRole('article',{name:'Pine readiness'}).getByText(/Recorded checks passed/)).toBeVisible();
+  const filterRequests:string[]=[];
+  page.on('request',request=>filterRequests.push(request.url()));
+  const filter=ready.getByLabel('Filter readiness results');
+  await filter.selectOption('blocked');
+  await expect(moss).toBeVisible();
+  await expect(ready.getByRole('article',{name:'Pine readiness'})).toHaveCount(0);
+  await filter.selectOption('unknown');
+  await expect(ready.getByRole('status')).toHaveText('No reservations match this filter.');
+  await filter.selectOption('all');
+  await expect(ready.getByRole('article',{name:'Pine readiness'})).toBeVisible();
+  expect(filterRequests).toEqual([]);
   expect(await ready.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   const unknown=group.getByRole('article',{name:'Unverified training'});
   await unknown.getByRole('button',{name:'Show class roster'}).click();

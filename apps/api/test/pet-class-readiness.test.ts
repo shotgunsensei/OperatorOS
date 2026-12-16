@@ -62,6 +62,7 @@ test('signed pre-class roster check pins an exact occurrence and does not mark a
     const snapshot=check(result,200);
     assert.deepEqual(snapshot.time,{date:day,localTime:'09:00',timeZone:null});
     assert.equal(snapshot.version,current.version);
+    assert.equal(snapshot.classId,current.id);
     const byPet=Object.fromEntries(snapshot.entries.map((item:any)=>[item.pet,item]));
     assert.deepEqual([byPet.Moss.verdict,byPet.Moss.reasons,byPet.Moss.reservationVersion],['checks_passed',[],mossSeat.version]);
     assert.deepEqual([byPet.Pine.verdict,byPet.Pine.reasons],['blocked',['eligibility_not_clear']]);
@@ -87,7 +88,7 @@ test('signed pre-class roster check pins an exact occurrence and does not mark a
       itemType:'industry_v1:group_class',title:'Damaged historic schedule',status:'open',createdByUserId:manager.id,
       data:{classLabel:'Damaged historic schedule',date:'2027-02-30',startTime:'09:00',duration:30,capacity:1}}).returning();
     assert.deepEqual(check(await req('GET',ops+'/class-readiness?classId='+badOccurrence.id+'&expectedVersion=1'),200),
-      {state:'unverified',version:1,reason:'occurrence_time'});
+      {state:'unverified',classId:badOccurrence.id,version:1,reason:'occurrence_time'});
   }finally{
     await app.close();
     const ids=people.map(person=>person.currentTenantId);
