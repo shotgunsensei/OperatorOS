@@ -13,7 +13,7 @@ test('Phase 31 is pinned, additive, tenant scoped, and remains cumulative releas
   assert.equal(source.trackedFileCount, 348);
   assert.equal(source.fileCount, 271);
   const contract = read('apps/api/src/lib/database-release-contract.ts');
-  assert.match(contract, /releaseVersion:\s*(?:4[1-9]|[5-9][0-9])/);
+  assert.ok(Number(contract.match(/^\s*releaseVersion:\s*(\d+)\s*,\s*$/mu)?.[1] ?? 0) >= 41, 'cumulative database release must be v41 or later');
   assert.match(contract, /brandforgeos_complete_product_tables/);
   const ddl = read('apps/api/src/lib/brandforgeos-phase31-db-init.ts');
   for (const table of [

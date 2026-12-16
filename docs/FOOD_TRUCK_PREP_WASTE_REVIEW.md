@@ -1,0 +1,4 @@
+# Manager prep waste review
+In a station's **Stock and recipes** desk, select **Review recent waste**. The report summarizes only recorded waste movements in the latest 168 hours, using each ingredient's recorded unit. No amounts are added across different ingredients or units. A current on-hand count at or below the configured threshold appears first. Use that cue to plan a physical count or resupply; the report never adjusts stock or sends notifications.
+
+The timestamp marks the report snapshot. Refresh after recording changes or when reviewing a shared station. At most 25 affected ingredients appear (low stock first, then most recently recorded waste); the full affected-ingredient count is shown. Use individual movement histories for reasons and operator audit. Counts, receipts, recipe deductions and other stations do not enter this report.
