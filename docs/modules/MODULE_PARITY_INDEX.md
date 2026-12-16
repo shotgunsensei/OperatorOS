@@ -1,3 +1,7 @@
+## 2026-12-16 - Food Truck local kitchen item discovery
+
+- FT-12 kitchen workflow: scoped active-page item/variant lookup is integrated in the existing lane and verified on a 390px routed fixture (including allergy-note composition and full ticket display). It is not a multi-lane count or an allergy inference, and it does not write changes. Hosted and live acceptance are separate.
+
 ## 2026-12-16 - HOA can verify a redacted maintenance day handoff
 
 HOA-04 remains partial. The manager-only visit agenda prepares one exact scheduled date. A fresh authorized read must confirm the same reviewed assignments and managed unit versions before downloading the internal list; changed or revoked evidence withholds it. Two 390 px browser workflows passed. This is not scheduling, vendor notice, or acceptance.

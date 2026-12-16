@@ -1,3 +1,8 @@
+## 2026-12-16 - Food Truck prep staff can find active tickets by item
+
+- On the authorized kitchen lane and loaded page, expand Filter by prep item and search the recorded item or variant names. A match shows the whole ticket in its existing order. Allergy-note filtering can narrow the list but no search interprets notes, combines quantities, marks readiness or changes the queue. The filter is visibly on, withheld without a fresh view, and cleared when switching status or reconnecting.
+- Evidence: routed 390px browser suite `food-kitchen-reconnect.spec.ts` (4 passed, 0 skipped), web `tsc --noEmit`, scoped ESLint, `node --test scripts/parity/industry-native-proof.test.mjs` (4 passed), and `git diff --check` passed. The initial regression failed on the missing filter after loading three tickets. No API, migration or config change. Exact hosted release checks and deployment are not asserted.
+
 ## 2026-12-16 - HOA managers can produce a redacted work-date maintenance handoff
 
 On Maintenance visit agenda, a manager can review currently scheduled work for one local work date and download an internal text handoff after a fresh, signed no-store read. The full selected day must still match the exact work order versions, active unit versions and reviewed fields. The download only includes human unit label, category, priority and deadline. It excludes work titles and notes, assignee/resident details, access instructions and internal IDs. A changed day, revoked access, incomplete sources or an oversized handoff withholds the download. Nothing is scheduled, accepted, messaged or changed.
