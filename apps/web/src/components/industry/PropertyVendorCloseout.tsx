@@ -46,6 +46,7 @@ function Desk({tenantId}:{tenantId:string}){
   const [reviews,setReviews]=useState<Review[]>([]);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [actual,setActual]=useState('');
+  const [filter,setFilter]=useState<'all'|Review['state']>('all');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -124,6 +125,9 @@ function Desk({tenantId}:{tenantId:string}){
   }
   const review=snapshot?.review;
   const locked=busy||Boolean(retry);
+  const matches=reviews.filter(item=>filter==='all'||item.state===filter);
+  const pinned=review&&!matches.some(item=>item.id===review.id);
+  const visible=pinned?[review,...matches]:matches;
   function downloadCostReview(){
     const pinned=snapshot?.internalCostReview;
     if(!review||!pinned||locked)return;
@@ -165,9 +169,20 @@ function Desk({tenantId}:{tenantId:string}){
       <small>Use the vendor quote reference, not a bank or card number. This quote is kept as permanent evidence.</small>
       <button style={buttonStyles.primary} disabled={locked||jobs.length===0}>Save verified quote</button>
     </form>
+    {!!reviews.length&&<div style={field}>
+      <label style={field}>Filter loaded closeouts<select style={{maxWidth:'100%',minWidth:0,minHeight:44}}
+        value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
+        <option value="all">All loaded closeouts</option>
+        <option value="quoted">Quote recorded</option>
+        <option value="invoice_recorded">Actual recorded, awaiting review</option>
+        <option value="reviewed">Internally reviewed</option>
+      </select></label>
+      <small aria-live="polite">{matches.length} of {reviews.length} loaded closeouts match.</small>
+      {pinned&&<small>The open closeout stays visible.</small>}
+    </div>}
     <label style={field}>Open closeout record<select style={{width:"100%",minWidth:0}} value={review?.id??''} disabled={locked}
       onChange={event=>choose(event.target.value)}>
-      <option value="">Select a closeout</option>{reviews.map(item=><option value={item.id} key={item.id}>{item.quoteReference} · {labels[item.state]}</option>)}
+      <option value="">Select a closeout</option>{visible.map(item=><option value={item.id} key={item.id}>{item.quoteReference} · {labels[item.state]}</option>)}
     </select></label>
     {review&&snapshot&&<section style={card} aria-label="Selected closeout review">
       <h3 style={{margin:0}}>{labels[review.state]}</h3>
