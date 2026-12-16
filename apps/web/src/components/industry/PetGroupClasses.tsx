@@ -20,13 +20,16 @@ const css={
 const text=(form:FormData,key:string)=>String(form.get(key)??'').trim();
 const waitlistLabel: Record<string,string>={queued:'Waiting',offered:'Offered',accepted:'Accepted',withdrawn:'Withdrawn',expired:'Expiry recorded',deferred:'Deferred · clearance pending'};
 const liveOffer=(row:Row,now:number)=>row.status==='offered'&&Date.parse(String(row.data.offerExpiresAt))>now;
+const rosterWords=(value:string)=>value.normalize('NFKC').trim().toLocaleLowerCase();
 const attendance: Record<string,string>={reserved:'Reserved',attended:'Attended',no_show:'No-show',cancelled:'Cancelled'};
 
 export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Store;pets:Row[];canWrite:boolean;ready:boolean;tenantId?:string}) {
   const [adding,setAdding]=useState(false);
   const [selected,setSelected]=useState('');
   const [attendanceScope,setAttendanceScope]=useState('');
-  useEffect(()=>{setAttendanceScope('');},[tenantId,selected]);
+  const [reservationSearch,setReservationSearch]=useState('');
+  const reservationSearchRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{setAttendanceScope('');setReservationSearch('');},[tenantId,selected]);
   const [elapsedTarget,setElapsedTarget]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number;deadline:string}|null>(null);
   const elapsedFocus=useRef<HTMLDivElement>(null);
   const [review,setReview]=useState<{tenantId:string;classId:string;classVersion:number;id:string;version:number}|null>(null);
@@ -38,6 +41,9 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
   const sessions=store.records.filter(row=>row.kind==='group_class')
     .sort((a,b)=>(String(a.data.date)+String(a.data.startTime)).localeCompare(String(b.data.date)+String(b.data.startTime)));
   const seats=store.records.filter(row=>row.kind==='class_enrollment');
+  const householdNames=new Map(store.records.filter(row=>row.kind==='household'&&row.tenantId===tenantId)
+    .map(row=>[row.id,row.title] as const));
+  const petsById=new Map(pets.filter(row=>row.tenantId===tenantId).map(row=>[row.id,row] as const));
   const waitlist=store.records.filter(row=>row.kind==='class_waitlist');
   // Keep the roster display current at the actual deadline, not only on the coarse class clock.
   const nextOfferDeadline=waitlist.reduce<number|null>((earliest,row)=>{
@@ -128,7 +134,21 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
       const closeout=Boolean(store.canManage&&tenantId===session.tenantId&&session.status==='open'&&!store.loading&&!store.error&&!store.refreshRequired);
       const closeoutKey=tenantId+':'+session.id;
       const onlyUnresolved=closeout&&attendanceScope===closeoutKey;
-      const visibleRoster=onlyUnresolved?unresolved:roster;
+      const petInRoster=(row:Row)=>row.tenantId===tenantId?petsById.get(String(row.data.petId)):undefined;
+      const householdOf=(row:Row)=>householdNames.get(String(petInRoster(row)?.data.householdId))??'';
+      const query=selected===session.id?rosterWords(reservationSearch).split(/\s+/u).filter(Boolean):[];
+      const inAttendanceScope=onlyUnresolved?unresolved:roster;
+      const visibleRoster=query.length?inAttendanceScope.filter(row=>{
+        const available=petInRoster(row);
+        if(!available)return false;
+        const label=rosterWords(available.title+' '+householdOf(row));
+        return query.every(word=>label.includes(word));
+      }):inAttendanceScope;
+      const namedReservations=new Map<string,number>();
+      for(const row of roster){
+        const name=rosterWords(petInRoster(row)?.title??'');
+        if(name)namedReservations.set(name,(namedReservations.get(name)??0)+1);
+      }
       const waiting=waitlist.filter(row=>row.data.classId===session.id)
         .sort((a,b)=>Number(a.data.queuePosition)-Number(b.data.queuePosition));
       const elapsedOffers=mayLookUp&&session.tenantId===tenantId&&session.status==='open'?
@@ -173,9 +193,48 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
             tenantId={tenantId} classId={session.id} version={session.version} ready={ready&&!store.refreshRequired}
             canReview={canReview} onReview={(id,version)=>{
               if(!ready||store.refreshRequired||!canReview(id,version))return;
+              setReservationSearch('');
               setReview({tenantId,classId:session.id,classVersion:session.version,id,version});
               requestAnimationFrame(()=>document.getElementById(rosterId(id))?.focus());
             }}/>}
+
+          {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
+          {closeout&&roster.length>0&&<section aria-label="Attendance closeout" style={css.panel}>
+            <strong>Attendance closeout</strong>
+            <p style={css.help}>{unresolved.length} unresolved · {roster.filter(row=>row.status==='attended').length} attended · {roster.filter(row=>row.status==='no_show').length} no-show · {roster.length-used} released</p>
+            <label><input type="checkbox" checked={onlyUnresolved} onChange={event=>setAttendanceScope(event.target.checked?closeoutKey:'')}/> Show only unresolved reservations</label>
+            {onlyUnresolved&&!unresolved.length&&<p role="status" style={css.help}>No unresolved reservations in the loaded roster.</p>}
+            <p style={css.help}>Filtering does not record attendance or close the class. Class completion rechecks the roster on the server.</p>
+          </section>}
+          {roster.length>0&&<section aria-label="Class reservations" style={css.panel}>
+            <div style={css.fields}>
+              <label style={css.field}>Find class reservation<input type="search" ref={reservationSearchRef} maxLength={100}
+                style={css.input} value={reservationSearch} placeholder="Pet or household name"
+                disabled={store.loading||Boolean(store.error)||store.refreshRequired}
+                onChange={event=>setReservationSearch(event.currentTarget.value)}/></label>
+              {reservationSearch&&<button type="button" style={buttonStyles.secondary}
+                onClick={()=>{setReservationSearch('');reservationSearchRef.current?.focus();}}>Clear reservation search</button>}
+            </div>
+            {query.length>0&&<p role="status" style={css.help}>{visibleRoster.length
+              ?visibleRoster.length+' matching reservation(s) in this class.'
+              :'No loaded reservations match this search and attendance filter.'}</p>}
+          {visibleRoster.map(row=><div style={css.row} key={row.id} id={rosterId(row.id)} tabIndex={-1} role="group"
+            aria-label={(petInRoster(row)?.title??'Pet unavailable')+' reservation'}>
+            {review?.tenantId===tenantId&&review?.classId===session.id&&review?.classVersion===session.version&&
+              review?.id===row.id&&review?.version===row.version&&canReview(row.id,row.version)&&
+              <p role="status" style={css.help}>Selected from the readiness check. Review this reservation before making a change.</p>}
+            <span>{petInRoster(row)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
+            {(namedReservations.get(rosterWords(petInRoster(row)?.title??''))??0)>1&&
+              <small style={css.help}>{householdOf(row)||'Household unavailable'} · Confirm the pet before recording attendance.</small>}
+            {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
+              <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
+              <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
+              {store.canManage&&store.records.some(item=>item.kind==='class_makeup'&&item.status==='approved'&&item.data.enrollmentId===row.id)?
+                <small>Release this issued reservation from Group class makeups.</small>:
+                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(ready&&!store.refreshRequired&&window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>}
+            </>}
+          </div>)}
+          </section>}
 
           {session.status==='open'&&session.data.prerequisiteId&&<p style={css.help}>Only pets marked attended in the required class can reserve or join this waitlist.</p>}
           {session.status==='open'&&canWrite&&options.length>0&&available>0&&!waitMode&&<form key={roster.length} aria-label="Reserve class seat" style={css.fields} onSubmit={event=>void enroll(event,session)}>
@@ -233,28 +292,6 @@ export function PetGroupClasses({store,pets,canWrite,ready,tenantId}:{store:Stor
               </div>;
             })}
           </section>}
-          {!roster.length&&<p style={css.help}>No reservations recorded.</p>}
-          {closeout&&roster.length>0&&<section aria-label="Attendance closeout" style={css.panel}>
-            <strong>Attendance closeout</strong>
-            <p style={css.help}>{unresolved.length} unresolved · {roster.filter(row=>row.status==='attended').length} attended · {roster.filter(row=>row.status==='no_show').length} no-show · {roster.length-used} released</p>
-            <label><input type="checkbox" checked={onlyUnresolved} onChange={event=>setAttendanceScope(event.target.checked?closeoutKey:'')}/> Show only unresolved reservations</label>
-            {onlyUnresolved&&!unresolved.length&&<p role="status" style={css.help}>No unresolved reservations in the loaded roster.</p>}
-            <p style={css.help}>Filtering does not record attendance or close the class. Class completion rechecks the roster on the server.</p>
-          </section>}
-          {visibleRoster.map(row=><div style={css.row} key={row.id} id={rosterId(row.id)} tabIndex={-1} role="group"
-            aria-label={(pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable')+' reservation'}>
-            {review?.tenantId===tenantId&&review?.classId===session.id&&review?.classVersion===session.version&&
-              review?.id===row.id&&review?.version===row.version&&canReview(row.id,row.version)&&
-              <p role="status" style={css.help}>Selected from the readiness check. Review this reservation before making a change.</p>}
-            <span>{pets.find(pet=>pet.id===row.data.petId)?.title??'Pet unavailable'} · {attendance[row.status]}{row.title==='Same-day drop-in'?' · Drop-in':''}</span>
-            {canWrite&&session.status==='open'&&row.status==='reserved'&&<>
-              <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>change(row,'attended')}>Mark attended</button>
-              <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(window.confirm('Record a no-show for this seat?'))change(row,'no_show');}}>Mark no-show</button>
-              {store.canManage&&store.records.some(item=>item.kind==='class_makeup'&&item.status==='approved'&&item.data.enrollmentId===row.id)?
-                <small>Release this issued reservation from Group class makeups.</small>:
-                <button type="button" disabled={!ready} style={buttonStyles.secondary} onClick={()=>{if(ready&&!store.refreshRequired&&window.confirm('Release this reservation?'))change(row,'cancelled');}}>Release seat</button>}
-            </>}
-          </div>)}
           {store.canManage&&canWrite&&session.status==='open'&&<div style={css.row}>
             <button type="button" disabled={!ready||unresolved.length>0} style={buttonStyles.secondary} onClick={()=>change(session,'completed')}>Complete class</button>
             <button type="button" disabled={!ready||used!==0} style={buttonStyles.secondary}

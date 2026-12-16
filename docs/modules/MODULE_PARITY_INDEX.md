@@ -1,3 +1,7 @@
+## 2026-12-16 - Pet class roster lookup distinguishes existing reservations
+
+PET-09 remains partial. Front desk staff can find loaded class reservations by pet or scoped household label while closeout still counts the full roster. A signed readiness jump reveals and focuses the exact reservation without marking attendance or releasing a seat. Eight routed phone cases passed; no deployment or new authorization.
+
 ## 2026-12-16 - Permit crew planning spans the organization's jobs
 
 PW-03 remains partial. The Project Control Desk now provides one signed manager-only UTC-day agenda of same-organization crew appointments, including overnight and blocked work. It withholds unverified names and missing project/milestone links, refuses a truncated day, and schedules nothing. Signed local PostgreSQL and two routed phone workflows passed. Hosted and production acceptance are separate.

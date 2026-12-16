@@ -548,6 +548,54 @@ test('pet class desk schedules a group session, reserves a seat and closes recor
 });
 
 
+test('Pet class phone roster finds duplicate-name pets by the loaded household without changing closeout',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[
+    row('willow','household','Willow household','active',{}),row('birch','household','Birch household','active',{}),
+    row('pet-a','pet_profile','Moss','active',{householdId:'willow',species:'Dog',handling:'Private note not searchable'}),
+    row('pet-b','pet_profile','Moss','active',{householdId:'birch',species:'Dog'}),
+    row('session-a','group_class','Orientation','open',{classLabel:'Orientation',date:'2027-08-02',startTime:'10:00',duration:45,capacity:2}),
+    row('session-b','group_class','Follow-up','open',{classLabel:'Follow-up',date:'2027-08-03',startTime:'10:00',duration:45,capacity:2}),
+    row('seat-a','class_enrollment','Class reservation','reserved',{classId:'session-a',petId:'pet-a'}),
+    row('seat-b','class_enrollment','Class reservation','attended',{classId:'session-a',petId:'pet-b'}),
+    row('seat-c','class_enrollment','Class reservation','reserved',{classId:'session-b',petId:'pet-b'}),
+  ];
+  const writes:string[]=[];
+  page.on('request',request=>{
+    if(request.url().includes('/industry-operations')&&request.method()!=='GET')writes.push(request.method());
+  });
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
+  const first=page.getByRole('article',{name:'Orientation',exact:true});
+  await first.getByRole('button',{name:'Show class roster'}).click();
+  const search=first.getByRole('searchbox',{name:'Find class reservation'});
+  await expect(search).toBeVisible({timeout:5000});
+  const roster=first.getByRole('region',{name:'Class reservations'});
+  await search.fill('  MOSS  ');
+  await expect(roster.getByRole('group',{name:'Moss reservation'})).toHaveCount(2);
+  await expect(roster).toContainText('Willow household');
+  await expect(roster).toContainText('Birch household');
+  await search.fill('birch MOS');
+  await expect(roster.getByRole('group',{name:'Moss reservation'})).toHaveCount(1);
+  await expect(roster).not.toContainText('Willow household');
+  await expect(first.getByRole('button',{name:'Complete class'})).toBeDisabled();
+  await expect(first.getByRole('region',{name:'Attendance closeout'})).toContainText('1 unresolved · 1 attended');
+  await first.getByRole('checkbox',{name:'Show only unresolved reservations'}).check();
+  await expect(roster).toContainText('No loaded reservations match this search and attendance filter.');
+  await first.getByRole('button',{name:'Clear reservation search'}).click();
+  await expect(search).toBeFocused();
+  await expect(roster.getByRole('group',{name:'Moss reservation'})).toHaveCount(1);
+  await expect(roster).toContainText('Willow household');
+  await search.fill('private note');
+  await expect(roster).toContainText('No loaded reservations match this search and attendance filter.');
+  const next=page.getByRole('article',{name:'Follow-up',exact:true});
+  await next.getByRole('button',{name:'Show class roster'}).click();
+  await expect(next.getByRole('searchbox',{name:'Find class reservation'})).toHaveValue('');
+  await expect(next.getByRole('group',{name:'Moss reservation'})).toHaveCount(1);
+  expect(writes).toEqual([]);
+  expect(records.filter(row=>row.kind==='class_enrollment').map(row=>row.status)).toEqual(['reserved','attended','reserved']);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
 test('pet class waitlist releases an old seat, holds one offer, and records a real replacement reservation',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   const records=[row('house','household','Willow household','active',{handoff:''}),
@@ -2077,8 +2125,12 @@ test('Pet readiness hands a manager the exact blocked reservation for explicit r
   await expect(readiness.getByRole('button',{name:'Review blocked reservation'})).toHaveCount(0);
   version=1;
   await readiness.getByRole('button',{name:'Check reserved roster'}).click();
+  const search=group.getByRole('searchbox',{name:'Find class reservation'});
+  await search.fill('Different pet name');
+  await expect(group.getByRole('group',{name:'Moss reservation'})).toHaveCount(0);
   await readiness.getByRole('button',{name:'Review blocked reservation'}).click();
   const selected=group.getByRole('group',{name:'Moss reservation'}).filter({hasText:'Selected from the readiness check'});
+  await expect(search).toHaveValue('');
   await expect(selected).toBeFocused();
   expect(writes).toEqual([]);
   page.once('dialog',dialog=>void dialog.dismiss());
