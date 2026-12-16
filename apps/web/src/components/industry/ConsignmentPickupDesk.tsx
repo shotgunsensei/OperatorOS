@@ -8,6 +8,7 @@ import ConsignmentPickupWindow from './ConsignmentPickupWindow';
 import type {IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 
 const panel={...cardStyle,padding:space.sm,display:'grid',gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
+const recordedBin=(value:unknown)=>typeof value==='string'&&/^[A-Z0-9][A-Z0-9_-]{0,11}(?:\/[A-Z0-9][A-Z0-9_-]{0,11}){0,3}$/.test(value)?value:null;
 const outcome:Record<string,string>={awaiting_pickup:'Awaiting pickup',verify_documents:'Verify documents or evidence',escalate_review:'Escalate for internal review'};
 const date=(value:unknown)=>{
   if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return null;
@@ -23,6 +24,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
   const evidenceKey=JSON.stringify([tenantId,item.id,item.version,item.status,item.data.noticeSentOn,item.data.noticeReference,
     item.data.pickupDueOn,latest?.id??null,latest?.version??null,latest?.data.nextCheckOn??null]);
   const due=date(item.data.pickupDueOn),notice=date(item.data.noticeSentOn);
+  const bin=item.status==='withdrawn'?recordedBin(item.data.binCode):null;
   const complete=item.status==='picked_up'||item.status==='donated';
   const valid=!!due&&!!notice&&notice<=today&&due>=notice&&Boolean(item.data.noticeReference);
   const label=complete?(item.status==='picked_up'?'Pickup recorded':'Approved handoff recorded'):
@@ -44,6 +46,7 @@ function QueueAction({tenantId,item,reviews,ops,canEdit,today,maxDate,onOpen,sca
   }
   return <details style={panel} open={scanOpened?true:undefined}>
     <summary>{label} · {String(item.data.sku)} · {item.title}{attention&&<strong> · {attention}</strong>}</summary>
+    {bin&&<p>Last recorded bin: {bin}</p>}
     <p>Original pickup deadline: {due??'Evidence missing'} UTC</p>
     <p>Recorded notice: {notice??'Evidence missing'} UTC · {String(item.data.noticeReference??'No reference')}</p>
     {complete&&<p>Actual handoff: {String(item.data.handoffOn??'Evidence missing')} UTC · {String(item.data.handoffReference??'No reference')}</p>}
@@ -80,6 +83,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   const maxDate=new Date(now+90*86_400_000).toISOString().slice(0,10),weekEnd=new Date(now+7*86_400_000).toISOString().slice(0,10);
   const [view,setView]=useState('active');
   const [page,setPage]=useState(0);
+  const [binFilter,setBinFilter]=useState('all');
   const [tag,setTag]=useState('');
   const [lookup,setLookup]=useState<{query:string;result:'missing'|'ambiguous'|'not_custody'}|
     {query:string;result:'found';id:string;version:number;stage:string}|null>(null);
@@ -135,12 +139,17 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
         reason:(internal?'Internal follow-up due ':'Original pickup due ')+dateToCheck+' UTC.'});
     }
   }
-  const queue=stock.filter(row=>view==='completed'?['picked_up','donated'].includes(row.status):
+  const matchingView=stock.filter(row=>view==='completed'?['picked_up','donated'].includes(row.status):
     view==='attention'?attention.has(row.id):view==='upcoming'?upcoming.has(row.id):row.status==='withdrawn')
     .sort((a,b)=>(view==='upcoming'?upcoming.get(a.id)!.due.localeCompare(upcoming.get(b.id)!.due):0)||
       (view==='attention'?attention.get(a.id)!.order-attention.get(b.id)!.order:0)||
       String(view==='completed'?a.data.handoffOn:a.data.pickupDueOn).localeCompare(String(view==='completed'?b.data.handoffOn:b.data.pickupDueOn))||
       a.id.localeCompare(b.id));
+  const binChoices=view==='completed'?[]:Array.from(new Set(matchingView.flatMap(item=>{
+    const code=recordedBin(item.data.binCode);return code?[code]:[];
+  }))).sort();
+  const queue=view==='completed'||binFilter==='all'?matchingView:matchingView.filter(item=>
+    recordedBin(item.data.binCode)===(binFilter==='none'?null:binFilter));
   return <section aria-label="Internal pickup queue" style={panel}>
     <h2>Internal pickup queue</h2>
     <ConsignmentPickupWindow tenantId={tenantId} canEdit={canEdit}/>
@@ -158,13 +167,21 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
         onClick={ops.reload}>Refresh pickup records</button>
     </>}
     {current&&notice&&<p role="status">{notice}</p>}
-    <label>Pickup queue view <select value={view} disabled={!current||inLookup} onChange={event=>{setView(event.target.value);setPage(0);}}>
+    <label>Pickup queue view <select value={view} disabled={!current||inLookup} onChange={event=>{setView(event.target.value);setBinFilter('all');setPage(0);}}>
       <option value="active">Outstanding pickups</option><option value="attention">Needs follow-up today</option><option value="upcoming">Due in the next 7 days</option><option value="completed">Recorded handoffs</option>
     </select></label>
+    {current&&view!=='completed'&&<label>Last recorded bin filter <select value={binFilter} disabled={inLookup}
+      onChange={event=>{setBinFilter(event.target.value);setPage(0);}}>
+      <option value="all">All bins</option><option value="none">No bin recorded</option>
+      {binChoices.map(code=><option key={code} value={code}>{code}</option>)}
+      {binFilter!=='all'&&binFilter!=='none'&&!binChoices.includes(binFilter)&&<option value={binFilter}>{binFilter} (no matches)</option>}
+    </select></label>}
+    {current&&((!inLookup&&binChoices.length>0)||(displayed?.status==='withdrawn'&&recordedBin(displayed.data.binCode)))&&
+      <p>Confirm the physical location before handing over an item.</p>}
     {current&&!inLookup&&view==='upcoming'&&<p>
       {'Tomorrow through '+weekEnd+' UTC, ordered by the earlier original pickup deadline or current internal follow-up. Today and overdue items stay in Needs follow-up today.'}
     </p>}
-    {current&&!inLookup&&!queue.length&&<p>No custody records in this view.</p>}
+    {current&&!inLookup&&!queue.length&&<p>{binFilter==='all'?'No custody records in this view.':'No custody records match this bin filter.'}</p>}
     {current&&(inLookup?(displayed?[displayed]:[]):queue.slice(page*25,(page+1)*25)).map(item=><QueueAction key={item.id} tenantId={tenantId} scanOpened={inLookup}
       item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={id=>{if(recordsCurrent())onOpen(id);}}
       attention={!inLookup?(view==='attention'?attention.get(item.id)?.reason:view==='upcoming'?upcoming.get(item.id)?.reason:undefined):undefined} reviews={reviewsByStock.get(item.id)??[]}/>)}
