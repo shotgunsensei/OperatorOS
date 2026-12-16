@@ -1,0 +1,219 @@
+'use client';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import {renderVendorCostReview,type VendorCostReview} from './property-vendor-cost-review-print';
+import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
+const root='/api/modules/hoa-property-management/vendor-closeout-reviews';
+const card={...cardStyle,display:'grid',gap:space.sm,padding:space.md,minWidth:0} as const;
+const field={display:'grid',gap:4,minWidth:0} as const;
+const wrap={overflowWrap:'anywhere',whiteSpace:'pre-wrap'} as const;
+const ref=(id:string)=>'/'+encodeURIComponent(id);
+const centsView=(c:number)=>(c<0?'-':'')+'$'+Math.floor(Math.abs(c)/100)+'.'+String(Math.abs(c)%100).padStart(2,'0');
+const toCents=(value:string,min:number)=>{
+  if(!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/.test(value))return null;
+  const [d,f='']=value.split('.');
+  const result=Number(d)*100+Number(f.padEnd(2,'0'));
+  return Number.isInteger(result)&&result>=min&&result<=100000000?result:null;
+};
+type Job={id:string;state:'dispatched'|'proof_submitted'|'accepted'};
+type Review={id:string;jobId:string;quoteReference:string;quoteCents:number;quoteAt:string;invoiceReference:string|null;
+  invoiceCents:number|null;invoiceAt:string|null;varianceReason:string|null;varianceCents:number|null;approvedAt:string|null;digest:string;
+  state:'quoted'|'invoice_recorded'|'reviewed'};
+type Snapshot={review:Review;workAccepted:boolean;canReview:boolean;internalCostReview?:VendorCostReview|null};
+type Draft={id:string;path:string;body:unknown;kind:'quote'|'invoice'|'confirm'};
+const messages:Record<number,string>={400:'Check the references and exact dollar amounts.',401:'Sign in again.',
+  403:'Current HOA manager access is required.',404:'This work or review is no longer available.',
+  409:'This entry changed, is incomplete, or requires an independent manager. Reload the closeout before trying again.'};
+const labels={dispatched:'Dispatched',proof_submitted:'Proof submitted',accepted:'Work accepted',
+  quoted:'Quote recorded',invoice_recorded:'Actual recorded',reviewed:'Internally reviewed'};
+class CloseoutError extends Error{constructor(readonly status:number){super(messages[status]??'Could not confirm the operation.');}}
+async function request<T>(tenantId:string,path:string,signal:AbortSignal,body?:unknown):Promise<T>{
+  if(getActiveTenantId()!==tenantId)throw new CloseoutError(403);
+  const response=await fetch(root+path,{method:body===undefined?'GET':'PUT',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
+    headers:{'X-Tenant-Id':tenantId,...(body===undefined?{}:{'Content-Type':'application/json'})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(getActiveTenantId()!==tenantId)throw new CloseoutError(403);
+  if(!response.ok)throw new CloseoutError(response.status);
+  return await response.json() as T;
+}
+
+/** The host may mount this desk only for a server-confirmed, unfenced HOA manager. */
+export default function PropertyVendorCloseout({tenantId}:{tenantId:string}){
+  return <Desk key={tenantId} tenantId={tenantId}/>;
+}
+function Desk({tenantId}:{tenantId:string}){
+  const [jobs,setJobs]=useState<Job[]>([]);
+  const [reviews,setReviews]=useState<Review[]>([]);
+  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+  const [actual,setActual]=useState('');
+  const [filter,setFilter]=useState<'all'|Review['state']>('all');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [retry,setRetry]=useState<Draft|null>(null);
+  const active=useRef<AbortController|null>(null);
+  const pending=useRef<Draft|null>(null);
+  const run=useCallback(async(fn:(signal:AbortSignal)=>Promise<void>)=>{
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
+    try{await fn(controller.signal);}
+    catch(cause){
+      if(!controller.signal.aborted){
+        if(cause instanceof CloseoutError&&[401,403].includes(cause.status)){
+          setSnapshot(null);setJobs([]);setReviews([]);setActual('');setRetry(null);pending.current=null;
+        }
+        setError(cause instanceof CloseoutError?cause.message:'Could not confirm the operation. Retry the same request.');
+      }
+    }finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
+  },[]);
+  const loadOverview=useCallback(()=>void run(async signal=>{
+    const [choices,existing]=await Promise.all([request<{jobs:Job[]}>(tenantId,'/work-options',signal),request<{reviews:Review[]}>(tenantId,'',signal)]);
+    if(!signal.aborted){setJobs(choices.jobs);setReviews(existing.reviews);}
+  }),[run,tenantId]);
+  useEffect(()=>{loadOverview();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[loadOverview]);
+  async function open(id:string,signal:AbortSignal){
+    const read=await request<Snapshot>(tenantId,ref(id),signal);
+    if(!signal.aborted){setSnapshot(read);setActual('');}
+  }
+  function choose(id:string){
+    if(pending.current)return;
+    setSnapshot(null);setActual('');
+    if(id)void run(signal=>open(id,signal));
+  }
+  function save(draft:Draft){
+    pending.current=draft;
+    void run(async signal=>{
+      let record:Review;
+      try{
+        record=await request<Review>(tenantId,draft.path,signal,draft.body);
+      }catch(cause){
+        if(!signal.aborted){
+          if(cause instanceof CloseoutError&&[400,401,403,404,409].includes(cause.status)){
+            pending.current=null;setRetry(null);
+            if([404,409].includes(cause.status)&&draft.kind!=='quote')setSnapshot(null);
+          }else setRetry(draft);
+        }
+        throw cause;
+      }
+      if(signal.aborted)return;
+      pending.current=null;setRetry(null);setSnapshot(null);
+      setReviews(list=>list.some(item=>item.id===record.id)?list.map(item=>item.id===record.id?record:item):[record,...list].slice(0,100));
+      setJobs(list=>list.filter(job=>job.id!==record.jobId));
+      setNotice(draft.kind==='quote'?'Quote saved.':draft.kind==='invoice'?'Exact invoice amount recorded.':'Independent internal review recorded. No funds were moved.');
+      await open(draft.id,signal);
+    });
+  }
+  function quote(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current)return;
+    const fields=new FormData(event.currentTarget),amount=toCents(String(fields.get('quoteAmount')??'').trim(),1);
+    if(amount===null){setError('Enter a quote from $0.01 to $1,000,000.00 with no more than two decimal places.');return;}
+    const id=crypto.randomUUID();
+    save({id,path:ref(id),kind:'quote',body:{jobId:String(fields.get('job')??''),quoteReference:String(fields.get('quoteRef')??'').trim(),quoteCents:amount}});
+  }
+  function invoice(event:FormEvent<HTMLFormElement>,review:Review){
+    event.preventDefault();if(pending.current||!snapshot?.workAccepted)return;
+    const amount=toCents(actual.trim(),0);
+    if(amount===null){setError('Enter an invoice from $0.00 to $1,000,000.00 with no more than two decimal places.');return;}
+    const fields=new FormData(event.currentTarget);
+    save({id:review.id,path:ref(review.id)+'/invoice',kind:'invoice',body:{invoiceReference:String(fields.get('invoiceRef')??'').trim(),
+      invoiceCents:amount,varianceReason:amount===review.quoteCents?null:String(fields.get('reason')??'').trim()}});
+  }
+  function confirm(event:FormEvent<HTMLFormElement>,review:Review){
+    event.preventDefault();
+    if(pending.current||!snapshot?.canReview||new FormData(event.currentTarget).get('internal')!=='on')return;
+    save({id:review.id,path:ref(review.id)+'/confirm',kind:'confirm',body:{digest:review.digest,internalOnlyConfirmed:true}});
+  }
+  const review=snapshot?.review;
+  const locked=busy||Boolean(retry);
+  const matches=reviews.filter(item=>filter==='all'||item.state===filter);
+  const pinned=review&&!matches.some(item=>item.id===review.id);
+  const visible=pinned?[review,...matches]:matches;
+  function downloadCostReview(){
+    const pinned=snapshot?.internalCostReview;
+    if(!review||!pinned||locked)return;
+    void run(async signal=>{
+      const fresh=await request<Snapshot>(tenantId,ref(review.id),signal);
+      if(signal.aborted||getActiveTenantId()!==tenantId)return;
+      const packet=fresh.internalCostReview;
+      if(!packet||packet.reviewId!==review.id||packet.jobId!==review.jobId||packet.sourceDigest!==review.digest||packet.sourceSeal!==pinned.sourceSeal){
+        setSnapshot(fresh);
+        setError('The exact reviewed work evidence is no longer available. Nothing was downloaded.');
+        return;
+      }
+      const data=new Blob([renderVendorCostReview(packet)],{type:'text/html;charset=utf-8'});
+      const url=URL.createObjectURL(data);
+      try{
+        const link=document.createElement('a');link.href=url;link.download='hoa-internal-work-cost-'+review.id+'.html';
+        document.body.append(link);link.click();link.remove();
+        setNotice('Internal work-cost review downloaded. Open the file and use Print. Keep it within authorized staff.');
+      }finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    });
+  }
+  const actualCents=toCents(actual.trim(),0);
+  const variance=review&&actualCents!==null?actualCents-review.quoteCents:null;
+  return <section aria-label="Private vendor quote and actual closeout" style={card}>
+    <h2 style={{margin:0}}>Vendor quote and actual closeout</h2>
+    <p>Compare internal evidence only. No payment, accounting entry, or vendor notice results from this review.</p>
+    <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={loadOverview}>Refresh closeout list</button>
+    {busy&&<p role="status">Working…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {retry&&<button type="button" style={buttonStyles.primary} disabled={busy} onClick={()=>save(retry)}>
+      Retry the same {retry.kind==='confirm'?'review':retry.kind}
+    </button>}
+    <form style={card} onSubmit={quote}>
+      <h3 style={{margin:0}}>Record a quote</h3>
+      <label style={field}>Existing work assignment<select style={{width:"100%",minWidth:0}} name="job" defaultValue="" required disabled={locked}>
+        <option value="">Select a work reference</option>{jobs.map(job=><option key={job.id} value={job.id}>{labels[job.state]} · {job.id}</option>)}
+      </select></label>
+      <label style={field}>Quote reference<input name="quoteRef" required minLength={2} maxLength={100} disabled={locked}/></label>
+      <label style={field}>Quote amount (USD)<input name="quoteAmount" inputMode="decimal" placeholder="100.01" required disabled={locked}/></label>
+      <small>Use the vendor quote reference, not a bank or card number. This quote is kept as permanent evidence.</small>
+      <button style={buttonStyles.primary} disabled={locked||jobs.length===0}>Save verified quote</button>
+    </form>
+    {!!reviews.length&&<div style={field}>
+      <label style={field}>Filter loaded closeouts<select style={{maxWidth:'100%',minWidth:0,minHeight:44}}
+        value={filter} disabled={locked} onChange={event=>setFilter(event.target.value as typeof filter)}>
+        <option value="all">All loaded closeouts</option>
+        <option value="quoted">Quote recorded</option>
+        <option value="invoice_recorded">Actual recorded, awaiting review</option>
+        <option value="reviewed">Internally reviewed</option>
+      </select></label>
+      <small aria-live="polite">{matches.length} of {reviews.length} loaded closeouts match.</small>
+      {pinned&&<small>The open closeout stays visible.</small>}
+    </div>}
+    <label style={field}>Open closeout record<select style={{width:"100%",minWidth:0}} value={review?.id??''} disabled={locked}
+      onChange={event=>choose(event.target.value)}>
+      <option value="">Select a closeout</option>{visible.map(item=><option value={item.id} key={item.id}>{item.quoteReference} · {labels[item.state]}</option>)}
+    </select></label>
+    {review&&snapshot&&<section style={card} aria-label="Selected closeout review">
+      <h3 style={{margin:0}}>{labels[review.state]}</h3>
+      <p style={wrap}>Work reference: {review.jobId}</p>
+      <p style={wrap}>Quote {review.quoteReference}: <strong>{centsView(review.quoteCents)}</strong></p>
+      {review.invoiceCents!==null&&<>
+        <p style={wrap}>Invoice {review.invoiceReference}: <strong>{centsView(review.invoiceCents)}</strong></p>
+        <p>Variance: <strong>{centsView(review.varianceCents??0)}</strong></p>
+        {review.varianceReason&&<p style={wrap}>{review.varianceReason}</p>}
+        <p style={wrap}>Comparison digest: {review.digest}</p>
+      </>}
+      {review.state==='quoted'&&!snapshot.workAccepted&&<p>Accept the work and its completion proof before recording the invoice.</p>}
+      {review.state==='quoted'&&snapshot.workAccepted&&<form key={review.id} style={field} onSubmit={event=>invoice(event,review)}>
+        <label style={field}>Invoice reference<input name="invoiceRef" required minLength={2} maxLength={100} disabled={locked}/></label>
+        <label style={field}>Invoice amount (USD)<input name="invoiceAmount" inputMode="decimal" required value={actual}
+          disabled={locked} onChange={event=>setActual(event.target.value)}/></label>
+        {variance!==null&&variance!==0&&<label style={field}>Variance reason<textarea name="reason" rows={3} required minLength={5}
+          maxLength={300} disabled={locked}/></label>}
+        <button style={buttonStyles.primary} disabled={locked}>Record verified actual</button>
+      </form>}
+      {review.state==='invoice_recorded'&&snapshot.canReview&&<form style={field} onSubmit={event=>confirm(event,review)}>
+        <label><input name="internal" type="checkbox" required disabled={locked}/> I independently verified this quote, actual amount, and variance. This records review only.</label>
+        <button style={buttonStyles.primary} disabled={locked}>Confirm internal review</button>
+      </form>}
+      {review.state==='invoice_recorded'&&!snapshot.canReview&&<p>Another eligible manager must independently review the exact comparison.</p>}
+      {review.approvedAt&&<p>Review receipt: <time dateTime={review.approvedAt}>{review.approvedAt}</time></p>}
+      {snapshot.internalCostReview&&<div>
+        <p>Internal staff record only. Not proof of payment or an accounting entry.</p>
+        <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={downloadCostReview}>Download printable work-cost review</button>
+      </div>}
+      <button type="button" style={buttonStyles.secondary} disabled={locked} onClick={()=>choose(review.id)}>Reload this closeout</button>
+    </section>}
+  </section>;
+}

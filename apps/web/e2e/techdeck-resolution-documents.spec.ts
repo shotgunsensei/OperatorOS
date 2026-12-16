@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { Client } from 'pg';
-import { establishParitySession } from './parity-auth';
+import { establishParitySession, parityLoopbackOrigin } from './parity-auth';
 import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
 const base = '/api/modules/techdeck/resolution-intelligence';
@@ -88,7 +88,7 @@ test('TechDeck evidence documents preview, edit, link multiple incidents, publis
     await drafts.getByRole('link', { name: 'Reviewed synthetic knowledge article', exact: true }).click(); await expect(editor).toContainText('Source changed.'); await expect(editor.getByLabel('Document content')).toContainText('Synthetic evidence document case');
     expect((await pg.query('SELECT count(*) FROM techdeck_document_revisions WHERE tenant_id=$1 AND document_id=$2', [identity.tenantId, documentId])).rows[0].count).toBe('6');
     await establishParitySession(page.request);
-    await page.goto('https://127.0.0.1/modules/techdeck/resolution-intelligence/kb'); await expect(drafts.getByRole('heading', { name: 'Evidence-derived knowledge' })).toBeVisible();
+    await page.goto(`${parityLoopbackOrigin()}/modules/techdeck/resolution-intelligence/kb`); await expect(drafts.getByRole('heading', { name: 'Evidence-derived knowledge' })).toBeVisible();
     await page.reload(); await expect(drafts).toContainText('No linked documents are available');
     expect(errors).toEqual([]);
   } finally { await pg.end(); }
