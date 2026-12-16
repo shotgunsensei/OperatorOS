@@ -1,0 +1,74 @@
+.wrap {
+  --pilot-text: #faf3e8;
+  --pilot-muted: #e0d4c5;
+  --pilot-accent: #ffb36e;
+  background: #1b1615;
+  color: var(--pilot-text);
+}
+.hero, .details {
+  width: min(100% - 2.5rem, 71rem);
+  margin-inline: auto;
+}
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
+  gap: clamp(2rem, 6vw, 6rem);
+  align-items: center;
+  padding-block: clamp(2rem, 8vw, 7rem) clamp(2rem, 6vw, 5rem);
+}
+.kicker {
+  color: var(--pilot-accent);
+  font-size: .78rem;
+  letter-spacing: .13em;
+  font-weight: 750;
+  margin: 0 0 1rem;
+}
+.hero h1 {
+  max-width: 13ch;
+  font-size: clamp(2.4rem, 5.3vw, 5.1rem);
+  line-height: 1.02;
+  letter-spacing: -.055em;
+  margin: 0;
+  text-wrap: balance;
+}
+.intro, .details p {
+  max-width: 57ch;
+  line-height: 1.6;
+  color: var(--pilot-muted);
+}
+.intro { font-size: clamp(1.04rem, 1.8vw, 1.25rem); margin: 1.25rem 0; }
+.request {
+  display: inline-flex;
+  gap: .65rem;
+  align-items: center;
+  min-height: 48px;
+  max-width: 100%;
+  padding: .65rem 1.05rem;
+  border-radius: .65rem;
+  background: var(--pilot-accent);
+  color: #241712;
+  font-weight: 750;
+  text-decoration: none;
+}
+.request:hover { background: #ffca9b; }
+.request:focus-visible { outline: 3px solid #fff1bb; outline-offset: 4px; }
+.meta { margin: .65rem 0 0; color: var(--pilot-muted); font-size: .9rem; }
+.workflow {
+  background: #332421;
+  border: 1px solid #674536;
+  border-radius: 1.25rem;
+  padding: clamp(1.2rem, 3.4vw, 2.25rem);
+}
+.workflow ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 1.1rem; }
+.workflow li { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); align-items: start; gap: .8rem; }
+.icon { display: grid; place-items: center; min-height: 2.75rem; background: #4e3028; color: var(--pilot-accent); border-radius: .65rem; }
+.workflow h2 { margin: 0; }
+.workflow h2 { font-size: 1.05rem; }
+.workflow li p { margin: .25rem 0 0; line-height: 1.45; color: var(--pilot-muted); }
+.details { padding-block: 1.5rem 3.5rem; border-top: 1px solid #674536; }
+.details h2 { font-size: clamp(1.4rem, 3vw, 2.15rem); margin: 0 0 .5rem; }
+.details p { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .hero h1 { max-width: 17ch; }
+}
