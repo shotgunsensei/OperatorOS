@@ -133,6 +133,9 @@ test('Assigned Permit worker uploads once; only current scoped reviewers can dow
         expiredOutsideSharedPurge:1,expiredWithOutstandingScan:1};
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending);
       assert.equal((await call(worker,'GET',workerStatus)).statusCode,409);
+      const expiredRetry=await call(worker,'POST',base,form);
+      assert.equal(expiredRetry.statusCode,409,'an expired upload must not replay a successful staging receipt');
+      assert.deepEqual(expiredRetry.json(),{error:'Review the current correction and file safety status.'});
       assert.deepEqual(await inspectFixturePermitRetention(tenant,module.id),withPending,
         'inventory and expiry denial must not purge the blob or cancel the pending job');
     }finally{

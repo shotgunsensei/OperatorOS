@@ -21,3 +21,12 @@ The signed disposable rehearsal also checks a private, metadata-only inventory. 
 The acceptance uses an assigned worker's synthetic pending PNG and a separate synthetic clean submitted PNG. Advancing their fixture expiry blocks exact authorized access. The pending file still has a primary blob and pending scan job; the previously clean file still has a primary blob but no outstanding scan. Both fall outside the existing shared purge predicate because they have not been soft-deleted. A second read confirms inventory and denied download do not change either state. The foreign synthetic tenant has no rows. Test teardown is still fixture teardown, not retention enforcement.
 
 **Remaining launch decision:** Set a real retention policy with the data owner before enabling the feature. Name who can approve retention or legal-hold exceptions, what clock and event start expiry, and who owns the primary, scanner, logging and backup copies. Before approval, do not reuse the fixture's 24-hour duration, invoke shared purge against this file kind, or make expired work available to a scanner again by extending the deadline. A later controlled purge needs an exact scoped receipt/blob/job transition, hold/revision fence and explicit retry behavior; its immutable evidence and backup-expiry attestations must distinguish primary removal from historical copies. Prove those flows on synthetic data in a dedicated environment before deploying or handling any customer file. No queue cancellation, deletion, backup verification, or production permission is included here.
+
+An exact retry of an expired staged upload now returns the same stale
+correction response as the receipt read. It does not return a success receipt,
+create a new upload or scan job, extend expiry, or purge storage. Existing
+unexpired exact retries still return the original receipt. In the signed
+disposable PostgreSQL 16 and Chromium run, the new check failed on the previous
+200 response and passed after the guarded replay; the same test also passed
+its pending, pre-submission, exact PDF download, and metadata-only retention
+checks. This run used the synthetic scanner fixture, not a fresh ClamAV run.
