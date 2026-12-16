@@ -22,7 +22,7 @@ test('Phone manager reviews and records exact internal event readiness without c
     eventStartsAt:'2027-12-05T15:00:00Z',eventEndsAt:'2027-12-05T16:00:00Z',seats:20,limit:20,room:'Event room',
     openingDuty:'Opening duty',deskPlan:'alternate-desk-verified'};
   const digest='b'.repeat(64),receipt={id:'internal-release',checks,recordedAt:'2027-12-05T14:00:00Z'};
-  let releases=0,current=true;
+  let releases=0,reviews=0,current=true;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -39,7 +39,7 @@ test('Phone manager reviews and records exact internal event readiness without c
     if(url.pathname===path&&method==='GET')return route.fulfill({json:{records,nextCursor:null,capabilities:{manager:true}}});
     const target=path+'/free-events-readiness/event';
     if(url.pathname===target+'/review'){
-      expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual(expected);
+      expect(method).toBe('POST');expect(route.request().postDataJSON()).toEqual(expected);reviews++;
       return route.fulfill({json:{review:{checks,digest}}});
     }
     if(url.pathname===target+'/release'){
@@ -75,11 +75,20 @@ test('Phone manager reviews and records exact internal event readiness without c
   const button=dialog.getByRole('button',{name:'Record internal readiness release',exact:true});
   await expect(button).toBeDisabled();
   await dialog.getByRole('checkbox').check();
+  const duration=form.getByLabel('Reviewed event length in minutes');
+  await duration.fill('75');
+  await expect(dialog).toHaveCount(0,{timeout:1800});
+  expect(releases).toBe(0);
+  await duration.fill('60');
+  await form.getByRole('button',{name:'Review exact readiness',exact:true}).click();
+  await expect(button).toBeDisabled();
+  await dialog.getByRole('checkbox').check();
   await button.click();
   await expect(page.getByText(/Readiness verified at this check.*internal-release/)).toBeVisible();
   current=false;
   await page.getByRole('button',{name:'Check latest internal release',exact:true}).click();
   await expect(page.getByText(/Earlier readiness is no longer current.*internal-release/)).toBeVisible();
   await expect(page.getByText('The opening duty changed.',{exact:true})).toBeVisible();
+  expect(reviews).toBe(2);
   expect(releases).toBe(1);
 });
