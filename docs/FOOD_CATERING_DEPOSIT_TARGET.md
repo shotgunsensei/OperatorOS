@@ -1,0 +1,5 @@
+# Internal deposit target (not collection)
+
+Selected exact approved quote subtotal, internal reference, explicit UTC target and service cutoff, with append-only revision and compare-and-set. Prior versions are historical; exact retry can recover their immutable receipt without making them current again. Dates label planned deadlines only. The amount after the target is subtotal arithmetic before tax/fees, not an amount owed; receipt and actual balance are explicitly unknown. No charging, transfers, dues, invoice, customer account, ingest, or external communication.
+
+Before rollout, root must register the additive `ensureFoodCateringDepositPlan`/verify hook after existing catering quote schema; test against exact base. The API and UI capability remain off unless `OPERATOROS_FOOD_CATERING_DEPOSIT_PLAN_ENABLED=1` and schema present. Feature data cascades when its parent quote is purged through existing tenant lifecycle. Do not enable production by default or merge a shared schema version from this patch.
