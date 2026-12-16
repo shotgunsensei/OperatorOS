@@ -1,3 +1,7 @@
+## 2026-12-16 - Restore the Church staffing closeout fixture to release coverage
+
+Hosted run 49811835036 failed unit registration and exact-host acceptance because the parametrized staffing-seal tests renamed the original fixture expected by the 22-case release manifest. The corrective change restores that real test under its original literal title, retains separate lost-response, mismatched-proof and refusal cases, and changes no release manifest, authorization, timeout, or application code. Playwright discovers all 22 registered witnesses; all four staffing browser cases and all 64 repository unit tests passed locally. Full hosted verification is still required.
+
 ## 2026-12-16 - Pet class staff can find one loaded reservation during check-in
 
 The roster is placed ahead of enrollment and waitlist controls and can be narrowed to the normalized pet or loaded household name in the selected class. Matching pet names keep separate reservations and display the existing scoped household label when available. Search can combine with unresolved-only without changing global totals or readiness; a signed readiness shortcut clears search before focusing the exact approved row. Search does not record attendance, release or reserve a seat, expose private handling notes, or send another network request.

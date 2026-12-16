@@ -1,4 +1,4 @@
-import { expect,test } from '@playwright/test';
+import { expect,test,type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { dirname,resolve } from 'node:path';
 
@@ -6,8 +6,19 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-for(const recovery of ['normal','lost','wrong-proof','refused'] as const)
-test('Phone manager seals staffing evidence without inventing a no-show ('+recovery+')',async({page})=>{
+type SealOutcome='normal'|'lost'|'wrong-proof'|'refused';
+
+test('Phone manager seals service staffing evidence without treating missing arrival as no-show',async({page})=>{
+  await checkStaffingSeal(page,'normal');
+});
+
+for(const outcome of ['lost','wrong-proof','refused'] as const){
+  test('Phone manager checks an uncertain or refused staffing seal ('+outcome+')',async({page})=>{
+    await checkStaffingSeal(page,outcome);
+  });
+}
+
+async function checkStaffingSeal(page:Page,recovery:SealOutcome){
   const origin='http://127.0.0.1:41963',tenant='church-staffing-closeout-synthetic';
   const path='/api/modules/church-ops/industry-operations';
   const service={id:'held',tenantId:tenant,kind:'service',status:'completed',version:4,title:'Sunday closeout',
@@ -132,4 +143,4 @@ test('Phone manager seals staffing evidence without inventing a no-show ('+recov
   expect(writes).toEqual([{...basis,ownerChoice:{linkId:owner.linkId,linkVersion:2,rosterVersion:3},due:'2027-12-07',
     adultStaffVerified:true,confirmed:true}]);
   expect(commits).toBe(1);
-});
+}
