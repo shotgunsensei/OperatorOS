@@ -6,7 +6,8 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone manager reviews the exact move, confirms once, and can reopen its archived receipt',async({page})=>{
+for(const result of ['direct','lost','mismatched'] as const)
+test('Phone manager verifies '+result+' replacement receipt without repeating the move',async({page})=>{
   const origin='http://127.0.0.1:41938',tenant='church-outage-fixture';
   const path='/api/modules/church-ops/industry-operations';
   const base={tenantId:tenant,version:1,updatedAt:'2027-12-01T14:00:00Z'};
@@ -24,7 +25,9 @@ test('Phone manager reviews the exact move, confirms once, and can reopen its ar
     replacementLabel:'Fellowship room · FREE',timeZone:'America/New_York',setupDate:'2027-12-05',setupStart:'09:00',resetDate:'2027-12-05',resetEnd:'10:30',recordedAt:'2027-12-05T12:00:00.000Z'};
   const selected={reservationId:'approved',reservationVersion:1,outageId:'outage',outageVersion:1,candidateId:'free'};
   const reviewDigest='f'.repeat(64);
-  let committed=false;
+  const exactReceipt={...receipt,outageId:selected.outageId,outageVersion:selected.outageVersion,reviewDigest};
+  const wrongReceipt={...exactReceipt,reviewDigest:'0'.repeat(64),id:'invalid-receipt'};
+  let committed=false,confirms=0,receiptReads=0;
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -61,6 +64,8 @@ test('Phone manager reviews the exact move, confirms once, and can reopen its ar
       expect(route.request().method()).toBe('POST');
       expect(route.request().postDataJSON()).toEqual({...selected,confirmed:true,reviewDigest});
       expect(committed).toBe(false);
+      confirms++;
+      if(result==='mismatched')return route.fulfill({json:{receipt:wrongReceipt}});
       const original=records.find(row=>row.id==='approved')!;
       Object.assign(original,{status:'cancelled',version:2});
       records.push({...original,id:'replacement',version:1,status:'approved',
@@ -68,12 +73,14 @@ test('Phone manager reviews the exact move, confirms once, and can reopen its ar
       records.push({...base,id:'free',kind:'church_resource',title:'Fellowship room',status:'active',
         data:{code:'FREE',category:'room',location:'Main campus',campusId:'campus',campusTimeZone:'America/New_York'}});
       committed=true;
-      return route.fulfill({json:{receipt}});
+      return result==='lost'?route.abort('failed'):route.fulfill({json:{receipt:exactReceipt}});
     }
     if(url.pathname===path+'/resource-replacement/receipt/approved'){
       expect(route.request().method()).toBe('GET');
+      receiptReads++;
+      if(result==='mismatched')return route.fulfill({json:{receipt:wrongReceipt}});
       expect(committed).toBe(true);
-      return route.fulfill({json:{receipt}});
+      return route.fulfill({json:{receipt:exactReceipt}});
     }
     if(url.pathname===path&&route.request().method()==='POST'){
       const command=route.request().postDataJSON();audit.push(command);
@@ -117,7 +124,19 @@ test('Phone manager reviews the exact move, confirms once, and can reopen its ar
   await expect(page.getByRole('button',{name:'Complete Earlier approved event',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Review moving to Fellowship room',exact:true}).click();
   await dialog.getByRole('button',{name:'Confirm replacement',exact:true}).click();
+  if(result==='mismatched'){
+    await expect(page.getByRole('alert')).toContainText('Could not verify the original replacement receipt');
+    await expect(page.getByText('invalid-receipt',{exact:false})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Confirm replacement',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Check alternatives now',exact:true})).toBeDisabled();
+    expect(receiptReads).toBe(1);
+    expect(confirms).toBe(1);
+    expect(committed).toBe(false);
+    return;
+  }
   await expect(page.getByRole('status').filter({hasText:'syn-receipt'})).toContainText('Original approval v1 retained.');
+  expect(receiptReads).toBe(result==='lost'?1:0);
+  expect(confirms).toBe(1);
   const history=page.getByText('Outage replacement history',{exact:true});
   await history.click();
   await page.getByRole('button',{name:'Check recorded replacement',exact:true}).click();

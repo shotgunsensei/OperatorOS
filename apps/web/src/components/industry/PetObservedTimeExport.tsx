@@ -65,23 +65,68 @@ function Saved({receipt,canDownload}:{receipt:IndustryRecord;canDownload:boolean
     </div>:data.state==='recorded'&&<p style={css.quiet}>A clean duration handoff needs a verified snapshot with no exclusions or unplaced records. Review the exceptions before sharing time evidence.</p>}
   </article>;
 }
-export function PetObservedTimeExport({store,from,through,worker,canWrite}:{store:Store;from:string;through:string;worker:string;canWrite:boolean}){
-  const [pending,setPending]=useState<string|null>(null);
-  const receipts=store.records.filter(row=>row.kind==='visit_time_export_review'&&row.data.workerId===worker&&row.data.from===from&&row.data.through===through);
-  async function save(){
-    if(!worker||!from||!through)return;
-    const intent=pending??reviewId();setPending(intent);
-    try{
-      await store.create({kind:'visit_time_export_review',title:'Operational visit-time snapshot',status:'recorded',
-        data:{workerId:worker,from,through,reviewIntentId:intent}});
-      setPending(null);
-    }catch{/* The shared action reports failure; preserve the submission intent. */}
+type SnapshotAttempt={id:string;tenant:string;worker:string;from:string;through:string;
+  state:'saving'|'uncertain'|'checking'|'not_found'|'found'|'unverified'};
+
+export function PetObservedTimeExport({store,from,through,worker,canWrite,tenantId}:{store:Store;from:string;through:string;worker:string;canWrite:boolean;tenantId:string}){
+  const [attempt,setAttempt]=useState<SnapshotAttempt|null>(null);
+  const active=attempt?.tenant===tenantId&&attempt.worker===worker&&attempt.from===from&&attempt.through===through?attempt:null;
+  const receipts=store.records.filter(row=>row.tenantId===tenantId&&row.kind==='visit_time_export_review'&&
+    row.data.workerId===worker&&row.data.from===from&&row.data.through===through);
+  if(active?.state==='found'){
+    const index=receipts.findIndex(row=>row.data.reviewIntentId===active.id);
+    if(index>0)receipts.unshift(...receipts.splice(index,1));
   }
-  return <section aria-label="Operational visit-time export" style={css.panel}>
+  useEffect(()=>{
+    if(attempt?.state!=='checking'||store.loading)return;
+    if(getActiveTenantId()!==tenantId||!store.canManage||!canWrite||store.error||store.refreshRequired){
+      setAttempt({...attempt,state:'unverified'});return;
+    }
+    const matches=store.records.filter(row=>row.tenantId===tenantId&&row.kind==='visit_time_export_review'&&row.data.reviewIntentId===attempt.id);
+    const row=matches[0];
+    const exact=matches.length===1&&row.status==='recorded'&&row.version===1&&
+      row.data.workerId===attempt.worker&&row.data.from===attempt.from&&row.data.through===attempt.through;
+    setAttempt({...attempt,state:exact?'found':!matches.length?'not_found':'unverified'});
+  },[attempt,tenantId,canWrite,store.canManage,store.error,store.loading,store.records,store.refreshRequired]);
+  const ready=canWrite&&store.canManage&&!store.loading&&!store.working&&!store.error;
+  const unresolved=Boolean(attempt&&attempt.state!=='found');
+  async function save(){
+    if(!ready||store.refreshRequired||!worker||!from||!through||from>through||getActiveTenantId()!==tenantId||
+      (unresolved&&active?.state!=='not_found'))return;
+    const current:SnapshotAttempt={tenant:tenantId,worker,from,through,id:active?.state==='not_found'?active.id:reviewId(),state:'saving'};
+    setAttempt(current);
+    try{
+      const saved=await store.create({kind:'visit_time_export_review',title:'Operational visit-time snapshot',status:'recorded',
+        data:{workerId:worker,from,through,reviewIntentId:current.id}});
+      const exact=saved.tenantId===tenantId&&saved.kind==='visit_time_export_review'&&saved.status==='recorded'&&saved.version===1&&
+        saved.data.workerId===worker&&saved.data.from===from&&saved.data.through===through&&saved.data.reviewIntentId===current.id;
+      setAttempt(exact?null:{...current,state:'uncertain'});
+    }catch(error){
+      const cause=error instanceof Error?error.cause:undefined;
+      const status=cause&&typeof cause==='object'&&'status' in cause?cause.status:undefined;
+      // A validation denial is not a save. A lost response or duplicate-intent conflict requires a fresh read.
+      setAttempt(typeof status==='number'&&status>=400&&status<500&&![400,408,409,425,429].includes(status)?
+        null:{...current,state:'uncertain'});
+    }
+  }
+  return <section aria-label={store.canManage?'Operational visit-time export':undefined} style={css.panel}>
     <strong>Review and export observed visit time</strong>
     <p style={css.quiet}>Select one recorded worker and up to 14 service dates above. Exports contain verified visit counts, observed minutes, and exclusions. Not payroll or total shift time.</p>
-    {canWrite&&<div><button type="button" style={buttonStyles.primary} disabled={!worker||!from||!through||from>through||store.loading||store.working||store.refreshRequired}
-      onClick={()=>void save()}>Save time evidence snapshot</button></div>}
+    {canWrite&&(!unresolved||active?.state==='not_found')&&<div>
+      <button type="button" style={buttonStyles.primary} disabled={!ready||store.refreshRequired||!worker||!from||!through||from>through}
+        onClick={()=>void save()}>{active?.state==='not_found'?'Retry original snapshot save':'Save time evidence snapshot'}</button>
+    </div>}
+    {canWrite&&unresolved&&!active&&<p style={css.quiet}>Return to the original worker and date filters to resolve the pending snapshot before saving another.</p>}
+    {active?.state==='saving'&&<p role="status">Saving time evidence snapshot…</p>}
+    {active?.state==='checking'&&<p role="status">Checking the original snapshot…</p>}
+    {active?.state==='found'&&<p role="status">Original time evidence snapshot found. Nothing was resubmitted.</p>}
+    {active?.state==='not_found'&&<p role="status">No matching snapshot found. You can retry the original save without creating a second review.</p>}
+    {active&&['uncertain','unverified'].includes(active.state)&&<>
+      <p style={css.quiet}>{active.state==='uncertain'?'Save not confirmed. Check for the original snapshot before retrying.':
+        'The original snapshot could not be verified. Nothing was resubmitted.'}</p>
+      {canWrite&&<button type="button" style={buttonStyles.secondary} disabled={store.loading||store.working}
+        onClick={()=>{setAttempt({...active,state:'checking'});store.reload();}}>Check for saved snapshot</button>}
+    </>}
     {receipts.slice(0,8).map(receipt=><Saved key={receipt.id} receipt={receipt} canDownload={store.canManage&&!store.loading&&!store.error&&!store.refreshRequired}/>)}
     {receipts.length>8&&<p style={css.quiet}>Showing the newest eight saved reviews for these exact dates and worker.</p>}
   </section>;

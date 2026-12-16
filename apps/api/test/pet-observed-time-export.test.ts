@@ -65,6 +65,14 @@ test('signed operational visit-time snapshots freeze exact evidence and exclude 
     const frozen=race.find(r=>r.statusCode===201)!.json();
     assert.equal(frozen.data.state,'recorded');assert.equal(frozen.data.reviewedBy,manager.id);
     assert.deepEqual(JSON.parse(frozen.data.snapshotJson),[[day,1,1801250,1]]);
+    const readback=check(await req('GET',ops),200);
+    assert.equal(readback.capabilities.manager,true);
+    const exact=readback.records.filter((row:any)=>row.kind==='visit_time_export_review'&&row.data.reviewIntentId===data.reviewIntentId);
+    assert.equal(exact.length,1);
+    assert.deepEqual([exact[0].id,exact[0].tenantId,exact[0].version,exact[0].status,exact[0].data.workerId,exact[0].data.from,exact[0].data.through],
+      [frozen.id,tenantId,1,'recorded',manager.id,day,day]);
+    const foreign=check(await req('GET',ops,otherManager,undefined,otherManager.currentTenantId),200);
+    assert.equal(foreign.records.some((row:any)=>row.id===frozen.id),false);
     const scoped=(patch:Record<string,string>={},actor=manager,workspace=tenantId)=>req('GET',ops+'/visit-time-export-scope?'+
       new URLSearchParams({id:frozen.id,expectedVersion:String(frozen.version),workerId:manager.id,from:day,through:day,...patch}),
       actor,undefined,workspace);
