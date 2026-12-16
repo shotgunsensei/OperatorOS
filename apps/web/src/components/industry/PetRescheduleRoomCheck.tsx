@@ -13,13 +13,19 @@ export function PetRescheduleRoomCheck({tenantId,id,version,currentRoom,ready}:{
   useEffect(()=>{
     const form=button.current?.form;
     const clear=()=>{pending.current?.abort();pending.current=null;setBusy(false);setNotice('');};
-    form?.addEventListener('input',clear);
-    form?.addEventListener('change',clear);
+    const clearIfRoomTermsChange=(event:Event)=>{
+      if((event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement)&&
+        ['date','start','duration','roomReplacement'].includes(event.target.name))clear();
+    };
+    form?.addEventListener('input',clearIfRoomTermsChange);
+    form?.addEventListener('change',clearIfRoomTermsChange);
+    form?.addEventListener('reset',clear);
     if(!ready)clear();
     return ()=>{
       pending.current?.abort();pending.current=null;
-      form?.removeEventListener('input',clear);
-      form?.removeEventListener('change',clear);
+      form?.removeEventListener('input',clearIfRoomTermsChange);
+      form?.removeEventListener('change',clearIfRoomTermsChange);
+      form?.removeEventListener('reset',clear);
     };
   },[ready]);
   async function check(){

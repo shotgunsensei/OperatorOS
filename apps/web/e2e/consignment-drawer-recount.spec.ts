@@ -83,3 +83,53 @@ test('independent manager records exact recount and retains original variance on
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 }
+
+test('390px drawer desk withholds a mismatched saved review and checks the original without a second write',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const origin='https://drawer-review.invalid';
+ const built=await(req('esbuild') as typeof import('esbuild')).build({stdin:{resolveDir:web,loader:'tsx',contents:[
+  "import React from 'react';import {createRoot} from 'react-dom/client';import Desk from './src/components/industry/ConsignmentDrawerReview';",
+  "localStorage.setItem('activeTenantId','shop-fixture');createRoot(document.getElementById('root')).render(<Desk tenantId='shop-fixture' canEdit/>);",
+ ].join('\n')},write:false,bundle:true,outfile:'drawer-review.js',platform:'browser',format:'iife',jsx:'automatic',
+ define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},nodePaths:[resolve(web,'node_modules'),resolve(web,'../../node_modules')],
+ alias:{'@':resolve(web,'src'),react:dirname(req.resolve('react')),'react-dom':dirname(req.resolve('react-dom'))}});
+ const source={id:'drawer-original',version:1,cashierId:'cashier-fixture',shiftOn:'2026-12-12',closedOn:'2026-12-12',
+  expectedCents:4226,countedCents:4220,varianceCents:-6,receiptCount:1,receiptDigest:'a'.repeat(64),note:null};
+ let saved:Record<string,unknown>|null=null;
+ let posts=0,gets=0;
+ await page.route('**/*',route=>{
+  const request=route.request(),url=new URL(request.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div>'});
+  if(!url.pathname.endsWith('/drawer-discrepancies'))return route.abort();
+  expect(request.headers()['x-tenant-id']).toBe('shop-fixture');
+  if(request.method()==='GET'){
+   gets++;return route.fulfill({json:{records:[{id:source.id,closed:source,review:saved,canReview:!saved}],nextOffset:null}});
+  }
+  expect(request.method()).toBe('POST');
+  const command=request.postDataJSON();
+  expect(command).toMatchObject({closeId:source.id,expectedVersion:1,receiptDigest:source.receiptDigest,reference:'check-123',reviewed:true});
+  posts++;
+  saved={...command,id:'proof-123',reference:'CHECK-123',cashierId:source.cashierId,reviewerId:'second-manager',reviewedOn:'2026-12-12'};
+  return route.fulfill({status:201,json:{...saved,closeId:'different-drawer',reason:'Wrong drawer evidence must never appear.'}});
+ });
+ await page.goto(origin+'/fixture');
+ await page.addScriptTag({content:built.outputFiles.find(f=>f.path.endsWith('.js'))!.text});
+ const desk=page.getByRole('region',{name:'Drawer discrepancy reviews'});
+ await desk.getByText('Needs first manager review · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await desk.getByLabel('Review outcome').selectOption('unexplained');
+ await desk.getByLabel('Manager evidence reference').fill('check-123');
+ await desk.getByLabel('What did you verify?').fill('The physical count was witnessed independently.');
+ await desk.getByRole('checkbox',{name:/independently reviewed/}).check();
+ await desk.getByRole('button',{name:'Seal manager review'}).click();
+ await expect(desk.getByRole('alert')).toContainText('The saved review did not match this drawer',{timeout:2500});
+ await expect(desk.getByRole('region',{name:'Manager drawer evidence'})).toHaveCount(0);
+ await expect(desk.getByRole('button',{name:'Seal manager review'})).toBeDisabled();
+ await desk.getByRole('button',{name:'Reload drawer discrepancies'}).click();
+ await desk.getByText('Manager evidence recorded · 2026-12-12 UTC · Variance -$0.06',{exact:true}).click();
+ await expect(desk.getByText('The physical count was witnessed independently.')).toBeVisible();
+ await expect(desk.getByText('Wrong drawer evidence must never appear.')).toHaveCount(0);
+ expect(posts).toBe(1);
+ expect(gets).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
