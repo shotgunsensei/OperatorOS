@@ -122,6 +122,17 @@ export function propertyPreventiveExceptionsService(pool:Pick<Pool,'connect'>){
    const {observation,...review}=input;
    return preventive.complete(actor,id,dueOn,observation,review);
   },
+  ownFollowupReceipt(actor:PropertyActor,id:string,originalDue:string,unitId?:string){
+   return managed(actor,async db=>{
+    const plan=await inspect(db,actor.tenantId,id);
+    if(unitId&&plan.unit_id!==unitId)throw absent();
+    const saved=await db.query<Receipt>(`SELECT ${select} FROM hoa_preventive_exceptions
+      WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date AND recorded_by=$4`,
+      [actor.tenantId,id,originalDue,actor.userId]);
+    if(!saved.rows[0])throw absent();
+    return view(saved.rows[0]);
+   });
+  },
   schedule(actor:PropertyActor,id:string,originalDue:string,reviewDue:string,reason:string){
    return managed(actor,async db=>{
     const plan=await inspect(db,actor.tenantId,id);

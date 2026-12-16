@@ -141,6 +141,15 @@ test('signed actual inspection from an exact overdue review records once, preser
     const results=await Promise.all([call('PUT',path,manager,payload),call('PUT',path,manager,payload)]);
     assert.deepEqual(results.map(item=>item.statusCode).sort(),[200,201],results.map(item=>item.body).join('\n'));
     assert.deepEqual(results[0].json(),results[1].json());
+    const receiptRead=await call('GET',path+'?unitId='+unit.id,manager);
+    assert.equal(receiptRead.statusCode,200,receiptRead.body);
+    assert.equal(receiptRead.headers['cache-control'],'no-store');
+    assert.deepEqual(receiptRead.json(),results[0].json());
+    assert.equal((await call('GET',path+'?unitId='+otherUnit.id,manager)).statusCode,404);
+    assert.equal((await call('GET',path+'?reason=private',manager)).statusCode,400);
+    assert.equal((await call('GET',path,vendor)).statusCode,403);
+    assert.equal((await call('GET',path,outsider,undefined,outsider.currentTenantId)).statusCode,404);
+
     assert.equal((await call('GET',exactCurrent,manager)).statusCode,409);
     assert.deepEqual((await call('GET','/missed-exceptions/queue',manager)).json().items.map((row:{planId:string})=>row.planId),[alreadyDue]);
     assert.equal((await call('PUT',path,manager,{...payload,reviewDue:days(4)})).statusCode,409);
@@ -156,6 +165,9 @@ test('signed actual inspection from an exact overdue review records once, preser
     const history=(await call('GET','/'+id+'/missed-exceptions',manager)).json();
     assert.deepEqual(history.exceptions,[results[0].json()]);
     assert.equal(history.currentDue,days(12));
+    assert.deepEqual((await call('GET',path,manager)).json(),results[0].json());
+    assert.equal((await call('GET','/'+id+'/missed-exceptions/'+days(-1),manager)).statusCode,404);
+
     assert.equal((await call('PUT','/'+id+'/missed-exceptions/'+days(-1),manager,payload)).statusCode,409);
     const exactInspection=inspectFromReview(alreadyDue,days(-8));
     assert.equal((await call('PUT',exactInspection,manager,{...actual,inspectionPerformed:false})).statusCode,400);
@@ -185,6 +197,13 @@ test('signed actual inspection from an exact overdue review records once, preser
     await databasePool.query("UPDATE tenant_user_module_access SET access_level='manager' WHERE tenant_id=$1 AND user_id=$2 AND module_id=$3",
       [tenant,reviewer.id,module.id]);
     assert.equal((await call('GET','/missed-exceptions/queue',reviewer)).statusCode,200);
+    const otherManagerRead=await call('GET',path,reviewer);
+    assert.equal(otherManagerRead.statusCode,404);
+    assert.ok(!otherManagerRead.body.includes(payload.reason));
+    const count=await databasePool.query<{total:number}>(`SELECT COUNT(*)::integer AS total FROM hoa_preventive_exceptions
+      WHERE tenant_id=$1 AND plan_id=$2 AND original_due=$3::date`,[tenant,id,days(-2)]);
+    assert.equal(count.rows[0].total,1);
+
     assert.equal((await call('PUT',exactInspection,reviewer,actual)).statusCode,409);
     const noReview=randomUUID(),noReviewDue=days(-4);
     assert.equal((await call('PUT','/'+noReview,manager,{...seed,firstDue:noReviewDue})).statusCode,201);

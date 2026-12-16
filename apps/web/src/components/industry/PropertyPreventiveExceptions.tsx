@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {getActiveTenantId} from '@/lib/auth';
+type FollowupDraft={originalDue:string;reviewDue:string;reason:string};
 type Receipt={originalDue:string;reviewDue:string;reason:string;recordedAt:string};
 type Desk={currentDue:string;today:string;exceptions:Receipt[];inspectionInstructions?:string};
 type InspectionDraft={unitId:string;asOf:string;reviewDue:string|null;inspectionPerformed:true;observation:string};
@@ -10,6 +11,10 @@ type QueueItem=Omit<ReviewBasis,'asOf'>&{planId:string;unitLabel:string;assetLab
 type QueueSnapshot={asOf:string;hasMore:boolean;items:QueueItem[]};
 type QueueFilter='all'|'unset'|'scheduled';
 type Props={tenantId:string;planId:string;expected?:ReviewBasis;onRecorded?:()=>void;onInspectionPending?:(pending:boolean)=>void};
+function exactFollowup(receipt:Receipt|null,draft:FollowupDraft):receipt is Receipt{
+ return receipt?.originalDue===draft.originalDue&&receipt.reviewDue===draft.reviewDue&&receipt.reason===draft.reason&&
+  typeof receipt.recordedAt==='string'&&Number.isFinite(Date.parse(receipt.recordedAt));
+}
 const root='/api/modules/hoa-property-management/preventive-maintenance';
 async function request<T>(tenantId:string,signal:AbortSignal,path:string,body?:unknown):Promise<T>{
  if(getActiveTenantId()!==tenantId)throw 403;
@@ -30,6 +35,8 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
  const [desk,setDesk]=useState<Desk|null>(null);
  const [error,setError]=useState('');
  const [recorded,setRecorded]=useState<Receipt|null>(null);
+ const [checkedFollowup,setCheckedFollowup]=useState(false);
+ const [pendingFollowup,setPendingFollowup]=useState<FollowupDraft|null>(null);
  const [inspected,setInspected]=useState<Inspected|null>(null);
  const [confirmed,setConfirmed]=useState(false);
  const [retryInspection,setRetryInspection]=useState<InspectionDraft|null>(null);
@@ -48,6 +55,7 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
  }
  async function refresh(){
   const c=begin();
+  setPendingFollowup(null);
   if(expected){setDesk(null);setConfirmed(false);}
   try{
    const data=await request<Desk>(tenantId,c.signal,base+reviewQuery);
@@ -63,16 +71,16 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   event.preventDefault();if(!desk||busy)return;
   const fields=new FormData(event.currentTarget),originalDue=desk.currentDue;
   const reviewDue=String(fields.get('reviewDue')??''),reason=String(fields.get('reason')??'').trim();
-  const c=begin();
+  const c=begin();const draft={originalDue,reviewDue,reason};
+  setCheckedFollowup(false);
   function unconfirmed(){
-   setDesk(null);setRecorded(null);
+   setDesk(null);setRecorded(null);setPendingFollowup(draft);
    setError('Could not verify this exact follow-up receipt. Refresh this inspection before submitting again.');
   }
   try{
    const receipt=await request<Receipt>(tenantId,c.signal,base+'/'+encodeURIComponent(originalDue),{reviewDue,reason});
    if(c.signal.aborted)return;
-   if(receipt?.originalDue!==originalDue||receipt.reviewDue!==reviewDue||receipt.reason!==reason||
-    typeof receipt.recordedAt!=='string'||!Number.isFinite(Date.parse(receipt.recordedAt))){
+   if(!exactFollowup(receipt,draft)){
     unconfirmed();return;
    }
    setRecorded(receipt);
@@ -85,6 +93,22 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
    }
   }
   finally{if(!c.signal.aborted)setBusy(false);}
+ }
+ async function checkFollowup(){
+  if(!pendingFollowup||busy)return;
+  const draft=pendingFollowup,c=begin();
+  const unitQuery=expected?'?'+new URLSearchParams({unitId:expected.unitId}):'';
+  try{
+   const receipt=await request<Receipt>(tenantId,c.signal,base+'/'+encodeURIComponent(draft.originalDue)+unitQuery);
+   if(c.signal.aborted)return;
+   if(!exactFollowup(receipt,draft))throw 409;
+   setPendingFollowup(null);setCheckedFollowup(true);setRecorded(receipt);onRecorded?.();
+  }catch(status){
+   if(!c.signal.aborted){
+    if(status===401||status===403){setPendingFollowup(null);fail(status);}
+    else setError('Could not verify this exact follow-up receipt. No follow-up was resubmitted.');
+   }
+  }finally{if(!c.signal.aborted)setBusy(false);}
  }
  async function recordInspection(draft:InspectionDraft){
   if(!expected||sendingInspection.current)return;
@@ -125,7 +149,8 @@ function DeskBody({tenantId,planId,expected,onRecorded,onInspectionPending}:Prop
   <p>Set an internal follow-up date. The original inspection remains overdue until recorded as completed. The inspection cadence does not change. Nothing is dispatched.</p>
   {!inspected&&<div><button type="button" disabled={busy||Boolean(retryInspection)} onClick={()=>void refresh()}>Refresh review</button></div>}
   {error&&<p role="alert">{error}</p>}
-  {recorded&&<p role="status">Internal review recorded for {recorded.reviewDue}.</p>}
+  {recorded&&<p role="status">{checkedFollowup?'Saved follow-up verified for ':'Internal review recorded for '}{recorded.reviewDue}.</p>}
+  {pendingFollowup&&<div><button type="button" disabled={busy} onClick={()=>void checkFollowup()}>Check for the saved follow-up</button></div>}
   {inspected&&<p role="status">Inspection for {inspected.check.dueOn} recorded. Current next inspection due {inspected.plan.nextDue} UTC.</p>}
   {retryInspection&&<div><button type="button" disabled={busy} onClick={()=>void recordInspection(retryInspection)}>Retry the same inspection observation</button></div>}
   {expected&&desk?.inspectionInstructions&&!retryInspection&&<form onSubmit={submitInspection} style={{display:'grid',gap:8}}>

@@ -3254,3 +3254,41 @@ test('Pet agenda finds appointments without a linked staff account before a shif
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect(mutations).toEqual([]);
 });
+
+test('Pet front desk finds the right service or household without losing an open completion',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const visit=(id:string,title:string,date:string,status:string,petId:string)=>
+    row(id,'service_booking',title,status,{date,startTime:'09:00',duration:30,petId,location:'Main room',instruction:'Hidden-handling-keyword'});
+  let writes=0;
+  page.on('request',request=>{if(request.method()!=='GET'&&request.url().includes('/industry-operations'))writes++;});
+  await openFixture(page,'pet',[
+    row('house-a','household','Pines Family','active',{}),row('house-b','household','Cedars Family','active',{}),
+    row('pet-a','pet_profile','Moss','active',{householdId:'house-a',species:'Dog'}),
+    row('pet-b','pet_profile','Moss','active',{householdId:'house-b',species:'Dog'}),
+    visit('visit-a','Nail trim','2027-12-10','arrived','pet-a'),
+    visit('visit-b','Nail trim','2027-12-10','booked','pet-b'),
+    visit('visit-c','Yard training','2027-12-12','booked','pet-a'),
+    visit('visit-d','Bath and brush','2027-12-13','completed','pet-a'),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  const search=agenda.getByLabel('Find a visit');
+  await agenda.getByLabel('Agenda date').fill('2027-12-10');
+  await search.fill('  NAIL   pines  ');
+  await expect(agenda.getByRole('article',{name:'Nail trim'})).toHaveCount(1);
+  await expect(agenda.getByRole('article')).toContainText('Pines Family');
+  await agenda.getByRole('button',{name:'Record completion'}).click();
+  await expect(search).toBeDisabled();
+  await agenda.getByRole('form',{name:'Complete visit'}).getByRole('button',{name:'Cancel',exact:true}).click();
+  await search.fill('yard');
+  await expect(agenda.getByRole('article')).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Next booked day: 2027-12-12'}).click();
+  await expect(agenda.getByRole('article',{name:'Yard training'})).toBeVisible();
+  await agenda.getByRole('button',{name:'Show all dates'}).click();
+  await search.fill('bath');
+  await expect(agenda.getByRole('article')).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Include completed and cancelled'}).click();
+  await expect(agenda.getByRole('article',{name:'Bath and brush'})).toBeVisible();
+  await search.fill('Hidden-handling-keyword');
+  await expect(agenda.getByRole('article')).toHaveCount(0);
+  expect(writes).toBe(0);
+});
