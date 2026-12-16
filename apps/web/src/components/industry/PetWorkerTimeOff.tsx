@@ -23,10 +23,22 @@ const statuses:Record<string,string>={draft:'Review required',active:'Blocked fo
 
 export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boolean;canWrite:boolean}){
   const [partial,setPartial]=useState(false);
+  const [workerFilter,setWorkerFilter]=useState(''),[stateFilter,setStateFilter]=useState('');
   if(!store.canManage)return null;
   const roster=store.records.filter(row=>row.kind==='worker_qualification');
   const qualifying=roster.filter(row=>row.status==='qualified');
   const periods=store.records.filter(row=>row.kind==='worker_time_off');
+  const workerLabels=new Map<string,string>();
+  for(const {data} of periods){
+    if(typeof data.workerId==='string'&&data.workerId&&typeof data.workerLabel==='string'&&data.workerLabel)
+      workerLabels.set(data.workerId,data.workerLabel);
+  }
+  const workers=Array.from(workerLabels).sort(([leftId,left],[rightId,right])=>left.localeCompare(right)||leftId.localeCompare(rightId));
+  const duplicates=new Set<string>(),labels=new Set<string>();
+  for(const [,label] of workers){
+    const key=label.trim().toLocaleLowerCase();if(labels.has(key))duplicates.add(key);labels.add(key);
+  }
+  const visible=periods.filter(row=>(!workerFilter||row.data.workerId===workerFilter)&&(!stateFilter||row.status===stateFilter));
   const assignments=store.records.filter(row=>row.kind==='service_booking'&&['booked','arrived'].includes(row.status));
   async function preview(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -56,7 +68,21 @@ export function PetWorkerTimeOff({store,ready,canWrite}:{store:Store;ready:boole
       <div><button style={buttonStyles.primary} disabled={!ready}>Review assigned visits</button></div>
     </form>}
     {!qualifying.length&&<p>Qualify a worker before reviewing their time off.</p>}
-    {periods.map(period=>{
+    {periods.length>0&&<div role="group" aria-label="Filter recorded time off" style={css.fields}>
+      <label style={css.label}>Filter time off by worker<select style={css.input} value={workerFilter}
+        onChange={event=>setWorkerFilter(event.currentTarget.value)}>
+        <option value="">All workers</option>
+        {workers.map(([id,label])=><option value={id} key={id}>{label}{duplicates.has(label.trim().toLocaleLowerCase())?' · account ending '+id.slice(-8):''}</option>)}
+        {workerFilter&&!workerLabels.has(workerFilter)&&<option value={workerFilter}>Previously selected worker</option>}
+      </select></label>
+      <label style={css.label}>Filter time off by status<select style={css.input} value={stateFilter}
+        onChange={event=>setStateFilter(event.currentTarget.value)}>
+        <option value="">All statuses</option>{Object.entries(statuses).map(([value,label])=><option value={value} key={value}>{label}</option>)}
+      </select></label>
+      {(workerFilter||stateFilter)&&<p>Showing {visible.length} of {periods.length} time-off records.</p>}
+      {!visible.length&&<p>No time-off records match these filters.</p>}
+    </div>}
+    {visible.map(period=>{
       const activeAssignment=assignments.filter(visit=>{
         const day=String(visit.data.date);
         if(day<String(period.data.from)||day>String(period.data.through)||

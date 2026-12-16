@@ -1059,14 +1059,30 @@ test('pet time-off review states the confirmed class to resolve on a phone',asyn
   const records=[row('pass','worker_qualification','Synthetic trainer','qualified',{workerId:'worker-a'}),
     row('absence','worker_time_off','Synthetic time off','draft',{qualificationId:'pass',workerId:'worker-a',
       workerLabel:'Synthetic trainer',from:'2027-06-10',through:'2027-06-10',privateReason:'Synthetic note',reviewCount:1,
-      reviewVisits:JSON.stringify([{date:'2027-06-10',time:'09:00',title:'Synthetic class',kind:'class'}])})];
+      reviewVisits:JSON.stringify([{date:'2027-06-10',time:'09:00',title:'Synthetic class',kind:'class'}])}),
+    row('active-absence','worker_time_off','Synthetic active time off','active',{workerId:'worker-b',workerLabel:'Synthetic sitter',
+      from:'2027-06-12',through:'2027-06-13',privateReason:'Other private note',reviewCount:0,reviewVisits:'[]'})];
   await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true});
   const desk=page.getByLabel('Worker time off',{exact:true});
   await desk.locator('summary').first().click();
+  const requests:string[]=[];
+  page.on('request',request=>requests.push(request.url()));
+  const worker=desk.getByLabel('Filter time off by worker');
+  const state=desk.getByLabel('Filter time off by status');
+  await expect(worker).toBeVisible({timeout:3000});
+  await state.selectOption('active');
+  await expect(desk.getByText('Showing 1 of 2 time-off records.')).toBeVisible();
+  await expect(desk.getByRole('article',{name:'Synthetic trainer time off'})).toHaveCount(0);
+  await expect(desk.getByRole('article',{name:'Synthetic sitter time off'})).toBeVisible();
+  await worker.selectOption('worker-a');
+  await expect(desk.getByText('No time-off records match these filters.')).toBeVisible();
+  await state.selectOption('draft');
+  await expect(desk.getByRole('article',{name:'Synthetic sitter time off'})).toHaveCount(0);
   const review=desk.getByRole('article',{name:'Synthetic trainer time off'});
   await review.getByText('Private note and original review (1)',{exact:true}).click();
   await expect(review.getByText('2027-06-10 · 09:00 · Confirmed class: Synthetic class',{exact:true})).toBeVisible();
   await expect(desk).toContainText('replace or release overlapping class assignments before activating');
+  expect(requests).toEqual([]);
   expect(await review.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
 });
 
