@@ -10,6 +10,9 @@ type Review={id:string;status:'returned'|'accepted'|'reopened';attempt:number;re
 type Handoff={id:string;recordedAt:string;oldAssigneeId:string;newAssigneeId:string;reason:string};
 type Punch={id:string;title:string;status:'open'|'ready'|'rework'|'accepted';version:number;data:Fields;canSubmit:boolean;canAccept:boolean;canReassign?:boolean;needsFreshProof?:boolean;reopenAcceptanceId?:string|null;reviewHistory?:Review[];handoffs?:Handoff[]};
 type Team={id:string;name:string};
+type PunchFilter='all'|'active'|'ready'|'accepted';
+const matches=(row:Punch,filter:PunchFilter)=>filter==='all'||
+  (filter==='active'?(row.status==='open'||row.status==='rework'):row.status===filter);
 const stages={open:'Assigned',ready:'Ready for acceptance',rework:'Returned for rework',accepted:'Accepted'};
 const desk={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 const form={display:'grid',gap:space.sm,maxWidth:'38rem'};
@@ -19,6 +22,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
   tenantId:string;projectId:string;canManage:boolean;canWrite:boolean;evidence:Evidence[];focusId?:string;
 }){
   const [records,setRecords]=useState<Punch[]>();
+  const [filter,setFilter]=useState<PunchFilter>('all');
   const [team,setTeam]=useState<Team[]>([]);
   const [message,setMessage]=useState('');
   const [error,setError]=useState('');
@@ -34,7 +38,7 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
 
   useEffect(()=>{
     const ctrl=new AbortController();request.current=ctrl;inFlight.current=false;retry.current=undefined;
-    setRecords(undefined);setTeam([]);setError('');setMessage('');setWorking(false);
+    setRecords(undefined);setFilter('all');setTeam([]);setError('');setMessage('');setWorking(false);
     async function initial(){
       try{
         const get=async(path:string)=>{
@@ -96,11 +100,24 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     }finally{if(!signal.aborted){inFlight.current=false;setWorking(false);}}
   }
   if(!canManage&&records?.length===0&&!error)return null;
+  const matched=records?.filter(row=>matches(row,filter)).length??0;
+  const pinned=records?.some(row=>row.id===focusId&&!matches(row,filter))??false;
   return <section aria-label="Field punch list" style={desk}>
     <h3>Field punch list</h3>
     <small>Attach references already recorded in this job’s inspection evidence register. The original photos or PDFs are not uploaded here.</small>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {records?.length===0&&<p>No punch items yet.</p>}
+    {!!records?.length&&<div style={form}>
+      <label>Filter loaded punch items <select value={filter} onChange={e=>setFilter(e.target.value as PunchFilter)}
+        disabled={working} style={{minHeight:44,maxWidth:'100%'}}>
+        <option value="all">All loaded items</option>
+        <option value="active">Assigned or returned for rework</option>
+        <option value="ready">Ready for acceptance</option>
+        <option value="accepted">Accepted</option>
+      </select></label>
+      <small aria-live="polite">{matched} of {records.length} loaded items match.{pinned?' The linked item also stays visible.':''}</small>
+      {!matched&&<p>No loaded punch items match this filter.</p>}
+    </div>}
     {canManage&&canWrite&&team.length>0&&(sources.length?<details>
       <summary>Add a punch item</summary>
       <form style={form} onSubmit={e=>void save(e,'',f=>({title:val(f,'title'),location:val(f,'location'),trade:val(f,'trade'),
@@ -119,7 +136,8 @@ export function ConstructionPunchList({tenantId,projectId,canManage,canWrite,evi
     {records?.map(row=>{
       const m=team.find(person=>person.id===row.data.assigneeId);
       const after=sources.filter(src=>src.id!==row.data.beforeEvidenceId&&src.id!==row.data.lastReturnedEvidenceId&&String(src.data.observed)>=String(row.data.beforeObserved));
-      return <article key={row.id} style={{...form,paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
+      const visible=row.id===focusId||matches(row,filter);
+      return <article key={row.id} hidden={!visible} style={{...form,display:visible?'grid':'none',paddingBlock:space.sm,borderTop:'1px solid currentColor'}}>
         <h4 id={'construction-record-'+row.id} tabIndex={-1}>{row.title} · {stages[row.status]}</h4>
         <p>{String(row.data.location)} · {String(row.data.trade)}{m?' · Assigned to '+m.name:''}</p>
         <p>{String(row.data.instructions)}</p>
