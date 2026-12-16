@@ -116,10 +116,11 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     expect(body.statementId).toBe('bookkeeper-subset');
     expect(body.version).toBe(1);
     if(body.selection.length)expect(body.selection).toEqual([{id:'subset-lamp',version:3}]);
-    const selectedCents=body.selection.length?603:0;
+    const mismatch=body.selection.length&&path==='payable-subset-version-drift';
+    const selectedCents=body.selection.length?(path==='payable-subset-cent-drift'?604:603):0;
     return r.fulfill({json:{statementId:body.statementId,version:1,periodThrough:'2026-11-30',
       selectedIds:body.selection.map((line:{id:string})=>line.id),
-      lines:[{id:'subset-lamp',version:3,title:'Reading lamp',sku:'LAMP-01',shareCents:603},
+      lines:[{id:'subset-lamp',version:mismatch?4:3,title:'Reading lamp',sku:'LAMP-01',shareCents:603},
         {id:'subset-table',version:6,title:'Coffee table',sku:'TABLE-01',shareCents:1205}],
       totals:{closingCents:1958,openCents:1808,selectedCents,leftCents:1808-selectedCents,
         recordedAfterCents:100,reversedAfterCents:25,unreconciledCents:25,unresolvedCount:1}}});
@@ -534,6 +535,38 @@ test('manager compares selected and remaining unpaid shares without recording a 
  await expect(panel.getByText(/do not use this as payout authorization/)).toBeVisible();
  expect(archives[0].data.closingCents).toBe(1958);
  expect(archives).toHaveLength(1);
+});
+for(const source of ['version','cent'] as const)test('phone payout subset hides mismatched '+source+' evidence about a selected share',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const archive=row('bookkeeper-subset','period_statement','Closed native statement','closed',
+   {month:'2026-11',periodThrough:'2026-11-30',consignorTitle:'Subset shop',closingCents:1958});
+ const decisionReads:unknown[]=[],otherWrites:string[]=[];
+ page.on('request',req=>{
+   if(req.method()==='GET')return;
+   if(new URL(req.url()).pathname.endsWith('/payout-subset-preview'))decisionReads.push(req.postDataJSON());
+   else otherWrites.push(req.method());
+ });
+ await start(page,'payable-subset-'+source+'-drift',[archive]);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Review a subset of unpaid items',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Load payout subset'});
+ await form.getByLabel('Statement for subset review').selectOption(archive.id);
+ await form.getByRole('button',{name:'Load current unpaid lines'}).click();
+ const panel=page.getByRole('region',{name:'Payout subset review'});
+ await panel.getByRole('checkbox',{name:/LAMP-01/}).check();
+ await panel.getByRole('button',{name:'Verify selected unpaid shares (1/24)',exact:true}).click();
+ await expect(page.getByRole('alert')).toContainText('Payout evidence no longer matches');
+ await expect(panel).toHaveCount(0);
+ await form.getByRole('button',{name:'Load current unpaid lines'}).click();
+ await expect(panel.getByRole('checkbox',{name:/LAMP-01/})).not.toBeChecked();
+ await expect(panel.getByText('Selected unpaid: $0.00',{exact:true})).toBeVisible();
+ expect(decisionReads).toEqual([
+   {statementId:archive.id,version:1,selection:[]},
+   {statementId:archive.id,version:1,selection:[{id:'subset-lamp',version:3}]},
+   {statementId:archive.id,version:1,selection:[]},
+ ]);
+ expect(otherWrites).toEqual([]);
+ expect(archive.data.closingCents).toBe(1958);
 });
 test('manager sees archived payable cents, opens signed source lines, and never displays mismatched evidence',async({page})=>{
  await page.setViewportSize({width:390,height:844});

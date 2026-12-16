@@ -10,14 +10,44 @@ type Preview={statementId:string;version:number;periodThrough:string;selectedIds
     recordedAfterCents:number;reversedAfterCents:number;unreconciledCents:number;unresolvedCount:number}};
 const pane={...cardStyle,display:'grid',padding:space.sm,gap:space.sm,minWidth:0,overflowWrap:'anywhere' as const};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),money=(v:number)=>usd.format(v/100);
+const belongsTo=(value:Preview,statement:IndustryRecord)=>value.statementId===statement.id&&value.version===statement.version&&
+  (typeof statement.data.periodThrough!=='string'||value.periodThrough===statement.data.periodThrough)&&
+  (typeof statement.data.closingCents!=='number'||value.totals.closingCents===statement.data.closingCents);
+function verifies(value:Preview|null,statement:IndustryRecord,selection:Ref[],prior:Preview|null):value is Preview{
+  if(!value||!value.totals||!belongsTo(value,statement)||!/^\d{4}-\d{2}-\d{2}$/.test(value.periodThrough)||
+    !Array.isArray(value.selectedIds)||value.selectedIds.length!==selection.length||
+    new Set(value.selectedIds).size!==selection.length||
+    !Array.isArray(value.lines)||value.lines.length>2000)return false;
+  const lines=new Map<string,Line>();
+  let open=0,selected=0;
+  for(const line of value.lines){
+    if(!line||typeof line.id!=='string'||!line.id||lines.has(line.id)||
+      !Number.isSafeInteger(line.version)||line.version<1||typeof line.title!=='string'||
+      typeof line.sku!=='string'||!line.sku.trim()||!Number.isSafeInteger(line.shareCents)||line.shareCents<1)return false;
+    lines.set(line.id,line);open+=line.shareCents;
+  }
+  for(const ref of selection){
+    const line=lines.get(ref.id),reviewed=prior?.lines.find(item=>item.id===ref.id&&item.version===ref.version);
+    if(!line||line.version!==ref.version||!reviewed||line.shareCents!==reviewed.shareCents||
+      line.sku!==reviewed.sku||line.title!==reviewed.title||!value.selectedIds.includes(ref.id))return false;
+    selected+=line.shareCents;
+  }
+  const t=value.totals;
+  return [open,selected,t.closingCents,t.recordedAfterCents,t.reversedAfterCents,t.unreconciledCents,t.unresolvedCount]
+    .every(Number.isSafeInteger)&&t.openCents===open&&t.selectedCents===selected&&t.leftCents===open-selected&&
+    t.recordedAfterCents>=0&&t.reversedAfterCents>=0&&t.unresolvedCount>=0&&
+    t.unreconciledCents===t.closingCents-open-t.recordedAfterCents-t.reversedAfterCents;
+}
+
 export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:string;statements:IndustryRecord[]}){
-  const [id,setId]=useState(''),[preview,setPreview]=useState<Preview|null>(null),[chosen,setChosen]=useState<Ref[]>([]);
+  const [id,setId]=useState(''),[checkedPreview,setPreview]=useState<Preview|null>(null),[chosen,setChosen]=useState<Ref[]>([]);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState('');
   const controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
   const statement=statements.find(s=>s.id===id);
+  const preview=checkedPreview&&statement&&belongsTo(checkedPreview,statement)?checkedPreview:null;
   const matches=preview?.lines.filter(line=>!search.trim()||[line.sku,line.title].some(text=>text.toLowerCase().includes(search.trim().toLowerCase())))??[];
-  const matchesSelection=!!preview&&preview.selectedIds.length===chosen.length&&chosen.every(ref=>preview.selectedIds.includes(ref.id));
+  const matchesSelection=!busy&&!!preview&&preview.selectedIds.length===chosen.length&&chosen.every(ref=>preview.selectedIds.includes(ref.id));
   function change(id:string){controller.current?.abort();setBusy(false);setId(id);setPreview(null);setChosen([]);setError('');setSearch('');}
   async function check(selection:Ref[]){
     if(!statement)return;
@@ -34,7 +64,7 @@ export default function ConsignmentPayoutSubset({tenantId,statements}:{tenantId:
       if(ctl.signal.aborted)return;
       if(getActiveTenantId()!==tenantId)throw new Error('The shop changed. Reopen this review.');
       if(!res.ok)throw new Error(typeof value?.error==='string'?value.error:'Could not verify the payout subset.');
-      if(value.statementId!==statement.id||value.version!==statement.version)throw new Error('The response did not match this exact closed statement.');
+      if(!verifies(value,statement,selection,preview))throw new Error('Payout evidence no longer matches this exact statement or selection. Load the current unpaid lines again.');
       setPreview(value);
     }catch(e){if(!ctl.signal.aborted){
       setPreview(null);setChosen([]);setError(e instanceof Error?e.message:'Could not verify the payout subset.');
