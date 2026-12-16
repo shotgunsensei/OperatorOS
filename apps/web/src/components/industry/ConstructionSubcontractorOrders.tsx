@@ -23,6 +23,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   const [message,setMessage]=useState('');
   const [working,setWorking]=useState(false);
   const [rev,setRev]=useState(0);
+  const [filter,setFilter]=useState('all');
   const controller=useRef<AbortController>();
   const pending=useRef<{key:string;id:string}>();
   const busy=useRef(false);
@@ -37,7 +38,7 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
   }
   useEffect(()=>{
     const ctrl=new AbortController();controller.current=ctrl;pending.current=undefined;busy.current=false;
-    setQueue(undefined);setError('');setMessage('');setWorking(false);
+    setQueue(undefined);setFilter('all');setError('');setMessage('');setWorking(false);
     void (async()=>{
       try{
         if(getActiveTenantId()!==tenantId)throw new Error('Your organization changed. Reopen the job work orders.');
@@ -126,15 +127,32 @@ export function ConstructionSubcontractorOrders({tenantId,projectId,canManage,ca
       <button type="submit" style={buttonStyles.secondary} disabled={working}>{prior?'Issue replacement edition':'Issue internal work order'}</button>
     </form>;
   }
+  const showResponse=canWrite&&!canManage,showClarification=canWrite&&canManage;
+  const currentFilter=(filter==='needs-response'&&!showResponse)||(filter==='needs-clarification'&&!showClarification)?'all':filter;
+  const matches=(order:Order)=>currentFilter==='all'||(currentFilter==='needs-response'?order.status==='issued'&&order.canRespond:
+    currentFilter==='needs-clarification'?order.status==='clarification_requested'&&order.canResolveClarification:order.status===currentFilter);
+  const loaded=queue?.orders.length??0,shown=queue?.orders.filter(matches).length??0;
   return <section aria-label="Internal subcontractor work orders" style={deck}>
     <h4>Internal subcontractor work orders</h4>
     <p>Only an existing, currently assigned member on this job can respond. This does not invite a vendor, create a contract, grant portal access, or send a message.</p>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     <button type="button" style={buttonStyles.secondary} disabled={working} onClick={()=>setRev(v=>v+1)}>Refresh work orders</button>
     {queue?.orders.length===0&&<p>No work orders visible for this job.</p>}
+    {loaded>0&&<label style={formStyle}>Filter issued work orders
+      <select value={currentFilter} style={{minHeight:44,maxWidth:'100%'}} disabled={working}
+        onChange={event=>setFilter(event.currentTarget.value)}>
+        <option value="all">All loaded work orders</option>
+        {showResponse&&<option value="needs-response">Needs my response</option>}
+        {showClarification&&<option value="needs-clarification">Needs manager answer</option>}
+        {Object.entries(status).map(([state,label])=><option key={state} value={state}>{label}</option>)}
+      </select>
+    </label>}
+    {loaded>0&&currentFilter!=='all'&&<p>Showing {shown} of {loaded} loaded work orders.</p>}
+    {loaded>0&&shown===0&&<p>No loaded work orders match this filter.</p>}
     {canManage&&canWrite&&queue&&(queue.eligible.length>0?<details><summary>New subcontractor work order</summary>{orderForm()}</details>:
       <p>Schedule an active named crew appointment on this job before issuing a work order.</p>)}
-    {queue?.orders.map(o=><article key={o.id} style={{...formStyle,borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
+    {queue?.orders.map(o=><article key={o.id} hidden={!matches(o)} style={{...formStyle,display:matches(o)?formStyle.display:'none',
+      borderTop:'1px solid currentColor',paddingBlock:space.sm}}>
       <h5>{o.title} · Edition {String(o.data.edition)} · {status[o.status]??o.status}</h5>
       <p>{String(o.data.trade)} · {String(o.data.assigneeName)} · {String(o.data.workRole)} · Due {String(o.data.due)}</p>
       <p>{String(o.data.workArea)} · {String(o.data.scope)}</p>

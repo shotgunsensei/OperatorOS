@@ -18,6 +18,7 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
  const digest='b'.repeat(64),data={edition:1,editionSha256:digest,receiptId:'known-response',response:'acknowledged',responseNote:'Read exact directions.',
    due:'2026-12-15',trade:'Synthetic field crew',assigneeName:'Synthetic assigned worker',workRole:'Fixture work',workArea:'Fixture bay',
    scope:'Old direction must remain private history.',dispatchId:'same-appointment'};
+ const clarification={id:'other-order',title:'Question from crew',version:1,status:'clarification_requested',data,canWithdraw:false,canReplace:false,canResolveClarification:true,canRespond:false};
  let written=false;
  const requests:Record<string,unknown>[]=[];
  await page.route('**/*',async route=>{
@@ -28,7 +29,7 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
   if(req.method()==='GET'&&url.pathname===base)return route.fulfill({json:{eligible:[],orders:[{
    id:'exact-order',title:'Fixture direction',version:written?3:2,status:written&&!stale?'withdrawn':'acknowledged',
    data:{...data,...(written&&!stale?{withdrawalReceiptId:'withdrawal-proof',withdrawalReason:'scope_incorrect'}:{})},
-   canWithdraw:!written,canReplace:false,canResolveClarification:false,canRespond:false}]}});
+   canWithdraw:!written,canReplace:false,canResolveClarification:false,canRespond:false},clarification]}});
   if(req.method()==='POST'&&url.pathname===base+'/exact-order/withdraw'){
    const request=req.postDataJSON();requests.push(request);
    expect(request).toEqual({expectedVersion:2,expectedEditionSha256:digest,expectedReceiptId:'known-response',
@@ -45,6 +46,16 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
  const form=page.getByRole('form',{name:'Withdraw exact work direction'});
  await form.getByLabel('Withdrawal reason').selectOption('scope_incorrect');
  const save=form.getByRole('button',{name:'Record internal withdrawal'});
+ if(!stale){
+  const filter=page.getByLabel('Filter issued work orders');
+  await expect(filter).toBeVisible({timeout:3000});
+  await filter.selectOption('needs-clarification');
+  await expect(page.getByText('Showing 1 of 2 loaded work orders.')).toBeVisible();
+  await expect(page.getByRole('heading',{name:/Question from crew/})).toBeVisible();
+  await expect(form).not.toBeVisible();
+  await filter.selectOption('all');
+  await expect(form.getByLabel('Withdrawal reason')).toHaveValue('scope_incorrect');
+ }
  await save.click();expect(requests).toHaveLength(0);
  await form.getByRole('checkbox').check();await save.click();
  if(stale){
@@ -54,7 +65,8 @@ for(const stale of [false,true])test('390px manager withdraws exact internal dir
  }else{
   await expect(page.getByRole('status')).toHaveText('Internal direction withdrawn. The appointment and prior response are unchanged. No message was sent.');
   await expect(page.getByText(/Receipt withdrawal-proof/)).toBeVisible();
-  await expect(page.getByText('Recorded response: Acknowledged · Read exact directions.')).toBeVisible();
+  await expect(page.getByRole('article').filter({has:page.getByRole('heading',{name:/Fixture direction/})})
+    .getByText('Recorded response: Acknowledged · Read exact directions.')).toBeVisible();
  }
  expect(requests).toHaveLength(1);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
@@ -74,12 +86,14 @@ test('390px assigned worker rejects a response for a different work-order editio
  const note='Read the exact fixture edition.';
  const saved={...issued,version:3,status:'acknowledged',canRespond:false,
    data:{...issued.data,receiptId:'retained-response',response:'acknowledged',responseNote:note,respondedBy:'assigned-worker'}};
+ const answered={...saved,id:'historical-order',title:'Earlier accepted direction'};
+ let reads=0;
  const writes:Record<string,unknown>[]=[];
  await page.route('**/*',async route=>{
    const req=route.request(),url=new URL(req.url());
    if(url.origin!==host)return route.abort();
    if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><main></main>'});
-   if(req.method()==='GET'&&url.pathname===base)return route.fulfill({json:{eligible:[],orders:[writes.length>1?saved:issued]}});
+   if(req.method()==='GET'&&url.pathname===base){reads++;return route.fulfill({json:{eligible:[],orders:[writes.length>1?saved:issued,answered]}});}
    if(req.method()==='POST'&&url.pathname===base+'/exact-order/respond'){
      writes.push(req.postDataJSON());
      return route.fulfill({json:{workOrder:writes.length===1?{...saved,data:{...saved.data,editionSha256:'c'.repeat(64)}}:saved,replayed:writes.length>1}});
@@ -89,6 +103,16 @@ test('390px assigned worker rejects a response for a different work-order editio
  await page.setViewportSize({width:390,height:844});
  await page.goto(host);await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js'))!.text});
  await page.getByLabel('Notes for the manager').fill(note);
+ const filter=page.getByLabel('Filter issued work orders');
+ await filter.selectOption('needs-response');
+ await expect(page.getByRole('heading',{name:/Earlier accepted direction/})).toHaveCount(0);
+ await expect(filter.getByRole('option',{name:'Needs manager answer'})).toHaveCount(0);
+ await filter.selectOption('acknowledged');
+ await expect(page.getByRole('heading',{name:/Earlier accepted direction/})).toBeVisible();
+ await expect(page.getByLabel('Notes for the manager')).not.toBeVisible();
+ await filter.selectOption('all');
+ await expect(page.getByLabel('Notes for the manager')).toHaveValue(note);
+ expect(reads).toBe(1);expect(writes).toEqual([]);
  const response=page.getByRole('button',{name:'Record written response'});
  await response.click();
  await expect(page.getByRole('alert')).toContainText('The exact work-order receipt was not confirmed.');
@@ -97,7 +121,8 @@ test('390px assigned worker rejects a response for a different work-order editio
  expect(writes).toHaveLength(1);
  await response.click();
  await expect(page.getByRole('status')).toHaveText('Response recorded for this exact work-order edition.');
- await expect(page.getByText('Recorded response: Acknowledged · '+note)).toBeVisible();
+ await expect(page.getByRole('article').filter({has:page.getByRole('heading',{name:/Fixture direction/})})
+   .getByText('Recorded response: Acknowledged · '+note)).toBeVisible();
  expect(writes).toEqual(Array(2).fill({expectedVersion:2,decision:'acknowledged',note,requestId:expect.any(String)}));
  expect(writes[1]).toEqual(writes[0]);
 });
