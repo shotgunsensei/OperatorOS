@@ -1,0 +1,298 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const origin='http://127.0.0.1:47881';
+const root='/api/modules/hoa-property-management/board-followthrough';
+const tenantId=randomUUID();
+
+
+async function installBundle(context:BrowserContext, fixture:(request:{
+  path:string;method:string;headers:Record<string,string>;body:unknown;
+})=>{status:number;body?:unknown;abort?:boolean}) {
+  const app=await build({stdin:{
+    resolveDir:resolve(import.meta.dirname,'../src/components/industry'),
+    contents:`import { createRoot } from 'react-dom/client';
+      import PropertyBoardFollowthrough from './PropertyBoardFollowthrough';
+      createRoot(document.getElementById('root')!).render(<PropertyBoardFollowthrough tenantId={${JSON.stringify(tenantId)}}/>);`,
+    loader:'tsx',
+  },tsconfig:resolve(import.meta.dirname,'../tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
+    bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',outdir:resolve(import.meta.dirname,'.virtual-hoa')});
+  const javascript=app.outputFiles.find(file=>file.path.endsWith('.js'));
+  const stylesheet=app.outputFiles.find(file=>file.path.endsWith('.css'));
+  if(!javascript)throw new Error('Portal browser fixture bundle missing');
+  await context.addInitScript(value=>{localStorage.setItem('activeTenantId',value);},tenantId);
+  await context.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/portal')return route.fulfill({contentType:'text/html',body:
+      '<!doctype html><html lang="en"><head><title>Private property portal</title><link rel="stylesheet" href="/portal.css"></head><body><div id="root"></div><script src="/portal.js"></script></body></html>'});
+    if(url.pathname==='/portal.js')return route.fulfill({contentType:'application/javascript',body:javascript.text});
+    if(url.pathname==='/portal.css')return route.fulfill({contentType:'text/css',body:stylesheet?.text??''});
+    if(url.pathname!==root&&!url.pathname.startsWith(root+'/'))return route.fulfill({status:404});
+    const body=req.postData()?req.postDataJSON():null;
+    const result=fixture({path:url.pathname.slice(root.length),method:req.method(),headers:req.headers(),body});
+    if(result.abort)return route.abort('failed');
+    return route.fulfill({status:result.status,json:result.body??{},headers:{'cache-control':'no-store'}});
+  });
+}
+
+async function openFixture(page:Page) {
+  const errors:string[]=[];
+  let access=false;
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('response',response=>{if(response.url()===origin+root)access=true;});
+  await page.goto(origin+'/portal');
+  await expect.poll(()=>access||errors.length>0,{message:'Ownership fixture never fetched access or surfaced a runtime error'}).toBe(true);
+  expect(errors,'Preventive fixture runtime errors').toEqual([]);
+}
+
+test('390px follow-through desk records a separately assigned action and keeps superseded history',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic Officer'};
+  const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Shared gate follow-through',
+    decision:'recorded',sourceOwnerId:officer.id,sourceDueOn:'2026-12-10',sourceAction:'Arrange a fictional gate inspection.',
+    signedAt:'2026-12-11T00:00:00.000Z',sourceDigest:'a'.repeat(64)};
+  type Track={id:string;meetingId:string;revision:number;itemId:string;sourceDigest:string;officerId:string;dueOn:string;directive:string;assignedAt:string;acknowledgment:string|null;acknowledgedAt:string|null};
+  let tracking:Track|null=null;
+  let superseded=false;
+  let assignedViewer=false;
+  const assignmentPaths:string[]=[], acknowledgmentPaths:string[]=[];
+  const wrongRecord=randomUUID();
+  await installBundle(context,({path,method,body,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(path===''&&method==='GET'){
+      return {status:200,body:{officers:[officer],superseded:superseded?[tracking]:[],current:[
+        superseded?{...source,revision:2,sourceDigest:'b'.repeat(64),sourceDueOn:'2026-12-28',followthrough:null,canAcknowledge:false,timing:'upcoming',dueTiming:'upcoming'}:
+          {...source,followthrough:tracking,canAcknowledge:assignedViewer&&Boolean(tracking&&!tracking.acknowledgedAt),
+            timing:tracking?.acknowledgedAt?'acknowledged':'overdue',dueTiming:'overdue'}]}};
+    }
+    if(method==='PUT'&&!path.endsWith('/acknowledge')){
+      expect(body).toEqual({meetingId:source.meetingId,revision:1,itemId:source.itemId,sourceDigest:source.sourceDigest,officerId:officer.id,
+        dueOn:'2026-12-12',directive:'Record the synthetic follow-through.'});
+      assignmentPaths.push(path);
+      tracking??={id:path.slice(1),meetingId:source.meetingId,revision:1,itemId:source.itemId,sourceDigest:source.sourceDigest,
+        officerId:officer.id,dueOn:'2026-12-12',directive:'Record the synthetic follow-through.',assignedAt:'2026-12-12T01:00:00.000Z',
+        acknowledgment:null,acknowledgedAt:null};
+      return assignmentPaths.length===1?{status:201,body:{...tracking,id:wrongRecord}}:{status:200,body:tracking};
+    }
+    if(method==='PUT'&&path.endsWith('/acknowledge')&&tracking){
+      expect(assignedViewer).toBe(true);
+      expect(body).toEqual({sourceDigest:source.sourceDigest,notes:'Logged the fictional follow-through.'});
+      acknowledgmentPaths.push(path);
+      tracking={...tracking,acknowledgment:'Logged the fictional follow-through.',acknowledgedAt:'2026-12-13T04:00:00.000Z'};
+      return {status:200,body:acknowledgmentPaths.length===1?{...tracking,acknowledgment:'Other response'}:tracking};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  await expect(page.getByText(/Original due 2026-12-10/)).toBeVisible();
+  await page.getByRole('combobox',{name:'Follow-through officer',exact:true}).selectOption(officer.id);
+  await page.getByLabel('Next due date',{exact:true}).fill('2026-12-12');
+  await page.getByLabel('Next step',{exact:true}).fill('Record the synthetic follow-through.');
+  await page.getByRole('button',{name:'Assign follow-through',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await expect(page.getByText('Follow-through officer and due date recorded.',{exact:true})).toHaveCount(0);
+  expect(assignmentPaths).toHaveLength(1);
+  await page.getByRole('button',{name:'Retry the same assignment'}).click();
+  await expect.poll(()=>assignmentPaths.length).toBe(2);
+  expect(new Set(assignmentPaths).size).toBe(1);
+  await expect(page.getByText(/Follow-through due 2026-12-12/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true})).toHaveCount(0);
+  assignedViewer=true;
+  await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
+  await page.getByLabel('Acknowledgment notes',{exact:true}).fill('Logged the fictional follow-through.');
+  await page.getByRole('button',{name:'Acknowledge assigned follow-through',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm');
+  await expect(page.getByText('Officer acknowledgment recorded.',{exact:true})).toHaveCount(0);
+  expect(acknowledgmentPaths).toHaveLength(1);
+  await page.getByRole('button',{name:'Retry the same acknowledgment'}).click();
+  await expect(page.getByText(/Officer acknowledgment: Logged the fictional/)).toBeVisible();
+  expect(acknowledgmentPaths).toHaveLength(2);
+  expect(new Set(acknowledgmentPaths).size).toBe(1);
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('overdue');
+  const work=page.getByRole('article',{name:'Shared gate follow-through'});
+  await expect(work).toContainText('Overdue');
+  await expect(work).toContainText('Acknowledged; completion not tracked');
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('acknowledged');
+  await expect(work).toBeVisible();
+  await page.getByRole('combobox',{name:'Action timing'}).selectOption('all');
+  superseded=true;
+  await page.getByRole('button',{name:'Reload current signed actions',exact:true}).click();
+  await expect(page.getByText(/Original due 2026-12-28/)).toBeVisible();
+  await expect(page.getByRole('region',{name:'Superseded follow-through history'})).toContainText('Logged the fictional follow-through.');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px board action records actual completion privately and an independent assigned manager verifies it',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const performer={id:randomUUID(),name:'Synthetic Performer'},reviewer={id:randomUUID(),name:'Independent Officer'};
+ const followId=randomUUID(),sourceDigest='a'.repeat(64),acknowledgmentDigest='b'.repeat(64),evidenceDigest='c'.repeat(64);
+ const reference='OPS-PRIVATE-248',summary='The actual internal gate checklist was recorded.';
+ const source={meetingId:randomUUID(),meetingTitle:'Synthetic board session',revision:1,itemId:randomUUID(),topic:'Shared gate follow-through',
+  decision:'recorded',sourceOwnerId:performer.id,sourceDueOn:'2026-12-10',sourceAction:'Arrange a fictional gate inspection.',
+  signedAt:'2026-12-11T00:00:00.000Z',sourceDigest,canAcknowledge:false,timing:'acknowledged',dueTiming:'overdue'};
+ const followthrough={id:followId,officerId:performer.id,dueOn:'2026-12-12',directive:'Complete the assigned internal work.',
+  acknowledgment:'Work accepted for tracking.',acknowledgedAt:'2026-12-13T04:00:00.000Z'};
+ let currentRole:'performer'|'reviewer'|'other'='performer',state:'none'|'submitted'|'internally-reviewed'='none',writes=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(!path&&method==='GET')return {status:200,body:{officers:[performer,reviewer],superseded:[],current:[{...source,followthrough,completion:{
+   status:state,canSubmit:currentRole==='performer'&&state==='none',canVerify:currentRole==='reviewer'&&state==='submitted',
+   ...(currentRole==='performer'?{acknowledgmentDigest,reviewerChoices:[reviewer]}:{}),
+   ...(state!=='none'&&currentRole!=='other'?{evidenceReference:reference,completionSummary:summary,evidenceDigest}:{}),
+  }}]}};
+  if(path==='/'+followId+'/completion'&&method==='PUT'){
+   writes++;expect(currentRole).toBe('performer');
+   expect(body).toEqual({sourceDigest,acknowledgmentDigest,reviewerId:reviewer.id,evidenceReference:reference,completionSummary:summary,workPerformedConfirmed:true});
+   state='submitted';return {status:201,body:{status:state,evidenceDigest}};
+  }
+  if(path==='/'+followId+'/completion/verify'&&method==='PUT'){
+   writes++;expect(currentRole).toBe('reviewer');
+   expect(body).toEqual({sourceDigest,evidenceDigest,evidenceReviewedConfirmed:true});
+   state='internally-reviewed';return {status:201,body:{status:state,evidenceDigest}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const action=page.getByRole('article',{name:'Shared gate follow-through'});
+ const submit=action.getByRole('button',{name:'Record completion for review'});
+ await expect(submit).toBeDisabled();
+ await action.getByLabel('Independent reviewing officer').selectOption(reviewer.id);
+ await action.getByLabel('Internal evidence reference').fill(reference);
+ await action.getByLabel('Actual work recorded').fill(summary);
+ await action.getByRole('checkbox',{name:'I performed the signed follow-through and recorded the evidence above.'}).check();
+ await submit.click();
+ await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
+ await expect(action.getByRole('button',{name:'Verify internal completion evidence'})).toHaveCount(0);
+ currentRole='other';
+ await page.getByRole('button',{name:'Reload current signed actions'}).click();
+ await expect(action.getByText('Completion evidence submitted; independent review pending.')).toBeVisible();
+ await expect(action.getByText(reference,{exact:false})).toHaveCount(0);
+ currentRole='reviewer';
+ await page.getByRole('button',{name:'Reload current signed actions'}).click();
+ await expect(action.getByText(reference,{exact:false})).toBeVisible();
+ const verify=action.getByRole('button',{name:'Verify internal completion evidence'});
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ await verify.click();
+ await expect(action.getByText('Completion evidence independently reviewed for internal tracking.')).toBeVisible();
+ await expect(action.getByText(/Officer acknowledgment: Work accepted/)).toBeVisible();
+ await page.getByRole('combobox',{name:'Action timing'}).selectOption('overdue');
+ await expect(action).toHaveCount(0);
+ await page.getByRole('combobox',{name:'Action timing'}).selectOption('internally-reviewed');
+ await expect(action).toBeVisible();
+ expect(writes).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px assigned board review inbox reaches an older exact action and clears private evidence on refresh denial',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const followId=randomUUID(),sourceDigest='a'.repeat(64),evidenceDigest='c'.repeat(64);
+ const source={meetingId:randomUUID(),meetingTitle:'Older synthetic minutes',revision:2,itemId:randomUUID(),topic:'Older assigned review',
+  decision:'recorded',sourceOwnerId:randomUUID(),sourceDueOn:'2026-12-01',sourceAction:'Check shared gate completion.',
+  signedAt:'2026-12-02T00:00:00.000Z',sourceDigest,canAcknowledge:false,timing:'acknowledged',dueTiming:'overdue'};
+ const reference='OPS-EXACT-HISTORY-28';
+ const followthrough={id:followId,officerId:source.sourceOwnerId,dueOn:'2026-12-03',directive:'Record observed work.',
+  acknowledgment:'Accepted by synthetic staff.',acknowledgedAt:'2026-12-04T00:00:00.000Z'};
+ let open=true,denied=false,reads=0,writes=0;
+ await installBundle(context,({path,method,headers,body})=>{
+  expect(headers['x-tenant-id']).toBe(tenantId);
+  if(!path&&method==='GET')return {status:200,body:{current:[],superseded:[],officers:[]}};
+  if(path==='/my-completion-reviews'&&method==='GET'){
+   reads++;
+   if(denied)return {status:403};
+   return {status:200,body:{current:open?[{...source,followthrough,completion:{status:'submitted',
+    canSubmit:false,canVerify:true,evidenceReference:reference,completionSummary:'The exact internal checklist was documented.',evidenceDigest}}]:[],
+    more:open}};
+  }
+  if(path==='/'+followId+'/completion/verify'&&method==='PUT'){
+   writes++;expect(body).toEqual({sourceDigest,evidenceDigest,evidenceReviewedConfirmed:true});
+   open=false;return {status:201,body:{status:'internally-reviewed',evidenceDigest}};
+  }
+  return {status:404};
+ });
+ await openFixture(page);
+ const action=page.getByRole('article',{name:'Older assigned review'});
+ await expect(action).toHaveCount(0);
+ await page.getByRole('button',{name:'Reviews assigned to me'}).click();
+ await expect(action).toContainText(reference);
+ await expect(page.getByText('More reviews are pending.')).toBeVisible();
+ const verify=action.getByRole('button',{name:'Verify internal completion evidence'});
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ denied=true;
+ await page.getByRole('button',{name:'Reload my assigned reviews'}).click();
+ await expect(page.getByRole('alert')).toContainText('Current HOA manager access is required.');
+ await expect(action).toHaveCount(0);
+ expect(writes).toBe(0);
+ denied=false;
+ await page.getByRole('button',{name:'Reload my assigned reviews'}).click();
+ await expect(action).toContainText(reference);
+ await expect(verify).toBeDisabled();
+ await action.getByRole('checkbox',{name:'I independently checked the exact evidence above.'}).check();
+ await verify.click();
+ await expect(page.getByText('No current completion reviews are assigned to you.')).toBeVisible();
+ await expect(action).toHaveCount(0);
+ expect(reads).toBe(4);
+ expect(writes).toBe(1);
+ await page.getByRole('button',{name:'All current actions'}).click();
+ await expect(page.getByRole('combobox',{name:'Action timing'})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('390px HOA board can find overdue actions by exact next step without marking evidence complete',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const officer={id:randomUUID(),name:'Synthetic board officer'};
+  const make=(topic:string,dueTiming:string,stage:string)=>{
+    const meetingId=randomUUID(),itemId=randomUUID(),sourceDigest='a'.repeat(64);
+    const followthrough=stage==='unassigned'?null:{id:randomUUID(),meetingId,itemId,sourceDigest,revision:1,officerId:officer.id,
+      dueOn:'2027-01-15',directive:'Synthetic follow-through',acknowledgment:stage==='unacknowledged'?null:'Acknowledged',
+      acknowledgedAt:stage==='unacknowledged'?null:'2027-01-16T00:00:00Z'};
+    const status=stage==='pending'?'submitted':stage==='reviewed'?'internally-reviewed':stage==='missing'?'unavailable':'none';
+    return {meetingId,itemId,revision:1,topic,meetingTitle:'Synthetic action meeting',decision:'recorded',sourceOwnerId:officer.id,
+      sourceDueOn:'2027-01-14',sourceAction:'Synthetic board task.',signedAt:'2027-01-01T00:00:00Z',sourceDigest,
+      followthrough,canAcknowledge:false,dueTiming,timing:dueTiming,completion:{status,canSubmit:false,canVerify:stage==='pending',evidenceDigest:'b'.repeat(64)}};
+  };
+  const tasks=[
+    make('Find an owner','overdue','unassigned'),make('Confirm handoff','overdue','unacknowledged'),
+    make('Record gate repair','overdue','evidence'),make('Check pool evidence','overdue','pending'),
+    make('Already reviewed','overdue','reviewed'),make('Unverified evidence','overdue','missing'),
+    make('Future review','upcoming','pending'),
+  ];
+  let forbidden=false;
+  const writes:string[]=[];
+  await installBundle(context,({path,method,headers})=>{
+    expect(headers['x-tenant-id']).toBe(tenantId);
+    if(method!=='GET'){writes.push(method);return {status:400};}
+    if(path!==''||forbidden)return {status:403};
+    return {status:200,body:{current:tasks,officers:[officer],superseded:[],more:false}};
+  });
+  await openFixture(page);
+  const desk=page.getByRole('region',{name:'Signed board action follow-through'});
+  const timing=desk.getByRole('combobox',{name:'Action timing'});
+  const stage=desk.getByRole('combobox',{name:'Follow-through stage'});
+  await timing.selectOption('overdue');
+  await stage.selectOption({label:'Awaiting independent review (1)'},{timeout:3500});
+  await expect(desk.getByRole('article')).toHaveCount(1);
+  const pending=desk.getByRole('article',{name:'Check pool evidence'});
+  await expect(pending).toContainText('independent review pending');
+  await expect(pending).toContainText('Overdue');
+  await expect(desk.getByRole('article',{name:'Already reviewed'})).toHaveCount(0);
+  await timing.selectOption('all');
+  await expect(desk.getByRole('article')).toHaveCount(2);
+  await expect(stage.locator('option:checked')).toHaveText('Awaiting independent review (2)');
+  await stage.selectOption({label:'Needs completion evidence (1)'});
+  await expect(desk.getByRole('article',{name:'Record gate repair'})).toBeVisible();
+  await stage.selectOption({label:'Evidence unavailable (1)'});
+  await expect(desk.getByRole('article',{name:'Unverified evidence'})).toBeVisible();
+  forbidden=true;
+  await desk.getByRole('button',{name:'Reload current signed actions'}).click();
+  await expect(desk.getByRole('alert')).toContainText('Current HOA manager access is required');
+  await expect(desk.getByRole('article')).toHaveCount(0);
+  await expect(stage).toBeDisabled();
+  await expect(stage.locator('option:checked')).toHaveText('Evidence unavailable');
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
