@@ -1,3 +1,9 @@
+## 2026-12-16 - Consignment verifies the saved dated pickup review before showing success
+
+The pre-deadline pickup desk confirms the returned native receipt matches the exact date window, selected stock versions and latest-review IDs, and normalized reference and reason. Both the saved request pins and sealed case snapshot must match, regardless of row order. A mismatched or unconfirmed reply clears the submission and requires a fresh read; no retry is sent automatically and no custody, deadline, notice, inventory or balance changes.
+
+Evidence: `playwright test --no-deps --workers=1 e2e/consignment-stock-tag.spec.ts --grep 'pickup work-list receipt|manager works the pickup deadline queue'` passed five 390 px cases in local Chromium. `node --import tsx --test --test-concurrency=1 test/consignment-pickup-window.test.ts test/industry-consignment-property-integration.test.ts` passed four on disposable PostgreSQL, including exact signed persistence, isolation and unchanged inventory. Web TypeScript passed. Hosted checks and production verification remain separate.
+
 ## 2026-12-16 - Church verifies a staffing seal after a lost response
 
 On the completed-service staffing panel, a manager who loses the response to sealing can verify the exact saved receipt with one no-store read. The signed API binds the lookup to the original manager, tenant, completed service/version, and submitted review digest. The saved snapshot hash remains separate. No repeat seal, original staffing edit, schema change, or notification is performed. A definite refusal is shown as a refusal; an unverified read requires reloading evidence rather than offering an immediate resubmit.

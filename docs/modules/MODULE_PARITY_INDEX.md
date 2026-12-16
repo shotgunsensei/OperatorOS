@@ -1,3 +1,7 @@
+## 2026-12-16 - Consignment checks the exact dated pickup review receipt
+
+CS-13 remains partial. The manager's date range, normalized reference/reason and complete selected version pins must match both saved receipt forms before the panel reports success. An uncertain result requires reloading the dated work list and does not retry sealing. Five routed phone and four disposable signed/API checks passed; no stock, notices or production changes.
+
 ## 2026-12-16 - Church verifies one exact staffing seal without replay
 
 CH-08 remains partial. A completed-service manager can recover the original sealed receipt after an ambiguous response if the signed read confirms the same reviewer, service version and submitted review. If unverified, the panel requires fresh evidence; a definitive refusal never becomes success. Four phone cases and two disposable signed integration suites passed. No staffing, arrival, role, schema or production changes.
