@@ -61,6 +61,20 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
   const missing=selected.filter(row=>row.observation==='missing').length;
+  const namedBin=bin.startsWith('bin:');
+  const pendingBinItems=namedBin?visible.filter(item=>!selected.some(entry=>entry.item.id===item.id)):[];
+  const binIssue=!namedBin?'':!visible.length?'No current items in this named bin.':
+    selected.length+pendingBinItems.length>countLimit?'Adding this bin would exceed the 12-item count limit. Choose specific items instead.':
+    visible.some(item=>typeof item.data.sku!=='string'||item.data.sku.trim().length>48||
+      matchConsignmentTag(stock,item.data.sku).length!==1)?'This bin has missing or duplicate stock tags. Choose specific unique tags instead.':
+    selected.some(entry=>visible.some(item=>item.id===entry.item.id&&(item.version!==entry.item.version||recordedBin(item)!==recordedBin(entry.item))))?
+      'A selected item in this bin changed. Remove it and select the current item before adding the bin.':
+    !pendingBinItems.length?'All loaded on-floor items in this bin are already selected.':'';
+  function stageNamedBin(){
+    if(!canEdit||begun||!namedBin||binIssue||ops.loading||ops.working||ops.error||ops.refreshRequired)return;
+    setSelected([...selected,...pendingBinItems.map(item=>({item}))]);
+    setError('');setExpectedSku('');setNotice(pendingBinItems.length+' item(s) added to the expected list; nothing counted yet.');
+  }
   function reset(){
     setSelected([]);setBegun(false);setSku('');setExpectedSku('');setNotice('');setError('');
   }
@@ -138,6 +152,12 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
         <button type="submit" style={buttonStyles.secondary} disabled={!canEdit||!expectedSku.trim()}>Select exact tag</button>
         <small>This chooses what to count. It does not mark the item present.</small>
       </form>
+      {namedBin&&<div style={{display:'grid',gap:space.xs}}>
+        <button type="button" style={buttonStyles.secondary}
+          disabled={!canEdit||!!binIssue||ops.loading||ops.working||!!ops.error||ops.refreshRequired}
+          onClick={stageNamedBin}>Add {pendingBinItems.length} unselected item(s) from this bin to count</button>
+        <small>{binIssue||'Stages only loaded on-floor items in this bin. Scan or mark each item separately after starting.'}</small>
+      </div>}
       <p aria-live="polite">{selected.length} of {countLimit} selected across all bins</p>
       {!eligible.length?<p>No on-floor items are available for a count.</p>:!visible.length&&<p>No loaded on-floor items match this bin.</p>}
       {visible.map(item=><label key={item.id} style={{display:'block'}}>
