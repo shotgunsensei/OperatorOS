@@ -16,6 +16,7 @@ test('Phone staffed check-in records the exact confirmed role once and displays 
     {...base,id:'vol-a',kind:'volunteer',status:'active',title:'Fictional volunteer A',data:{}},
     {...base,id:'vol-b',kind:'volunteer',status:'active',title:'Fictional volunteer B',data:{}},
     {...base,id:'room',kind:'coverage',version:3,status:'confirmed',title:'Sound desk',data:{serviceId:'service',volunteerId:'vol-a',assignment:'Fictional volunteer A'}},
+    {...base,id:'confirmed-other-role',kind:'coverage',status:'confirmed',title:'Welcome desk',data:{serviceId:'service',volunteerId:'vol-a',assignment:'Fictional volunteer A'}},
     {...base,id:'unconfirmed',kind:'coverage',status:'assigned',title:'Other desk',data:{serviceId:'service',volunteerId:'vol-b',assignment:'Fictional volunteer B'}},
   ];
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
@@ -54,9 +55,24 @@ test('Phone staffed check-in records the exact confirmed role once and displays 
   await page.getByText('Staffed adult check-in (0)',{exact:true}).click();
   const chooser=page.getByRole('combobox',{name:'Confirmed adult volunteer and role'});
   await expect(chooser.getByRole('option',{name:'Fictional volunteer B · Other desk'})).toHaveCount(0);
+  const search=page.getByRole('searchbox',{name:'Find confirmed adult by name or role'});
+  const checkIn=page.getByRole('button',{name:'Record verified arrival',exact:true});
+  await search.fill('volunteer B',{timeout:2000});
+  await expect(page.getByText('No confirmed adult roles match.')).toBeVisible();
+  await expect(checkIn).toBeDisabled();
+  await search.fill('SOUND fictional');
+  await expect(chooser.getByRole('option',{name:'Fictional volunteer A · Welcome desk'})).toHaveCount(0);
   await chooser.selectOption('room');
-  await page.getByRole('button',{name:'Record verified arrival',exact:true}).click();
+  await search.fill('welcome');
+  await expect(checkIn).toBeDisabled();
+  expect(writes).toEqual([]);
+  await search.fill('sound');
+  await chooser.selectOption('room');
+  await checkIn.click();
   await expect(page.getByRole('list',{name:'Locked attendance receipts'})).toContainText('Receipt saved-check-in');
+  await expect(search).toHaveValue('');
+  await expect(chooser.getByRole('option',{name:'Fictional volunteer A · Sound desk'})).toHaveCount(0);
+  await expect(chooser.getByRole('option',{name:'Fictional volunteer A · Welcome desk'})).toHaveCount(1);
   await expect(page.getByRole('button',{name:'Record verified arrival',exact:true})).toBeDisabled();
   expect(writes).toEqual([{kind:'volunteer_attendance',status:'checked_in',title:'Sound desk',
     data:{serviceId:'service',serviceDate:date,serviceVersion:'1',coverageId:'room',coverageVersion:'3',volunteerId:'vol-a'}}]);
