@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CI: "true"
@@ -50,7 +50,6 @@ jobs:
       NINJAMATION_URL: https://scriptops.operatoros.net
       OUTCALL_URL: https://outcall.operatoros.net
       OPERATOROS_RELEASE_COMMIT: ${{ github.sha }}
-      RELEASE_TEST_PG_CONTAINER: operatoros-release-postgres-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@v4
@@ -77,24 +76,10 @@ jobs:
       - name: Install the pinned browser
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
 
-      # Host networking makes the server address actually loopback. Docker's
-      # ordinary published port is loopback only on the client side, which
-      # intentionally fails the offline cash pilot's server-side check.
-      - name: Start isolated loopback PostgreSQL
-        run: |
-          docker run --rm --detach --network host --name "$RELEASE_TEST_PG_CONTAINER" \
-            --env POSTGRES_USER=postgres --env POSTGRES_PASSWORD=phase21_disposable_only \
-            --env POSTGRES_DB=operatoros_phase21_release_test \
-            postgres:16-alpine -c listen_addresses=127.0.0.1 -c port=55439
-          for attempt in $(seq 1 45); do
-            if docker exec "$RELEASE_TEST_PG_CONTAINER" pg_isready -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test; then
-              break
-            fi
-            sleep 2
-          done
-          docker exec --env PGPASSWORD=phase21_disposable_only "$RELEASE_TEST_PG_CONTAINER" \
-            psql -h 127.0.0.1 -p 55439 -U postgres -d operatoros_phase21_release_test -AtX \
-            -c 'SELECT host(inet_server_addr())' | grep -Fx '127.0.0.1'
+      - name: Start isolated loopback PostgreSQL 16
+        env:
+          PGPASSWORD: phase21_disposable_only
+        run: bash scripts/ci/loopback-postgres.sh start 55439 operatoros_phase21_release_test
 
       - name: Capture the read-only migration plan
         run: |
@@ -128,6 +113,6 @@ jobs:
             test-results/**
 
 
-      - name: Remove the isolated PostgreSQL container
+      - name: Stop the isolated PostgreSQL cluster
         if: always()
-        run: docker rm -f "$RELEASE_TEST_PG_CONTAINER" >/dev/null 2>&1 || true
+        run: bash scripts/ci/loopback-postgres.sh stop 55439
