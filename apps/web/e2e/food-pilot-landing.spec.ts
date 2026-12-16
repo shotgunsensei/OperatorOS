@@ -20,6 +20,12 @@ for (const width of [390, 1440]) test(`Food Truck pilot has one honest public de
   expect(destination.searchParams.get('body')).toContain('Truck or business name:');
   expect(destination.searchParams.get('body')).not.toContain('pilot-preview');
   await expect(page.getByText('No account or payment required for the demo.')).toBeVisible();
+  await expect(page.getByText('If no email draft opens', { exact: false })).toBeVisible();
+  const manual = page.getByRole('group', { name: 'Manual demo email', exact: true });
+  await expect(manual).toBeVisible();
+  await expect(manual.getByText(destination.pathname, { exact: true })).toBeVisible();
+  await expect(manual.getByText(destination.searchParams.get('subject')!, { exact: true })).toBeVisible();
+  await expect(manual.getByRole('link')).toHaveCount(0);
   await expect(page.getByRole('link', { name: /buy now|checkout/i })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   expect(writes).toEqual([]);
