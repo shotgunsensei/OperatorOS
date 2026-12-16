@@ -5,11 +5,30 @@ import {getActiveTenantId} from '@/lib/auth';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 type Authority={id:string;version:number;date:string;reference:string;outcome:string};
 type State={id:string;version:number;permitVersion:number;date:string;status:string;authorityRecord:Authority|null;canMove:boolean};
-type Move={id:string;sha256:string;originalDate:string;newDate:string;reason:string;inspectionVersionBefore:number;inspectionVersionAfter:number;
+type Move={id:string;sha256:string;projectId:string;inspectionId:string;permitVersion:number;originalDate:string;newDate:string;reason:string;inspectionVersionBefore:number;inspectionVersionAfter:number;
   movedAt:string;authorityRecord:Authority|null;authorityBookingRecorded:false};
 type Report={current:State;history:Move[]};
 type Capacity={checkedAt:string;windows:{startsAt:string;endsAt:string;crew:number;warranty:number;unknown:boolean;status:'overlap'|'unknown'|'no_recorded_overlap'}[]};
 type Worker={id:string;name:string};
+const validVersion=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
+const validDay=(value:unknown):value is string=>{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const stamp=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
+};
+const hasText=(v:unknown):v is string=>typeof v==='string'&&Boolean(v.trim());
+const validAuthority=(row:Authority|null)=>row===null||Boolean(row&&hasText(row.id)&&validVersion(row.version)&&
+  validDay(row.date)&&hasText(row.reference)&&hasText(row.outcome));
+const sameAuthority=(a:Authority|null,b:Authority|null)=>a===null?b===null:
+  b!==null&&a.id===b.id&&a.version===b.version&&a.date===b.date&&a.reference===b.reference&&a.outcome===b.outcome;
+function scopedMove(move:Move|undefined,projectId:string,inspectionId:string):move is Move{
+  return Boolean(move&&move.projectId===projectId&&move.inspectionId===inspectionId&&hasText(move.id)&&
+    typeof move.sha256==='string'&&/^[a-f0-9]{64}$/.test(move.sha256)&&validVersion(move.permitVersion)&&
+    validVersion(move.inspectionVersionBefore)&&move.inspectionVersionAfter===move.inspectionVersionBefore+1&&
+    validDay(move.originalDate)&&validDay(move.newDate)&&move.newDate!==move.originalDate&&hasText(move.reason)&&
+    typeof move.movedAt==='string'&&Number.isFinite(Date.parse(move.movedAt))&&move.authorityBookingRecorded===false&&validAuthority(move.authorityRecord));
+}
+
 export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,canWrite,sourceRevision,restoreNotice,onSaved,onClose}:{
   tenantId:string;projectId:string;inspectionId:string;canWrite:boolean;sourceRevision:string;restoreNotice?:string;
   onSaved:(confirmation:{version:number;notice:string})=>void;onClose:()=>void;
@@ -38,7 +57,15 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     if(canWrite)void api<{team:Worker[]}>({signal:c.signal},'/api/modules/permit-warranty/inspection-corrections/team')
       .then(x=>{if(!c.signal.aborted)setTeam(x.team);})
       .catch(()=>{if(!c.signal.aborted)setCapacityError('The Permit team could not be loaded. Reload this schedule.');});
-    void api<Report>({signal:c.signal}).then(x=>{if(!c.signal.aborted)setReport(x);})
+    void api<Report>({signal:c.signal}).then(x=>{
+      if(c.signal.aborted)return;
+      const current=x?.current;
+      if(current?.id!==inspectionId||!validVersion(current.version)||!validVersion(current.permitVersion)||!validDay(current.date)||
+        typeof current.canMove!=='boolean'||(current.canMove&&current.status!=='scheduled')||!validAuthority(current.authorityRecord)||
+        !Array.isArray(x.history)||x.history.length>50||x.history.some(move=>!scopedMove(move,projectId,inspectionId)||
+          move.inspectionVersionAfter>current.version))throw Error('This history does not match the selected inspection.');
+      setReport(x);
+    })
       .catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:'The schedule history did not load.');});
     return ()=>{c.abort();compareRequest.current?.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -72,9 +99,14 @@ export function ConstructionInspectionSchedule({tenantId,projectId,inspectionId,
     clearComparison();busy.current=true;setWorking(true);setError('');setNotice('');
     try{
       const saved=await api<{move:Move}>({method:'POST',body:JSON.stringify({...input,requestId:pending.current.id})});
-      const confirmedNotice='Internal slot moved to '+saved.move.newDate+'. No authority booking or notice was created.';
+      const move=saved?.move;
+      if(!scopedMove(move,projectId,inspectionId)||move.permitVersion!==input.expectedPermitVersion||
+        move.inspectionVersionBefore!==input.expectedVersion||move.originalDate!==input.expectedDate||
+        move.newDate!==input.newDate||move.reason!==input.reason||!sameAuthority(move.authorityRecord,state.authorityRecord))
+        throw Error('Could not verify the exact move receipt. Retry the same move or reload the inspection.');
+      const confirmedNotice='Internal slot moved to '+move.newDate+'. No authority booking or notice was created.';
       pending.current=undefined;form.reset();setNotice(confirmedNotice);
-      onSaved({version:saved.move.inspectionVersionAfter,notice:confirmedNotice});
+      onSaved({version:move.inspectionVersionAfter,notice:confirmedNotice});
     }catch(e){setError(e instanceof Error?e.message:'Reload or retry the exact same move.');}
     finally{setWorking(false);busy.current=false;}
   }

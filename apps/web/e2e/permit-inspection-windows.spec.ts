@@ -15,3 +15,53 @@ test('inspection manager compares two internal UTC alternatives and editing clea
 await page.route('**/*',async r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<main></main>'});if(u.pathname.endsWith('/team'))return r.fulfill({json:{team:[{id:'worker-syn',name:'Synthetic worker'}]}});if(u.pathname.endsWith('/schedule-moves'))return r.fulfill({json:{current:{id:'i',version:1,permitVersion:1,status:'scheduled',date:'2027-01-05',authorityRecord:null,canMove:true},history:[]}});if(u.pathname.endsWith('/compare')){calls++;expect(r.request().method()).toBe('POST');expect(r.request().headers()['x-tenant-id']).toBe('lab-org');const data=r.request().postDataJSON();expect(data.windows).toHaveLength(2);expect(data.expectedDate).toBe('2027-01-05');expect(data.windows[0].startsAt).toBe('2027-01-06T10:00:00.000Z');return r.fulfill({json:{checkedAt:'2027-01-01',windows:data.windows.map((w:{startsAt:string;endsAt:string},i:number)=>({...w,status:i?'no_recorded_overlap':'overlap',crew:i?0:1,warranty:0,unknown:false}))}});}return r.abort();});
 await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});await page.getByText('Internal inspection schedule and move history').click();await page.getByLabel('Permit worker').selectOption('worker-syn');await page.getByLabel('First window start').fill('2027-01-06T10:00');await page.getByLabel('First window end').fill('2027-01-06T11:00');await page.getByLabel('Second window start').fill('2027-01-06T11:00');await page.getByLabel('Second window end').fill('2027-01-06T12:00');await page.getByRole('button',{name:'Compare windows'}).click();await expect(page.getByRole('status')).toContainText('Recorded overlap: 1 crew');await expect(page.getByRole('status')).toContainText('No overlap found');await page.getByLabel('Second window end').fill('2027-01-06T12:30');await expect(page.getByRole('status')).toHaveCount(0);expect(calls).toBe(1);
 });
+
+test('390px manager rejects another inspection receipt and retries the same internal move',async({page})=>{
+ const origin='http://127.0.0.1:42018';
+ const path='/api/modules/permit-warranty/projects/project-a/inspections/inspection-a/schedule-moves';
+ const date='2027-01-05',newDate='2027-01-07',reason='Move internal work to the next crew day.';
+ const current={id:'inspection-a',version:4,permitVersion:3,date,status:'scheduled',authorityRecord:null,canMove:true};
+ const exact={id:'move-a',sha256:'a'.repeat(64),projectId:'project-a',inspectionId:current.id,permitVersion:3,
+  originalDate:date,newDate,reason,inspectionVersionBefore:4,inspectionVersionAfter:5,movedAt:'2027-01-01T13:00:00Z',
+  authorityBookingRecorded:false,authorityRecord:null};
+ const posts:unknown[]=[];
+ let reads=0;
+ const bundle=await build({stdin:{contents:`import {createRoot} from 'react-dom/client';import {ConstructionInspectionSchedule} from './src/components/industry/ConstructionInspectionSchedule';
+ localStorage.setItem('activeTenantId','lab-org');createRoot(document.querySelector('main')).render(<ConstructionInspectionSchedule
+ tenantId="lab-org" projectId="project-a" inspectionId="inspection-a" sourceRevision="fixture" canWrite onSaved={()=>{}} onClose={()=>{}}/>);`,
+ loader:'tsx',resolveDir:web},bundle:true,write:false,outfile:'permit-inspection-move-receipt.js',define:{'process.env.NODE_ENV':'"test"','process.env':'{}'},
+ format:'iife',platform:'browser',jsx:'automatic',alias:{'@':resolve(web,'src'),react:dirname(require.resolve('react')),'react-dom':dirname(require.resolve('react-dom'))}});
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main></main>'});
+  expect(req.headers()['x-tenant-id']).toBe('lab-org');
+  if(url.pathname.endsWith('/team'))return route.fulfill({json:{team:[]}});
+  if(url.pathname!==path)return route.abort();
+  if(req.method()==='GET')return route.fulfill({json:{current:++reads===1?{...current,id:'inspection-b'}:current,history:[]}});
+  expect(req.method()).toBe('POST');
+  posts.push(req.postDataJSON());
+  return route.fulfill({json:{move:posts.length===1?{...exact,inspectionId:'inspection-b'}:posts.length===2?{...exact,authorityBookingRecorded:true}:exact}});
+ });
+ await page.setViewportSize({width:390,height:844});
+ await page.goto(origin);await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.getByText('Internal inspection schedule and move history').click();
+ const move=page.getByRole('button',{name:'Move internal inspection slot'});
+ await expect(page.getByRole('alert').filter({hasText:'This history does not match the selected inspection.'})).toBeVisible({timeout:3500});
+ await expect(move).toHaveCount(0);
+ await page.getByRole('button',{name:'Reload inspection schedule'}).click();
+ await page.getByLabel('New internal inspection date').fill(newDate);
+ await page.getByLabel('Reason for moving the slot').fill(reason);
+ await page.getByRole('checkbox',{name:/reviewed the existing date/}).check();
+ for(let attempt=0;attempt<2;attempt++){
+  await move.click();
+  await expect(page.getByRole('alert').filter({hasText:'Could not verify the exact move receipt.'})).toBeVisible();
+  await expect(page.getByText(/Internal slot moved/)).toHaveCount(0);
+ }
+ await move.click();
+ await expect(page.getByText('Internal slot moved to '+newDate+'. No authority booking or notice was created.',{exact:true})).toBeVisible();
+ expect(posts).toHaveLength(3);
+ expect(posts[1]).toEqual(posts[0]);
+ expect(posts[2]).toEqual(posts[0]);
+ expect(reads).toBe(2);
+});
