@@ -17,6 +17,7 @@ const exactBasis=({id,name,unit,revision}:FoodStockIngredient):FoodCountRunBasis
 export default function FoodTruckStockCountRun({ingredients,disabled,refresh,record,spotCountRequest,reportDraft}:Props){
   const [chosen,setChosen]=useState<string[]>([]);
   const [reason,setReason]=useState('');
+  const [ingredientSearch,setIngredientSearch]=useState('');
   const [measured,setMeasured]=useState('');
   const [run,setRun]=useState<CountRun|null>(null);
   const details=useRef<HTMLDetailsElement>(null);
@@ -24,6 +25,10 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
   const heading=useRef<HTMLHeadingElement|null>(null);
   const focus=useRef(false);
   const current=run?.items[run.index];
+  const searchWords=ingredientSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const selected=new Set(chosen);
+  const matches=ingredients.filter(item=>!selected.has(item.id)&&searchWords.every(word=>item.name.toLowerCase().includes(word)));
+  const shownIngredients=searchWords.length?[...ingredients.filter(item=>selected.has(item.id)),...matches]:ingredients;
   const latest=current?ingredients.find(row=>row.id===current.id&&row.name===current.name&&row.unit===current.unit):undefined;
   const changed=Boolean(run?.stale||!latest||latest.revision!==current?.revision);
   const canAcceptBasis=Boolean(current&&latest&&latest.revision>current.revision);
@@ -68,8 +73,11 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
     {!run?<div style={panel}>
       <label>Private count reason<input style={field} maxLength={200} value={reason} disabled={disabled}
         onChange={event=>setReason(event.currentTarget.value)} /></label>
+      {ingredients.length>0&&<label>Find loaded ingredients<input type="search" style={field} maxLength={100} value={ingredientSearch}
+        disabled={disabled} onChange={event=>setIngredientSearch(event.currentTarget.value)} /></label>}
       <fieldset style={{minWidth:0,margin:0}}><legend>Ingredients to count ({chosen.length}/{limit})</legend>
-        {ingredients.map(item=><label key={item.id} style={{display:'flex',alignItems:'center',minHeight:44,gap:8}}>
+        {searchWords.length>0&&!matches.length&&<p role="status">No other loaded ingredients match.</p>}
+        {shownIngredients.map(item=><label key={item.id} style={{display:'flex',alignItems:'center',minHeight:44,gap:8}}>
           <input type="checkbox" checked={chosen.includes(item.id)}
             disabled={disabled||(!chosen.includes(item.id)&&chosen.length>=limit)}
             onChange={()=>setChosen(previous=>previous.includes(item.id)?previous.filter(id=>id!==item.id):[...previous,item.id])}/>
@@ -90,7 +98,7 @@ export default function FoodTruckStockCountRun({ingredients,disabled,refresh,rec
         required inputMode="numeric" maxLength={9} disabled={disabled||changed}/></label>
       <button type="submit" style={button} disabled={disabled||changed||!/^\d{1,9}$/.test(measured)}>Record count and next</button>
     </form>:<h4 ref={heading} tabIndex={-1} role="status">{run.index} physical counts recorded.</h4>}
-    {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);setMeasured('');setChosen([]);setReason('');}}>
+    {run&&<button type="button" style={button} disabled={disabled} onClick={()=>{setRun(null);setMeasured('');setChosen([]);setReason('');setIngredientSearch('');}}>
       {current?'End run without recording remaining items':'Start another count run'}
     </button>}
   </section></details>;

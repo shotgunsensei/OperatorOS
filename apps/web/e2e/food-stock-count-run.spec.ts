@@ -49,8 +49,18 @@ test('390px physical count run reuses a private reason, pauses on stale basis, a
   await page.getByRole('button',{name:'Load ingredients',exact:true}).click();
   await page.getByText('Physical count run',{exact:true}).click();
   const desk=page.getByRole('region',{name:'Physical count run'});
+  const search=desk.getByRole('searchbox',{name:'Find loaded ingredients'});
+  await search.fill('  SALT  ',{timeout:3500});
+  await expect(desk.getByLabel('Count Cups · each',{exact:true})).toHaveCount(0);
   await desk.getByLabel('Count Salt · g',{exact:true}).check();
+  await search.fill('WATER   BOTTLES');
+  await expect(desk.getByLabel('Count Salt · g',{exact:true})).toBeChecked();
+  await search.fill('fictitious');
+  await expect(desk.getByText('No other loaded ingredients match.',{exact:true})).toBeVisible();
+  await expect(desk.getByLabel('Count Salt · g',{exact:true})).toBeChecked();
+  await search.fill('bottles');
   await desk.getByLabel('Count Water bottles · each',{exact:true}).check();
+  expect(reads).toBe(1);
   await desk.getByLabel('Private count reason',{exact:true}).fill(reason);
   await desk.getByRole('button',{name:'Start count run',exact:true}).click();
   expect(requests).toEqual([]);
