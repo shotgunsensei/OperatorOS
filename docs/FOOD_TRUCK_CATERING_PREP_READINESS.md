@@ -1,0 +1,4 @@
+# Manager catering prep readiness
+Open an approved original Catering prep brief and load **Manager prep readiness**. Each frozen line shows the prep designation and planned quantity alongside the service and deadline. A manager can mark it ready, record a whole missing quantity no larger than the planned amount, or return it to needs review. A stale edit is refused; a retry repeats that exact review. The original line, quote and prep brief never change.
+
+This review is manager-only. The Catering quote does not establish a station or grant a worker authority, and the Packing designation is not a register lane. Do not treat reviewed status as station assignment, live dispatch, inventory adjustment, or customer notice. A future staff pilot needs separately tested station, quote/lane and assigned-worker authorization.

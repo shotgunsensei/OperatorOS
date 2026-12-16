@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
-import { db } from '../db.js';
-import { requireTenantAdmin, requireTenantRole } from '../lib/tenant-auth.js';
+import { databasePool, db } from '../db.js';
+import { propertyModuleSlug, readPropertyPortalBoundary } from '../lib/industry/property-case-fence.js';
+import { requireTenantAdmin, requireTenantModuleAccess, requireTenantRole } from '../lib/tenant-auth.js';
 import { writeAudit } from '../lib/audit.js';
 import {
   consumeAttachmentDownloadGrant,
@@ -46,12 +47,18 @@ async function moduleId(tenantId: string, slug: string): Promise<string | null> 
 
 export async function registerSharedPlatformRoutes(app: FastifyInstance): Promise<void> {
   const tenantMember = requireTenantRole('member');
+  const propertyOperations = requireTenantModuleAccess(propertyModuleSlug);
 
   app.post('/v1/tenants/:tenantId/shared-platform/attachments/:attachmentId/rescan', { preHandler: [requireTenantAdmin] }, async (request, reply) => {
     const { tenantId, actorUserId } = actor(request);
     const body = (request.body ?? {}) as { moduleSlug?: string };
     try {
-      const resolvedModuleId = await moduleId(tenantId, String(body.moduleSlug || ''));
+      const slug=String(body.moduleSlug||'');
+      if(slug===propertyModuleSlug) {
+        await propertyOperations(request,reply);
+        if(reply.sent)return reply;
+      }
+      const resolvedModuleId = await moduleId(tenantId, slug);
       if (!resolvedModuleId) return reply.code(404).send({ error: 'Enabled module not found', code: 'MODULE_NOT_FOUND' });
       const result = await requestAttachmentRescan({
         tenantId, actorUserId, moduleId: resolvedModuleId,
@@ -198,7 +205,12 @@ export async function registerSharedPlatformRoutes(app: FastifyInstance): Promis
     const key = String(request.headers['idempotency-key'] || '');
     if (!/^[A-Za-z0-9._:-]{8,200}$/.test(key)) return reply.code(400).send({ error: 'A valid Idempotency-Key header is required', code: 'IDEMPOTENCY_KEY_REQUIRED' });
     try {
-      const id = await moduleId(tenantId, String(body.moduleSlug || ''));
+      const slug=String(body.moduleSlug||'');
+      if(slug===propertyModuleSlug) {
+        await propertyOperations(request,reply);
+        if(reply.sent)return reply;
+      }
+      const id = await moduleId(tenantId, slug);
       if (!id) return reply.code(404).send({ error: 'Enabled module not found', code: 'MODULE_NOT_FOUND' });
       const result = await requestSharedExport({
         tenantId, moduleId: id, requestedByUserId: actorUserId,
@@ -217,7 +229,12 @@ export async function registerSharedPlatformRoutes(app: FastifyInstance): Promis
     const body = (request.body ?? {}) as any;
     const { tenantId, actorUserId } = actor(request);
     try {
-      const id = await moduleId(tenantId, String(body.moduleSlug || ''));
+      const slug=String(body.moduleSlug||'');
+      if(slug===propertyModuleSlug) {
+        await propertyOperations(request,reply);
+        if(reply.sent)return reply;
+      }
+      const id = await moduleId(tenantId, slug);
       if (!id) return reply.code(404).send({ error: 'Enabled module not found', code: 'MODULE_NOT_FOUND' });
       const grant = await createAttachmentDownloadGrant({
         tenantId, moduleId: id, attachmentId: String((request.params as any).attachmentId),
@@ -242,14 +259,27 @@ export async function registerSharedPlatformRoutes(app: FastifyInstance): Promis
 
   app.get('/v1/tenants/:tenantId/shared-platform/search', { preHandler: [tenantMember] }, async (request, reply) => {
     const query = request.query as { q?: string; limit?: string };
-    try { return reply.send({ results: await searchSharedDocuments({ tenantId: String((request.params as any).tenantId), query: String(query.q || ''), limit: Number(query.limit || 20) }) }); }
-    catch (error) { return sendError(reply, error); }
+    const {tenantId,actorUserId}=actor(request);
+    let limited:boolean;
+    try { limited=await readPropertyPortalBoundary(databasePool,tenantId,actorUserId); }
+    catch { return reply.code(503).send({code:'HOA_CASE_ACCESS_UNAVAILABLE',error:'Property search could not be confirmed.'}); }
+    try {
+      return reply.header('Cache-Control','no-store').send({ results: await searchSharedDocuments({
+        tenantId,query:String(query.q||''),limit:Number(query.limit||20),
+        ...(limited?{excludedModuleSlug:propertyModuleSlug}:{}),
+      }) });
+    } catch (error) { return sendError(reply, error); }
   });
 
   app.get('/v1/tenants/:tenantId/shared-platform/legacy-reference', { preHandler: [tenantMember] }, async (request, reply) => {
     const query = request.query as any;
     try {
-      const id = await moduleId(String((request.params as any).tenantId), String(query.moduleSlug || ''));
+      const slug=String(query.moduleSlug||'');
+      if(slug===propertyModuleSlug) {
+        await propertyOperations(request,reply);
+        if(reply.sent)return reply;
+      }
+      const id = await moduleId(String((request.params as any).tenantId), slug);
       if (!id) return reply.code(404).send({ error: 'Enabled module not found', code: 'MODULE_NOT_FOUND' });
       const reference = await resolveLegacyReference({
         tenantId: String((request.params as any).tenantId), moduleId: id,

@@ -249,7 +249,7 @@ function InternalAppContent() {
   if (Shell) {
     return (
       <div className="ops-module-experience">
-        <OperatorOSEcosystemHeader moduleName={mod.name} moduleSlug={mod.slug} />
+        <OperatorOSEcosystemHeader moduleName={mod.name} moduleSlug={mod.slug} compactWorkspaceContext={isIndustryOperationsSlug(mod.slug)} />
         <ModuleAccessProvider accessLevel={moduleAccessLevel}>
           {isIndustryOperationsSlug(mod.slug)
             ? <IndustryExperience slug={mod.slug} Legacy={Shell} baseUrl={mod.baseUrl ?? undefined} routePath={deepLinkTarget.routePath} />
