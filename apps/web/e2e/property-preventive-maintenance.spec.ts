@@ -150,3 +150,39 @@ test('390px manager finds an asset by name without widening due or unit scope',a
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   expect(writes).toEqual([]);
 });
+
+test('390px manager rejects a receipt for a different inspection and retries the same occurrence',async({page,context})=>{
+  const id=randomUUID(), otherId=randomUUID(), dueOn='2026-12-12', nextDue='2026-12-26';
+  const observation='Exterior latch held under the routine test.';
+  const plan={id,unitId:unit.id,assetLabel:'Loading gate',checkScope:'Check the latch and hinges.',
+    intervalDays:14,firstDue:dueOn,nextDue:dueOn,timing:'overdue'};
+  const attempts:{path:string;body:unknown}[]=[];
+  const check={dueOn,completedAt:'2026-12-13T00:00:00Z',observation};
+  let reads=0;
+  await installBundle(context,({path,method,body})=>{
+    if(path===''&&method==='GET'){
+      reads++;
+      return {status:200,body:{plans:[attempts.length===3?{...plan,nextDue,timing:'upcoming'}:plan],units:[unit]}};
+    }
+    if(method==='PUT'){
+      attempts.push({path,body});
+      return {status:200,body:{check:attempts.length===2?{...check,observation:'Another inspection note.'}:check,
+        plan:{...plan,id:attempts.length===1?otherId:id,nextDue}}};
+    }
+    return {status:404};
+  });
+  await page.setViewportSize({width:390,height:844});
+  await openFixture(page);
+  await page.getByLabel('Inspection observation',{exact:true}).fill('  '+observation+'  ');
+  await page.getByRole('button',{name:'Record inspection for '+dueOn,exact:true}).click();
+  const retry=page.getByRole('button',{name:'Retry the same completion',exact:true});
+  await expect(retry).toBeVisible({timeout:3500});
+  await expect(page.getByText(/Inspection recorded/)).toHaveCount(0);
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(page.getByText(/Inspection recorded/)).toHaveCount(0);
+  expect(reads).toBe(1);
+  await retry.click();
+  await expect(page.getByText('Inspection recorded. Next due '+nextDue+'.',{exact:true})).toBeVisible();
+  expect(attempts).toEqual(Array.from({length:3},()=>({path:'/'+id+'/completions/'+dueOn,body:{observation:'  '+observation+'  '}})));
+});

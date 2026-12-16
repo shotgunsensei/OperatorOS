@@ -89,6 +89,14 @@ function Desk({tenantId,onOpenOrder}:Props){
         }else{
           const result=await request<{check:Check;plan:Plan}>(tenantId,reference(draft.id)+'/completions/'+encodeURIComponent(draft.dueOn),
             signal,{observation:draft.observation});
+          // A successful HTTP status is not a receipt for this occurrence.
+          // The current next due date may have advanced again during an exact replay.
+          if(result?.plan?.id!==draft.id||result.check?.dueOn!==draft.dueOn||
+            result.check.observation!==draft.observation.trim()||
+            !Number.isFinite(Date.parse(result.check.completedAt))||
+            !/^\d{4}-\d{2}-\d{2}$/.test(result.plan.nextDue)||result.plan.nextDue<=draft.dueOn){
+            throw new Error('Mismatched preventive inspection receipt.');
+          }
           if(!signal.aborted){
             setHistory(current=>current?.planId===draft.id?{planId:draft.id,checks:[result.check,...current.checks.filter(check=>check.dueOn!==result.check.dueOn)]}:current);
             setNotice('Inspection recorded. Next due '+result.plan.nextDue+'.');
