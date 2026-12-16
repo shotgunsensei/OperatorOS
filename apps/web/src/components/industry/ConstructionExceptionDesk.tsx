@@ -51,9 +51,10 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
   const [revision,setRevision]=useState(0);
   const [loading,setLoading]=useState(true);
   const request=useRef<AbortController>();
+  const sourcePages=useRef(new Map<string,Cursor>());
   const busy=useRef(false);
   useEffect(()=>{
-    const ctrl=new AbortController();request.current=ctrl;busy.current=false;
+    const ctrl=new AbortController();request.current=ctrl;busy.current=false;sourcePages.current.clear();
     setReport(undefined);setError('');setLoading(true);
     void load(tenantId,plainDate(),kind,deadline,ctrl.signal).then(result=>{
       if(!ctrl.signal.aborted){setReport(result);setLoading(false);}
@@ -65,13 +66,16 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
   async function more(){
     if(!report?.next||busy.current||!request.current)return;
     const {signal}=request.current;
+    const cursor=report.next;
     busy.current=true;setLoading(true);setError('');
     try{
-      const next=await load(tenantId,report.asOf,kind,deadline,signal,report.next);
+      const next=await load(tenantId,report.asOf,kind,deadline,signal,cursor);
       if(signal.aborted)return;
       if(next.manager!==report.manager||next.asOf!==report.asOf||next.through!==report.through)
         throw new Error('Access or the deadline view changed. Refresh before opening a job.');
-      setReport(current=>current?{...next,rows:[...current.rows,...next.rows.filter(row=>!current.rows.some(old=>old.id===row.id))]}:next);
+      const additional=next.rows.filter(row=>!report.rows.some(old=>old.id===row.id));
+      for(const row of additional)sourcePages.current.set(row.id,cursor);
+      setReport({...next,rows:[...report.rows,...additional]});
     }catch(e){
       if(!signal.aborted){setReport(undefined);setError(e instanceof Error?e.message:'Could not load further exceptions. Refresh before opening a job.');}
     }
@@ -79,10 +83,23 @@ export function ConstructionExceptionDesk({tenantId,canManage,open}:{
   }
   async function openRow(row:Row){
     if(busy.current||!report||!request.current)return;
-    if(row.kind!=='permit'&&row.kind!=='correction'){open(row);return;}
     const {signal}=request.current;
     busy.current=true;setLoading(true);setError('');
     try{
+      if(row.kind==='warranty'||row.kind==='crew'){
+        const changed='This follow-up changed or is no longer open. Refresh the exception desk.';
+        if(!report.manager||report.asOf!==plainDate())throw new Error(changed);
+        const fresh=await load(tenantId,report.asOf,kind,deadline,signal,sourcePages.current.get(row.id));
+        if(signal.aborted)return;
+        if(!fresh.manager||fresh.asOf!==report.asOf||fresh.through!==report.through||!Array.isArray(fresh.rows))throw new Error(changed);
+        const matches=fresh.rows.filter(candidate=>candidate?.id===row.id);
+        const [current]=matches;
+        if(matches.length!==1||current.kind!==row.kind||current.jobId!==row.jobId||current.due!==row.due||
+          current.urgency!==row.urgency||current.status!==row.status||current.title!==row.title||current.jobTitle!==row.jobTitle)
+          throw new Error(changed);
+        open(row);
+        return;
+      }
       if(row.kind==='correction'){
         const changed='The correction changed or is no longer assigned to you. Refresh the exception desk.';
         if(getActiveTenantId()!==tenantId||!Number.isSafeInteger(row.version))throw new Error(changed);
