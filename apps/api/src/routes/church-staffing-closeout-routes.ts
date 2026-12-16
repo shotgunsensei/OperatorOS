@@ -13,7 +13,9 @@ const closeKind='church_service_staffing_closeout',rowLimit=250;
 const uuid=z.string().uuid(),key=z.object({id:uuid});
 const version=z.number().int().positive().max(2_147_483_646);
 const query=z.object({serviceVersion:z.coerce.number().int().positive().max(2_147_483_646)}).strict();
-const seal=z.object({serviceVersion:version,digest:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)}).strict();
+const digest=z.string().regex(/^[a-f0-9]{64}$/);
+const seal=z.object({serviceVersion:version,digest,confirmed:z.literal(true)}).strict();
+const sealReceiptQuery=query.extend({digest});
 const dueDate=z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value=>{
   const parsed=new Date(value+'T00:00:00Z');
   return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
@@ -200,6 +202,20 @@ export async function registerChurchStaffingCloseoutRoutes(app:FastifyInstance,h
         return {status:201,body:{receipt:archived(saved)}} as const;
       });
       return reply.code(result.status).send(result.body);
+    }catch(e){return fail(reply,e);}
+  });
+  app.get(base+'/:id/seal-receipt',options,async(request,reply)=>{
+    try{
+      const who=actor(request),{id}=key.parse(request.params),input=sealReceiptQuery.parse(request.query);
+      return await db.transaction(async tx=>{
+        await lock(tx,who.tenantId);
+        const saved=await stored(tx,who,id);
+        if(!saved||saved.createdByUserId!==who.userId||saved.data.serviceVersion!==input.serviceVersion||
+          saved.data.reviewDigest!==input.digest)throw missing();
+        const receipt=archived(saved);
+        if(receipt.summary.serviceId!==id||receipt.summary.serviceVersion!==input.serviceVersion)throw missing();
+        return {receipt,reviewDigest:input.digest,followups:await followups(tx,who,saved.id)};
+      });
     }catch(e){return fail(reply,e);}
   });
   app.get(base+'/:id/follow-up-owners',options,async(request,reply)=>{

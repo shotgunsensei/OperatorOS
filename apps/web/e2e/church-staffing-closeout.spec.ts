@@ -6,7 +6,8 @@ const web=resolve(import.meta.dirname,'..');
 const require=createRequire(resolve(web,'package.json'));
 const {build}=require('esbuild') as typeof import('esbuild');
 
-test('Phone manager seals service staffing evidence without treating missing arrival as no-show',async({page})=>{
+for(const recovery of ['normal','lost','wrong-proof','refused'] as const)
+test('Phone manager seals staffing evidence without inventing a no-show ('+recovery+')',async({page})=>{
   const origin='http://127.0.0.1:41963',tenant='church-staffing-closeout-synthetic';
   const path='/api/modules/church-ops/industry-operations';
   const service={id:'held',tenantId:tenant,kind:'service',status:'completed',version:4,title:'Sunday closeout',
@@ -16,11 +17,11 @@ test('Phone manager seals service staffing evidence without treating missing arr
       {roleId:'av',roleVersion:3,role:'Sound desk',state:'matched-arrival',arrivalId:'actual-arrival'},
       {roleId:'room',roleVersion:3,role:'Stage manager',state:'no-arrival-record',arrivalId:null},
     ]};
-  const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest,sealedAt:'2027-12-05T15:01:00Z'};
-  let saved=false,commits=0,ownerReads=0;
+  const digest='f'.repeat(64),final={id:'sealed-staffing',summary,digest:'e'.repeat(64),sealedAt:'2027-12-05T15:01:00Z'};
+  let saved=false,commits=0,ownerReads=0,recoveryReads=0;
   const writes:unknown[]=[];
   const owner={linkId:'active-roster-link',linkVersion:2,rosterVersion:3,name:'Synthetic AV lead',team:'Audio'};
-  const basis={closeoutId:final.id,closeoutDigest:digest,roleId:'room',roleVersion:3};
+  const basis={closeoutId:final.id,closeoutDigest:final.digest,roleId:'room',roleVersion:3};
   const bundle=await build({stdin:{resolveDir:web,loader:'tsx',contents:`
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -44,8 +45,18 @@ test('Phone manager seals service staffing evidence without treating missing arr
     if(url.pathname===path+'/staffing-closeout/held/seal'){
       expect(route.request().method()).toBe('POST');
       expect(route.request().postDataJSON()).toEqual({serviceVersion:4,digest,confirmed:true});
-      saved=true;commits++;
+      commits++;
+      if(recovery==='refused')return route.fulfill({status:409,json:{error:'Staffing evidence changed.'}});
+      saved=true;
+      if(recovery!=='normal')return route.abort('connectionreset');
       return route.fulfill({status:201,json:{receipt:final}});
+    }
+    if(url.pathname===path+'/staffing-closeout/held/seal-receipt'){
+      expect(route.request().method()).toBe('GET');
+      expect(route.request().headers()['x-tenant-id']).toBe(tenant);
+      expect(Object.fromEntries(url.searchParams)).toEqual({serviceVersion:'4',digest});
+      recoveryReads++;
+      return route.fulfill({json:{receipt:final,reviewDigest:recovery==='wrong-proof'?'0'.repeat(64):digest}});
     }
     if(url.pathname===path+'/staffing-closeout/held/follow-up-owners'){
       expect(route.request().method()).toBe('GET');
@@ -79,7 +90,23 @@ test('Phone manager seals service staffing evidence without treating missing arr
   await expect(seal).toBeDisabled();
   await desk.getByRole('checkbox').check();
   await seal.click();
+  if(recovery==='refused'){
+    await expect(page.getByRole('alert')).toContainText('Staffing evidence changed.');
+    await expect(seal).toHaveCount(0);
+    expect(recoveryReads).toBe(0);
+    expect(commits).toBe(1);
+    return;
+  }
+  if(recovery==='wrong-proof'){
+    await expect(page.getByRole('alert')).toContainText('Could not confirm whether your closeout was sealed');
+    await expect(page.getByText('Staffing closeout sealed · Receipt sealed-staffing',{exact:true})).toHaveCount(0);
+    await expect(seal).toHaveCount(0);
+    expect(recoveryReads).toBe(1);
+    expect(commits).toBe(1);
+    return;
+  }
   await expect(page.getByText('Staffing closeout sealed · Receipt sealed-staffing',{exact:true})).toBeVisible();
+  expect(recoveryReads).toBe(recovery==='lost'?1:0);
   await page.reload();await show();
   await expect(desk).toContainText('Confirmed, no arrival recorded');
   await expect(desk.getByRole('button',{name:'Seal staffing closeout',exact:true})).toHaveCount(0);
