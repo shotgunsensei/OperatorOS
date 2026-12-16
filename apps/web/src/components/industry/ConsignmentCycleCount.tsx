@@ -11,6 +11,10 @@ import {type IndustryRecord,useIndustryRecords} from './useIndustryRecords';
 type Observation='seen'|'missing';
 type Selection={item:IndustryRecord;observation?:Observation};
 const countLimit=12;
+// Match parseConsignmentCycleCount; the server remains authoritative and
+// retains uniqueness and exact-stock checks.
+const countReference=/^[A-Z0-9][A-Z0-9_.:/-]{2,79}$/;
+const countReferenceHelp='Start with a letter or number. Use 3–80 letters, numbers, or these marks: - _ . : /. Use a hyphen instead of a space.';
 const recordedBin=(item:IndustryRecord)=>typeof item.data.binCode==='string'?item.data.binCode.trim():'';
 const panel={...cardStyle,padding:space.md,display:'grid',gap:space.sm};
 type SavedLine={id:string;sku:string;title:string;version:number;observation:Observation};
@@ -55,6 +59,7 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   const [selected,setSelected]=useState<Selection[]>([]);
   const [begun,setBegun]=useState(false);
   const scanner=useRef<HTMLInputElement>(null);
+  const referenceInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(begun)scanner.current?.focus();},[begun]);
   const [sku,setSku]=useState('');
   const [expectedSku,setExpectedSku]=useState('');
@@ -116,9 +121,15 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
   async function seal(event:FormEvent<HTMLFormElement>){
     event.preventDefault();setError('');setNotice('');
     const form=new FormData(event.currentTarget);
+    const reference=String(form.get('reference')??'').trim().toUpperCase();
+    if(!countReference.test(reference)){
+      setError(countReferenceHelp);
+      referenceInput.current?.focus();
+      return;
+    }
     try{
       await ops.create({kind:'cycle_count',title:'Inventory cycle count',data:{
-        reference:String(form.get('reference')??''),
+        reference,
         discrepancy:missing?String(form.get('discrepancy')??''):'',
         selection:JSON.stringify(selected.map(row=>[row.item.id,row.item.version,row.observation])),
         reviewed:form.get('reviewed')==='on',
@@ -189,7 +200,11 @@ export default function ConsignmentCycleCount({ops,canEdit}:{ops:ReturnType<type
       </li>)}</ul>
       <p>Expected {selected.length} · Present {selected.filter(row=>row.observation==='seen').length} · Missing {missing}</p>
       <form onSubmit={seal} aria-label="Seal cycle count" style={{display:'grid',gap:space.sm}}>
-        <label>{missing?'Correction work reference':'Count reference'} <input name="reference" required minLength={3} maxLength={80}/></label>
+        <label>{missing?'Correction work reference':'Count reference'} <input ref={referenceInput} name="reference" required maxLength={80}
+          autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="e.g. OPENING-BIN-01"
+          aria-describedby="cycle-count-reference-help" aria-invalid={error===countReferenceHelp}
+          onChange={()=>{if(error===countReferenceHelp)setError('');}}/></label>
+        <small id="cycle-count-reference-help">{countReferenceHelp}</small>
         {missing>0&&<label>Discrepancy or follow-up note <textarea name="discrepancy" minLength={5} maxLength={240} required/></label>}
         <label><input type="checkbox" name="reviewed" required/> I reviewed each selected item and this does not change stock.</label>
         <div><button style={buttonStyles.primary} disabled={!canEdit||selected.some(row=>!row.observation)}>Seal reviewed count</button>{' '}

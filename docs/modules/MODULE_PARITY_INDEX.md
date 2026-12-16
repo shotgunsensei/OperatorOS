@@ -1,3 +1,7 @@
+## 2026-12-16 - Consignment inventory count keeps observations during reference correction
+
+- In the manager's cycle-count workflow, invalid references are caught before submission with an example and a focused field. The corrected normalized reference is submitted once with the original observed items. Four focused phone tests passed for the existing workflow; no scope expansion or deployment claimed.
+
 ## 2026-12-16 - Food Truck local kitchen item discovery
 
 - FT-12 kitchen workflow: scoped active-page item/variant lookup is integrated in the existing lane and verified on a 390px routed fixture (including allergy-note composition and full ticket display). It is not a multi-lane count or an allergy inference, and it does not write changes. Hosted and live acceptance are separate.

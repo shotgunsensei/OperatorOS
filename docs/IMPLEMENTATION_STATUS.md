@@ -1,3 +1,8 @@
+## 2026-12-16 - Consignment count references are checked before sending
+
+- A manager gets format help beside the stock-count reference and can correct a rejected entry without losing the physical observations or review check. Valid references use the existing server trim/uppercase rules and invalid references do not issue a save. The server's uniqueness, current stock checks, and immutable receipt remain unchanged.
+- Evidence: `consignment-cycle-count-bin-phone.spec.ts` 2/2 (regression initially failed without an invalid-reference message); routed `consignment-stock-tag.spec.ts` count and stale-stock cases 2/2; web `tsc --noEmit`, scoped ESLint, four native witness registration checks, and diff check passed. No API, schema, stock or billing change. Hosted and live acceptance are separate.
+
 ## 2026-12-16 - Food Truck prep staff can find active tickets by item
 
 - On the authorized kitchen lane and loaded page, expand Filter by prep item and search the recorded item or variant names. A match shows the whole ticket in its existing order. Allergy-note filtering can narrow the list but no search interprets notes, combines quantities, marks readiness or changes the queue. The filter is visibly on, withheld without a fresh view, and cleared when switching status or reconnecting.
