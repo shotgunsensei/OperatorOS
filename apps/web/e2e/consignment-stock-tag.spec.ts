@@ -207,9 +207,21 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
     expect(data).toMatchObject({...windows,reference:'WINDOW-PHONE-01',reviewed:true,
       cases:[['worklist-frozen-stock',3,'worklist-individual-review'],['worklist-unknown-stock',2,null]]});
     const receipt=row('sealed-pickup-worklist','pickup_window_receipt','Reviewed work-list snapshot','recorded',{
-      ...data,reviewedOn:d(0),caseCount:2,snapshot:JSON.stringify(items),
+      start:data.start,through:data.through,reference:data.reference.trim().toUpperCase(),reason:data.reason.trim(),
+      sourceCases:JSON.stringify(data.cases.map(([id,version,previousReviewId]:[string,number,string|null])=>({id,version,previousReviewId}))),
+      reviewedOn:d(0),caseCount:2,snapshot:JSON.stringify([...items].reverse()),
     });
-    rows.push(receipt);return r.fulfill({status:201,json:{id:receipt.id,...receipt.data}});
+    rows.push(receipt);
+    const result={id:receipt.id,...receipt.data};
+    if(path.endsWith('-wrong-case')){
+      return r.fulfill({status:201,json:{...result,snapshot:JSON.stringify([{...items[0],latest:{...items[0].latest,id:'different-review'}},items[1]])}});
+    }
+    if(path.endsWith('-wrong-window'))return r.fulfill({status:201,json:{...result,through:d(8)}});
+    if(path.endsWith('-wrong-source'))return r.fulfill({status:201,json:{...result,sourceCases:JSON.stringify([
+      {id:items[0].id,version:items[0].version,previousReviewId:items[0].latest?.id},
+      {id:items[0].id,version:items[0].version,previousReviewId:items[0].latest?.id},
+    ])}});
+    return r.fulfill({status:201,json:result});
   }
   if(u.pathname.endsWith('/industry-operations/stock-export')){
     expect(r.request().method()).toBe('GET');
@@ -1246,10 +1258,11 @@ test('manager records external custody terms on a phone and inspects the frozen 
  expect(rows.find(record=>record.id===stock.id)).toEqual(stock);
 });
 
-test('manager sees exact dated unresolved pre-deadline cases and seals one work-list review on a phone',async({page})=>{
+for(const variant of ['normal','wrong-case','wrong-window','wrong-source'] as const)
+test('manager verifies the exact dated pickup work-list receipt on a phone ('+variant+')',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const rows:Row[]=[];
- await start(page,'pickup-worklist-phone',rows);
+ await start(page,'pickup-worklist-phone-'+variant,rows);
  const open=async()=>{
   await page.getByRole('button',{name:'Pickup queue',exact:true}).click();
   await page.getByText('Pre-deadline pickup work list',{exact:true}).click();
@@ -1263,10 +1276,19 @@ test('manager sees exact dated unresolved pre-deadline cases and seals one work-
  await expect(seal.getByText('No verified frozen terms are attached to this case. Do not infer a handoff policy.')).toBeVisible();
  await seal.getByRole('checkbox',{name:'Review WINDOW-CHAIR'}).check();
  await seal.getByRole('checkbox',{name:'Review WINDOW-LAMP'}).check();
- await seal.getByLabel('Work-list evidence reference').fill('WINDOW-PHONE-01');
- await seal.getByLabel('What remains unresolved?').fill('Two dated original pickups still need follow-up.');
+ await seal.getByLabel('Work-list evidence reference').fill(' window-phone-01 ');
+ await seal.getByLabel('What remains unresolved?').fill('  Two dated original pickups still need follow-up.  ');
  await seal.getByRole('checkbox',{name:/reviewed these exact outstanding cases/i}).check();
  await seal.getByRole('button',{name:'Seal dated work-list review'}).click();
+ if(variant!=='normal'){
+  await expect(page.getByRole('alert')).toContainText('Could not verify the receipt for these exact cases');
+  await expect(page.getByText('Work-list review recorded. No handoff, notice, stock or ownership changed.')).toHaveCount(0);
+  await expect(seal).toHaveCount(0);
+  await page.getByRole('button',{name:'Load dated pickup work list'}).click();
+  await expect(page.getByRole('region',{name:'Reviewed pickup work lists'}).getByText(/WINDOW-PHONE-01 · 2 reviewed/)).toBeVisible();
+  expect(rows.filter(row=>row.kind==='pickup_window_receipt')).toHaveLength(1);
+  return;
+ }
  await expect(page.getByText('Work-list review recorded. No handoff, notice, stock or ownership changed.')).toBeVisible();
  await page.reload();await page.addStyleTag({content:css});await page.addScriptTag({content:js});
  await open();

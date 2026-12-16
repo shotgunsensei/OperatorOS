@@ -1,5 +1,5 @@
 'use client';
-import {useState,type FormEvent} from 'react';
+import {useRef,useState,type FormEvent} from 'react';
 import {buttonStyles,cardStyle,space} from '@/lib/design-tokens';
 import {getActiveTenantId} from '@/lib/auth';
 
@@ -9,11 +9,29 @@ const dayAfter=(n:number)=>new Date(Date.now()+n*86_400_000).toISOString().slice
 type Case={id:string;title:string;sku:string|null;version:number;stage:string;noticeOn:string|null;pickupDueOn:string|null;
   terms:{id:string;intakeOn:string;expiresOn:string;minimumNoticeDays:number}|null;
   latest:{id:string;nextCheckOn:string|null;outcome:string|null}|null;caseState:string;};
-type Receipt={id:string;start:string;through:string;caseCount:number;reviewedOn:string;reference:string;reason:string;snapshot:string};
+type Receipt={id:string;start:string;through:string;caseCount:number;reviewedOn:string;reference:string;reason:string;snapshot:string;sourceCases:string};
+type CasePin=[id:string,version:number,previousReviewId:string|null];
+type Submission={start:string;through:string;cases:CasePin[];reference:string;reason:string;reviewed:boolean};
 type Snapshot={window:{start:string;through:string};cases:Case[];recentReceipts:Receipt[]};
 const labels:Record<string,string>={awaiting_pickup:'Awaiting pickup',verify_documents:'Verify source documents',escalate_review:'Escalate for internal review'};
 function reviewedRows(raw:string):Case[]{
   try{const rows=JSON.parse(raw);return Array.isArray(rows)&&rows.length<=8?rows:[];}catch{return [];}
+}
+function matchesReview(receipt:Receipt|undefined,submission:Submission):boolean{
+  if(!receipt||typeof receipt.id!=='string'||!receipt.id.trim()||receipt.start!==submission.start||
+    receipt.through!==submission.through||receipt.reference!==submission.reference||receipt.reason!==submission.reason||
+    typeof receipt.reviewedOn!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(receipt.reviewedOn)||
+    receipt.caseCount!==submission.cases.length||typeof receipt.sourceCases!=='string'||typeof receipt.snapshot!=='string')return false;
+  try{
+    const source=JSON.parse(receipt.sourceCases) as Array<{id:string;version:number;previousReviewId:string|null}>;
+    const evidence=reviewedRows(receipt.snapshot);
+    if(!Array.isArray(source)||source.length!==submission.cases.length||evidence.length!==submission.cases.length)return false;
+    return submission.cases.every(([id,version,previousReviewId])=>
+      source.filter(line=>line?.id===id&&line.version===version&&line.previousReviewId===previousReviewId).length===1&&
+      evidence.filter(line=>line?.id===id&&line.version===version&&line.stage==='withdrawn'&&
+        typeof line.pickupDueOn==='string'&&line.pickupDueOn>=submission.start&&line.pickupDueOn<=submission.through&&
+        (line.latest===null?null:line.latest?.id)===previousReviewId).length===1);
+  }catch{return false;}
 }
 async function request<T>(tenantId:string,tail:string,input?:object):Promise<T>{
   if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before opening its pickup work list.');
@@ -40,33 +58,43 @@ function CaseEvidence({item}:{item:Case}){
 export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:string;canEdit:boolean}){
   const [data,setData]=useState<Snapshot>(),[selected,setSelected]=useState<string[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
+  const inFlight=useRef(false);
   async function open(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);
+    event.preventDefault();if(inFlight.current)return;
+    inFlight.current=true;setBusy(true);setStatus('');setError('');setData(undefined);setSelected([]);
     try{
       const form=new FormData(event.currentTarget);
       setData(await request<Snapshot>(tenantId,'?'+new URLSearchParams({through:String(form.get('through')??'')})));
     }catch(err){setError(err instanceof Error?err.message:'Could not open the work list.');}
-    finally{setBusy(false);}
+    finally{inFlight.current=false;setBusy(false);}
   }
   async function seal(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!data)return;
-    setBusy(true);setError('');setStatus('');
+    event.preventDefault();
+    if(!data||!canEdit||inFlight.current)return;
     const form=event.currentTarget,details=new FormData(form);
+    const submission:Submission={
+      ...data.window,cases:data.cases.filter(item=>selected.includes(item.id)).map(item=>[item.id,item.version,item.latest?.id??null]),
+      reference:String(details.get('reference')??'').trim().toUpperCase(),reason:String(details.get('reason')??'').trim(),
+      reviewed:details.get('reviewed')==='on',
+    };
+    if(!submission.reviewed||!submission.cases.length||submission.cases.length>8||
+      new Set(submission.cases.map(([id])=>id)).size!==submission.cases.length)return;
+    inFlight.current=true;setBusy(true);setError('');setStatus('');
     try{
-      const receipt=await request<Receipt>(tenantId,'',{
-        ...data.window,cases:data.cases.filter(item=>selected.includes(item.id)).map(item=>[item.id,item.version,item.latest?.id??null]),
-        reference:String(details.get('reference')??''),reason:String(details.get('reason')??''),reviewed:details.get('reviewed')==='on',
-      });
+      const receipt=await request<Receipt>(tenantId,'',submission);
+      if(!matchesReview(receipt,submission))throw new Error('Could not verify the receipt for these exact cases.');
       setData({...data,recentReceipts:[receipt,...data.recentReceipts.filter(row=>row.id!==receipt.id)].slice(0,10)});
       setSelected([]);form.reset();setStatus('Work-list review recorded. No handoff, notice, stock or ownership changed.');
-    }catch(err){setError(err instanceof Error?err.message:'Could not confirm review. Reload the work list before retrying.');}
-    finally{setBusy(false);}
+    }catch(err){
+      setData(undefined);setSelected([]);
+      setError((err instanceof Error?err.message:'Could not confirm review.')+' Reload the dated work list before trying again.');
+    }finally{inFlight.current=false;setBusy(false);}
   }
   return <details style={panel}>
     <summary>Pre-deadline pickup work list</summary>
     <p>Outstanding pickups from tomorrow through a chosen UTC date. This records internal review only. No deadline authorizes a transfer.</p>
     <form aria-label="Open pre-deadline work list" onSubmit={open} style={panel}>
-      <label>Work list through (UTC) <input type="date" name="through" min={dayAfter(1)} max={dayAfter(30)} defaultValue={dayAfter(7)} required/></label>
+      <label>Work list through (UTC) <input type="date" name="through" min={dayAfter(1)} max={dayAfter(30)} defaultValue={dayAfter(7)} disabled={busy} required/></label>
       <button style={buttonStyles.secondary} disabled={busy}>Load dated pickup work list</button>
     </form>
     {error&&<p role="alert">{error}</p>}
@@ -77,15 +105,15 @@ export default function ConsignmentPickupWindow({tenantId,canEdit}:{tenantId:str
       <form aria-label="Seal pickup work-list review" onSubmit={seal} style={panel}>
         <p>Select up to eight cases, including any unresolved evidence you reviewed. This does not approve a handoff.</p>
         {data.cases.map(item=><article key={item.id} style={panel}>
-          <label><input type="checkbox" checked={selected.includes(item.id)} disabled={!canEdit||selected.length>=8&&!selected.includes(item.id)}
+          <label><input type="checkbox" checked={selected.includes(item.id)} disabled={busy||!canEdit||selected.length>=8&&!selected.includes(item.id)}
             onChange={e=>{const yes=e.target.checked;setSelected(rows=>yes?[...rows,item.id]:rows.filter(id=>id!==item.id));}}/>
             Review {item.sku??item.title}
           </label>
           <CaseEvidence item={item}/>
         </article>)}
-        <label>Work-list evidence reference <input name="reference" minLength={3} maxLength={80} required/></label>
-        <label>What remains unresolved? <textarea name="reason" minLength={8} maxLength={240} required/></label>
-        <label><input name="reviewed" type="checkbox" required/> I reviewed these exact outstanding cases and their original evidence.</label>
+        <label>Work-list evidence reference <input name="reference" minLength={3} maxLength={80} disabled={busy||!canEdit} required/></label>
+        <label>What remains unresolved? <textarea name="reason" minLength={8} maxLength={240} disabled={busy||!canEdit} required/></label>
+        <label><input name="reviewed" type="checkbox" disabled={busy||!canEdit} required/> I reviewed these exact outstanding cases and their original evidence.</label>
         <button style={buttonStyles.primary} disabled={!selected.length||busy||!canEdit}>Seal dated work-list review</button>
       </form>}
       <section aria-label="Reviewed pickup work lists">
