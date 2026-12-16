@@ -1,19 +1,24 @@
 import { expect, test, type Page } from '@playwright/test';
 import { Client } from 'pg';
 import { establishParitySession } from './parity-auth';
+import { assertLocalBrowserTestEnvironment } from '../../../scripts/parity/lib/database.mjs';
 
 const exactHost=process.env.E2E_PRODUCTION_HOSTS==='1';
 const WEB=process.env.E2E_TORQUESHED_URL??(exactHost?'https://torqueshed.operatoros.net':process.env.E2E_WEB_URL??'http://127.0.0.1:5000');
-const API=process.env.E2E_API_URL??'http://127.0.0.1:5001';
 const PASSWORD='Phase28-Disposable-Only-9!';
 const viewports=[{name:'desktop',width:1440,height:1000},{name:'tablet',width:900,height:1000},{name:'mobile',width:390,height:844}] as const;
 async function noUnlabelledControls(page:Page){const failures=await page.locator('input,select,textarea').evaluateAll(controls=>controls.flatMap(control=>{const node=control as HTMLInputElement,rect=node.getBoundingClientRect();if(!rect.width||!rect.height||getComputedStyle(node).visibility==='hidden')return[];return node.getAttribute('aria-label')||node.getAttribute('aria-labelledby')||(node.id&&document.querySelector(`label[for="${CSS.escape(node.id)}"]`))||node.closest('label')?[]:[node.outerHTML.slice(0,140)];}));expect(failures).toEqual([]);}
-async function establishExactHostSession(page: Page) {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required for exact-host setup');
+async function establishExactHostSession(page: Page,retry: number) {
+  const {database:{url:databaseUrl},apiUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const authLogin='https://auth.operatoros.net/api/auth/login';
+  // Disjoint synthetic browser source behind the guarded local TLS edge.
+  // Preserve all existing registration, PKCE, cookies and destination checks.
+  await page.route(authLogin,route=>route.request().method()==='POST'
+    ? route.continue({headers:{...route.request().headers(),'x-forwarded-for':'10.83.53.'+(10+retry)}})
+    : route.continue());
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const email = `phase28-exact-${suffix}@example.com`;
-  const registration = await page.request.post(`${API}/v1/auth/register`, {
+  const registration = await page.request.post(`${apiUrl}/v1/auth/register`, {
     headers: {
       host: 'auth.operatoros.net',
       'x-forwarded-host': 'auth.operatoros.net',
@@ -52,19 +57,28 @@ async function establishExactHostSession(page: Page) {
   }
   await page.goto(`${WEB}/garage`);
   await expect(page).toHaveURL(/^https:\/\/auth\.operatoros\.net\/login\?/);
+  expect(new URL(page.url()).searchParams.get('code_challenge_method')).toBe('S256');
   await page.getByTestId('input-email').fill(email);
   await page.getByTestId('input-password').fill(PASSWORD);
-  await Promise.all([
-    page.waitForURL(/^https:\/\/torqueshed\.operatoros\.net\/garage(?:[?#].*)?$/, { timeout: 30_000 }),
+  const [login]=await Promise.all([
+    page.waitForResponse(response=>response.url()===authLogin&&response.request().method()==='POST'),
     page.getByTestId('button-login').click(),
   ]);
+  const loginCode=login.ok()?undefined:(await login.json().catch(()=>null))?.code;
+  expect(login.status(),'Real TorqueShed exact-host login status ('+(loginCode??'no API error code')+')').toBe(200);
+  await page.waitForURL(/^https:\/\/torqueshed\.operatoros\.net\/garage(?:[?#].*)?$/, { timeout: 30_000 });
   await expect(page.getByTestId('torqueshed-module-shell')).toBeVisible({ timeout: 30_000 });
+  const cookies=await page.context().cookies('https://torqueshed.operatoros.net');
+  expect(cookies.find(cookie=>cookie.name==='operatoros_session')).toMatchObject({
+    domain:'torqueshed.operatoros.net',httpOnly:true,secure:true,sameSite:'Lax',
+  });
+  expect(cookies.some(cookie=>cookie.name==='operatoros_session'&&cookie.domain==='.operatoros.net')).toBe(false);
 }
 
 test.describe('Phase 28 TorqueShed premium web/API visual contract',()=>{
   test.setTimeout(300_000);
-  test('garage, journal, diagnostics, live bay, marketplace and tools are real responsive surfaces',async({page})=>{
-    if(exactHost)await establishExactHostSession(page);else await establishParitySession(page.request);
+  test('garage, journal, diagnostics, live bay, marketplace and tools are real responsive surfaces',async({page},testInfo)=>{
+    if(exactHost)await establishExactHostSession(page,testInfo.retry);else await establishParitySession(page.request);
     await page.emulateMedia({reducedMotion:'reduce',colorScheme:'dark'});
     const prefix=exactHost?'':'/modules/torqueshed';
     const routes=[['/garage','torqueshed-garage'],['/journal','torqueshed-journal'],['/diagnostics','torqueshed-diagnostics'],['/live-bay','torqueshed-live-bay'],['/marketplace','torqueshed-marketplace'],['/settings','torqueshed-settings-route']] as const;

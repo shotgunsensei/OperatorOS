@@ -1,0 +1,223 @@
+import { createHash } from 'node:crypto';
+import { desc, and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { db } from '../../db.js';
+import { activityFeed, moduleWorkflowItems as items, tenantUsers, users } from '../../schema.js';
+import { resolveTenantModuleAccess } from '../tenant-entitlements.js';
+import { assertReinspection,assertWorkerProof,type CorrectionEvidence } from './construction-correction-rules.js';
+
+const slug='permit-warranty';
+const type='construction_inspection_correction_v1'; // Deliberately not exposed by the generic API.
+type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Scope={tenantId:string;projectId:string;actorId:string;manager:boolean};
+type Command={action:'reassign';requestId:string;expectedVersion:number;expectedAssigneeId:string;assigneeId:string;reason:string}|{action:'return';requestId:string;expectedVersion:number;expectedEvidenceId:string;expectedEvidenceVersion:number;reason:string}|{action:'assign';failureId:string;assigneeId:string;instructions:string}|{action:'submit';expectedVersion:number;evidenceId:string}|{action:'verify';expectedVersion:number;reinspectionId:string};
+type Row=typeof items.$inferSelect;
+type Source=CorrectionEvidence & { createdAt:number;version:number };
+const scoped=(s:Scope)=>and(eq(items.tenantId,s.tenantId),eq(items.moduleSlug,slug),isNull(items.deletedAt));
+const correctionScope=(s:Scope)=>and(scoped(s),eq(items.itemType,type),sql`${items.data}->>'projectId'=${s.projectId}`);
+const display=(r:Row)=>({id:r.id,status:r.status,version:r.version,data:r.data});
+export class CorrectionError extends Error {
+  constructor(readonly status:403|404|409,message:string){super(message);}
+}
+const missing=()=>new CorrectionError(404,'Correction or inspection not found.');
+const blocked=(message:string)=>new CorrectionError(409,message);
+async function ensureProject(tx:Tx,s:Scope) {
+  const rows=await tx.select({id:items.id}).from(items).where(and(scoped(s),eq(items.id,s.projectId),eq(items.itemType,'industry_v1:project'))).limit(1);
+  if(!rows.length)throw missing();
+}
+async function source(tx:Tx,s:Scope,id:string):Promise<Source> {
+  const result=await tx.execute<Source>(sql`
+    SELECT source.id,substring(source.item_type from 13) AS kind,source.version,source.data, source.created_by_user_id AS creator, (extract(epoch FROM source.created_at)*1000000)::double precision AS "createdAt"
+    FROM module_workflow_items source
+    JOIN module_workflow_items inspection ON inspection.id::text=source.data->>'inspectionId'
+    JOIN module_workflow_items permit ON permit.id::text=inspection.data->>'permitId'
+    WHERE source.id=${id} AND source.tenant_id=${s.tenantId} AND source.module_slug=${slug}
+      AND source.item_type IN ('industry_v1:inspection_attempt','industry_v1:inspection_evidence')
+      AND source.deleted_at IS NULL AND inspection.tenant_id=source.tenant_id AND inspection.module_slug=source.module_slug
+      AND inspection.item_type='industry_v1:inspection' AND inspection.deleted_at IS NULL
+      AND permit.tenant_id=source.tenant_id AND permit.module_slug=source.module_slug AND permit.item_type='industry_v1:permit'
+      AND permit.deleted_at IS NULL AND permit.data->>'projectId'=${s.projectId}`);
+  if(!result.rows.length)throw missing();
+  return result.rows[0];
+}
+
+export async function listConstructionCorrections(s:Scope) {
+  return db.transaction(async tx=>{
+    if(s.manager)await ensureProject(tx,s);
+    const rows=await tx.select().from(items).where(and(correctionScope(s),
+      s.manager?undefined:sql`${items.data}->>'assigneeId'=${s.actorId}`)).orderBy(items.createdAt,items.id).limit(201);
+    if(rows.length>200)throw blocked('This job exceeds the correction review limit.');
+    const history=await tx.select().from(items).where(and(returnScope(s),
+      s.manager?undefined:sql`${items.data}->>'workerId'=${s.actorId}`)).orderBy(desc(items.createdAt),desc(items.id)).limit(201);
+    if(history.length>200)throw blocked('This job exceeds the correction return history limit.');
+    return rows.map(row=>({...display(row),canSubmit:row.status==='assigned'&&row.data.assigneeId===s.actorId,
+      returns:history.filter(h=>h.data.correctionId===row.id).map(returnView)}));
+  });
+}
+
+/** Only managers receive a list of currently active same-tenant team members; no emails. */
+export async function listCorrectionTeam(s:Scope) {
+  if(!s.manager)throw missing();
+  return db.transaction(async tx=>{
+    await ensureProject(tx,s);
+    const rows=await tx.selectDistinct({id:users.id,name:users.name}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id)).where(and(
+      eq(tenantUsers.tenantId,s.tenantId),ne(tenantUsers.role,'viewer'),eq(users.status,'active'),isNull(users.deletedAt)))
+      .orderBy(users.name,users.id).limit(201);
+    if(rows.length>200)throw blocked('The correction team exceeds the supported roster size.');
+    return rows;
+  });
+}
+
+/** Shares the permit tenant lock with source recording and closeout attestation. */
+export async function commandConstructionCorrection(s:Scope,id:string|undefined,c:Command) {
+  if(c.action!=='submit'&&!s.manager)throw new CorrectionError(403,'A manager must perform this correction action.');
+  const recipientAccess=(c.action==='assign'||c.action==='reassign')?
+    await resolveTenantModuleAccess(c.assigneeId,s.tenantId,slug):null;
+  const recipientCanWrite=!!recipientAccess?.hasAccess&&['user','manager'].includes(recipientAccess.accessLevel);
+  if(c.action==='assign'&&!recipientCanWrite)throw blocked('Choose a tenant team member with write access.');
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'industry-v1:'+s.tenantId+':'+slug},0))`);
+    if(c.action==='assign'){
+      await ensureProject(tx,s);
+      const f=await source(tx,s,c.failureId);
+      if(f.kind!=='inspection_attempt'||f.data.outcome!=='corrections_required')throw blocked('Choose a failed inspection attempt.');
+      const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId))).limit(1);
+      if(!member||member.role==='viewer')throw blocked('Choose a tenant team member with write access.');
+      const [prior]=await tx.select().from(items).where(and(correctionScope(s),sql`${items.data}->>'failureId'=${f.id}`)).limit(1);
+      if(prior)throw blocked('A correction already exists for that attempt; reload its record.');
+      const [created]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:type,
+        title:'Inspection correction',status:'assigned',createdByUserId:s.actorId,data:{projectId:s.projectId,
+          failureId:f.id,assigneeId:c.assigneeId,instructions:c.instructions,due:String(f.data.correctionDue),assignedBy:s.actorId}}).returning();
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:created.id,action:'permit_inspection_correction_assigned',metadata:{projectId:s.projectId,version:created.version}});
+      return display(created);
+    }
+    if(!id)throw missing();
+    const [r]=await tx.select().from(items).where(and(correctionScope(s),eq(items.id,id))).limit(1);
+    if(!r||(!s.manager&&r.data.assigneeId!==s.actorId))throw missing();
+    if(c.action==='reassign'){
+      if(!recipientCanWrite)throw blocked('Choose a tenant team member with write access.');
+      const inputHash=hash(JSON.stringify(c));
+      const [prior]=await tx.select().from(items).where(and(handoffScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+      if(prior){
+        if(prior.createdByUserId!==s.actorId||prior.status!=='recorded'||prior.data.inputSha256!==inputHash||prior.data.correctionId!==id||
+          prior.data.workerId!==c.assigneeId||typeof prior.data.payload!=='string'||hash(prior.data.payload)!==prior.data.sha256)
+          throw blocked('This handoff request already recorded a different correction.');
+        if(r.status!=='assigned'||r.version!==c.expectedVersion+1||r.data.assigneeId!==c.assigneeId||r.data.lastReassignmentId!==prior.id)
+          throw blocked('This handoff was recorded, but the assignment has since changed. Reload the correction.');
+        return display(r);
+      }
+      if(r.status!=='assigned'||r.version!==c.expectedVersion||r.data.assigneeId!==c.expectedAssigneeId||
+        c.assigneeId===c.expectedAssigneeId||r.data.evidenceId!=null)
+        throw blocked('Choose a different worker for the current open correction. Return submitted proof first.');
+      await ensureProject(tx,s);
+      const f=await source(tx,s,String(r.data.failureId));
+      if(f.kind!=='inspection_attempt'||f.data.outcome!=='corrections_required')
+        throw blocked('The original failed inspection is unavailable.');
+      const [member]=await tx.select({role:tenantUsers.role}).from(tenantUsers).innerJoin(users,eq(tenantUsers.userId,users.id))
+        .where(and(eq(tenantUsers.tenantId,s.tenantId),eq(tenantUsers.userId,c.assigneeId),
+          ne(tenantUsers.role,'viewer'),eq(users.status,'active'),isNull(users.deletedAt))).limit(1);
+      if(!member)throw blocked('Choose an active tenant team member with write access.');
+      const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${handoffScope(s)}`);
+      if((count.rows[0]?.total??0)>=200)throw blocked('This job reached the correction handoff history limit.');
+      const payload=JSON.stringify({projectId:s.projectId,correctionId:r.id,failureId:f.id,previousAssigneeId:c.expectedAssigneeId,
+        workerId:c.assigneeId,managerId:s.actorId,oldVersion:r.version,newVersion:r.version+1,reason:c.reason,
+        previousHandoffId:r.data.lastReassignmentId??null});
+      const [handoff]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:handoffType,
+        title:'Inspection correction reassigned',status:'recorded',createdByUserId:s.actorId,
+        data:{projectId:s.projectId,correctionId:r.id,workerId:c.assigneeId,requestId:c.requestId,inputSha256:inputHash,payload,sha256:hash(payload)}}).returning();
+      const [updated]=await tx.update(items).set({data:{...r.data,assigneeId:c.assigneeId,lastReassignmentId:handoff.id,
+        proofBoundary:'reassignment'},version:r.version+1,updatedAt:new Date()})
+        .where(and(correctionScope(s),eq(items.id,id),eq(items.version,r.version))).returning();
+      if(!updated)throw blocked('The exact correction changed.');
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:handoffType,entityId:handoff.id,
+        action:'permit_inspection_correction_reassigned',metadata:{projectId:s.projectId,correctionId:r.id,version:updated.version}});
+      return display(updated);
+    }
+    if(c.action==='return'){
+      if(r.data.assigneeId===s.actorId)throw new CorrectionError(403,'A manager other than the assigned worker must return proof.');
+      const inputHash=hash(JSON.stringify(c));
+      const [prior]=await tx.select().from(items).where(and(returnScope(s),sql`${items.data}->>'requestId'=${c.requestId}`)).limit(1);
+      if(prior){
+        if(prior.createdByUserId!==s.actorId||prior.data.inputSha256!==inputHash||prior.data.correctionId!==id)
+          throw blocked('This proof return request already recorded different evidence.');
+        return {...display(r),returned: returnView(prior)};
+      }
+      const count=await tx.execute<{total:number}>(sql`SELECT COUNT(*)::int AS total FROM module_workflow_items WHERE ${returnScope(s)}`);
+      if((count.rows[0]?.total??0)>=200)throw blocked('This job reached the correction return history limit.');
+      if(r.version!==c.expectedVersion||r.status!=='submitted'||r.data.evidenceId!==c.expectedEvidenceId||r.data.submittedBy!==r.data.assigneeId)
+        throw blocked('Review the latest submitted proof and exact correction version.');
+      const e=await source(tx,s,c.expectedEvidenceId),f=await source(tx,s,String(r.data.failureId));
+      if(e.version!==c.expectedEvidenceVersion)throw blocked('The current proof version changed. Reopen the assignment.');
+      try{assertWorkerProof(f,e,String(r.data.assigneeId));}catch(err){throw blocked((err as Error).message);}
+      const at=new Date(),returnedAt=at.toISOString();
+      const payload=JSON.stringify({projectId:s.projectId,correctionId:r.id,workerId:r.data.assigneeId,managerId:s.actorId,
+        oldVersion:r.version,returnedVersion:r.version+1,evidenceId:e.id,evidenceVersion:e.version,submittedAt:r.data.submittedAt,
+        evidenceSha256:hash(JSON.stringify(e.data)),reason:c.reason,returnedAt,previousReturnId:r.data.lastReturnId??null});
+      const [returned]=await tx.insert(items).values({tenantId:s.tenantId,moduleSlug:slug,itemType:returnType,
+        title:'Internal inspection proof returned',status:'recorded',createdByUserId:s.actorId,
+        data:{projectId:s.projectId,correctionId:r.id,workerId:r.data.assigneeId,requestId:c.requestId,inputSha256:inputHash,payload,sha256:hash(payload)}}).returning();
+      const next:Row['data']={...r.data,lastReturnId:returned.id,returnedAt,returnedEvidenceId:e.id,proofBoundary:'return'};
+      delete next.evidenceId;delete next.submittedBy;delete next.submittedAt;
+      const [updated]=await tx.update(items).set({status:'assigned',data:next,version:r.version+1,updatedAt:at})
+        .where(and(correctionScope(s),eq(items.id,id),eq(items.version,r.version))).returning();
+      if(!updated)throw blocked('The exact correction changed.');
+      await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:returnType,entityId:returned.id,
+        action:'permit_inspection_proof_returned',metadata:{projectId:s.projectId,correctionId:r.id,version:updated.version}});
+      return {...display(updated),returned:returnView(returned)};
+    }
+    if(r.version!==c.expectedVersion)throw blocked('Someone changed this correction. Reload before retrying.');
+    const f=await source(tx,s,String(r.data.failureId));
+    const worker=String(r.data.assigneeId);
+    const data={...r.data};
+    if(c.action==='submit'){
+      if(worker!==s.actorId)throw new CorrectionError(403,'Only the assigned team member can submit proof.');
+      if(r.status!=='assigned')throw blocked('This correction already has submitted proof.');
+      const e=await source(tx,s,c.evidenceId);
+      try{assertWorkerProof(f,e,worker);}catch(err){throw blocked((err as Error).message);}
+      if(data.proofBoundary==='reassignment'){
+        const handoff=await tx.execute<{createdAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "createdAt"
+          FROM ${items} WHERE ${handoffScope(s)} AND ${items.id}=${String(data.lastReassignmentId)}
+          AND ${items.status}='recorded' AND ${items.data}->>'correctionId'=${r.id} AND ${items.data}->>'workerId'=${worker}`);
+        const boundary=handoff.rows[0]?.createdAt;
+        if(e.id===data.returnedEvidenceId||!Number.isFinite(boundary)||e.createdAt<=boundary)
+          throw blocked('Record a new dated proof reference after the correction was reassigned.');
+      }else if(data.lastReturnId){
+        // Compare both durable insert times inside the same database clock and precision.
+        // The API process timestamp is for display only and can be ahead of PostgreSQL.
+        const boundary=await tx.execute<{createdAt:number}>(sql`SELECT (extract(epoch FROM ${items.createdAt})*1000000)::double precision AS "createdAt"
+          FROM ${items} WHERE ${returnScope(s)} AND ${items.id}=${String(data.lastReturnId)}
+          AND ${items.data}->>'correctionId'=${r.id} AND ${items.data}->>'workerId'=${worker}`);
+        const returnedAt=boundary.rows[0]?.createdAt;
+        if(e.id===data.returnedEvidenceId||!Number.isFinite(returnedAt)||e.createdAt<=returnedAt)
+          throw blocked('Record a new dated proof reference after the manager returned the prior evidence.');
+      }
+      if(e.createdAt<=f.createdAt)throw blocked('Record repair proof after the failed inspection was recorded.');
+      Object.assign(data,{evidenceId:e.id,submittedBy:s.actorId,submittedAt:new Date().toISOString()});
+    }else{
+      if(r.status!=='submitted')throw blocked('The assigned worker must submit proof before manager verification.');
+      const e=await source(tx,s,String(data.evidenceId)),p=await source(tx,s,c.reinspectionId);
+      try{assertReinspection(f,e,p,worker,s.actorId);}catch(err){throw blocked((err as Error).message);}
+      if(p.createdAt<=e.createdAt)throw blocked('The recorded reinspection predates the repair evidence.');
+      Object.assign(data,{reinspectionId:p.id,verifiedBy:s.actorId,verifiedAt:new Date().toISOString()});
+    }
+    const status=c.action==='submit'?'submitted':'verified';
+    const [updated]=await tx.update(items).set({status,data,version:r.version+1,updatedAt:new Date()}).where(and(correctionScope(s),eq(items.id,id),eq(items.version,r.version))).returning();
+    if(!updated)throw blocked('Someone changed this correction. Reload before retrying.');
+    await tx.insert(activityFeed).values({tenantId:s.tenantId,userId:s.actorId,entityType:type,entityId:id,
+      action:'permit_inspection_correction_'+status,metadata:{projectId:s.projectId,version:updated.version}});
+    return display(updated);
+  });
+}
+
+const handoffType='construction_inspection_correction_reassignment_v1';
+const handoffScope=(s:Scope)=>and(scoped(s),eq(items.itemType,handoffType),sql`${items.data}->>'projectId'=${s.projectId}`);
+const returnType='construction_inspection_proof_return_v1';
+const returnScope=(s:Scope)=>and(scoped(s),eq(items.itemType,returnType),sql`${items.data}->>'projectId'=${s.projectId}`);
+const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
+function returnView(r:Row){
+  const {payload,sha256}=r.data;
+  if(typeof payload!=='string'||typeof sha256!=='string'||hash(payload)!==sha256)throw blocked('The saved proof return could not be verified.');
+  const f=JSON.parse(payload);
+  if(!f||f.projectId!==r.data.projectId||f.correctionId!==r.data.correctionId||f.workerId!==r.data.workerId||f.managerId!==r.createdByUserId)
+    throw blocked('The saved proof return could not be verified.');
+  return {id:r.id,evidenceId:f.evidenceId as string,evidenceVersion:f.evidenceVersion as number,reason:f.reason as string,returnedAt:f.returnedAt as string};
+}

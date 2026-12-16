@@ -1,0 +1,4 @@
+# Private pickup capacity planning
+From the selected service stop, open **Private pickup slot plan**, choose a station, and view its plan. Managers can review up to 16 non-overlapping same-day local windows with whole planned pickup limits (1–200 per window). Use the station's named time zone; the stop stores a local date and start, so a manager explicitly confirms the time zone. The tools compare wall-clock windows and do not compute UTC availability or take reservations.
+
+Review creates an immutable new revision. Saving a paused revision hides its windows from assigned station staff. The manager can inspect the paused draft and explicitly review a resumed revision. No plan is visible as current after edits to the stop, closure or cancellation. This does not select a menu, record an order, reserve a spot, start a kitchen ticket, create an external link, or process payment; a displayed limit is only a staffing/planning input.
