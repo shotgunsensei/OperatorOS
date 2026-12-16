@@ -1,0 +1,9 @@
+# Food Truck: reviewed linked-register cash contribution
+
+This is an internal cash subset of a closed service stop, not whole-stop profit, card revenue or inventory valuation. The existing manual stop actuals remain separate.
+
+An authorized manager can explicitly attach a verified closed register drawer to a closed service stop. There is no date or location inference. A drawer can be allocated to only one stop. A manager can remove an incorrect allocation with an audited reason, then assign it correctly with the current revision. These allocations do not move money or edit closed tills, receipts, ingredients, kitchen events or the stop's notes.
+
+The report compares captured applied cash against persisted final receipt totals and the original closed drawer snapshots. It shows cash after recorded refunds, recipe-deduction coverage separately, and can show cash before taxes/tips plus reviewed direct food, labor and fee costs. Recipe quantities are not monetary costs. Manual sales are never added to register cash. Any refund remains unallocated across merchandise/tax/tips, so its contribution and ex-tax sales are withheld to avoid false accounting. Missing costs, malformed receipts, cash drift, and drawer differences likewise withhold contribution. Complete costs plus balanced linked cash is necessary but not sufficient: a manager must confirm all the stop's cash drawers were accounted for. Changes to links or approved costs require a fresh review; earlier reviews remain immutable. Card revenue, overhead, outside receipts, automatic waste and estimated costs are not part of this report.
+
+Use the ordered release after cash close, refunds, recipe-usage, and workflow records are available. This adds no provider, money transmission, inventory mutation or revaluation. Do not drop the link or review history when retiring the feature.
