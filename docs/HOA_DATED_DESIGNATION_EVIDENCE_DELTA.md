@@ -1,0 +1,7 @@
+# HOA-01 dated primary designation delta
+
+The existing desk shows a single as-of designation and recent full history. This addition compares two explicit past UTC dates for one exact active unit, using the same authoritative private internal ledger and locks. Starting designation, ending designation and exact intervening immutable receipts are redacted of owner/account identity. A transfer on the first day is part of the starting state; a transfer on the ending day appears as a change. Scope max 366 days/100 transitions, no truncated claim. Internal designation is not a legal title assertion.
+
+Occupancy unresolved because v146 has no trusted dated product record. #191 was a one-date access-vs-occupancy audit and #192 was a disposable synthetic proof, neither supplies a legitimate resident roster. No portal grant, owner name, synthetic evidence, vacancy, permissions, notified recipient, legal status, fee or charge is loaded or inferred. No writes or exported reports.
+
+Root opt-in anchor: after existing `registerPropertyOwnershipRoutes(app)` call `mountPropertyOwnershipEvidenceDeltaIfEnabled(app,environment)`. Leave `OPERATOROS_HOA_OWNERSHIP_EVIDENCE_DELTA_ENABLED` unset by default; verifies existing case and ownership schemas, and existing selected timeline advertises only actual mounted access. No shared edits, versions or schema changes; same private authenticated tenant/module fence. Signed test `property-ownership-evidence-delta-http.test.ts`, 390px fixture `property-ownership-evidence-delta.spec.ts`.

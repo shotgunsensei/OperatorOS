@@ -150,27 +150,42 @@ export async function waitForPort(port, host = '127.0.0.1', timeoutMs = 30_000, 
   throw new Error(`Timed out waiting for ${host}:${port}`);
 }
 
-export async function stopChild(child) {
-  if (!child || child.exitCode != null) return;
+function childExited(child) {
+  return child.exitCode != null || child.signalCode != null;
+}
+
+function waitForChildExit(child, graceMs) {
+  if (childExited(child)) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(childExited(child)), graceMs);
+    function finish(exited) {
+      clearTimeout(timer);
+      child.removeListener('exit', onExit);
+      resolve(exited);
+    }
+    child.once('exit', onExit);
+    if (childExited(child)) finish(true);
+  });
+}
+
+export async function stopChild(child, {graceMs = 10_000} = {}) {
+  if (!child || childExited(child)) return;
   if (process.platform === 'win32' && child.pid) {
-    // Windows command shims create a cmd -> pnpm -> node process tree. Killing
-    // only the shim leaves Next/runtime descendants holding inherited pipes and
-    // the release gate never exits. Terminate only the exact spawned tree.
+    // Terminate only the exact spawned tree. The command shim alone can leave
+    // Next/runtime descendants holding the old inherited pipes on Windows.
     spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
       stdio: 'ignore',
       windowsHide: true,
       shell: false,
     });
-    await Promise.race([
-      new Promise(resolve => child.once('exit', resolve)),
-      new Promise(resolve => setTimeout(resolve, 10_000)),
-    ]);
-    return;
+    if (await waitForChildExit(child, graceMs)) return;
+  } else {
+    child.kill('SIGTERM');
+    if (await waitForChildExit(child, graceMs)) return;
   }
-  child.kill('SIGTERM');
-  await Promise.race([
-    new Promise(resolve => child.once('exit', resolve)),
-    new Promise(resolve => setTimeout(resolve, 10_000)),
-  ]);
-  if (child.exitCode == null) child.kill('SIGKILL');
+  if (!childExited(child)) child.kill('SIGKILL');
+  if (!await waitForChildExit(child, graceMs)) {
+    throw new Error('The isolated release test process did not exit after shutdown');
+  }
 }
