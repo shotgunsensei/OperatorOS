@@ -1621,14 +1621,32 @@ test('pet manager reviews a missed group class then issues exactly one uncharged
     row('source','group_class','Leash foundations','completed',{classLabel:'Leash foundations',date:'2027-11-21',startTime:'14:00',duration:45,capacity:4}),
     row('target','group_class','Leash foundations','open',{classLabel:'Leash foundations',date:'2027-11-28',startTime:'14:00',duration:45,capacity:1}),
     row('unrelated','group_class','Rally obstacles','open',{classLabel:'Rally obstacles',date:'2027-11-28',startTime:'16:00',duration:45,capacity:1}),
-    row('missed','class_enrollment','Class reservation','no_show',{classId:'source',petId:'pet'})];
+    row('missed','class_enrollment','Class reservation','no_show',{classId:'source',petId:'pet'}),
+    row('other-pet','pet_profile','Maple','active',{householdId:'house',species:'Dog'}),
+    row('other-source','group_class','Rally obstacles','completed',{classLabel:'Rally obstacles',date:'2027-11-20',startTime:'16:00'}),
+    row('other-missed','class_enrollment','Class reservation','no_show',{classId:'other-source',petId:'other-pet'})];
   await openFixture(page,'pet',records);
   const desk=page.getByLabel('Private class makeup review');
   await desk.getByText('Group class makeups',{exact:true}).click();
   const form=desk.getByRole('form',{name:'Review a makeup seat'});
-  await form.getByLabel('Original missed seat').selectOption('missed');
-  await expect(form.getByRole('option',{name:/Rally obstacles/})).toHaveCount(0);
-  await form.getByLabel('Later matching class').selectOption('target');
+  const observed:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname.endsWith('/industry-operations'))observed.push(request.method());});
+  const search=form.getByRole('searchbox',{name:'Find a missed seat'});
+  await search.fill('  LEASH  2027-11-21  moss ',{timeout:3500});
+  const original=form.getByLabel('Original missed seat'),replacement=form.getByLabel('Later matching class');
+  await expect(original.getByRole('option',{name:/Maple/})).toHaveCount(0);
+  await original.selectOption('missed');
+  await expect(replacement.getByRole('option',{name:/Rally obstacles/})).toHaveCount(0);
+  await replacement.selectOption('target');
+  await search.fill('no-such-makeup');
+  await expect(form.getByText('No other eligible missed seats match.',{exact:true})).toBeVisible();
+  await expect(original).toHaveValue('missed');
+  await expect(replacement).toHaveValue('target');
+  await search.fill('MAPLE');
+  await expect(original.getByRole('option',{name:/Maple/})).toHaveCount(1);
+  await expect(original).toHaveValue('missed');
+  await expect(replacement).toHaveValue('target');
+  expect(observed).toEqual([]);
   await form.getByRole('button',{name:'Save makeup review'}).click();
   const proof=desk.getByRole('article',{name:'Leash foundations makeup'});
   await expect(proof.getByText(/no seat held/)).toBeVisible();

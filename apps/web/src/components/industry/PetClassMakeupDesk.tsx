@@ -16,7 +16,7 @@ const cancellationReasons={pet_unavailable:'Pet unavailable',class_will_not_run:
 const states:Record<string,string>={draft:'Reviewed terms only · no seat held',approved:'Makeup was issued',voided:'Voided review'};
 
 export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:boolean;ready:boolean}){
-  const [selected,setSelected]=useState('');
+  const [selected,setSelected]=useState(''),[search,setSearch]=useState('');
   const [expanded,setExpanded]=useState(false);
   const [release,setRelease]=useState<string|null>(null);
   if(!store.canManage)return null;
@@ -28,15 +28,26 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
     classes.some(session=>session.id===row.data.classId&&session.status==='completed')&&
     !reviews.some(review=>(review.data.sourceEnrollmentId===row.id&&review.status!=='voided')||review.data.enrollmentId===row.id));
   const seat=missed.find(row=>row.id===selected),source=classes.find(row=>row.id===seat?.data.classId);
+  const petNames=new Map(pets.map(pet=>[pet.id,pet.title]));
+  const sessions=new Map(classes.map(session=>[session.id,session]));
+  function seatLabel(item:Store['records'][number]){
+    const session=sessions.get(String(item.data.classId));
+    return [petNames.get(String(item.data.petId))??'Pet',String(session?.data.classLabel??'Class'),String(session?.data.date??'')];
+  }
+  const words=search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const otherMatches=missed.filter(item=>item.id!==seat?.id&&words.every(word=>seatLabel(item).join(' ').toLowerCase().includes(word)));
+  const visible=words.length?(seat?[seat,...otherMatches]:otherMatches):missed;
   const targets=source?classes.filter(row=>row.status==='open'&&String(row.data.date)>String(source.data.date)&&
     ((source.data.seriesId||row.data.seriesId)?Boolean(source.data.seriesId&&source.data.seriesId===row.data.seriesId):
       String(source.data.classLabel).trim().toLowerCase()===String(row.data.classLabel).trim().toLowerCase())):[];
   async function plan(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const form=new FormData(event.currentTarget);
+    if(!canWrite||!ready||store.refreshRequired||!seat)return;
+    const form=new FormData(event.currentTarget),targetClassId=String(form.get('target')??'');
+    if(!targets.some(target=>target.id===targetClassId))return;
     try{
-      await store.create({kind:'class_makeup',title:'Class makeup review',status:'draft',data:{sourceEnrollmentId:selected,
-        targetClassId:String(form.get('target')??''),reason:String(form.get('reason')??'')}});
+      await store.create({kind:'class_makeup',title:'Class makeup review',status:'draft',data:{sourceEnrollmentId:seat.id,
+        targetClassId,reason:String(form.get('reason')??'')}});
       setSelected('');
     }catch{}
   }
@@ -58,11 +69,12 @@ export function PetClassMakeupDesk({store,canWrite,ready}:{store:Store;canWrite:
     <p>Review one replacement for a missed, completed class session. A review does not hold a seat. Approval requires a verified upcoming start; for a standalone class without a time zone, choose a date at least two calendar days ahead (UTC). Normal clearance, capacity and standby order still apply. No charge, package use or message is recorded.</p>
     {missed.length===0&&<p>No unreviewed no-shows from completed classes.</p>}
     {canWrite&&missed.length>0&&<form aria-label="Review a makeup seat" style={styles.fields} onSubmit={event=>void plan(event)}>
-      <label style={styles.label}>Original missed seat<select value={selected} onChange={event=>setSelected(event.target.value)} required style={styles.input}>
-        <option value="">Choose a no-show</option>{missed.map(item=><option key={item.id} value={item.id}>
-          {pets.find(pet=>pet.id===item.data.petId)?.title??'Pet'} · {classes.find(row=>row.id===item.data.classId)?.data.classLabel} · {
-            classes.find(row=>row.id===item.data.classId)?.data.date}</option>)}</select></label>
-      <label style={styles.label}>Later matching class<select key={selected} name="target" required defaultValue="" style={styles.input}>
+      <label style={styles.label}>Find a missed seat<input type="search" placeholder="Pet, class, or date" maxLength={100}
+        value={search} disabled={!ready} onChange={event=>setSearch(event.target.value)} style={{...styles.input,minHeight:44}}/></label>
+      {words.length>0&&!otherMatches.length&&<p role="status">{seat?'No other eligible missed seats match.':'No eligible missed seats match.'}</p>}
+      <label style={styles.label}>Original missed seat<select value={seat?.id??''} onChange={event=>setSelected(event.target.value)} required style={styles.input}>
+        <option value="">Choose a no-show</option>{visible.map(item=><option key={item.id} value={item.id}>{seatLabel(item).join(' · ')}</option>)}</select></label>
+      <label style={styles.label}>Later matching class<select key={seat?.id} name="target" required defaultValue="" style={styles.input}>
         <option value="">Choose a replacement session</option>{targets.map(item=><option key={item.id} value={item.id}>
           {item.data.classLabel} · {item.data.date} at {item.data.startTime}</option>)}</select></label>
       <label style={styles.label}>Reason for makeup<select name="reason" style={styles.input}>
