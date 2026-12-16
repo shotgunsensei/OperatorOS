@@ -84,11 +84,13 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   const [lookup,setLookup]=useState<{query:string;result:'missing'|'ambiguous'|'not_custody'}|
     {query:string;result:'found';id:string;version:number;stage:string}|null>(null);
   const scanner=useRef<HTMLInputElement>(null);
+  const recordsCurrent=()=>ops.canManage&&!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
+  const current=recordsCurrent();
   const stock=ops.records.filter(row=>row.tenantId===tenantId&&row.kind==='stock_item');
   const knownTags=stock.filter(row=>typeof row.data.sku==='string').map(row=>({id:row.id,sku:String(row.data.sku)}));
   function find(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    const query=tag.trim();if(!query)return;
+    const query=tag.trim();if(!query||!recordsCurrent())return;
     const matched=findHandoffTag(knownTags,query);
     if(matched.status!=='unique'){setLookup({query,result:matched.status});return;}
     const item=stock.find(row=>row.id===matched.id);
@@ -114,7 +116,6 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
   for(const list of reviewsByStock.values())list.sort((a,b)=>Number(b.data.reviewNumber)-Number(a.data.reviewNumber));
   const attention=new Map<string,{order:number;reason:string}>();
   const upcoming=new Map<string,{due:string;reason:string}>();
-  const upcomingScoped=!ops.loading&&!ops.error&&!ops.refreshRequired&&getActiveTenantId()===tenantId;
   for(const item of stock){
     if(item.status!=='withdrawn')continue;
     const due=date(item.data.pickupDueOn),noticeOn=date(item.data.noticeSentOn),reference=item.data.noticeReference;
@@ -127,7 +128,7 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
       attention.set(item.id,{order:1,reason:'Original custody evidence changed since the latest internal review.'});
     else if(next&&next<=today)attention.set(item.id,{order:2,reason:next===today?'Internal follow-up due today.':'Internal follow-up overdue.'});
     else if(due<=today)attention.set(item.id,{order:3,reason:due===today?'Original pickup deadline is today.':'Original pickup deadline is overdue.'});
-    else if(upcomingScoped){
+    else if(current){
       const internal=!!next&&next<due;
       const dateToCheck=internal?next:due;
       if(dateToCheck<=weekEnd)upcoming.set(item.id,{due:dateToCheck,
@@ -147,21 +148,27 @@ export default function ConsignmentPickupDesk({tenantId,ops,canEdit,onOpen}:{
     <form aria-label="Find exact pickup tag" style={panel} onSubmit={find}>
       <label>Scan or enter a pickup tag <input ref={scanner} value={tag} required maxLength={48} autoComplete="off" autoCorrect="off"
         autoCapitalize="none" spellCheck={false} enterKeyHint="search" onChange={e=>setTag(e.target.value)}/></label>
-      <button style={buttonStyles.secondary} disabled={!tag.trim()}>Find custody record</button>
+      <button style={buttonStyles.secondary} disabled={!current||!tag.trim()}>Find custody record</button>
       {inLookup&&<button type="button" style={buttonStyles.secondary} onClick={()=>{setTag('');setLookup(null);scanner.current?.focus();}}>Clear pickup tag lookup</button>}
     </form>
-    {notice&&<p role="status">{notice}</p>}
-    <label>Pickup queue view <select value={view} disabled={inLookup} onChange={event=>{setView(event.target.value);setPage(0);}}>
+    {!current&&<>
+      <p role="status">Refresh pickup records before relying on a custody result.</p>
+      <button type="button" style={buttonStyles.secondary}
+        disabled={ops.loading||ops.working||getActiveTenantId()!==tenantId}
+        onClick={ops.reload}>Refresh pickup records</button>
+    </>}
+    {current&&notice&&<p role="status">{notice}</p>}
+    <label>Pickup queue view <select value={view} disabled={!current||inLookup} onChange={event=>{setView(event.target.value);setPage(0);}}>
       <option value="active">Outstanding pickups</option><option value="attention">Needs follow-up today</option><option value="upcoming">Due in the next 7 days</option><option value="completed">Recorded handoffs</option>
     </select></label>
-    {!inLookup&&view==='upcoming'&&<p>{upcomingScoped?
-      'Tomorrow through '+weekEnd+' UTC, ordered by the earlier original pickup deadline or current internal follow-up. Today and overdue items stay in Needs follow-up today.':
-      'Refresh or reselect this shop before reviewing upcoming pickups.'}</p>}
-    {!inLookup&&!queue.length&&!(view==='upcoming'&&!upcomingScoped)&&<p>No custody records in this view.</p>}
-    {(inLookup?(displayed?[displayed]:[]):queue.slice(page*25,(page+1)*25)).map(item=><QueueAction key={item.id} tenantId={tenantId} scanOpened={inLookup}
-      item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={onOpen}
+    {current&&!inLookup&&view==='upcoming'&&<p>
+      {'Tomorrow through '+weekEnd+' UTC, ordered by the earlier original pickup deadline or current internal follow-up. Today and overdue items stay in Needs follow-up today.'}
+    </p>}
+    {current&&!inLookup&&!queue.length&&<p>No custody records in this view.</p>}
+    {current&&(inLookup?(displayed?[displayed]:[]):queue.slice(page*25,(page+1)*25)).map(item=><QueueAction key={item.id} tenantId={tenantId} scanOpened={inLookup}
+      item={item} today={today} maxDate={maxDate} ops={ops} canEdit={canEdit} onOpen={id=>{if(recordsCurrent())onOpen(id);}}
       attention={!inLookup?(view==='attention'?attention.get(item.id)?.reason:view==='upcoming'?upcoming.get(item.id)?.reason:undefined):undefined} reviews={reviewsByStock.get(item.id)??[]}/>)}
-    {!inLookup&&<div>
+    {current&&!inLookup&&<div>
       {page>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>setPage(n=>n-1)}>Previous queue items</button>}{' '}
       {(page+1)*25<queue.length&&<button type="button" style={buttonStyles.secondary} onClick={()=>setPage(n=>n+1)}>Next queue items</button>}
     </div>}
