@@ -3158,3 +3158,40 @@ test('Pet agenda shows seven selected calendar days without mixing workers on a 
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(writes).toEqual([]);
 });
+
+test('Pet agenda finds appointments without a linked staff account before a shift on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const mutations:string[]=[];
+  page.on('request',req=>{if(req.url().includes('/industry-operations')&&req.method()!=='GET')mutations.push(req.method());});
+  await page.clock.setFixedTime(new Date('2027-12-10T12:00:00Z'));
+  const visit=(id:string,title:string,date:string,status:string,fields:Record<string,string>)=>row(id,'service_booking',title,status,
+    {date,startTime:'09:00',duration:30,location:'Studio',...fields});
+  await openFixture(page,'pet',[
+    row('qualification','worker_qualification','Morgan','qualified',{workerId:'linked-worker',effectiveFrom:'2027-01-01',validThrough:'2027-12-31'}),
+    visit('linked','Linked visit','2027-12-10','booked',{workerQualificationId:'qualification',staff:'Morgan'}),
+    visit('named','Name-only walk','2027-12-10','booked',{staff:'Morgan'}),
+    visit('unknown','Unverified assignment','2027-12-10','booked',{workerQualificationId:'missing-qualification'}),
+    visit('linked-soon','Linked pickup','2027-12-11','booked',{workerQualificationId:'qualification'}),
+    visit('archived-no-staff','Cancelled stay','2027-12-11','cancelled',{}),
+    visit('not-assigned','Unassigned visit','2027-12-12','arrived',{}),
+  ]);
+  const agenda=page.getByRole('region',{name:'Visit agenda'});
+  const filter=agenda.getByLabel('Assigned staff filter');
+  await agenda.getByLabel('Agenda date').fill('2027-12-10');
+  await filter.selectOption({label:'No linked staff account'},{timeout:3000});
+  for(const title of ['Name-only walk','Unverified assignment'])await expect(agenda.getByRole('article',{name:title,exact:true})).toBeVisible();
+  await expect(agenda.getByRole('article',{name:'Linked visit',exact:true})).toHaveCount(0);
+  await expect(agenda.getByRole('status')).toHaveText('Name-only, unverified and unassigned visits are shown. This does not confirm staffing.');
+  await expect(agenda.getByRole('button',{name:'Next booked day: 2027-12-11'})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Next booked day: 2027-12-12'}).click();
+  await expect(agenda.getByRole('article',{name:'Unassigned visit',exact:true})).toContainText('Unassigned staff');
+  await expect(filter).toHaveValue('no-linked-account');
+  await agenda.getByRole('button',{name:'Show 7 days'}).click();
+  await expect(agenda.getByRole('status')).toContainText('Showing 2027-12-12 through 2027-12-18');
+  await filter.selectOption({label:'All staff'});
+  await expect(agenda.getByText('This does not confirm staffing.',{exact:false})).toHaveCount(0);
+  await agenda.getByRole('button',{name:'Today',exact:true}).click();
+  await expect(agenda.getByRole('article',{name:'Linked visit',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(mutations).toEqual([]);
+});

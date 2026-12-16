@@ -36,6 +36,7 @@ import { useIndustryRecords } from './useIndustryRecords';
 
 type Row = ReturnType<typeof useIndustryRecords>['records'][number];
 const slug = 'pet-service-manager';
+const noLinkedStaffFilter = 'no-linked-account';
 const css = {
   shell: { display: 'grid', gap: 16 },
   panel: { ...cardStyle, padding: 'clamp(12px, 3vw, 20px)', display: 'grid', gap: 12, alignContent: 'start' },
@@ -292,7 +293,8 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     bookings, store.records.filter(row => row.kind === 'worker_qualification'),
   );
   const selectedStaff = agendaStaff;
-  const staffFilterUnavailable = Boolean(selectedStaff && !agendaStaffLabels.has(selectedStaff));
+  const onlyUnlinkedStaff = selectedStaff === noLinkedStaffFilter;
+  const staffFilterUnavailable = Boolean(selectedStaff && !onlyUnlinkedStaff && !agendaStaffLabels.has(selectedStaff));
   const bookingPetIds = new Set(bookings.map(row => s(row,'petId')));
   const householdNames = new Map(households.map(row => [row.id,row.title]));
   const petChoices = profiles.filter(row => bookingPetIds.has(row.id)).map(row => {
@@ -308,8 +310,12 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
     return {id,label:(petLabelCounts.get(label)??0)>1 ? label + ' (' + ordinal + ')' : label};
   });
   const petFilterUnavailable = Boolean(agendaPet && !petChoices.some(option=>option.id===agendaPet));
-  const matchesAgendaFilters = (row:Row) => (!selectedStaff || staffKey(row)===selectedStaff) &&
-    (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) && (!finishingOnly||row.status==='arrived');
+  const matchesAgendaFilters = (row:Row) => {
+    const assignment = staffKey(row);
+    const matchesStaff = !selectedStaff || (onlyUnlinkedStaff ? !assignment.startsWith('account:') : assignment === selectedStaff);
+    return matchesStaff && (!agendaPet || (!petFilterUnavailable && row.data.petId===agendaPet)) &&
+      (!finishingOnly || row.status==='arrived');
+  };
   const bookedDays = [...new Set(bookings.filter(row => ['booked', 'arrived'].includes(row.status)&&
     matchesAgendaFilters(row)).map(row=>s(row,'date')).filter(value=>/^\d{4}-\d{2}-\d{2}$/.test(value)))].sort();
   const previousBookedDay=bookedDays.filter(value=>value<day).at(-1);
@@ -526,8 +532,9 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
         <h2 style={{ margin: 0 }}>Visit agenda</h2>
         <div style={css.fields}>
           <Field label="Agenda date"><input ref={agendaDateInput} style={css.input} type="date" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); setAgendaRange('day'); }} /></Field>
-          {(staffOptions.length > 0 || staffFilterUnavailable) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
+          {(bookings.length > 0 || selectedStaff) && <Field label="Assigned staff filter"><select style={css.input} value={selectedStaff} onChange={event => setAgendaStaff(event.target.value)}>
             <option value="">All staff</option>
+            <option value={noLinkedStaffFilter}>No linked staff account</option>
             {staffFilterUnavailable && <option value={selectedStaff} disabled>Previously selected staff (no visits)</option>}
             {staffOptions.map(({key,label}) => <option key={key} value={key}>{label}</option>)}
           </select></Field>}
@@ -547,7 +554,10 @@ export default function PetServiceOperations({ tenantId, canWrite }: { tenantId:
             onClick={()=>setFinishingOnly(value=>!value)}>Show check-ins to finish</button>
           <button type="button" style={buttonStyles.secondary} aria-pressed={showRecorded&&!finishingOnly} disabled={finishingOnly} onClick={() => setShowRecorded(value => !value)}>{showRecorded ? 'Records included' : 'Include completed and cancelled'}</button>
         </div>
-        {weekDates.length > 0 && <p role="status" style={css.quiet}>Showing {weekDates[0]} through {weekDates.at(-1)}</p>}
+        {(weekDates.length > 0 || onlyUnlinkedStaff) && <p role="status" style={css.quiet}>
+          {weekDates.length > 0 && <>Showing {weekDates[0]} through {weekDates.at(-1)}{onlyUnlinkedStaff ? '. ' : ''}</>}
+          {onlyUnlinkedStaff && 'Name-only, unverified and unassigned visits are shown. This does not confirm staffing.'}
+        </p>}
         {!store.loading && days.length === 0 && <p style={css.quiet}>No appointments match these agenda filters.</p>}
         {days.map(date => <div style={css.day} key={date}><h3 style={{ margin: 0 }}>{date}</h3>
           {agenda.filter(row => row.data.date === date).map(row => {

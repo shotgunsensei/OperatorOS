@@ -408,3 +408,67 @@ test('390px Church coordinator filters same-name services by their saved locatio
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('390px Church manager triages due blockers and opens the exact service without editing plans',async({page})=>{
+  const slug='church-ops',tenantId='fictional-industry-tenant';
+  const base={tenantId,version:1,updatedAt:'2026-12-06T15:00:00Z'};
+  const service=(id:string,location:string,status='planned')=>({...base,id,title:'Sunday service',kind:'service',status,
+    data:{date:'2026-12-13',time:'09:00',location,handoff:''}});
+  const blocker=(id:string,title:string,serviceId:string,due:string,status='open')=>({...base,id,title,kind:'service_blocker',
+    status,data:{serviceId,due,owner:'Setup crew',detail:'Confidential fixture detail',decision:''}});
+  const records=[
+    service('north','North Hall'),service('south','South Hall'),service('closed','Completed hall','completed'),
+    blocker('door','Door access overdue','north','2026-12-05'),
+    blocker('sound','Sound check today','south','2026-12-06'),
+    blocker('lights','Lighting due this week','south','2026-12-13'),
+    blocker('riser','Staging due later','north','2026-12-14'),
+    blocker('missing','Orphaned blocker','unknown','2026-12-05'),
+    blocker('invalid','Invalid date source','north','2026-02-30'),
+    blocker('resolved','Resolved requirement','south','2026-12-05','resolved'),
+    blocker('held','Completed service blocker','closed','2026-12-05'),
+  ];
+  const requests:string[]=[];
+  let manager=true;
+  await page.clock.setFixedTime(new Date('2026-12-06T15:00:00Z'));
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.hostname!=='industry.invalid')return route.abort();
+    if(url.pathname==='/app/apps/'+slug)return route.fulfill({contentType:'text/html',
+      body:'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>'});
+    if(url.pathname==='/api/modules/'+slug+'/industry-operations'){
+      requests.push(req.method());
+      return route.fulfill({json:{records,nextCursor:null,capabilities:{manager}}});
+    }
+    return route.abort();
+  });
+  await page.goto('http://industry.invalid/app/apps/'+slug);
+  await page.addStyleTag({content:css});await page.addScriptTag({content:js});
+  await page.getByRole('combobox',{name:'Service location',exact:true}).selectOption({label:'North Hall'});
+  await page.getByText('Readiness blocker queue',{exact:true}).click();
+  const queue=page.getByRole('region',{name:'Readiness blocker queue'});
+  await queue.getByLabel('Readiness review date',{exact:true}).fill('2026-12-06');
+  await expect(queue.getByRole('button',{name:/Door access overdue/})).toBeVisible();
+  await expect(queue.getByRole('button',{name:/Sound check today/})).toBeVisible();
+  await expect(queue.getByRole('button',{name:/Lighting due this week/})).toHaveCount(0);
+  for(const text of ['Confidential fixture detail','Orphaned blocker','Invalid date source','Resolved requirement','Completed service blocker'])
+    await expect(queue.getByText(text,{exact:false})).toHaveCount(0);
+  const range=queue.getByRole('combobox',{name:'Blockers due',exact:true});
+  await range.selectOption('week');
+  await expect(queue.getByRole('button',{name:/Lighting due this week/})).toBeVisible();
+  await expect(queue.getByRole('button',{name:/Staging due later/})).toHaveCount(0);
+  await range.selectOption('current');
+  await queue.getByRole('button',{name:/Sound check today.*South Hall/}).click();
+  const desk=page.getByRole('region',{name:'Coverage and handoff'});
+  const blockerCard=desk.getByRole('article',{name:'Sound check today',exact:true});
+  await expect(blockerCard.getByRole('heading',{name:'Sound check today',exact:true})).toBeFocused();
+  await expect(desk).toContainText('South Hall');
+  await expect(desk.getByRole('article',{name:'Door access overdue'})).toHaveCount(0);
+  await expect(blockerCard.getByRole('textbox',{name:'Decision note'})).toBeEmpty();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(requests).toEqual(['GET']);
+  manager=false;
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await expect(page.getByText('Readiness blocker queue',{exact:true})).toHaveCount(0);
+  await expect.poll(()=>requests).toEqual(['GET','GET']);
+});
