@@ -1,16 +1,30 @@
 'use client';
 
-import type { FormEvent } from 'react';
+import {useEffect,useRef,type FormEvent} from 'react';
+import {getActiveTenantId} from '@/lib/auth';
+import type {ChurchBlockerTarget} from './ChurchReadinessQueue';
 import { downloadFieldReport, churchAfterActionHandoff } from './field-service-reports';
 import type { IndustryRecord, useIndustryRecords } from './useIndustryRecords';
 
 type Workflow=ReturnType<typeof useIndustryRecords>;
 type Props={
-  service:IndustryRecord;records:IndustryRecord[];disabled:boolean;canWrite:boolean;canManage:boolean;
+  service:IndustryRecord;records:IndustryRecord[];disabled:boolean;canWrite:boolean;canManage:boolean;target?:ChurchBlockerTarget|null;
   create:Workflow['create'];update:Workflow['update'];run:(action:()=>Promise<unknown>,success?:()=>void)=>Promise<unknown>;
 };
-export default function ChurchReadiness({service,records,disabled,canWrite,canManage,create,update,run}:Props) {
+export default function ChurchReadiness({service,records,disabled,canWrite,canManage,create,update,run,target}:Props) {
   const blockers=records.filter(row=>row.kind==='service_blocker'&&row.data.serviceId===service.id);
+  const panel=useRef<HTMLDetailsElement>(null),destination=useRef<HTMLHeadingElement>(null);
+  const focused=useRef<ChurchBlockerTarget|null>(null);
+  const exact=!!target&&canManage&&!disabled&&service.tenantId===target.tenantId&&service.id===target.serviceId&&
+    service.status==='planned'&&service.version===target.serviceVersion&&getActiveTenantId()===target.tenantId&&
+    blockers.some(row=>row.tenantId===target.tenantId&&row.id===target.blockerId&&row.version===target.blockerVersion&&row.status==='open');
+  useEffect(()=>{
+    if(target&&target!==focused.current&&exact&&panel.current&&destination.current){
+      focused.current=target;
+      panel.current.open=true;
+      destination.current.focus();
+    }
+  },[target,exact]);
   const packets=records.filter(row=>row.kind==='service_after_action'&&row.data.serviceId===service.id);
   const field=(f:FormData,key:string)=>String(f.get(key)??'');
   function onAdd(event:FormEvent<HTMLFormElement>,kind:'service_blocker'|'service_after_action') {
@@ -20,11 +34,11 @@ export default function ChurchReadiness({service,records,disabled,canWrite,canMa
       : {serviceId:service.id,summary:field(f,'summary'),followUp:field(f,'followUp')};
     void run(()=>create({kind:kind,title:field(f,'title'),status:kind==='service_blocker'?'open':'recorded',data}),()=>form.reset());
   }
-  return <details>
+  return <details ref={panel}>
     <summary>Readiness and after-action ({blockers.filter(row=>row.status==='open').length} open blockers)</summary>
     <p>Open blockers prevent recording the service as held. A workspace manager can sign an exception instead of marking a blocker resolved.</p>
     {blockers.map(row=><article key={row.id+'-'+row.version} aria-label={row.title}>
-      <h4>{row.title}</h4><p>{String(row.data.owner)} · due <time>{String(row.data.due)}</time> · {row.status==='exception'?'Manager exception signed':row.status}</p>
+      <h4 ref={exact&&target?.blockerId===row.id?destination:undefined} tabIndex={-1}>{row.title}</h4><p>{String(row.data.owner)} · due <time>{String(row.data.due)}</time> · {row.status==='exception'?'Manager exception signed':row.status}</p>
       <p style={{whiteSpace:'pre-wrap'}}>{String(row.data.detail)}</p>
       {row.status!=='open'&&<p style={{whiteSpace:'pre-wrap'}}><strong>Locked decision:</strong> {String(row.data.decision)}</p>}
       {canWrite&&service.status==='planned'&&row.status==='open'&&<form onSubmit={e=>{

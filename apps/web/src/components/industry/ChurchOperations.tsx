@@ -14,6 +14,7 @@ import ChurchRosterImport from './ChurchRosterImport';
 import { ChurchRoleBrief, ChurchVolunteerAccountLinks } from './ChurchVolunteerSelf';
 import ChurchResources from './ChurchResources';
 import ChurchReadiness from './ChurchReadiness';
+import ChurchReadinessQueue,{type ChurchBlockerTarget} from './ChurchReadinessQueue';
 import ChurchAdultServiceDoor from './ChurchAdultServiceDoor';
 import ChurchNoShowReview from './ChurchNoShowReview';
 import { ManagerSubstitutionOffer } from './ChurchSubstitutionOffer';
@@ -49,6 +50,7 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
   const [mode, setMode] = useState<'upcoming' | 'attention' | 'all'>('upcoming');
   const [serviceLocation,setServiceLocation]=useState('');
   const [serviceId, setServiceId] = useState('');
+  const [blockerJump,setBlockerJump]=useState<ChurchBlockerTarget|null>(null);
   const [replacementJump,setReplacementJump]=useState<{tenantId:string;roleId:string;roleVersion:number;serviceVersion:number;requestId:string;reviewedVacancy?:true}|null>(null);
   const [shortlistReceipt,setShortlistReceipt]=useState<{slot:string;receiptId:string}|null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
@@ -329,12 +331,22 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
         <label>Team handoff <textarea name="handoff" maxLength={600} /></label>
         <button type="submit" style={buttonStyles.primary} disabled={disabled}>Save service plan</button>
       </form>}
+      {canManage&&<ChurchReadinessQueue key={tenantId+':readiness-blockers'} tenantId={tenantId} records={records} today={today}
+        disabled={disabled||!!error} onOpen={target=>{
+          if(disabled||error||target.tenantId!==tenantId||getActiveTenantId()!==tenantId)return;
+          const exactService=records.find(row=>row.tenantId===tenantId&&row.id===target.serviceId&&row.kind==='service'&&
+            row.status==='planned'&&row.version===target.serviceVersion);
+          const exactBlocker=records.find(row=>row.tenantId===tenantId&&row.id===target.blockerId&&row.kind==='service_blocker'&&
+            row.status==='open'&&row.data.serviceId===target.serviceId&&row.version===target.blockerVersion);
+          if(!exactService||!exactBlocker)return;
+          setServiceLocation('');setMode('upcoming');setServiceId(target.serviceId);setReplacementJump(null);setBlockerJump(target);
+        }}/>}
       {canWrite&&canManage&&<ChurchServiceFollowupQueue key={tenantId} tenantId={tenantId} disabled={disabled||!!error}/>}
       <div style={tiles}>
         <section style={pane} aria-label="Service schedule">
           <h3>Service schedule</h3>
           {visibleServices.length === 0 ? <p>{loading ? 'Loading schedule…' : 'No service plans in this view.'}</p> : visibleServices.map(entry => <article key={entry.id} style={{ marginBlock: space.sm }}>
-            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => {setReplacementJump(null);setServiceId(entry.id);}}>
+            <button type="button" style={buttonStyles.secondary} aria-pressed={entry.id === selected?.id} onClick={() => {setReplacementJump(null);setBlockerJump(null);setServiceId(entry.id);}}>
               {String(entry.data.date)} · {String(entry.data.time)} · {entry.title}
             </button>
             <p style={muted}>{String(entry.data.location)} · {entry.status}</p>
@@ -359,7 +371,8 @@ export default function ChurchOperations({ tenantId, canWrite }: { tenantId: str
             requestAnimationFrame(()=>document.getElementById('church-service-plan-form')?.focus());
           }}>Use as starting point</button>}
           <ChurchReadiness service={selected} records={records} canWrite={canWrite} canManage={canManage}
-            disabled={disabled||!!error} create={create} update={update} run={handle}/>
+            disabled={disabled||!!error} create={create} update={update} run={handle}
+            target={canManage&&blockerJump?.tenantId===tenantId&&blockerJump.serviceId===selected.id?blockerJump:null}/>
           {canWrite&&canManage&&<ChurchAdultAttendance key={selected.id} service={selected} records={records}
             disabled={disabled||!!error} create={create} run={handle}/>}
           {canWrite&&canManage&&selected.status==='completed'&&<ChurchStaffingCloseout key={tenantId+':'+selected.id+':'+selected.version}
