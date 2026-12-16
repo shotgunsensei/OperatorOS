@@ -77,7 +77,7 @@ const proofGroupIndex = process.argv.indexOf('--proof-group');
 const nativeProof = suite === 'industry-native-proof-group' && proofGroupIndex >= 0
   ? nativeProofGroup(process.argv[proofGroupIndex + 1]) : null;
 if (suite === 'industry-native-proof-group' && (!nativeProof || !/^[a-f0-9]{32}$/.test(browserEnv.OPERATOROS_NATIVE_PROOF_RUN ?? '') ||
-    !new RegExp('^/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_[12]$').test(new URL(browserEnv.DATABASE_URL).pathname))) {
+    new URL(browserEnv.DATABASE_URL).pathname !== '/operatoros_native_test_' + browserEnv.OPERATOROS_NATIVE_PROOF_RUN + '_' + nativeProof.ordinal)) {
   throw new Error('Native proof group requires its own fresh disposable database');
 }
 
@@ -214,6 +214,7 @@ try {
       'e2e/church-volunteer-substitution-offer-phone.spec.ts',
       'e2e/church-group-calendar-exact-host.spec.ts',
       'e2e/church-no-show.spec.ts',
+      'e2e/church-newcomer-intake.spec.ts',
       'e2e/church-adult-service-door.spec.ts',
       'e2e/church-staffing-closeout-followup.spec.ts',
       'e2e/church-volunteer-role-brief.spec.ts',

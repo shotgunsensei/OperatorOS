@@ -168,6 +168,7 @@ test('390px manager records a performed inspection from the exact overdue review
  await save.click();
  await expect(queue.getByRole('alert')).toContainText('Could not confirm whether the inspection was recorded');
  await expect(refresh).toBeDisabled();
+ await expect(queue.getByLabel('Show overdue reviews')).toBeDisabled();
  await queue.getByRole('button',{name:'Retry the same inspection observation'}).click();
  await expect(queue.getByText('Inspection for 2026-02-10 recorded. Current next inspection due 2026-02-24 UTC.')).toBeVisible();
  await expect(queue.getByLabel('Actual inspection observation')).toHaveCount(0);
@@ -203,4 +204,57 @@ test('390px HOA follow-up refuses an acknowledgement for a different occurrence'
  await page.getByRole('button',{name:'Refresh review'}).click();
  await expect(page.getByLabel('Reason for missed inspection')).toHaveValue('');
  expect([reads,puts]).toEqual([2,1]);
+});
+
+test('390px manager separates unset follow-ups from due reviews without rereading or closing an open inspection',async({page,context})=>{
+ await page.setViewportSize({width:390,height:844});
+ const unitId=randomUUID(),secondPlan=randomUUID(),asOf='2026-02-12',dueOn='2026-02-10';
+ const calls:string[]=[];
+ let denied=false;
+ await installBundle(context,({path,method,query})=>{
+  calls.push(method+' '+path);
+  expect(method).toBe('GET');
+  if(path==='/missed-exceptions/queue'){
+   if(denied)return {status:403};
+   return {status:200,body:{asOf,hasMore:true,items:[
+    {planId,unitId,unitLabel:'Unit A',assetLabel:'Gate latch',dueOn,reviewDue:null},
+    {planId:secondPlan,unitId:randomUUID(),unitLabel:'Unit B',assetLabel:'Sidewalk lights',dueOn,reviewDue:asOf},
+   ]}};
+  }
+  if(path===''){
+   expect(Object.fromEntries(query)).toEqual({unitId,dueOn,asOf,reviewDue:'none'});
+   return {status:200,body:{currentDue:dueOn,today:asOf,exceptions:[]}};
+  }
+  return {status:404};
+ },'queue');
+ await page.goto(origin+'/portal');
+ const queue=page.getByRole('region',{name:'Cross-unit missed inspection queue'});
+ const filter=queue.getByLabel('Show overdue reviews');
+ const gate=queue.getByRole('button',{name:'Open review for Gate latch, Unit A',exact:true});
+ const lights=queue.getByRole('button',{name:'Open review for Sidewalk lights, Unit B',exact:true});
+ await expect(gate).toBeVisible();
+ await expect(lights).toBeVisible();
+ await expect(filter).toHaveValue('all');
+ await filter.focus();
+ await page.keyboard.press('ArrowDown');
+ await expect(filter).toHaveValue('unset');
+ await expect(gate).toBeVisible();
+ await expect(lights).toHaveCount(0);
+ expect(calls).toEqual(['GET /missed-exceptions/queue']);
+ await gate.click();
+ const reason=queue.getByLabel('Reason for missed inspection');
+ await reason.fill('Keep this draft observation when the list is filtered.');
+ await filter.selectOption('scheduled');
+ await expect(lights).toBeVisible();
+ await expect(gate).toHaveCount(0);
+ await expect(reason).toHaveValue('Keep this draft observation when the list is filtered.');
+ await expect(queue.getByText('Your open inspection is outside this filter.')).toBeVisible();
+ await expect(queue.getByText(/first 50 actionable rows/)).toBeVisible();
+ expect(calls).toEqual(['GET /missed-exceptions/queue','GET ']);
+ denied=true;
+ await queue.getByRole('button',{name:'Refresh overdue reviews'}).click();
+ await expect(queue.getByRole('alert')).toContainText('Current HOA manager access is required.');
+ await expect(filter).toHaveCount(0);
+ await expect(reason).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

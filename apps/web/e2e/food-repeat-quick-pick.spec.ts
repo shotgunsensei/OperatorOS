@@ -2,6 +2,8 @@ import {expect,test} from '@playwright/test';
 import {build} from 'esbuild';
 import {resolve} from 'node:path';
 
+test.use({hasTouch:true});
+
 test('390px cashier repeats a simple marked item directly from the draft without bypassing item choices',async({page})=>{
   const web=resolve(import.meta.dirname,'..'),origin='http://127.0.0.1:41996';
   const tenant='synthetic-quick-repeat',station='station',drawer='drawer';
@@ -60,15 +62,24 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await quick.fill('7');await quick.press('Enter');
   const repeat=draft.getByRole('button',{name:'Add one more Sweet tea',exact:true});
   await expect(repeat).toBeEnabled({timeout:2500});
+  await quick.fill('wrap');
   await repeat.click();
   await expect(repeat).toBeFocused();
+  await expect(quick).toHaveValue('wrap');
   await expect(draft.getByRole('button',{name:/Remove Sweet tea/})).toHaveCount(2);
   await expect(repeat).toHaveCount(1);
   await page.screenshot({path:test.info().outputPath('draft-repeat-390px.png')});
-  await quick.fill('8');await quick.press('Enter');
+  await quick.fill('wrap');
+  const wrapTile=menuTiles.getByRole('button',{name:/Quick pick 8.*Wrap/});
+  await wrapTile.tap();
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
+  await expect(quick).toHaveValue('wrap');
+  await page.getByRole('button',{name:'Cancel',exact:true}).tap();
+  await expect(quick).toHaveValue('wrap');
+  await expect(draft.getByRole('button',{name:/Remove Wrap/})).toHaveCount(0);
+  await wrapTile.tap();
   await expect(draft.getByRole('button',{name:'Hold ticket',exact:true})).toBeDisabled({timeout:2000});
-  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeDisabled();
+  await expect(wrapTile).toBeDisabled();
   await expect(repeat).toBeDisabled();
   expect(held).toBeUndefined();
   const add=page.getByRole('button',{name:'Add to ticket',exact:true});
@@ -80,6 +91,8 @@ test('390px cashier repeats a simple marked item directly from the draft without
   await expect(add).toHaveAccessibleDescription('');
   expect(await add.evaluate(button=>getComputedStyle(button).backgroundColor)).not.toBe(disabledColor);
   await add.click();
+  await expect(quick).toHaveValue('',{timeout:2500});
+  await expect(menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/})).toBeVisible();
   await expect(draft.getByRole('button',{name:'Add one more Wrap',exact:true})).toHaveCount(0);
   expect(held).toBeUndefined();
   soldOut=true;await page.clock.runFor(15_050);
@@ -94,8 +107,11 @@ test('390px cashier repeats a simple marked item directly from the draft without
   }))});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
 
-  await quick.fill('7');await quick.press('Enter');
-  await menuTiles.getByRole('button',{name:/Quick pick 8.*Wrap/}).click();
+  await quick.fill('tea');
+  await menuTiles.getByRole('button',{name:/Quick pick 7.*Sweet tea/}).tap();
+  await expect(quick).toHaveValue('');
+  await expect(marks).toHaveAttribute('aria-pressed','true');
+  await wrapTile.tap();
   await expect(page.getByText('Allergy note: Contains wheat')).toBeVisible();
   menuId='menu-two';await page.clock.runFor(15_050);
   await expect(draft.getByText(/The menu changed/)).toBeVisible();

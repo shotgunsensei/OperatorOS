@@ -1,12 +1,18 @@
 'use client';
 import Link from 'next/link';
-import { useEffect,useRef,useState,type FormEvent } from 'react';
+import { useEffect,useId,useRef,useState,type FormEvent } from 'react';
 import { getActiveTenantId } from '@/lib/auth';
 import type { IndustryRecord,useIndustryRecords } from './useIndustryRecords';
 
 type W=ReturnType<typeof useIndustryRecords>;
 const base='/api/modules/church-ops/industry-operations/newcomer-followups';
 type Task={id:string;reference:string;alias:string|null;version:number;status:string;visitDate:string;due:string;contact:string};
+type DueFilter='all'|'overdue'|'today';
+function exactDate(value:string):boolean{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const parsed=new Date(value+'T00:00:00Z');
+  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
+}
 async function api<T>(tenant:string,path:string,body?:unknown):Promise<T>{
   if(getActiveTenantId()!==tenant)throw new Error('Select the same organization again.');
   const response=await fetch(base+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -107,11 +113,13 @@ export default function ChurchNewcomerOwner(){
   const [tenant,setTenant]=useState(''),[rows,setRows]=useState<Task[]|null>(null);
   const [working,setWorking]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
   const [review,setReview]=useState<{row:Task;action:'acknowledge'|'complete'}|null>(null);
+  const [filter,setFilter]=useState<DueFilter>('all'),[loadedOn,setLoadedOn]=useState('');
+  const filterId=useId();
   const busy=useRef(false);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!=='activeTenantId')return;
-      setTenant('');setRows(null);setReview(null);setMessage('');setError('Organization changed. Load follow-ups again.');
+      setTenant('');setRows(null);setReview(null);setFilter('all');setLoadedOn('');setMessage('');setError('Organization changed. Load follow-ups again.');
     };
     window.addEventListener('storage',changed);
     return ()=>window.removeEventListener('storage',changed);
@@ -127,15 +135,27 @@ export default function ChurchNewcomerOwner(){
     const active=getActiveTenantId();setRows(null);
     if(!active)throw new Error('Sign in and select your organization first.');
     const result=await api<{tasks:Task[]}>(active,'');
+    if(active!==tenant)setFilter('all');
+    setLoadedOn(new Date().toISOString().slice(0,10));
     setTenant(active);setRows(result.tasks);
   }
+  const visibleRows=filter==='all'?rows:rows?.filter(row=>{
+    if(!loadedOn||!['assigned','acknowledged'].includes(row.status)||!exactDate(row.due))return false;
+    return filter==='overdue'?row.due<loadedOn:row.due===loadedOn;
+  });
   return <main style={{maxWidth:'42rem',padding:'1rem',margin:'auto'}}>
     <h1>My newcomer follow-ups</h1>
     <p>These tasks are for internal review only. Do not contact anyone from this record.</p>
     <button type="button" disabled={working||!!review} onClick={()=>void run(load)}>Load my newcomer tasks</button>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {rows?.length===0&&<p>No newcomer tasks are assigned to this account.</p>}
-    {rows?.map(row=><article key={row.id} aria-label={row.reference}>
+    {!!rows?.length&&<div><label htmlFor={filterId}>Show follow-ups </label><select id={filterId} value={filter} disabled={working||!!review} onChange={event=>{
+      const value=event.currentTarget.value;
+      if(value==='all'||value==='overdue'||value==='today')setFilter(value);
+    }}><option value="all">All loaded tasks</option><option value="overdue">Overdue and open</option><option value="today">Due today and open</option></select></div>}
+    {!!rows?.length&&filter!=='all'&&<p>Using the UTC date when tasks were loaded: {loadedOn}.</p>}
+    {!!rows?.length&&filter!=='all'&&visibleRows?.length===0&&<p>No loaded open tasks match this date filter.</p>}
+    {visibleRows?.map(row=><article key={row.id} aria-label={row.reference}>
       <h2>{row.reference}{row.alias?' · '+row.alias:''}</h2>
       <p>Intake {row.visitDate} · Due {row.due} · {row.status}</p>
       <p>{row.contact==='opted-out'?'Explicit opt-out: do not contact.':'No outreach permission recorded.'}</p>
