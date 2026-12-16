@@ -1598,7 +1598,14 @@ test('consignment and property workflows persist, reject tenant crossover and pr
     const retainedWitnesses=await call('GET',witnessPath);
     assert.equal(retainedWitnesses.statusCode,200,retainedWitnesses.body);
     assert.equal(retainedWitnesses.headers['cache-control'],'private, no-store');
-    const witnessLines=retainedWitnesses.json().lines;
+    const {lines:witnessLines,nextOffset,...witnessPin}=retainedWitnesses.json();
+    assert.deepEqual(witnessPin,{statementId:payout.close.id,version:payout.close.version,sourceDigest:payout.close.data.sourceDigest,
+      periodThrough:payout.close.data.periodThrough,consignorId:payout.close.data.consignorId,offset:0});
+    assert.equal(nextOffset,null);
+    const laterWitnesses=await call('GET',witnessPath+'&offset=25');
+    assert.equal(laterWitnesses.statusCode,200,laterWitnesses.body);
+    assert.deepEqual(laterWitnesses.json(),{...witnessPin,offset:25,lines:[],nextOffset:null});
+    assert.equal((await call('GET',inventory+'/settlement-witnesses/'+payout.close.id+'?version='+(payout.close.version+1))).statusCode,409);
     assert.deepEqual(witnessLines.map((line:{status:string})=>line.status),['batch_matched','batch_matched']);
     const lampWitness=witnessLines.find((line:{itemId:string})=>line.itemId===payout.p1.id);
     assert.equal(lampWitness.expectedShareCents,603);

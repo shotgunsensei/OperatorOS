@@ -97,7 +97,7 @@ export function registerConsignmentSettlementWitnesses(app:FastifyInstance,hasMa
         const assessed=settlementWitnessResult(r,statementId,periodThrough,today,witness,worksheetMap.get(String(witness?.data.worksheetId)));
         return assessed?[assessed]:[];
       }).sort((a,b)=>Number(a.status==='batch_matched')-Number(b.status==='batch_matched'));
-      return {ok:true as const,body:{periodThrough,consignorId,lines:all.slice(offset,offset+pageSize),
+      return {ok:true as const,body:{statementId,version:archive.version,sourceDigest,periodThrough,consignorId,offset,lines:all.slice(offset,offset+pageSize),
         nextOffset:all.length>offset+pageSize?offset+pageSize:null}};
     },{isolationLevel:'repeatable read',accessMode:'read only'});
     if(!loaded.ok)return reply.code(loaded.code).send({error:loaded.error});

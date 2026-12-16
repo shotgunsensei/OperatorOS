@@ -14,6 +14,7 @@ test.beforeAll(async()=>{
 type Row={id:string;kind:string;title:string;status:string;data:Record<string,unknown>;tenantId:string;updatedAt:string;version:number};
 const row=(id:string,kind:string,title:string,status:string,data:Record<string,unknown>):Row=>({id,kind,title,status,data,tenantId:'tenant-fixture',version:1,updatedAt:'2026-12-06T08:00:00Z'});
 async function start(page:Page,path:string,rows:Row[],manager=true){
+ let witnessReads=0;
  let agingReads=0;
  let drawerFixture:{id:string;shiftOn:string;openingCents:number}|null=null;
  let drawerCloseFixture:Record<string,unknown>|null=null;
@@ -102,7 +103,10 @@ async function start(page:Page,path:string,rows:Row[],manager=true){
   if(u.pathname.endsWith('/industry-operations/settlement-witnesses/witness-archive')){
     expect(r.request().headers()['x-tenant-id']).toBe('tenant-fixture');
     expect(u.searchParams.get('version')).toBe('1');
-    return r.fulfill({json:{periodThrough:'2026-11-30',consignorId:'witness-party',nextOffset:null,lines:[
+    const invalid=path==='witness-wrong-source'?witnessReads++:-1;
+    return r.fulfill({json:{statementId:invalid===0?'other-archive':'witness-archive',version:1,offset:invalid===3?25:0,
+      sourceDigest:(invalid===1?'b':'a').repeat(64),periodThrough:'2026-11-30',
+      consignorId:invalid===2?'other-party':'witness-party',nextOffset:null,lines:[
       {itemId:'delayed-1',title:'Manual stool',sku:'STOOL-1',saleOn:'2026-11-02',status:'manual_only',
         expectedShareCents:1205,on:'2026-12-01',reference:'SYNTH-MANUAL-REF',source:null},
       {itemId:'reported-1',title:'Original lamp',sku:'LAMP-1',saleOn:'2026-11-03',status:'batch_matched',
@@ -509,7 +513,7 @@ test('manager traces a settled line to its original worksheet and separates manu
  await page.setViewportSize({width:390,height:844});
  const party='witness-party',archive='witness-archive',worksheet='witness-worksheet';
  const rows=[row(party,'consignor','Witness consignor','active',{reference:'SYNTH-PARTY'}),
-  row(archive,'period_statement','Closed native archive','closed',{month:'2026-11',consignorId:party,consignorTitle:'Witness consignor',closingCents:603}),
+  row(archive,'period_statement','Closed native archive','closed',{month:'2026-11',periodThrough:'2026-11-30',sourceDigest:'a'.repeat(64),consignorId:party,consignorTitle:'Witness consignor',closingCents:603}),
   row(worksheet,'payout_worksheet','Original worksheet','draft',{consignorId:party,consignorTitle:'Witness consignor',
     month:'2026-11',statementId:archive,totalCents:603,worksheetLines:JSON.stringify([{id:'reported-1',sku:'LAMP-1',title:'Original lamp',consignorCents:603}])}),
   row('witness-receipt','recorded_batch_payout','Recorded outside payout','recorded',{consignorId:party,worksheetId:worksheet,
@@ -527,6 +531,30 @@ test('manager traces a settled line to its original worksheet and separates manu
  const existing=page.getByRole('region',{name:'External payout worksheets'});
  await expect(existing.getByText(/external reference SYNTH-BATCH-REF/)).toBeVisible();
  expect(rows).toHaveLength(4);
+});
+test('390px rejects settlement witnesses for the wrong statement, digest, consignor, or page',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const rows=[row('witness-archive','period_statement','Closed native archive','closed',{
+   month:'2026-11',periodThrough:'2026-11-30',sourceDigest:'a'.repeat(64),consignorId:'witness-party',consignorTitle:'Witness consignor',closingCents:603})];
+ const methods:string[]=[];
+ page.on('request',req=>{if(new URL(req.url()).pathname.includes('/settlement-witnesses/'))methods.push(req.method());});
+ await start(page,'witness-wrong-source',rows);
+ await page.getByRole('button',{name:'Payable proof',exact:true}).click();
+ await page.getByText('Trace settlement witnesses by item',{exact:true}).click();
+ const form=page.getByRole('form',{name:'Choose settlement witness period'});
+ await form.getByLabel('Closed statement for witness review').selectOption('witness-archive');
+ const load=form.getByRole('button',{name:'Find original settlement witnesses'});
+ const proof=page.getByRole('region',{name:'Original settlement witnesses'});
+ for(let i=0;i<4;i++){
+   await load.click();
+   await expect(page.getByRole('alert')).toContainText('Witness evidence did not match');
+   await expect(proof).toHaveCount(0);
+   await expect(page.getByRole('button',{name:'Open original payout worksheet'})).toHaveCount(0);
+ }
+ await load.click();
+ await expect(proof.getByText('Exact original witness line: $6.03',{exact:true})).toBeVisible();
+ expect(methods).toEqual(['GET','GET','GET','GET','GET']);
+ expect(rows).toHaveLength(1);
 });
 test('manager compares selected and remaining unpaid shares without recording a payout on a phone',async({page})=>{
  await page.setViewportSize({width:390,height:844});

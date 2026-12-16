@@ -17,27 +17,59 @@ const statuses={
 };
 type Line={itemId:string;title:string;sku:string|null;saleOn:string|null;status:keyof typeof statuses;
   expectedShareCents:number|null;on:string|null;reference:string|null;source:null|{receiptId:string;worksheetId:string;shareCents:number}};
-type Result={periodThrough:string;consignorId:string;lines:Line[];nextOffset:number|null};
+type Pin={statementId:string;version:number;sourceDigest:string;periodThrough:string;consignorId:string};
+type Result=Pin&{offset:number;lines:Line[];nextOffset:number|null};
+function archivePin(row:IndustryRecord){
+  const {sourceDigest,periodThrough,consignorId}=row.data;
+  if(typeof sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(sourceDigest)||typeof periodThrough!=='string'||
+    !/^\d{4}-\d{2}-\d{2}$/.test(periodThrough)||typeof consignorId!=='string'||!consignorId)return null;
+  return {statementId:row.id,version:row.version,sourceDigest,periodThrough,consignorId};
+}
+function matches(value:Result|null,pin:Pin,offset:number):value is Result{
+  if(!value||value.statementId!==pin.statementId||value.version!==pin.version||value.sourceDigest!==pin.sourceDigest||
+    value.consignorId!==pin.consignorId||value.periodThrough!==pin.periodThrough||value.offset!==offset||
+    !Array.isArray(value.lines)||value.lines.length>25||
+    (value.nextOffset!==null&&(value.nextOffset!==offset+25||value.nextOffset>=1600||value.lines.length!==25)))return false;
+  const seen=new Set<string>();
+  for(const line of value.lines){
+    if(!line||typeof line.itemId!=='string'||!line.itemId||seen.has(line.itemId)||!Object.hasOwn(statuses,line.status)||
+      typeof line.title!=='string'||(line.sku!==null&&typeof line.sku!=='string')||
+      (line.expectedShareCents!==null&&(!Number.isSafeInteger(line.expectedShareCents)||line.expectedShareCents<0))||
+      (line.on!==null&&typeof line.on!=='string')||(line.reference!==null&&typeof line.reference!=='string'))return false;
+    const linked=line.status==='batch_matched'||line.status==='different_period';
+    if(linked?(!line.source||typeof line.source.worksheetId!=='string'||!line.source.worksheetId||
+       typeof line.source.receiptId!=='string'||!line.source.receiptId||!Number.isSafeInteger(line.source.shareCents)||
+       line.source.shareCents<1||line.source.shareCents!==line.expectedShareCents):line.source!==null)return false;
+    seen.add(line.itemId);
+  }
+  return true;
+}
 export type GoToWorksheet=(consignorId:string,worksheetId:string)=>void;
 export default function ConsignmentSettlementWitnesses({tenantId,statements,onOpenWorksheet}:{
   tenantId:string;statements:IndustryRecord[];onOpenWorksheet:GoToWorksheet;
 }){
-  const [selected,setSelected]=useState(''),[result,setResult]=useState<Result|null>(null),[error,setError]=useState('');
+  const [selected,setSelected]=useState(''),[stored,setResult]=useState<Result|null>(null),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[offset,setOffset]=useState(0);
   const controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
-  const source=statements.find(row=>row.id===selected);
+  const source=statements.find(row=>row.id===selected&&row.tenantId===tenantId&&row.status==='closed');
+  const pin=source?archivePin(source):null;
+  const key=JSON.stringify([tenantId,pin]);
+  const currentKey=useRef(key);currentKey.current=key;
+  const result=pin&&matches(stored,pin,offset)?stored:null;
   async function read(page:number){
     if(!source)return;
+    if(!pin){setResult(null);setError('This archive has no exact source evidence. Reload the closed statement.');return;}
     const ctl=new AbortController();controller.current?.abort();controller.current=ctl;setBusy(true);setError('');setResult(null);
     try{
       if(getActiveTenantId()!==tenantId)throw new Error('Reselect the shop before reviewing settlement witnesses.');
       const res=await fetch('/api/modules/consignment/industry-operations/settlement-witnesses/'+encodeURIComponent(source.id)+
         '?version='+source.version+'&offset='+page,{headers:{'X-Tenant-Id':tenantId},credentials:'same-origin',cache:'no-store',signal:ctl.signal});
       const data=await res.json();
-      if(ctl.signal.aborted)return;
+      if(ctl.signal.aborted||currentKey.current!==key)return;
       if(getActiveTenantId()!==tenantId)throw new Error('Shop changed. Reopen the review.');
       if(!res.ok)throw new Error(typeof data.error==='string'?data.error:'Could not read retained witnesses.');
+      if(!matches(data,pin,page))throw new Error('Witness evidence did not match the selected archive and page. Reload the same statement.');
       setResult(data);setOffset(page);
     }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not read retained witnesses.');}
     finally{if(!ctl.signal.aborted)setBusy(false);}
@@ -50,7 +82,7 @@ export default function ConsignmentSettlementWitnesses({tenantId,statements,onOp
       <label>Closed statement for witness review <select required value={selected} disabled={busy} style={{maxWidth:'100%'}}
         onChange={e=>{setSelected(e.target.value);setError('');setResult(null);}}>
         <option value="">Choose a consignor and close</option>
-        {statements.map(row=><option key={row.id} value={row.id}>{String(row.data.month)} · {String(row.data.consignorTitle??'Consignor')}</option>)}
+        {statements.filter(row=>row.tenantId===tenantId&&row.status==='closed').map(row=><option key={row.id} value={row.id}>{String(row.data.month)} · {String(row.data.consignorTitle??'Consignor')}</option>)}
       </select></label>
       <button disabled={!source||busy} style={buttonStyles.primary}>Find original settlement witnesses</button>
     </form>
@@ -66,7 +98,7 @@ export default function ConsignmentSettlementWitnesses({tenantId,statements,onOp
         {line.source&&<p>Exact original witness line: {money(line.source.shareCents)}</p>}
         <p>{statuses[line.status][1]}</p>
         {line.source&&<button type="button" style={buttonStyles.secondary}
-          onClick={()=>onOpenWorksheet(result.consignorId,line.source!.worksheetId)}>Open original payout worksheet</button>}
+          onClick={()=>{if(getActiveTenantId()===tenantId)onOpenWorksheet(result.consignorId,line.source!.worksheetId);else{setResult(null);setError('Shop changed. Reopen the review.');}}}>Open original payout worksheet</button>}
       </article>)}
       {offset>0&&<button type="button" style={buttonStyles.secondary} onClick={()=>void read(offset-25)}>Previous witnesses</button>}
       {result.nextOffset!==null&&<button type="button" style={buttonStyles.secondary} onClick={()=>void read(result.nextOffset!)}>Next witnesses</button>}
