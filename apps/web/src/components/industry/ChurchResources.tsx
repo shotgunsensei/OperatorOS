@@ -4,7 +4,7 @@ import {churchLoadedApprovalConflict} from './church-resource-approval-preview';
 
 import { ChurchReschedule, ChurchRescheduleHistory, ChurchRescheduleSummary, type RescheduleReceipt } from './ChurchResourceReschedule';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { buttonStyles, cardStyle, space } from '@/lib/design-tokens';
 import { getActiveTenantId, type IndustryCreate, type IndustryPatch } from '@/lib/auth';
 import type { IndustryRecord } from './useIndustryRecords';
@@ -31,20 +31,41 @@ const alternativesPath='/api/modules/church-ops/industry-operations/resource-alt
 
 type ReplacementReceipt={id:string;originalId:string;originalApprovedVersion:number;originalReleasedVersion:number;replacementId:string;
   replacementApprovedVersion:number;sourceLabel:string;replacementLabel:string;recordedAt:string;
+  reviewDigest:string;outageId:string;outageVersion:number;
   timeZone:string;setupDate:string;setupStart:string;resetDate:string;resetEnd:string};
 type MoveReview={digest:string;source:{title:string;code:string;version:number};replacement:{id:string;title:string;code:string;version:number};
   reservationId:string;reservationVersion:number;outageId:string;outageVersion:number;campus:string;timeZone:string;window:{
     setupDate:string;setupStart:string;useDate:string;useStart:string;useEndDate:string;useEnd:string;resetDate:string;resetEnd:string;
   }};
 const movePath='/api/modules/church-ops/industry-operations/resource-replacement';
+class MoveRequestError extends Error {
+  constructor(readonly status:number,message:string){super(message);}
+}
 async function moveApi<T>(tenantId:string,path:string,payload?:unknown):Promise<T>{
-  if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before continuing.');
+  const assertScope=()=>{if(getActiveTenantId()!==tenantId)
+    throw new MoveRequestError(403,'Organization changed. Check the schedule before continuing.');};
+  assertScope();
   const response=await fetch(movePath+path,{method:payload?'POST':'GET',credentials:'same-origin',cache:'no-store',redirect:'error',
     headers:{'X-Tenant-Id':tenantId,...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
-  if(getActiveTenantId()!==tenantId)throw new Error('Organization changed. Check the schedule before continuing.');
-  const body=await response.json();
-  if(!response.ok)throw new Error(typeof body.error==='string'?body.error:'Could not verify the replacement.');
+  const body=await response.json().catch(()=>null);
+  assertScope();
+  if(!response.ok)throw new MoveRequestError(response.status,typeof body?.error==='string'?body.error:'Could not verify the replacement.');
   return body as T;
+}
+const digest=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const safeReceipt=(receipt:ReplacementReceipt|null|undefined,originalId:string,releasedVersion:number)=>
+  !!receipt&&receipt.originalId===originalId&&receipt.originalReleasedVersion===releasedVersion&&
+  Number.isSafeInteger(receipt.originalApprovedVersion)&&receipt.originalApprovedVersion>0&&receipt.originalApprovedVersion+1===releasedVersion&&
+  typeof receipt.id==='string'&&receipt.id.length>0&&typeof receipt.replacementId==='string'&&receipt.replacementId.length>0&&
+  typeof receipt.sourceLabel==='string'&&typeof receipt.replacementLabel==='string'&&typeof receipt.timeZone==='string'&&
+  typeof receipt.recordedAt==='string'&&Number.isFinite(Date.parse(receipt.recordedAt))&&digest(receipt.reviewDigest);
+function matchesMove(receipt:ReplacementReceipt|null|undefined,review:MoveReview){
+  return !!receipt&&safeReceipt(receipt,review.reservationId,review.reservationVersion+1)&&
+    receipt.reviewDigest===review.digest&&receipt.outageId===review.outageId&&receipt.outageVersion===review.outageVersion&&
+    receipt.replacementId!==review.reservationId&&receipt.replacementApprovedVersion===1&&receipt.timeZone===review.timeZone&&
+    receipt.sourceLabel===review.source.title+' · '+review.source.code&&receipt.replacementLabel===review.replacement.title+' · '+review.replacement.code&&
+    receipt.setupDate===review.window.setupDate&&receipt.setupStart===review.window.setupStart&&
+    receipt.resetDate===review.window.resetDate&&receipt.resetEnd===review.window.resetEnd;
 }
 function ReplacementReceiptText({receipt}:{receipt:ReplacementReceipt}){
   return <p>Receipt {receipt.id} · {receipt.sourceLabel} released · {receipt.replacementLabel} approved · Original approval v{receipt.originalApprovedVersion} retained.<br/>
@@ -55,8 +76,9 @@ function ReplacementHistory({tenantId,booking,disabled}:{tenantId:string;booking
   async function inspect(){
     setWorking(true);setReceipt(null);setError('');
     try{
-      const {receipt}=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/receipt/'+booking.id);
-      setReceipt(receipt);
+      const result=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/receipt/'+encodeURIComponent(booking.id));
+      if(!safeReceipt(result?.receipt,booking.id,booking.version))throw new Error('No exact archived replacement receipt could be verified.');
+      setReceipt(result.receipt);
     }catch(e){setError(e instanceof Error?e.message:'Could not load the receipt.');}
     finally{setWorking(false);}
   }
@@ -66,34 +88,52 @@ function ReplacementHistory({tenantId,booking,disabled}:{tenantId:string;booking
   </details>;
 }
 
-function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced}:{tenantId:string;booking:IndustryRecord;outage:IndustryRecord;disabled:boolean;onReplaced:(receipt:ReplacementReceipt)=>void}) {
+function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced,reload}:{tenantId:string;booking:IndustryRecord;outage:IndustryRecord;disabled:boolean;onReplaced:(receipt:ReplacementReceipt)=>void;reload:()=>void}) {
   const [result,setResult]=useState<{checkedAt:string;alternatives:Alternative[]}|null>(null);
   const [working,setWorking]=useState(false);
   const [error,setError]=useState('');
   const [proposal,setProposal]=useState<{candidateId:string;review:MoveReview}|null>(null);
+  const [needsRefresh,setNeedsRefresh]=useState(false);
+  const confirming=useRef(false);
   const pair={reservationId:booking.id,reservationVersion:booking.version,outageId:outage.id,outageVersion:outage.version};
   async function prepare(candidateId:string){
+    if(needsRefresh||disabled||working)return;
     setWorking(true);setError('');setProposal(null);
     try{
       const {review}=await moveApi<{review:MoveReview}>(tenantId,'/review',{...pair,candidateId});
-      if(review.reservationId!==booking.id||review.reservationVersion!==booking.version||
-        review.outageId!==outage.id||review.outageVersion!==outage.version||review.replacement.id!==candidateId)throw new Error('The review does not match this booking.');
+      if(!review||!digest(review.digest)||review.reservationId!==booking.id||review.reservationVersion!==booking.version||
+        review.outageId!==outage.id||review.outageVersion!==outage.version||review.replacement?.id!==candidateId||!review.source||!review.window)throw new Error('The review does not match this booking.');
       setProposal({candidateId,review});
     }catch(e){setError(e instanceof Error?e.message:'Could not prepare the replacement.');}
     finally{setWorking(false);}
   }
   async function replace(){
-    if(!proposal||working||disabled)return;
-    setWorking(true);setError('');
+    if(!proposal||working||disabled||needsRefresh||confirming.current)return;
+    const {candidateId,review}=proposal;
+    confirming.current=true;setWorking(true);setError('');
     try{
-      const {receipt}=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/confirm',{
-        ...pair,candidateId:proposal.candidateId,reviewDigest:proposal.review.digest,confirmed:true,
+      const result=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/confirm',{
+        ...pair,candidateId,reviewDigest:review.digest,confirmed:true,
       });
-      setProposal(null);onReplaced(receipt);
-    }catch(e){setError(e instanceof Error?e.message:'Could not verify the booking result.');setProposal(null);}
-    finally{setWorking(false);}
+      if(!matchesMove(result?.receipt,review))throw new Error('The replacement response did not match this review.');
+      setProposal(null);onReplaced(result.receipt);
+    }catch(e){
+      setProposal(null);
+      if(e instanceof MoveRequestError&&e.status>=400&&e.status<500&&e.status!==408){
+        setError(e.message);
+        if(e.status===401||e.status===403||e.status===404||e.status===409)setNeedsRefresh(true);
+        return;
+      }
+      try{
+        const saved=await moveApi<{receipt:ReplacementReceipt}>(tenantId,'/receipt/'+encodeURIComponent(booking.id));
+        if(matchesMove(saved?.receipt,review)){onReplaced(saved.receipt);return;}
+      }catch{/* Unverified is not a second move. */}
+      setNeedsRefresh(true);
+      setError('Could not verify the original replacement receipt. Refresh the schedule before considering another move.');
+    }finally{confirming.current=false;setWorking(false);}
   }
   async function check(){
+    if(needsRefresh||disabled||working)return;
     setWorking(true);setError('');setResult(null);setProposal(null);
     try{
       if(getActiveTenantId()!==tenantId)throw new Error('Select the same organization before checking.');
@@ -113,11 +153,12 @@ function OutageAlternativeReview({tenantId,booking,outage,disabled,onReplaced}:{
   return <details style={{marginBlock:space.sm}}>
     <summary>Review same-campus alternatives</summary>
     <p>Checks the same setup, use and reset times for resources of the same type. No space is held and the existing approval stays in place.</p>
-    <button type="button" style={buttonStyles.secondary} disabled={disabled||working} onClick={()=>void check()}>
+    <button type="button" style={buttonStyles.secondary} disabled={disabled||working||needsRefresh} onClick={()=>void check()}>
       {working?'Checking schedule…':'Check alternatives now'}
     </button>
     {error&&<p role="alert">{error}</p>}
-    {result&&<div aria-live="polite">
+    {needsRefresh&&<button type="button" style={buttonStyles.secondary} onClick={reload}>Refresh resource schedule</button>}
+    {result&&!needsRefresh&&<div aria-live="polite">
       <p>Schedule checked at {new Date(result.checkedAt).toISOString().replace('T',' ').replace('Z',' UTC')}. Review an alternative before deciding whether to replace the existing reservation.</p>
       {result.alternatives.length===0?<p>No active alternatives of this type on the same campus.</p>:<ul aria-label="Alternative resources">
         {result.alternatives.map(item=><li key={item.id}><strong>{item.title} · {item.code}</strong>:{' '}
@@ -279,7 +320,7 @@ export default function ChurchResources({tenantId,records,today,canWrite,canMana
               :'This booking window intersects an outage; approval is blocked.'}</p>}
             {canWrite&&canManage&&record.status==='approved'&&futureOutages.slice(0,1).map(outage=>
               <OutageAlternativeReview key={record.id+':'+record.version+':'+outage.id+':'+outage.version}
-                tenantId={tenantId} booking={record} outage={outage} disabled={disabled}
+                tenantId={tenantId} booking={record} outage={outage} disabled={disabled} reload={reload}
                 onReplaced={receipt=>{setLatestMove(receipt);reload();}}/>)}
             {canWrite&&canManage&&record.status==='approved'&&resource?.status==='active'&&typeof resource.data.campusTimeZone==='string'&&
               <ChurchReschedule key={record.id+':'+record.version} booking={record} tenantId={tenantId} disabled={disabled}

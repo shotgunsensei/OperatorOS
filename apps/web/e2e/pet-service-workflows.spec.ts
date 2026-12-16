@@ -21,7 +21,7 @@ test.beforeAll(async()=>{
 });
 type Row={id:string;tenantId:string;kind:string;title:string;status:string;version:number;updatedAt:string;data:Record<string,string|number|boolean|null>};
 const row=(id:string,kind:string,title:string,status:string,data:Row['data']):Row=>({id,kind,title,status,data,version:1,updatedAt:'2026-12-06T09:30:00Z',tenantId:'tenant-sample'});
-async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>}){
+async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userId:string;manager?:boolean;secure?:boolean;restartSeal?:string;restartSeals?:Record<string,string|null>; timeSnapshotFault?:'after_commit'|'before_first_commit'}){
  await page.route('**/*',async r=>{
    const u=new URL(r.request().url());if(u.hostname!=='daily.invalid')return r.abort();
    if(u.pathname==='/'+app)return r.fulfill({contentType:'text/html',body:'<html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:12px;background:#161a24;color:#fff;font:16px system-ui"><div id="root"></div></body></html>'});
@@ -92,6 +92,9 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
      return r.fulfill({json:{id:'morgan-id',name:'Morgan'}});
    }
    if(r.request().method()==='POST'){
+     if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='before_first_commit'){
+       session.timeSnapshotFault=undefined;return r.abort();
+     }
      const status:Record<string,string>={household:'active',pet_profile:'active',crew_brief:'published',crew_ack:'acknowledged',visit_package:'issued',package_renewal:'draft',package_freeze:'draft',package_adjustment:'recorded',service_booking:'booked',worker_qualification:'qualified',worker_time_off:'draft',visit_time_export_review:'recorded',visit_dispatch:'open',visit_invoice:'draft',visit_invoice_evidence:'recorded',reminder_template:'approved',reminder_preference:'recorded',reminder_review:'recorded',waiver_edition:'published',household_intake:'pending',homework_edition:'approved',homework_handoff:'draft',homework_correction:'recorded',pet_room:'available',training_goal:'working',group_class:'open',private_visit_series:'draft',class_series:'draft',class_enrollment:'reserved',class_makeup:'draft',class_makeup_cancel:'recorded',class_drop_in:'recorded',staff_request_intake:'pending',request_slot_review:'recorded',eligibility_desk_receipt:'recorded',class_graduation:'draft',class_waitlist:'queued',eligibility_review:'recorded',event_actuals:'recorded'};
      const saved=row('new-'+rows.length,body.kind,body.title,status[body.kind],{...body.data,...(body.kind==='crew_ack'?{acknowledgedByMe:true}:{})});rows.push(saved);
      if(body.kind==='visit_dispatch'&&typeof body.data.expectedVisitVersion==='number'){
@@ -229,6 +232,7 @@ async function openFixture(page:Page,app:'food'|'pet',rows:Row[],session?:{userI
          {date:'2027-03-14',startsAtUtc:'2027-03-14T14:00:00.000Z'},
        ]);
      }
+     if(body.kind==='visit_time_export_review'&&session?.timeSnapshotFault==='after_commit')return r.abort();
      return r.fulfill({status:201,json:saved});
    }
    if(r.request().method()==='PATCH'){
@@ -2418,6 +2422,61 @@ test('Pet manager saves and downloads minimal verified-time evidence on a phone'
   await expect(exportDesk).toHaveCount(0);
 });
 
+
+test('Pet manager recovers the exact saved time snapshot after a lost response on a phone',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('qual','worker_qualification','Worker in manager roster','qualified',
+    {workerId:'worker-a',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+  const writes:unknown[]=[];
+  page.on('request',request=>{if(request.method()==='POST')writes.push(request.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,timeSnapshotFault:'after_commit'});
+  const report=page.getByLabel('Private assigned visit time');
+  await report.getByText('Assigned visit time review',{exact:true}).click();
+  await report.getByLabel('Review from').fill('2027-06-10');
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await report.getByLabel('Review worker').selectOption('worker-a');
+  const desk=report.getByRole('region',{name:'Operational visit-time export'});
+  await desk.getByRole('button',{name:'Save time evidence snapshot'}).click();
+  const check=desk.getByRole('button',{name:'Check for saved snapshot'});
+  await expect(check).toBeVisible();
+  await report.getByLabel('Review through').fill('2027-06-11');
+  await expect(check).toHaveCount(0);
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await check.click();
+  await expect(desk.getByRole('status')).toHaveText('Original time evidence snapshot found. Nothing was resubmitted.');
+  await expect(desk.getByRole('article',{name:'Saved operational time snapshot'})).toHaveCount(1);
+  expect(writes).toHaveLength(1);
+  expect(records.filter(row=>row.kind==='visit_time_export_review')).toHaveLength(1);
+});
+
+test('Pet manager can retry only the original intent after no saved time snapshot is found',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const records=[row('qual','worker_qualification','Worker in manager roster','qualified',
+    {workerId:'worker-a',effectiveFrom:'2027-06-01',validThrough:'2027-06-30'})];
+  const writes:unknown[]=[];
+  page.on('request',request=>{if(request.method()==='POST')writes.push(request.postDataJSON());});
+  await openFixture(page,'pet',records,{userId:'synthetic-manager',manager:true,timeSnapshotFault:'before_first_commit'});
+  const report=page.getByLabel('Private assigned visit time');
+  await report.getByText('Assigned visit time review',{exact:true}).click();
+  await report.getByLabel('Review from').fill('2027-06-10');
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await report.getByLabel('Review worker').selectOption('worker-a');
+  const desk=report.getByRole('region',{name:'Operational visit-time export'});
+  await desk.getByRole('button',{name:'Save time evidence snapshot'}).click();
+  await desk.getByRole('button',{name:'Check for saved snapshot'}).click();
+  await expect(desk.getByRole('status')).toContainText('No matching snapshot found');
+  expect(writes).toHaveLength(1);
+  expect(records.filter(row=>row.kind==='visit_time_export_review')).toHaveLength(0);
+  const retry=desk.getByRole('button',{name:'Retry original snapshot save'});
+  await report.getByLabel('Review through').fill('2027-06-11');
+  await expect(retry).toHaveCount(0);
+  await expect(desk.getByRole('button',{name:'Save time evidence snapshot'})).toHaveCount(0);
+  await report.getByLabel('Review through').fill('2027-06-10');
+  await retry.click();
+  await expect(desk.getByRole('article',{name:'Saved operational time snapshot'})).toHaveCount(1);
+  expect(writes).toEqual([writes[0],writes[0]]);
+  expect(records.filter(row=>row.kind==='visit_time_export_review')).toHaveLength(1);
+});
 
 test('Pet manager explicitly applies one exact reviewed timing option on a phone',async({page})=>{
   await page.setViewportSize({width:390,height:844});

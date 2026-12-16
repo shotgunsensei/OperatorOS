@@ -44,7 +44,7 @@ async function requestJson(page:Page,tenant:string,path:string,method='GET',body
 
 test('HOA exact-host retains vendor fence after assigned work is revoked',async({page,request,browser,context})=>{
   test.setTimeout(120_000);
-  const {database,apiUrl,rootUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
+  const {database,apiUrl,rootUrl,webUrl}=assertLocalBrowserTestEnvironment(process.env,{requireExactHosts:true});
   const managerEmail='hoa-manager-'+randomUUID()+'@example.test';
   const vendorEmail='hoa-vendor-'+randomUUID()+'@example.test';
   const reviewerEmail='hoa-reviewer-'+randomUUID()+'@example.test';
@@ -283,9 +283,32 @@ test('HOA exact-host retains vendor fence after assigned work is revoked',async(
       await page.getByRole('combobox',{name:'Open closeout record',exact:true}).selectOption({label:quote+' · Quote recorded'});
     }
     const proof='The exterior latch cycled correctly during the synthetic check.';
+    const exactProof=app+vendorRoute+'/'+id+'/proof';
+    let proofWrites=0;
+    let originalProofAt:string|undefined;
+    await vendorPage.route(exactProof,async route=>{
+      if(route.request().method()!=='PUT')return route.fallback();
+      proofWrites++;
+      expect(proofWrites).toBe(1);
+      const stored=await route.fetch({url:webUrl+vendorRoute+'/'+id+'/proof',maxRedirects:0,headers:{
+        ...await route.request().allHeaders(),host:'app.operatoros.net','x-forwarded-host':'app.operatoros.net','x-forwarded-proto':'https',
+      }});
+      expect(stored.status(),await stored.text()).toBe(200);
+      const receipt=await stored.json();
+      expect(receipt).toMatchObject({id,proof,state:'proof_submitted'});
+      originalProofAt=receipt.proofAt;
+      await route.abort('failed');
+    });
     await vendorPage.getByLabel('Completion proof',{exact:true}).fill(proof);
     await vendorPage.getByRole('button',{name:'Submit completion proof',exact:true}).click();
-    await expect(vendorPage.getByText('Completion proof saved.')).toBeVisible();
+    await expect(vendorPage.getByText('Confirmed the original completion proof was saved.')).toBeVisible();
+    expect(proofWrites).toBe(1);
+    expect(originalProofAt).toBeTruthy();
+    const savedProof=await pg.query<{proof:string;proof_at:Date}>(
+      'SELECT proof,proof_at FROM hoa_vendor_work WHERE tenant_id=$1 AND job_id=$2',[tenant,id]);
+    expect(savedProof.rows).toEqual([{proof,proof_at:new Date(originalProofAt!)}]);
+    // Subsequent explicit revocation probes must reach the real endpoint.
+    await vendorPage.unroute(exactProof);
     await revealPropertyTools(page);
     await page.getByRole('button',{name:'Dispatch vendor work',exact:true}).click();
     const workCard=page.getByRole('article',{name:'Work '+id,exact:true});
