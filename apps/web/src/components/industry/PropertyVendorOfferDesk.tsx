@@ -84,7 +84,9 @@ function Desk({tenantId,mode,onAssignmentChanged}:Props){
   useEffect(()=>{refresh();return()=>{active.current?.abort();active.current=null;pending.current=null;};},[refresh]);
   async function read(id:string,signal:AbortSignal){
     const row=await request<Detail>(tenantId,'/management'+ref(id),signal);
-    if(!signal.aborted)setDetail(row);
+    if(signal.aborted)return;
+    if(row?.id!==id)throw new OfferError(409);
+    setDetail(row);
   }
   function choose(id:string){setDetail(null);if(id)void run(signal=>read(id,signal));}
   function send(draft:Pending){

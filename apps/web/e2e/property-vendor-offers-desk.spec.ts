@@ -135,3 +135,35 @@ test('disabled vendor offers trigger no named or manager work lookup',async({pag
   await expect(page.getByRole('button',{name:'Vendor assignment offers',exact:true})).toHaveCount(0);
   expect(unexpected).toBe(0);
 });
+
+test('390px manager refuses a different vendor offer detail and can reopen the exact record',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const jobId=randomUUID(),otherJob=randomUUID(),old={id:randomUUID(),name:'Synthetic Original Vendor'},
+    next={id:randomUUID(),name:'Synthetic Replacement Vendor'};
+  const reads:string[]=[],writes:string[]=[];
+  await installBundle(context,'manager',({path,method})=>{
+    if(method!=='GET'){writes.push(path);return {status:500};}
+    if(path==='/management')return {status:200,body:{jobs:[{id:jobId,offerStatus:'declined',state:'dispatched'}],vendors:[old,next]}};
+    if(path==='/management/'+jobId){
+      reads.push(path);
+      const matches=reads.length>1;
+      return {status:200,body:{id:matches?jobId:otherJob,vendorId:old.id,
+        instructions:matches?'Synthetic exact work instructions.':'Synthetic wrong work instructions.',
+        history:[],canReassign:true,revision:1,declineHash:'b'.repeat(64)}};
+    }
+    return {status:404};
+  });
+  await openFixture(page);
+  const selector=page.getByRole('combobox',{name:'Open offer routing record'});
+  await selector.selectOption(jobId);
+  await expect(page.getByRole('alert')).toHaveText('This offer or recipient changed. Reload before continuing.',{timeout:2200});
+  await expect(page.getByText(/Synthetic wrong work instructions/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Reassign declined work'})).toHaveCount(0);
+
+  await page.getByRole('button',{name:'Refresh assignment offers'}).click();
+  await selector.selectOption(jobId);
+  await expect(page.getByRole('region',{name:'Vendor offer history'})).toContainText('Synthetic exact work instructions.');
+  await expect(page.getByRole('button',{name:'Reassign declined work'})).toBeEnabled();
+  expect(reads).toEqual(['/management/'+jobId,'/management/'+jobId]);
+  expect(writes).toEqual([]);
+});
